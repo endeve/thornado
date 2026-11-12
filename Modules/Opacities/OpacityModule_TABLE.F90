@@ -26,6 +26,11 @@ MODULE OpacityModule_TABLE
     ComputeNCWeakMagnetismCorrection
   USE wlSemiLeptonicOpacityModule2D, ONLY: &
     gauleg
+  USE wlLeptonicOpacityTableIOModule, ONLY: ReadLeptonicOpacityTables,FinalizeLeptonicOpacityTables,GetLoadedLeptonicTables
+  USE wlEOSConstantsModule, ONLY: kmev
+  USE EquationOfStateModule_TABLE, ONLY: ComputeNeutronChemicalPotential_TABLE, &
+    ComputeProtonChemicalPotential_TABLE,ComputeNeutronEffectiveMass_TABLE, &
+    ComputeProtonEffectiveMass_TABLE,ComputeNeutronSelfEnergy_TABLE,ComputeProtonSelfEnergy_TABLE
 
   ! ----------------------------------------------
 
@@ -115,6 +120,7 @@ MODULE OpacityModule_TABLE
     OPACITIES
 #endif
   LOGICAL :: Use_OpacityTables
+  LOGICAL, PUBLIC :: UseGeneralNES = .FALSE.
 
   INTEGER, PUBLIC :: EmAb_Muon_Method  ! Method for computing muon EmAb opacities
                                        !  1: elastic approximation (default)
@@ -185,7 +191,7 @@ MODULE OpacityModule_TABLE
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET &
     !$OMP ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
-    !$OMP   LogEtas_T, MuBs_T,                           &
+    !$OMP   LogEtas_T, MuBs_T, UseGeneralNES, &
     !$OMP   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,             &
     !$OMP   OS_EmAb, OS_Iso, OS_NNS, OS_NES,                &
     !$OMP   OS_Pair, OS_Brem,                               &
@@ -216,7 +222,7 @@ MODULE OpacityModule_TABLE
 #elif defined(THORNADO_OACC)
     !$ACC DECLARE CREATE &
     !$ACC ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
-    !$ACC   LogEtas_T, MuBs_T,                           &
+    !$ACC   LogEtas_T, MuBs_T, UseGeneralNES, &
     !$ACC   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,             &
     !$ACC   OS_EmAb, OS_Iso, OS_NNS, OS_NES,                &
     !$ACC   OS_Pair, OS_Brem,                               &
@@ -271,7 +277,8 @@ CONTAINS
       Op_MinD_Option, Op_MaxD_Option,                             &
       EquationOfStateTableName_Option, Verbose_Option, &
       EmAb_Muon_2D_WeakMagnetism_Option, EmAb_Muon_2D_Pseudoscalar_Option, &
-      EmAb_Muon_2D_FormFactors_Option )
+      EmAb_Muon_2D_FormFactors_Option, &
+      OpacityTableName_NLS_Option, OpacityTableName_LF_Option, OpacityTableName_IMD_Option, UseGeneralNES_Option, LeptonicProcesses_Option )
 
     CHARACTER(LEN=*), INTENT(in), OPTIONAL :: OpacityTableName_EmAb_Option
     CHARACTER(LEN=*), INTENT(in), OPTIONAL :: OpacityTableName_Iso_Option
@@ -280,6 +287,9 @@ CONTAINS
     CHARACTER(LEN=*), INTENT(in), OPTIONAL :: OpacityTableName_Pair_Option
     CHARACTER(LEN=*), INTENT(in), OPTIONAL :: OpacityTableName_Brem_Option
     CHARACTER(LEN=*), INTENT(in), OPTIONAL :: EquationOfStateTableName_Option
+    CHARACTER(LEN=*), INTENT(in), OPTIONAL :: OpacityTableName_NLS_Option, OpacityTableName_LF_Option, OpacityTableName_IMD_Option
+    LOGICAL, INTENT(in), OPTIONAL :: UseGeneralNES_Option
+    LOGICAL, INTENT(in), OPTIONAL :: LeptonicProcesses_Option(5)
     REAL(DP),         INTENT(in), OPTIONAL :: EmAb_Nucleon_MinD_Option, EmAb_Nucleon_MaxD_Option
     REAL(DP),         INTENT(in), OPTIONAL :: EmAb_Nuclei_MinD_Option, EmAb_Nuclei_MaxD_Option
     REAL(DP),         INTENT(in), OPTIONAL :: EmAb_MinD_Option, EmAb_MaxD_Option
@@ -305,6 +315,10 @@ CONTAINS
     REAL(DP) :: LogE1, LogE2
     INTEGER :: iS, iM, iEta, iMuB, iD, iT, iN_E1, iN_E2, iE1, iE2, iNodeE1, iNodeE2
     INTEGER :: ierr
+    INTEGER :: LeptonicStatus
+    CHARACTER(256) :: LeptonicTableFiles(3)
+    LOGICAL :: RequestedLeptonic(5),LoadedLeptonic(5)
+    INTEGER :: LeptonicEnergyCount
     INTEGER :: nOpacities, nMoments, nPointsEta, nPointsMuB
     INTEGER :: nPointsD, nPointsT, nPointsE
     LOGICAL :: Include_EmAb
@@ -324,7 +338,18 @@ CONTAINS
 
     ! Helpers for NNS wealk magnetism
     REAL(DP), ALLOCATABLE :: ENu(:)
+    REAL(DP), ALLOCATABLE :: LeptonicEnergyNodes(:)
 
+#ifdef MICROPHYSICS_WEAKLIB
+    CALL FinalizeLeptonicOpacityTables
+#endif
+    UseGeneralNES=.FALSE.
+    IF(PRESENT(UseGeneralNES_Option))UseGeneralNES=UseGeneralNES_Option
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO(UseGeneralNES)
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE(UseGeneralNES)
+#endif
     IF( PRESENT( OpacityTableName_EmAb_Option ) &
         .AND. ( LEN_TRIM( OpacityTableName_EmAb_Option ) > 1 ) )THEN
       OpacityTableName_EmAb = TRIM( OpacityTableName_EmAb_Option )
@@ -359,6 +384,11 @@ CONTAINS
     ELSE
       OpacityTableName_NES = ''
       Include_NES = .FALSE.
+    END IF
+
+    IF(UseGeneralNES)THEN
+      Include_NES=.FALSE.
+      OpacityTableName_NES=''
     END IF
 
     IF( PRESENT( OpacityTableName_Pair_Option ) &
@@ -1423,12 +1453,55 @@ CONTAINS
 
 #endif
 
+#ifdef MICROPHYSICS_WEAKLIB
+    RequestedLeptonic=[UseGeneralNES,.FALSE.,.FALSE.,.FALSE.,.FALSE.]
+    IF(PRESENT(LeptonicProcesses_Option))RequestedLeptonic=LeptonicProcesses_Option
+    RequestedLeptonic(1)=RequestedLeptonic(1) .AND. UseGeneralNES .AND. NES_MinD<=NES_MaxD
+    RequestedLeptonic(2)=RequestedLeptonic(2) .AND. MAX(NMS_MinD,EmAb_Muon_MinD)<=MIN(NMS_MaxD,EmAb_Muon_MaxD)
+    RequestedLeptonic(3)=RequestedLeptonic(3) .AND. MAX(LFE_MinD,EmAb_Muon_MinD)<=MIN(LFE_MaxD,EmAb_Muon_MaxD)
+    RequestedLeptonic(4)=RequestedLeptonic(4) .AND. MAX(LFC_MinD,EmAb_Muon_MinD)<=MIN(LFC_MaxD,EmAb_Muon_MaxD)
+    RequestedLeptonic(5)=RequestedLeptonic(5) .AND. MAX(IMD_MinD,EmAb_Muon_MinD)<=MIN(IMD_MaxD,EmAb_Muon_MaxD)
+    LeptonicTableFiles=''
+    IF(PRESENT(OpacityTableName_NLS_Option))LeptonicTableFiles(1)=OpacityTableName_NLS_Option
+    IF(PRESENT(OpacityTableName_LF_Option))LeptonicTableFiles(2)=OpacityTableName_LF_Option
+    IF(PRESENT(OpacityTableName_IMD_Option))LeptonicTableFiles(3)=OpacityTableName_IMD_Option
+    IF(ANY(LEN_TRIM(LeptonicTableFiles)>0))THEN
+      IF(ANY(RequestedLeptonic))THEN
+        ALLOCATE(LeptonicEnergyNodes(nPointsE))
+        DO iN_E1=1,nPointsE
+          iE1=MOD((iN_E1-1)/nNodesE,nE)+1
+          iNodeE1=MOD(iN_E1-1,nNodesE)+1
+          LeptonicEnergyNodes(iN_E1)=NodeCoordinate(MeshE%Center(iE1),MeshE%Width(iE1),MeshE%Nodes(iNodeE1))/MeV
+        END DO
+        CALL ReadLeptonicOpacityTables(LeptonicTableFiles,LeptonicStatus,LeptonicEnergyNodes,RequestedLeptonic)
+        DEALLOCATE(LeptonicEnergyNodes)
+      ELSE
+        CALL ReadLeptonicOpacityTables(LeptonicTableFiles,LeptonicStatus,Wanted_Option=RequestedLeptonic)
+      END IF
+      IF(LeptonicStatus/=0)THEN
+        IF(Verbose)THEN
+          WRITE(*,*) 'Invalid or incomplete leptonic opacity files (NLS, LF, IMD):'
+          DO iS=1,3
+            WRITE(*,*) TRIM(LeptonicTableFiles(iS))
+          END DO
+          WRITE(*,*) 'Required NES,NMS,LFE,LFC,IMD: ',RequestedLeptonic
+        END IF
+        CALL MPI_ABORT(MPI_COMM_WORLD,-1,ierr)
+      END IF
+      IF(Verbose)THEN
+        CALL GetLoadedLeptonicTables(LoadedLeptonic,LeptonicEnergyCount)
+        WRITE(*,'(A,5(1X,L1),A,I0)') '  Loaded leptonic tables NES NMS LFE LFC IMD:', &
+          LoadedLeptonic,'; energy nodes: ',LeptonicEnergyCount
+      END IF
+    END IF
+#endif
   END SUBROUTINE InitializeOpacities_TABLE
 
 
   SUBROUTINE FinalizeOpacities_TABLE
 
 #ifdef MICROPHYSICS_WEAKLIB
+    CALL FinalizeLeptonicOpacityTables
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA MAP( release: MuonCCCorrections )

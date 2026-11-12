@@ -217,6 +217,19 @@ MODULE TwoMoment_DiscretizationModule_Streaming
 
 CONTAINS
 
+  PURE FUNCTION SourceAwareDensityPenalty(Penalty,Velocity,NormalScale,OpticalDepth) RESULT(Alpha)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP),INTENT(in) :: Penalty,Velocity,NormalScale,OpticalDepth
+    REAL(DP) :: Alpha,AdvectivePenalty
+    AdvectivePenalty=MIN(Penalty,ABS(Velocity))
+    Alpha=AdvectivePenalty+(Penalty-AdvectivePenalty) &
+      /(One+(Three/Two)*Penalty*NormalScale*OpticalDepth)
+  END FUNCTION SourceAwareDensityPenalty
+
 
   SUBROUTINE InitializeSourceAwareLLF( Use_Option, Verbose_Option )
 
@@ -868,7 +881,6 @@ CONTAINS
     REAL(DP) :: Flux_K(nCR)
     REAL(DP) :: TransportOpacity_F, FaceWidth, NormalScaleFactor
     REAL(DP) :: FaceOpticalDepth, DensityLLFPenaltyFactor
-    REAL(DP) :: EquilibriumJumpFactor
     REAL(DP) :: uV1_L, uV2_L, uV3_L
     REAL(DP) :: uV1_R, uV2_R, uV3_R
     REAL(DP), ALLOCATABLE :: &
@@ -1242,14 +1254,14 @@ CONTAINS
     !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, &
     !$OMP          TransportOpacity_F, &
     !$OMP          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$OMP          DensityLLFPenaltyFactor, EquilibriumJumpFactor )
+    !$OMP          DensityLLFPenaltyFactor )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iX_F, iNodeZ_X1, iNodeX_X1, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, &
     !$ACC          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, &
     !$ACC          TransportOpacity_F, &
     !$ACC          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$ACC          DensityLLFPenaltyFactor, EquilibriumJumpFactor ) &
+    !$ACC          DensityLLFPenaltyFactor ) &
     !$ACC PRESENT( uD_L, uI1_L, uI2_L, uI3_L, uD_R, uI1_R, uI2_R, uI3_R, &
     !$ACC          uV1_F, uV2_F, uV3_F, Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
     !$ACC          NumericalFlux, NumericalFlux2, GE, SqrtGm_F, Weights_X1, dZ1, dZ3, dZ4, &
@@ -1261,7 +1273,7 @@ CONTAINS
     !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, &
     !$OMP          TransportOpacity_F, &
     !$OMP          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$OMP          DensityLLFPenaltyFactor, EquilibriumJumpFactor )
+    !$OMP          DensityLLFPenaltyFactor )
 #endif
     DO iZ_F = 1, nNodesZ_X1
 
@@ -1312,7 +1324,6 @@ CONTAINS
                Gm_dd_11_F(iX_F), Gm_dd_22_F(iX_F), Gm_dd_33_F(iX_F) )
 
       DensityLLFPenaltyFactor = LLFPenaltyFactor
-      EquilibriumJumpFactor = One
 
       IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
 
@@ -1329,11 +1340,8 @@ CONTAINS
         FaceOpticalDepth &
           = TransportOpacity_F * NormalScaleFactor * FaceWidth
 
-        EquilibriumJumpFactor &
-          = One / ( One + ( Three / Two ) * LLFPenaltyFactor &
-                              * NormalScaleFactor * FaceOpticalDepth )
-        DensityLLFPenaltyFactor &
-          = LLFPenaltyFactor * EquilibriumJumpFactor
+        DensityLLFPenaltyFactor = SourceAwareDensityPenalty &
+          (LLFPenaltyFactor,uV1_F(iX_F),NormalScaleFactor,FaceOpticalDepth)
 
       END IF
 
@@ -2101,10 +2109,8 @@ CONTAINS
         FaceOpticalDepth &
           = TransportOpacity_F * NormalScaleFactor * FaceWidth
 
-        DensityLLFPenaltyFactor &
-          = LLFPenaltyFactor &
-              / ( One + ( Three / Two ) * LLFPenaltyFactor &
-                          * NormalScaleFactor * FaceOpticalDepth )
+        DensityLLFPenaltyFactor = SourceAwareDensityPenalty &
+          (LLFPenaltyFactor,uV2_F(iX_F),NormalScaleFactor,FaceOpticalDepth)
 
       END IF
 
@@ -2872,10 +2878,8 @@ CONTAINS
         FaceOpticalDepth &
           = TransportOpacity_F * NormalScaleFactor * FaceWidth
 
-        DensityLLFPenaltyFactor &
-          = LLFPenaltyFactor &
-              / ( One + ( Three / Two ) * LLFPenaltyFactor &
-                          * NormalScaleFactor * FaceOpticalDepth )
+        DensityLLFPenaltyFactor = SourceAwareDensityPenalty &
+          (LLFPenaltyFactor,uV3_F(iX_F),NormalScaleFactor,FaceOpticalDepth)
 
       END IF
 

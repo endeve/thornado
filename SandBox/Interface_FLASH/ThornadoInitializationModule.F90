@@ -184,7 +184,8 @@ contains
       GeneralLeptonQuadratureOrder_Option, Atol_inner_Option, SolverMethod_Option, &
       UseMuonLeptonSource_Option, NewtonFluidSourceTolerance_Option, UseSourceAwareLLF_Option, &
       EmAb_Muon_2D_WeakMagnetism_Option, EmAb_Muon_2D_Pseudoscalar_Option, &
-      EmAb_Muon_2D_FormFactors_Option )
+      EmAb_Muon_2D_FormFactors_Option, &
+      OpacityTableName_NLS_Option, OpacityTableName_LF_Option, OpacityTableName_IMD_Option, UseGeneralNES_Option )
 
     integer,  intent(in) :: nNodes, nDimsX, nE, swE, bcE, nSpecies
     real(dp), intent(in) :: eL_MeV, eR_MeV, zoomE
@@ -223,6 +224,9 @@ contains
     character(len=*), intent(in), optional :: OpacityTableName_NES_Option
     character(len=*), intent(in), optional :: OpacityTableName_Pair_Option
     character(len=*), intent(in), optional :: OpacityTableName_Brem_Option
+    character(len=*), intent(in), optional :: OpacityTableName_NLS_Option, OpacityTableName_LF_Option, OpacityTableName_IMD_Option
+    logical, intent(in), optional :: UseGeneralNES_Option
+    logical :: RequestedLeptonic(5)
     real(dp),         intent(in), optional :: EmAb_Nucleon_MinD_Option, EmAb_Nucleon_MaxD_Option
     real(dp),         intent(in), optional :: EmAb_Nuclei_MinD_Option, EmAb_Nuclei_MaxD_Option
     real(dp),         intent(in), optional :: EmAb_MinD_Option, EmAb_MaxD_Option
@@ -555,6 +559,14 @@ contains
 
     ! --- Neutrino Opacities ---
 
+    RequestedLeptonic=.FALSE.
+    IF(PRESENT(UseGeneralNES_Option))RequestedLeptonic(1)=UseGeneralNES_Option
+    IF(PRESENT(Include_NES_Option))RequestedLeptonic(1)=RequestedLeptonic(1) .AND. Include_NES_Option
+    IF(PRESENT(Include_NMS_Option))RequestedLeptonic(2)=Include_NMS_Option
+    IF(PRESENT(Include_LFE_Option))RequestedLeptonic(3)=Include_LFE_Option
+    IF(PRESENT(Include_LFC_Option))RequestedLeptonic(4)=Include_LFC_Option
+    IF(PRESENT(Include_IMD_Option))RequestedLeptonic(5)=Include_IMD_Option
+
     call InitializeOpacities_TABLE &
            ( OpacityTableName_EmAb_Option &
                = OpacityTableName_EmAb_Option, &
@@ -617,6 +629,11 @@ contains
              EmAb_Muon_2D_WeakMagnetism_Option = EmAb_Muon_2D_WeakMagnetism_Option, &
              EmAb_Muon_2D_Pseudoscalar_Option = EmAb_Muon_2D_Pseudoscalar_Option, &
              EmAb_Muon_2D_FormFactors_Option = EmAb_Muon_2D_FormFactors_Option, &
+             OpacityTableName_NLS_Option = OpacityTableName_NLS_Option, &
+             OpacityTableName_LF_Option = OpacityTableName_LF_Option, &
+             OpacityTableName_IMD_Option = OpacityTableName_IMD_Option, &
+             UseGeneralNES_Option = UseGeneralNES_Option, &
+             LeptonicProcesses_Option = RequestedLeptonic, &
              NMS_MinD_Option = NMS_MinD_Option, NMS_MaxD_Option = NMS_MaxD_Option, &
              LFE_MinD_Option = LFE_MinD_Option, LFE_MaxD_Option = LFE_MaxD_Option, &
              LFC_MinD_Option = LFC_MinD_Option, LFC_MaxD_Option = LFC_MaxD_Option, &

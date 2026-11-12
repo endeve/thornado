@@ -4,4 +4,5 @@ OPACITIES = \
   OpacityModule.o \
   NeutrinoOpacitiesModule.o \
   NeutrinoOpacitiesComputationModule.o \
-  NeutrinoLeptonInteractionsModule.o
+  NeutrinoLeptonInteractionsModule.o \
+  NeutrinoElectronScatteringModule.o

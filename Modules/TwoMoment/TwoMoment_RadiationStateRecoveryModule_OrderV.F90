@@ -392,15 +392,15 @@ CONTAINS
     END IF
   END FUNCTION RetainedFermi
 
-  PURE SUBROUTINE RetainedAccumulate( Sum, Term )
+  PURE SUBROUTINE RetainedAccumulate( Accumulator, Term )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(RetainedReal), INTENT(inout) :: Sum
+    TYPE(RetainedReal), INTENT(inout) :: Accumulator
     TYPE(RetainedReal), INTENT(in) :: Term
-    Sum = Sum + Term
+    Accumulator = Accumulator + Term
   END SUBROUTINE RetainedAccumulate
 
   ELEMENTAL FUNCTION RetainedProduct( A, B ) RESULT(C)
@@ -500,7 +500,7 @@ CONTAINS
     TYPE(RetainedReal) :: V(3),D,I(3),KN(3,3),A4(4,4),B4(4,4),A3(3,3),B3(3,1)
     TYPE(RetainedReal) :: ED,SumR,SumB(3),DV(3),Term,DE
     REAL(DP) :: KD(3,3),KI(3,3,3),VC(3)
-    INTEGER :: Q,J,L,Pass,N
+    INTEGER :: Q,J,L,IterationPass,N
     LOGICAL :: Move(3),IncomingState
     N=4*M
     V=Retain(V0)
@@ -516,9 +516,9 @@ CONTAINS
     SumR=0.0_DP
     SumB=0.0_DP
     DX=0.0_DP
-    DO Pass=1,2
+    DO IterationPass=1,2
       DO Q=1,M
-        IF( Pass==2 .AND. PRESENT(Response_Option) )THEN
+        IF( IterationPass==2 .AND. PRESENT(Response_Option) )THEN
           B4=Response_Option(:,:,Q)
         ELSE
           D=D0(Q)+X(Q)
@@ -552,7 +552,7 @@ CONTAINS
           IF( Info/=0 ) RETURN
           IF( PRESENT(Response_Option) ) Response_Option(:,:,Q)=B4
         END IF
-        IF( Pass==1 )THEN
+        IF( IterationPass==1 )THEN
           ED=ED+U(Q)*D
           SumR=SumR+U(Q)*B4(1,1)
           SumB=SumB+U(Q)*B4(1,2:4)
@@ -566,7 +566,7 @@ CONTAINS
           END DO
         END IF
       END DO
-      IF( Pass==2 ) EXIT
+      IF( IterationPass==2 ) EXIT
       DO J=1,3
         A3(J,:)=V(J)*SumB
         A3(J,J)=A3(J,J)+1.0_DP+ED
@@ -600,13 +600,13 @@ CONTAINS
     Info=0
   END SUBROUTINE ComputeSharedProcessTangent
 
-  PURE SUBROUTINE BuildScatteringComponents(M,NF,A,B,Kind,Gain,Loss,Label)
+  PURE SUBROUTINE BuildScatteringComponents(M,NF,A,B,InteractionKind,Gain,Loss,Label)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER, INTENT(in) :: M,NF,A(:),B(:),Kind(:)
+    INTEGER, INTENT(in) :: M,NF,A(:),B(:),InteractionKind(:)
     REAL(DP), INTENT(in) :: Gain(:),Loss(:)
     INTEGER, INTENT(out) :: Label(M)
     INTEGER :: Q,E,L,R,Root,NE
@@ -615,7 +615,7 @@ CONTAINS
       Label(Q)=Q
     END DO
     DO E=1,SIZE(A)
-      IF( Kind(E)/=0 .OR. MAX(Gain(E),Loss(E))<=0.0_DP ) CYCLE
+      IF( InteractionKind(E)/=0 .OR. MAX(Gain(E),Loss(E))<=0.0_DP ) CYCLE
       IF( (A(E)-1)/NE/=(B(E)-1)/NE ) CYCLE
       L=A(E)
       DO WHILE( Label(L)/=L )
@@ -637,14 +637,14 @@ CONTAINS
   END SUBROUTINE BuildScatteringComponents
 
   PURE SUBROUTINE NormalizeScatteringComponents &
-    ( M,NF,W,U,D0,I0,V0,A,B,Kind,Gain,Loss,NumberIncrement,P,QM,NonScatteringEnergy_Option,Incoming_Option, &
+    ( M,NF,W,U,D0,I0,V0,A,B,InteractionKind,Gain,Loss,NumberIncrement,P,QM,NonScatteringEnergy_Option,Incoming_Option, &
       EnergyRatio_Option,Components_Option )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER, INTENT(in) :: M,NF,A(:),B(:),Kind(:)
+    INTEGER, INTENT(in) :: M,NF,A(:),B(:),InteractionKind(:)
     REAL(DP), INTENT(in) :: W(M),U(M),D0(M),I0(M,3),V0(3),Gain(:),Loss(:)
     TYPE(RetainedReal), INTENT(in) :: NumberIncrement(M)
     TYPE(RetainedReal), INTENT(inout) :: P(M,4),QM(NF+4)
@@ -653,9 +653,9 @@ CONTAINS
     TYPE(RetainedReal), INTENT(in), OPTIONAL :: EnergyRatio_Option(M)
     INTEGER, INTENT(in), OPTIONAL :: Components_Option(M)
     INTEGER :: Label(M),ComponentSize(M),E,Q,J,L,R,Root,NE,Pivot
-    TYPE(RetainedReal) :: OldN(M),Positive(M),Target,SumPositive,Correction,Capacity,CountQ,SumOther
-    TYPE(RetainedReal) :: Floor,SumFloor,SumExcess,Available
-    TYPE(RetainedReal) :: OldP(M),Event,EnergyCoefficient,NewP,Scale
+    TYPE(RetainedReal) :: OldN(M),Positive(M),EquilibriumTarget,SumPositive,Correction,Capacity,CountQ,SumOther
+    TYPE(RetainedReal) :: PopulationFloor,SumFloor,SumExcess,Available
+    TYPE(RetainedReal) :: OldP(M),Event,EnergyCoefficient,NewP,MagnitudeScale
     REAL(DP) :: Best
     LOGICAL :: HasNegative
     NE=M/(2*NF)
@@ -664,7 +664,7 @@ CONTAINS
     IF( PRESENT(Components_Option) )THEN
       Label=Components_Option
     ELSE
-      CALL BuildScatteringComponents(M,NF,A,B,Kind,Gain,Loss,Label)
+      CALL BuildScatteringComponents(M,NF,A,B,InteractionKind,Gain,Loss,Label)
     END IF
     ComponentSize=0
     DO Q=1,M
@@ -692,7 +692,7 @@ CONTAINS
         P(Root,1)=NumberIncrement(Root)
         CYCLE
       END IF
-      Target=0.0_DP
+      EquilibriumTarget=0.0_DP
       SumPositive=0.0_DP
       SumFloor=0.0_DP
       HasNegative=.FALSE.
@@ -700,18 +700,18 @@ CONTAINS
       Best=-1.0_DP
       DO Q=1,M
         IF( Label(Q)/=Root ) CYCLE
-        Target=Target+W(Q)*(OldN(Q)+NumberIncrement(Q))
+        EquilibriumTarget=EquilibriumTarget+W(Q)*(OldN(Q)+NumberIncrement(Q))
         Positive(Q)=W(Q)*(OldN(Q)+P(Q,1))
-        Floor=W(Q)*MAX(128.0_DP*TINY(1.0_DP), &
+        PopulationFloor=W(Q)*MAX(128.0_DP*TINY(1.0_DP), &
           128.0_DP*EPSILON(1.0_DP)**2*MAX(RetainedValue(OldN(Q)),0.0_DP))
-        SumFloor=SumFloor+Floor
+        SumFloor=SumFloor+PopulationFloor
         OldP(Q)=P(Q,1)
-        IF( RetainedValue(Positive(Q)-Floor)<0.0_DP )THEN
+        IF( RetainedValue(Positive(Q)-PopulationFloor)<0.0_DP )THEN
           HasNegative=.TRUE.
           ! The closure recovery requires a positive density. Its numerical
           ! guard is local to this bin, never to the component population.
           ! In particular, repairing one bin must not fill every empty tail.
-          Positive(Q)=Floor
+          Positive(Q)=PopulationFloor
         END IF
         SumPositive=SumPositive+Positive(Q)
         IF( RetainedValue(Positive(Q))<=Best ) CYCLE
@@ -719,15 +719,15 @@ CONTAINS
         Pivot=Q
       END DO
       IF( .NOT. HasNegative )THEN
-        IF( ABS(RetainedValue(SumPositive-Target)) &
+        IF( ABS(RetainedValue(SumPositive-EquilibriumTarget)) &
             <=512.0_DP*EPSILON(1.0_DP)**2*ABS(RetainedValue(SumPositive)) ) CYCLE
       END IF
-      IF( RetainedValue(Target)<=0.0_DP ) CYCLE
+      IF( RetainedValue(EquilibriumTarget)<=0.0_DP ) CYCLE
       IF( RetainedValue(SumPositive)<=0.0_DP ) CYCLE
-      Correction=Target-SumPositive
-      Floor=W(Pivot)*MAX(128.0_DP*TINY(1.0_DP), &
+      Correction=EquilibriumTarget-SumPositive
+      PopulationFloor=W(Pivot)*MAX(128.0_DP*TINY(1.0_DP), &
         128.0_DP*EPSILON(1.0_DP)**2*MAX(RetainedValue(OldN(Pivot)),0.0_DP))
-      Capacity=Positive(Pivot)-Floor
+      Capacity=Positive(Pivot)-PopulationFloor
       ! Concentrate a small number-balance correction in the largest bin.
       ! Global rescaling needlessly changes all otherwise admissible tails.
       ! A genuinely large deficit instead removes the same relative fraction
@@ -735,14 +735,14 @@ CONTAINS
       IF( RetainedValue(Capacity+Correction)>0.0_DP )THEN
         Positive(Pivot)=Positive(Pivot)+Correction
       ELSE
-        Available=Target-SumFloor
+        Available=EquilibriumTarget-SumFloor
         SumExcess=SumPositive-SumFloor
         IF( RetainedValue(Available)<=0.0_DP .OR. RetainedValue(SumExcess)<=0.0_DP ) CYCLE
         DO Q=1,M
           IF( Label(Q)/=Root ) CYCLE
-          Floor=W(Q)*MAX(128.0_DP*TINY(1.0_DP), &
+          PopulationFloor=W(Q)*MAX(128.0_DP*TINY(1.0_DP), &
             128.0_DP*EPSILON(1.0_DP)**2*MAX(RetainedValue(OldN(Q)),0.0_DP))
-          Positive(Q)=Floor+Available*((Positive(Q)-Floor)/SumExcess)
+          Positive(Q)=PopulationFloor+Available*((Positive(Q)-PopulationFloor)/SumExcess)
         END DO
       END IF
       SumOther=0.0_DP
@@ -753,7 +753,7 @@ CONTAINS
         SumOther=SumOther+CountQ
         P(Q,1)=CountQ/W(Q)-OldN(Q)
       END DO
-      P(Pivot,1)=(Target-SumOther)/W(Pivot)-OldN(Pivot)
+      P(Pivot,1)=(EquilibriumTarget-SumOther)/W(Pivot)-OldN(Pivot)
       ! These are number-conserving scattering corrections. Accumulate the
       ! energy exchange by shared transfers to a pivot, never by subtracting
       ! two large completed energy moments.
@@ -777,7 +777,7 @@ CONTAINS
   END SUBROUTINE NormalizeScatteringComponents
 
   PURE SUBROUTINE ProjectSharedProcessEndpoint &
-    ( M,NF,Active,W,U,D0,I0,V0,Cap,A,B,Kind,Gain,Loss,Chi,Sigma,X0,P,QM,X,Info, &
+    ( M,NF,Active,W,U,D0,I0,V0,Cap,A,B,InteractionKind,Gain,Loss,Chi,Sigma,X0,P,QM,X,Info, &
       NumberIncrement_Option,NonScatteringEnergy_Option,Incoming_Option,IncomingEnergy_Option, &
       Response_Option,EnergyRatio_Option,Components_Option,Geometry_Option)
 #if defined(THORNADO_OMP_OL)
@@ -786,7 +786,7 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     TYPE(CollisionGeometryCache), INTENT(out), OPTIONAL :: Geometry_Option
-    INTEGER, INTENT(in) :: M,NF,Active(:),A(:),B(:),Kind(:)
+    INTEGER, INTENT(in) :: M,NF,Active(:),A(:),B(:),InteractionKind(:)
     TYPE(RetainedReal), INTENT(inout), OPTIONAL :: Response_Option(4,4,M)
     TYPE(RetainedReal), INTENT(in), OPTIONAL :: EnergyRatio_Option(M)
     INTEGER, INTENT(in), OPTIONAL :: Components_Option(M)
@@ -802,13 +802,13 @@ CONTAINS
     REAL(DP) :: Estimate(M),Need,Best,Capacity,Padding
     TYPE(RetainedReal) :: Event,EnergyCoefficient,V(3),D,I(3),INorm,DI(3),DD,OldK(3,3),NewK(3,3),DeltaG,Needed
     TYPE(RetainedReal) :: NativeN,NativeG(3),OldG(3),NewP1,Factor,NativeSlack,FluxScale
-    INTEGER :: Pass,Q,S,NE,E,Partner,Donor,J,L,F
+    INTEGER :: IterationPass,Q,S,NE,E,Partner,Donor,J,L,F
     LOGICAL :: Adjusted
     IF( PRESENT(Geometry_Option) ) Geometry_Option%Valid=.FALSE.
     NE=M/(2*NF)
-    DO Pass=1,12
+    DO IterationPass=1,12
       IF( PRESENT(NumberIncrement_Option) ) &
-        CALL NormalizeScatteringComponents(M,NF,W,U,D0,I0,V0,A,B,Kind,Gain,Loss,NumberIncrement_Option,P,QM, &
+        CALL NormalizeScatteringComponents(M,NF,W,U,D0,I0,V0,A,B,InteractionKind,Gain,Loss,NumberIncrement_Option,P,QM, &
           NonScatteringEnergy_Option,Incoming_Option,EnergyRatio_Option,Components_Option)
       ! Project the NATIVE flux before C2P. An unrealizable native flux can
       ! produce a negative intermediate primitive D even with positive N;
@@ -923,7 +923,7 @@ CONTAINS
         Best=0.0_DP
         Donor=0
         DO E=1,SIZE(A)
-          IF( Kind(E)/=0 .OR. MAX(Gain(E),Loss(E))<=0.0_DP ) CYCLE
+          IF( InteractionKind(E)/=0 .OR. MAX(Gain(E),Loss(E))<=0.0_DP ) CYCLE
           Partner=0
           IF( A(E)==Q ) Partner=B(E)
           IF( B(E)==Q ) Partner=A(E)
@@ -946,7 +946,7 @@ CONTAINS
           Donor=0
           Best=0.0_DP
           DO E=1,SIZE(A)
-            IF( Kind(E)/=1 .OR. MAX(Gain(E),Loss(E))<=0.0_DP ) CYCLE
+            IF( InteractionKind(E)/=1 .OR. MAX(Gain(E),Loss(E))<=0.0_DP ) CYCLE
             Partner=0
             IF( A(E)==Q ) Partner=B(E)
             IF( B(E)==Q ) Partner=A(E)
@@ -1074,7 +1074,7 @@ CONTAINS
     TYPE(RetainedReal), INTENT(out), OPTIONAL :: PressureIncrement_Option(3,3),IncomingPressure_Option(3,3)
     TYPE(IncomingRadiationCache), INTENT(in), OPTIONAL :: Incoming_Option
     TYPE(RetainedReal) :: K0(3,3),DK(3,3),DN,DVI
-    REAL(DP) :: Scale,Bound,VC(3),OldI(3)
+    REAL(DP) :: MagnitudeScale,Bound,VC(3),OldI(3)
     INTEGER :: J,L
     Info=1
     Converged=.FALSE.
@@ -1103,20 +1103,20 @@ CONTAINS
         F(J+1)=F(J+1)+V(L)*DK(J,L)+DV(L)*K0(J,L)
       END DO
     END DO
-    Scale=ABS(RetainedValue(DD))+ABS(RetainedValue(P(1)))
+    MagnitudeScale=ABS(RetainedValue(DD))+ABS(RetainedValue(P(1)))
     DO J=1,3
-      Scale=Scale+ABS(RetainedValue(V(J)*DI(J)))+ABS(RetainedValue(DV(J)*I0(J)))
+      MagnitudeScale=MagnitudeScale+ABS(RetainedValue(V(J)*DI(J)))+ABS(RetainedValue(DV(J)*I0(J)))
     END DO
-    Bound=MAX(128.0_DP*EPSILON(1.0_DP)**2*Scale,1.0e-300_DP)
+    Bound=MAX(128.0_DP*EPSILON(1.0_DP)**2*MagnitudeScale,1.0e-300_DP)
     Converged=ABS(RetainedValue(F(1)))<=Bound
     DO J=1,3
-      Scale=ABS(RetainedValue(DI(J)))+ABS(RetainedValue(P(J+1)))
+      MagnitudeScale=ABS(RetainedValue(DI(J)))+ABS(RetainedValue(P(J+1)))
       DO L=1,3
-        Scale=Scale+ABS(RetainedValue(V(L)*DK(J,L)))+ABS(RetainedValue(DV(L)*K0(J,L)))
+        MagnitudeScale=MagnitudeScale+ABS(RetainedValue(V(L)*DK(J,L)))+ABS(RetainedValue(DV(L)*K0(J,L)))
       END DO
-      Scale=Scale+SUM(ABS(VC))*(ABS(RetainedValue(DD))+SUM(ABS(RetainedValue(DI)))) &
+      MagnitudeScale=MagnitudeScale+SUM(ABS(VC))*(ABS(RetainedValue(DD))+SUM(ABS(RetainedValue(DI)))) &
         +SUM(ABS(RetainedValue(DV)))*D0
-      Bound=MAX(128.0_DP*EPSILON(1.0_DP)**2*Scale,1.0e-300_DP)
+      Bound=MAX(128.0_DP*EPSILON(1.0_DP)**2*MagnitudeScale,1.0e-300_DP)
       Converged=Converged .AND. ABS(RetainedValue(F(J+1)))<=Bound
     END DO
     Info=0
@@ -1146,9 +1146,9 @@ CONTAINS
     TYPE(RetainedReal) :: A4(4,4),B4(4,4),A3(3,3),B3(3,1),DVStep(3)
     TYPE(RetainedReal) :: ED,ED0,SumR,SumB(3),F(4),DN,DVI,Term
     TYPE(RetainedReal) :: VelocityResidual(3),EnergyChange,DeltaKV
-    REAL(DP) :: KD(3,3),KI(3,3,3),VC(3),D,IV(3),Bound,Scale
+    REAL(DP) :: KD(3,3),KI(3,3,3),VC(3),D,IV(3),Bound,MagnitudeScale
     LOGICAL :: Converged,Finished,Move(3)
-    INTEGER :: Q,J,L,Sweep,Pass,N
+    INTEGER :: Q,J,L,Sweep,IterationPass,N
     IF( PRESENT(Geometry_Option) ) Geometry_Option%Valid=.FALSE.
     N=4*M
     DV=0.0_DP
@@ -1221,17 +1221,17 @@ CONTAINS
       END DO
       DO J=1,3
         VelocityResidual(J)=DV(J)+QM(NF+1+J)+V(J)*ED+DV(J)*ED0
-        Scale=ABS(RetainedValue(DV(J)))+ABS(RetainedValue(QM(NF+1+J))) &
+        MagnitudeScale=ABS(RetainedValue(DV(J)))+ABS(RetainedValue(QM(NF+1+J))) &
                 +ABS(RetainedValue(V(J)*ED))+ABS(RetainedValue(DV(J)*ED0))
-        Bound=MAX(128.0_DP*EPSILON(1.0_DP)**2*Scale,1.0e-300_DP)
+        Bound=MAX(128.0_DP*EPSILON(1.0_DP)**2*MagnitudeScale,1.0e-300_DP)
         IF( Move(J) ) Finished=Finished .AND. ABS(RetainedValue(VelocityResidual(J)))<=Bound
       END DO
       IF( Finished ) EXIT
       ! Two passes avoid an O(M) array of local 4x4 inverse/response matrices
       ! in each GPU thread. Only the small Schur system is retained.
-      DO Pass=1,2
+      DO IterationPass=1,2
         DO Q=1,M
-          IF( Pass==2 .AND. PRESENT(Response_Option) )THEN
+          IF( IterationPass==2 .AND. PRESENT(Response_Option) )THEN
             B4=Response_Option(:,:,Q)
           ELSE
             DO J=1,3
@@ -1270,7 +1270,7 @@ CONTAINS
             IF( Info/=0 ) RETURN
             IF( PRESENT(Response_Option) ) Response_Option(:,:,Q)=B4
           END IF
-          IF( Pass==1 )THEN
+          IF( IterationPass==1 )THEN
             SumR=SumR+U(Q)*B4(1,1)
             SumB=SumB+U(Q)*B4(1,2:4)
           ELSE
@@ -1288,7 +1288,7 @@ CONTAINS
             END DO
           END IF
         END DO
-        IF( Pass==2 ) EXIT
+        IF( IterationPass==2 ) EXIT
         DO J=1,3
           B3(J,1)=-VelocityResidual(J)-V(J)*SumR
           A3(J,:)=V(J)*SumB
@@ -1443,19 +1443,19 @@ CONTAINS
     REAL(DP), INTENT(in) :: W(M),U(M),D0(M),I0(M,3),V0(3),Cap
     TYPE(RetainedReal), INTENT(inout) :: X(:)
     INTEGER, INTENT(out) :: Info
-    REAL(DP) :: H(NF+4),Scale(NF+4),JH(NF+4,4*M)
+    REAL(DP) :: H(NF+4),MagnitudeScale(NF+4),JH(NF+4,4*M)
     LOGICAL :: Inactive(NF+4)
-    INTEGER :: Pass
+    INTEGER :: IterationPass
     Inactive=.TRUE.
     Inactive(Active)=.FALSE.
-    DO Pass=0,10
+    DO IterationPass=0,10
       Info=1
       IF( .NOT. CollisionStateAdmissible_OrderV_Point(M,D0,I0,X,Cap) ) RETURN
       CALL RecoverRadiationExchange(M,NF,Active,W,U,D0,I0,V0,X,Info)
       IF( Info/=0 ) RETURN
-      CALL ComputeConservationGeometry(M,NF,Active,W,U,D0,I0,V0,X,H,Scale,JH)
-      IF( ALL(ABS(H)<=MAX(32.0_DP*EPSILON(1.0_DP)**2*Scale,1.0e-300_DP) .OR. .NOT.Inactive) ) RETURN
-      IF( Pass==10 ) EXIT
+      CALL ComputeConservationGeometry(M,NF,Active,W,U,D0,I0,V0,X,H,MagnitudeScale,JH)
+      IF( ALL(ABS(H)<=MAX(32.0_DP*EPSILON(1.0_DP)**2*MagnitudeScale,1.0e-300_DP) .OR. .NOT.Inactive) ) RETURN
+      IF( IterationPass==10 ) EXIT
       ! Keep the just-recovered active exchange while removing the inactive
       ! moments. Re-recover all active transfers after this radiation change.
       CALL ReconstructConservativeRadiation(M,NF,Active,W,U,D0,I0,V0,Cap,X,Info,RetainedPrecision_Option=.TRUE.)
@@ -1789,7 +1789,7 @@ CONTAINS
       LiftRows_Option=LiftRows_Option)
   END SUBROUTINE ComputeIndependentRadiationColumn
 
-  PURE SUBROUTINE ComputeConservationGeometry(M,NF,Active,W,U,D0,I0,V0,X,H,Scale,JH)
+  PURE SUBROUTINE ComputeConservationGeometry(M,NF,Active,W,U,D0,I0,V0,X,H,MagnitudeScale,JH)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -1798,7 +1798,7 @@ CONTAINS
     INTEGER, INTENT(in) :: M,NF,Active(:)
     REAL(DP), INTENT(in) :: W(M),U(M),D0(M),I0(M,3),V0(3)
     TYPE(RetainedReal), INTENT(in) :: X(:)
-    REAL(DP), INTENT(out) :: H(NF+4),Scale(NF+4),JH(NF+4,4*M)
+    REAL(DP), INTENT(out) :: H(NF+4),MagnitudeScale(NF+4),JH(NF+4,4*M)
     TYPE(RetainedReal) :: C0(M),C1(M,3),Source(NF+4),Increment(M,4),V(3)
     REAL(DP) :: R(SIZE(X)),Physical(SIZE(X)),GS(NF+4),Z(4*M,NF+4),Absolute(NF+4)
     REAL(DP) :: D,I(3),KD(3,3),KI(3,3,3),Velocity(3),G
@@ -1810,7 +1810,7 @@ CONTAINS
     Absolute=0.0_DP
     Z=0.0_DP
     CALL ComputeCollisionResidual_OrderV_Point(M,NF,Active,W,U,D0,I0,V0,X,Z,0.0_DP,C0,C1,Source, &
-      R,Physical,Scale,GS,Absolute,Increment)
+      R,Physical,MagnitudeScale,GS,Absolute,Increment)
     H=Physical(4*M+1:4*M+K)
     V=Retain(V0)
     DO J=1,SIZE(Active)
@@ -1935,23 +1935,23 @@ CONTAINS
     INTEGER, INTENT(out) :: Info
     LOGICAL, INTENT(in), OPTIONAL :: RetainedPrecision_Option
     REAL(DP) :: Roundoff
-    REAL(DP) :: H(NF+4),Scale(NF+4),JH(NF+4,4*M),Capacity(4*M)
+    REAL(DP) :: H(NF+4),MagnitudeScale(NF+4),JH(NF+4,4*M),Capacity(4*M)
     REAL(DP) :: A(NF+4,NF+4),B(NF+4),Row(NF+4),D,I(3),Slack
-    INTEGER :: Pivots(NF+4),Pass,Q,J,K
+    INTEGER :: Pivots(NF+4),IterationPass,Q,J,K
     K=NF+4
     Roundoff=32.0_DP*EPSILON(1.0_DP)
     IF( PRESENT(RetainedPrecision_Option) )THEN
       IF( RetainedPrecision_Option ) Roundoff=Roundoff*EPSILON(1.0_DP)
     END IF
     Info=1
-    DO Pass=0,10
+    DO IterationPass=0,10
       IF( .NOT. CollisionStateAdmissible_OrderV_Point(M,D0,I0,X,Cap) ) RETURN
-      CALL ComputeConservationGeometry(M,NF,Active,W,U,D0,I0,V0,X,H,Scale,JH)
-      IF( ALL(ABS(H)<=MAX(Roundoff*Scale,1.0e-300_DP)) )THEN
+      CALL ComputeConservationGeometry(M,NF,Active,W,U,D0,I0,V0,X,H,MagnitudeScale,JH)
+      IF( ALL(ABS(H)<=MAX(Roundoff*MagnitudeScale,1.0e-300_DP)) )THEN
         Info=0
         RETURN
       END IF
-      IF( Pass==10 ) EXIT
+      IF( IterationPass==10 ) EXIT
       DO Q=1,M
         D=RetainedValue(D0(Q)+X(Q))
         DO J=1,3
@@ -1991,10 +1991,10 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     REAL(DP), INTENT(in) :: X(3)
-    REAL(DP) :: Scale
-    Scale=MAXVAL(ABS(X))
+    REAL(DP) :: MagnitudeScale
+    MagnitudeScale=MAXVAL(ABS(X))
     Norm=0.0_DP
-    IF( Scale>0.0_DP ) Norm=Scale*SQRT(SUM((X/Scale)**2))
+    IF( MagnitudeScale>0.0_DP ) Norm=MagnitudeScale*SQRT(SUM((X/MagnitudeScale)**2))
   END FUNCTION Norm3
 
   PURE SUBROUTINE ProjectRadiationCone(D,I,Cap,PD,PI,Jac)
@@ -2061,12 +2061,12 @@ CONTAINS
     INTEGER, INTENT(in) :: K
     REAL(DP), INTENT(in) :: A(K,K),B(K)
     REAL(DP), INTENT(out) :: X(K)
-    REAL(DP) :: D(K,K),V(K,K),Scale,Off,Tau,T,C,S,DPQ,DLeft,DRight,VP,VQ,Cutoff
+    REAL(DP) :: D(K,K),V(K,K),MagnitudeScale,Off,Tau,T,C,S,DPQ,DLeft,DRight,VP,VQ,Cutoff
     INTEGER :: Sweep,P,Q,J
-    Scale=MAXVAL(ABS(A))
+    MagnitudeScale=MAXVAL(ABS(A))
     X=0.0_DP
-    IF( Scale<=TINY(1.0_DP) ) RETURN
-    D=A/Scale
+    IF( MagnitudeScale<=TINY(1.0_DP) ) RETURN
+    D=A/MagnitudeScale
     V=0.0_DP
     DO J=1,K
       V(J,J)=1.0_DP
@@ -2106,41 +2106,41 @@ CONTAINS
     END DO
     Cutoff=EPSILON(1.0_DP)*MAXVAL(ABS(D))
     DO J=1,K
-      IF( D(J,J)>Cutoff ) X=X+V(:,J)*(SUM(V(:,J)*B)/Scale/D(J,J))
+      IF( D(J,J)>Cutoff ) X=X+V(:,J)*(SUM(V(:,J)*B)/MagnitudeScale/D(J,J))
     END DO
   END SUBROUTINE SolveSmallSymmetric
 
-  PURE SUBROUTINE EvaluateProjection(M,K,NA,Origin,Target,Scale,E,B,Lambda,Y,Defect,Q,Obj,Endpoint)
+  PURE SUBROUTINE EvaluateProjection(M,K,NA,Origin,EquilibriumTarget,MagnitudeScale,E,B,Lambda,Y,Defect,Q,Obj,Endpoint)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
     INTEGER, INTENT(in) :: M,K,NA
-    REAL(DP), INTENT(in) :: Origin(4*M),Target(4*M+NA),Scale(4*M+NA),E(K,4*M+NA),B(K),Lambda(K)
+    REAL(DP), INTENT(in) :: Origin(4*M),EquilibriumTarget(4*M+NA),MagnitudeScale(4*M+NA),E(K,4*M+NA),B(K),Lambda(K)
     REAL(DP), INTENT(out) :: Y(4*M+NA),Defect(K),Q(K,K),Obj,Endpoint(4*M)
     REAL(DP) :: Z(4*M+NA),D,I(3),Jac(4,4),LocalE(K,4)
-    INTEGER :: P,L,Index(4),N
+    INTEGER :: P,L,TableIndex(4),N
     N=4*M
-    Z=Target-MATMUL(TRANSPOSE(E),Lambda)
+    Z=EquilibriumTarget-MATMUL(TRANSPOSE(E),Lambda)
     Y=Z
     Q=MATMUL(E(:,N+1:),TRANSPOSE(E(:,N+1:)))
     DO P=1,M
-      Index=[P,M+P,2*M+P,3*M+P]
-      CALL ProjectRadiationCone(Origin(P)+Z(P),Origin(Index(2:4))+Z(Index(2:4)), &
-        1.0_DP/Scale(P),D,I,Jac)
-      Endpoint(P)=D*Scale(P)
-      Endpoint(Index(2:4))=I*Scale(Index(2:4))
+      TableIndex=[P,M+P,2*M+P,3*M+P]
+      CALL ProjectRadiationCone(Origin(P)+Z(P),Origin(TableIndex(2:4))+Z(TableIndex(2:4)), &
+        1.0_DP/MagnitudeScale(P),D,I,Jac)
+      Endpoint(P)=D*MagnitudeScale(P)
+      Endpoint(TableIndex(2:4))=I*MagnitudeScale(TableIndex(2:4))
       Y(P)=D-Origin(P)
-      Y(Index(2:4))=I-Origin(Index(2:4))
-      LocalE=E(:,Index)
+      Y(TableIndex(2:4))=I-Origin(TableIndex(2:4))
+      LocalE=E(:,TableIndex)
       Q=Q+MATMUL(MATMUL(LocalE,Jac),TRANSPOSE(LocalE))
     END DO
     Defect=MATMUL(E,Y)-B
-    Obj=-(0.5_DP*SUM((Y-Target)**2)+SUM(Lambda*Defect))
+    Obj=-(0.5_DP*SUM((Y-EquilibriumTarget)**2)+SUM(Lambda*Defect))
   END SUBROUTINE EvaluateProjection
 
-  PURE SUBROUTINE ProjectConservativeDirection(M,K,NA,D,I,Scale,JH,H,Proposal,Step,Info)
+  PURE SUBROUTINE ProjectConservativeDirection(M,K,NA,D,I,MagnitudeScale,JH,H,Proposal,Step,Info)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -2148,24 +2148,24 @@ CONTAINS
 #endif
     INTEGER, INTENT(in) :: M,K,NA
     TYPE(RetainedReal), INTENT(in) :: D(M),I(M,3)
-    REAL(DP), INTENT(in) :: Scale(4*M+NA),JH(K,4*M+NA),H(K),Proposal(4*M+NA)
+    REAL(DP), INTENT(in) :: MagnitudeScale(4*M+NA),JH(K,4*M+NA),H(K),Proposal(4*M+NA)
     TYPE(RetainedReal), INTENT(out) :: Step(4*M+NA)
     INTEGER, INTENT(out) :: Info
-    REAL(DP) :: E(K,4*M+NA),Row(K),B(K),Lambda(K),Delta(K),Target(4*M+NA),Origin(4*M)
+    REAL(DP) :: E(K,4*M+NA),Row(K),B(K),Lambda(K),Delta(K),EquilibriumTarget(4*M+NA),Origin(4*M)
     REAL(DP) :: Y(4*M+NA),Defect(K),Q(K,K),Obj,Endpoint(4*M),TrialY(4*M+NA)
-    REAL(DP) :: TrialDefect(K),TrialQ(K,K),TrialObj,TrialEnd(4*M),Fraction,Descent
+    REAL(DP) :: TrialDefect(K),TrialQ(K,K),TrialObj,TrialEnd(4*M),LineSearchFraction,Descent
     INTEGER :: J,Iteration,Cut
     LOGICAL :: Accepted
     Info=1
     Step=0.0_DP
-    IF( ANY(Scale<=0.0_DP) ) RETURN
-    Origin(1:M)=RetainedValue(D)/Scale(1:M)
+    IF( ANY(MagnitudeScale<=0.0_DP) ) RETURN
+    Origin(1:M)=RetainedValue(D)/MagnitudeScale(1:M)
     DO J=1,3
-      Origin(J*M+1:(J+1)*M)=RetainedValue(I(:,J))/Scale(J*M+1:(J+1)*M)
+      Origin(J*M+1:(J+1)*M)=RetainedValue(I(:,J))/MagnitudeScale(J*M+1:(J+1)*M)
     END DO
-    Target=Proposal/Scale
+    EquilibriumTarget=Proposal/MagnitudeScale
     DO J=1,4*M+NA
-      E(:,J)=JH(:,J)*Scale(J)
+      E(:,J)=JH(:,J)*MagnitudeScale(J)
     END DO
     Row=MAX(MAXVAL(ABS(E),DIM=2),TINY(1.0_DP))
     DO J=1,4*M+NA
@@ -2174,14 +2174,14 @@ CONTAINS
     B=-H/Row
     Lambda=0.0_DP
     DO Iteration=0,80
-      CALL EvaluateProjection(M,K,NA,Origin,Target,Scale,E,B,Lambda,Y,Defect,Q,Obj,Endpoint)
+      CALL EvaluateProjection(M,K,NA,Origin,EquilibriumTarget,MagnitudeScale,E,B,Lambda,Y,Defect,Q,Obj,Endpoint)
       IF( MAXVAL(ABS(Defect)/MAX(1.0_DP,ABS(B)))<=2.0e-13_DP )THEN
         Step(1:M)=Retain(Endpoint(1:M))-D
         DO J=1,3
           Step(J*M+1:(J+1)*M)=Retain(Endpoint(J*M+1:(J+1)*M))-I(:,J)
         END DO
-        Step(4*M+1:)=Retain(Scale(4*M+1:)*Y(4*M+1:))
-        CALL RepairConservativeDirection(M,K,NA,D,I,Scale,JH,H,Step,Info)
+        Step(4*M+1:)=Retain(MagnitudeScale(4*M+1:)*Y(4*M+1:))
+        CALL RepairConservativeDirection(M,K,NA,D,I,MagnitudeScale,JH,H,Step,Info)
         RETURN
       END IF
       IF( Iteration==80 ) EXIT
@@ -2193,12 +2193,12 @@ CONTAINS
       END IF
       Accepted=.FALSE.
       DO Cut=0,23
-        Fraction=2.0_DP**(-Cut)
-        CALL EvaluateProjection(M,K,NA,Origin,Target,Scale,E,B,Lambda+Fraction*Delta, &
+        LineSearchFraction=2.0_DP**(-Cut)
+        CALL EvaluateProjection(M,K,NA,Origin,EquilibriumTarget,MagnitudeScale,E,B,Lambda+LineSearchFraction*Delta, &
           TrialY,TrialDefect,TrialQ,TrialObj,TrialEnd)
-        IF( TrialObj<=Obj-1.0e-4_DP*Fraction*Descent .OR. &
-            SUM(TrialDefect**2)<(1.0_DP-1.0e-4_DP*Fraction)**2*SUM(Defect**2) )THEN
-          Lambda=Lambda+Fraction*Delta
+        IF( TrialObj<=Obj-1.0e-4_DP*LineSearchFraction*Descent .OR. &
+            SUM(TrialDefect**2)<(1.0_DP-1.0e-4_DP*LineSearchFraction)**2*SUM(Defect**2) )THEN
+          Lambda=Lambda+LineSearchFraction*Delta
           Accepted=.TRUE.
           EXIT
         END IF
@@ -2207,7 +2207,7 @@ CONTAINS
     END DO
   END SUBROUTINE ProjectConservativeDirection
 
-  PURE SUBROUTINE RepairConservativeDirection(M,K,NA,D,I,Scale,JH,H,Step,Info)
+  PURE SUBROUTINE RepairConservativeDirection(M,K,NA,D,I,MagnitudeScale,JH,H,Step,Info)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -2215,33 +2215,33 @@ CONTAINS
 #endif
     INTEGER, INTENT(in) :: M,K,NA
     TYPE(RetainedReal), INTENT(in) :: D(M),I(M,3)
-    REAL(DP), INTENT(in) :: Scale(4*M+NA),JH(K,4*M+NA),H(K)
+    REAL(DP), INTENT(in) :: MagnitudeScale(4*M+NA),JH(K,4*M+NA),H(K)
     TYPE(RetainedReal), INTENT(inout) :: Step(4*M+NA)
     INTEGER, INTENT(out) :: Info
     TYPE(RetainedReal) :: EndD,EndI(3),TargetD,TargetI(3),Defect
     REAL(DP) :: Capacity(4*M),A(K,K),B(K),Row(K),INorm,DValue,Slack,Change
-    INTEGER :: Pass,P,J,L,Pivots(K),Index(3)
+    INTEGER :: IterationPass,P,J,L,Pivots(K),TableIndex(3)
     LOGICAL :: Feasible,Zero
     Info=1
-    DO Pass=1,4
+    DO IterationPass=1,4
       DO P=1,M
-        Index=[M+P,2*M+P,3*M+P]
+        TableIndex=[M+P,2*M+P,3*M+P]
         EndD=D(P)+Step(P)
-        EndI=I(P,:)+Step(Index)
+        EndI=I(P,:)+Step(TableIndex)
         TargetD=EndD
         IF( RetainedValue(EndD)<=0.0_DP ) TargetD=0.0_DP
         IF( RetainedValue(1.0_DP-EndD)<0.0_DP ) TargetD=1.0_DP
         INorm=Norm3(RetainedValue(EndI))
         TargetI=EndI
         IF( INorm>RetainedValue(TargetD) ) TargetI=EndI*(TargetD/INorm)
-        Change=MAX(ABS(RetainedValue(TargetD-EndD)),MAXVAL(ABS(RetainedValue(TargetI-EndI))))/Scale(P)
+        Change=MAX(ABS(RetainedValue(TargetD-EndD)),MAXVAL(ABS(RetainedValue(TargetI-EndI))))/MagnitudeScale(P)
         IF( Change>1.0e-11_DP ) RETURN
         Step(P)=TargetD-D(P)
-        Step(Index)=TargetI-I(P,:)
+        Step(TableIndex)=TargetI-I(P,:)
         DValue=RetainedValue(TargetD)
         Slack=MAX(MIN(DValue,1.0_DP-DValue,DValue-Norm3(RetainedValue(TargetI))),0.0_DP)
         Capacity(P)=Slack
-        Capacity(Index)=Slack
+        Capacity(TableIndex)=Slack
       END DO
       CALL SelectConservationPivots(K,4*M,JH(:,1:4*M),Capacity,Pivots,Info)
       IF( Info/=0 ) RETURN
@@ -2263,9 +2263,9 @@ CONTAINS
       Feasible=.TRUE.
       Zero=.FALSE.
       DO P=1,M
-        Index=[M+P,2*M+P,3*M+P]
+        TableIndex=[M+P,2*M+P,3*M+P]
         EndD=D(P)+Step(P)
-        EndI=I(P,:)+Step(Index)
+        EndI=I(P,:)+Step(TableIndex)
         DValue=RetainedValue(EndD)
         Feasible=Feasible .AND. DValue>=0.0_DP .AND. RetainedValue(1.0_DP-EndD)>=0.0_DP &
           .AND. DValue>=Norm3(RetainedValue(EndI))

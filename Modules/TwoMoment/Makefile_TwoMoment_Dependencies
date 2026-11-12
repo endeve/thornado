@@ -35,6 +35,7 @@ TwoMoment_BoundaryConditionsModule.o: \
   TwoMoment_BoundaryConditionsModule.F90
 
 TwoMoment_NeutrinoMatterSolverModule.o: \
+  TwoMoment_RetainedArithmeticModule.o \
   KindModule.o \
   UnitsModule.o \
   ProgramHeaderModule.o \
@@ -47,6 +48,7 @@ TwoMoment_NeutrinoMatterSolverModule.o: \
   EquationOfStateModule_TABLE.o \
   NeutrinoOpacitiesComputationModule.o \
   NeutrinoLeptonInteractionsModule.o \
+  NeutrinoElectronScatteringModule.o \
   TwoMoment_UtilitiesModule.o \
   TwoMoment_ClosureModule.o \
   TwoMoment_NeutrinoMatterSolverModule.F90

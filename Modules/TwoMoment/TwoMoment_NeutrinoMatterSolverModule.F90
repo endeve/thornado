@@ -79,9 +79,12 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
     ComputePressure_TABLE, &
     Min_D, Min_T, Min_Y, Max_T, Max_Y
   USE OpacityModule_TABLE, ONLY: &
-    IsoIncludesNucleonScattering
+    IsoIncludesNucleonScattering, UseGeneralNES
+  USE NeutrinoElectronScatteringModule, ONLY: &
+    InitializeGeneralNES, FinalizeGeneralNES, ComputeGeneralNESKernels, &
+    GetGeneralNESKernel, ComputeGeneralNESRates, ComputeGeneralNESFluxRates
   USE NeutrinoOpacitiesComputationModule, ONLY: &
-    ComputeEquilibriumDistributions, &
+    ComputeEquilibriumDistributions, LimitEquilibriumDistributions_DG, &
     ComputeNeutrinoOpacities_EC, &
     WriteMuonChargedCurrentOpacityDiagnostic, &
     ComputeNeutrinoOpacities_ES, &
@@ -100,7 +103,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
     ComputeNeutrinoOpacityRates_LinearCorrections_Pair, &
     ComputeNeutrinoOpacityRates_LinearCorrections_NuPair, &
     ComputeNeutrinoOpacityRates_LinearCorrections_Brem, &
-    ComputeDetailedBalanceFactors, &
+    DiscreteScatteringBalance, DiscretePairBalance, &
     GetCollisionKernelScale, &
     SetOpacityMask, &
     iM0, iM1, &
@@ -120,8 +123,8 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   USE TwoMoment_ClosureModule, ONLY: &
     FluxFactor, &
     EddingtonFactor
-#if defined(TWOMOMENT_ORDER_V)
   USE TwoMoment_RetainedArithmeticModule
+#if defined(TWOMOMENT_ORDER_V)
   USE TwoMoment_NewtonSolverModule_OrderV, ONLY: SolveNeutrinoMatterCoupling_Newton_OrderV_Batch, &
     FinalizeNewtonSolverWorkspace
 #endif
@@ -347,10 +350,6 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   REAL(DP), DIMENSION(:,:,:), ALLOCATABLE, TARGET :: Nu_J_I_0, Nu_J_II_0
   REAL(DP), DIMENSION(:,:,:), ALLOCATABLE, TARGET :: Nu_J_I_1, Nu_J_II_1
   REAL(DP), DIMENSION(:,:,:), ALLOCATABLE, TARGET :: S_Sigma
-  REAL(DP), DIMENSION(:,:,:), ALLOCATABLE, TARGET :: &
-    DetailedBalanceScattering_T
-  REAL(DP), DIMENSION(:,:,:), ALLOCATABLE, TARGET :: &
-    DetailedBalancePair_T
 
   LOGICAL,  DIMENSION(:,:),   ALLOCATABLE, TARGET :: Opacity_Mask
   LOGICAL,  DIMENSION(:,:),   ALLOCATABLE, TARGET :: MatterSource_Mask
@@ -544,6 +543,8 @@ CONTAINS
              EnableGeneralInteractions_Option &
                = Include_NMS .OR. Include_LFE .OR. &
                  Include_LFC .OR. Include_IMD )
+    IF(UseGeneralNES .AND. Include_NES) &
+      CALL InitializeGeneralNES(E_N,nX_G,GeneralLeptonQuadratureOrder,UseFirstMomentRates)
 
     W2_S      = W2_N / ( PlanckConstant * SpeedOfLight )**3
     W3_S      = W3_N / ( PlanckConstant * SpeedOfLight )**3
@@ -736,8 +737,6 @@ CONTAINS
     ALLOCATE(           Nu_J_I_0_T(nE_G,nE_G,nX_G) )
     ALLOCATE(          Nu_J_II_0_T(nE_G,nE_G,nX_G) )
     ALLOCATE(   S_Sigma_T(nE_G,nE_G,nX_G) )
-    ALLOCATE( DetailedBalanceScattering_T(nE_G,nE_G,nX_G) )
-    ALLOCATE( DetailedBalancePair_T(nE_G,nE_G,nX_G) )
 
     IF ( UseFirstMomentRates ) THEN
       ALLOCATE( L_NNS__In__u_1_T(nE_G,nSpecies,nX_G) )
@@ -832,8 +831,6 @@ CONTAINS
     !$OMP             Phi_NNS_0_T, Phi_NbNS_0_T, &
     !$OMP             H_I_0_T, H_II_0_T, J_I_0_T, J_II_0_T, &
     !$OMP             Nu_J_I_0_T, Nu_J_II_0_T, S_Sigma_T, &
-    !$OMP             DetailedBalanceScattering_T, &
-    !$OMP             DetailedBalancePair_T, &
     !$OMP             Opacity_Mask, Opacity_Mask_T, MatterSource_Mask )
 #elif defined(THORNADO_OACC  )
     !$ACC ENTER DATA &
@@ -883,8 +880,6 @@ CONTAINS
     !$ACC         Phi_NNS_0_T, Phi_NbNS_0_T, &
     !$ACC         H_I_0_T, H_II_0_T, J_I_0_T, J_II_0_T, &
     !$ACC         Nu_J_I_0_T, Nu_J_II_0_T, S_Sigma_T, &
-    !$ACC         DetailedBalanceScattering_T, &
-    !$ACC         DetailedBalancePair_T, &
     !$ACC         Opacity_Mask, Opacity_Mask_T, MatterSource_Mask )
 #endif
 
@@ -1540,6 +1535,7 @@ CONTAINS
 
   SUBROUTINE FinalizeNeutrinoMatterSolver
 
+    CALL FinalizeGeneralNES
     CALL FinalizeNeutrinoLeptonInteractions
 
 #if defined(TWOMOMENT_ORDER_V)
@@ -1601,8 +1597,6 @@ CONTAINS
     !$OMP               Phi_NNS_0_T, Phi_NbNS_0_T, &
     !$OMP               H_I_0_T, H_II_0_T, J_I_0_T, J_II_0_T, &
     !$OMP               Nu_J_I_0_T, Nu_J_II_0_T, S_Sigma_T, &
-    !$OMP               DetailedBalanceScattering_T, &
-    !$OMP               DetailedBalancePair_T, &
     !$OMP               Opacity_Mask, Opacity_Mask_T, MatterSource_Mask )
 #elif defined(THORNADO_OACC  )
     !$ACC EXIT DATA &
@@ -1652,8 +1646,6 @@ CONTAINS
     !$ACC         Phi_NNS_0_T, Phi_NbNS_0_T, &
     !$ACC         H_I_0_T, H_II_0_T, J_I_0_T, J_II_0_T, &
     !$ACC         Nu_J_I_0_T, Nu_J_II_0_T, S_Sigma_T, &
-    !$ACC         DetailedBalanceScattering_T, &
-    !$ACC         DetailedBalancePair_T, &
     !$ACC         Opacity_Mask, Opacity_Mask_T, MatterSource_Mask )
 #endif
 
@@ -1767,8 +1759,6 @@ CONTAINS
     DEALLOCATE( Phi_NNS_0_T, Phi_NbNS_0_T )
     DEALLOCATE( H_I_0_T, H_II_0_T, J_I_0_T, J_II_0_T )
     DEALLOCATE( S_Sigma_T )
-    DEALLOCATE( DetailedBalanceScattering_T )
-    DEALLOCATE( DetailedBalancePair_T )
     DEALLOCATE( Nu_J_I_0_T, Nu_J_II_0_T )
 
     IF ( UseFirstMomentRates ) THEN
@@ -2117,12 +2107,15 @@ CONTAINS
               - Phi_1_Iso(iN_E,iChiral,iN_X) * IdotI )
 
         IF ( Include_NNS ) THEN
-          IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
-                    * L_NNS__Out_u_1(iN_E,iS,iN_X) &
-                + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
-                    * L_NNS__Out_u_2(iN_E,iS,iN_X) &
-                + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
-                    * L_NNS__Out_u_3(iN_E,iS,iN_X)
+          IdotL = Zero
+          IF( Include_LinCorr )THEN
+            IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
+                      * L_NNS__Out_u_1(iN_E,iS,iN_X) &
+                  + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
+                      * L_NNS__Out_u_2(iN_E,iS,iN_X) &
+                  + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
+                      * L_NNS__Out_u_3(iN_E,iS,iN_X)
+          END IF
           Numerator(iC_NNS) = Numerator(iC_NNS) + WeightE &
             * ( Dnu(iN_E,iS,iN_X) &
                   * ( Chi_NNS(iN_E,iS,iN_X) - Eta_NNS(iN_E,iS,iN_X) ) &
@@ -2130,12 +2123,15 @@ CONTAINS
         END IF
 
         IF ( Include_NES ) THEN
-          IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
-                    * L_NES__Out_u_1(iN_E,iS,iN_X) &
-                + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
-                    * L_NES__Out_u_2(iN_E,iS,iN_X) &
-                + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
-                    * L_NES__Out_u_3(iN_E,iS,iN_X)
+          IdotL = Zero
+          IF( Include_LinCorr )THEN
+            IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
+                      * L_NES__Out_u_1(iN_E,iS,iN_X) &
+                  + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
+                      * L_NES__Out_u_2(iN_E,iS,iN_X) &
+                  + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
+                      * L_NES__Out_u_3(iN_E,iS,iN_X)
+          END IF
           Numerator(iC_NES) = Numerator(iC_NES) + WeightE &
             * ( Dnu(iN_E,iS,iN_X) &
                   * ( Chi_NES(iN_E,iS,iN_X) - Eta_NES(iN_E,iS,iN_X) ) &
@@ -2143,12 +2139,15 @@ CONTAINS
         END IF
 
         IF ( Include_Pair ) THEN
-          IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
-                    * L_Pair_Ann_u_1(iN_E,iS,iN_X) &
-                + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
-                    * L_Pair_Ann_u_2(iN_E,iS,iN_X) &
-                + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
-                    * L_Pair_Ann_u_3(iN_E,iS,iN_X)
+          IdotL = Zero
+          IF( Include_LinCorr )THEN
+            IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
+                      * L_Pair_Ann_u_1(iN_E,iS,iN_X) &
+                  + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
+                      * L_Pair_Ann_u_2(iN_E,iS,iN_X) &
+                  + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
+                      * L_Pair_Ann_u_3(iN_E,iS,iN_X)
+          END IF
           Numerator(iC_Pair) = Numerator(iC_Pair) + WeightE &
             * ( Dnu(iN_E,iS,iN_X) &
                   * ( Chi_Pair(iN_E,iS,iN_X) - Eta_Pair(iN_E,iS,iN_X) ) &
@@ -2156,12 +2155,15 @@ CONTAINS
         END IF
 
         IF ( Include_NuPair ) THEN
-          IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
-                    * L_NuPair_Ann_u_1(iN_E,iS,iN_X) &
-                + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
-                    * L_NuPair_Ann_u_2(iN_E,iS,iN_X) &
-                + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
-                    * L_NuPair_Ann_u_3(iN_E,iS,iN_X)
+          IdotL = Zero
+          IF( Include_LinCorr )THEN
+            IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
+                      * L_NuPair_Ann_u_1(iN_E,iS,iN_X) &
+                  + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
+                      * L_NuPair_Ann_u_2(iN_E,iS,iN_X) &
+                  + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
+                      * L_NuPair_Ann_u_3(iN_E,iS,iN_X)
+          END IF
           Numerator(iC_NuPair) = Numerator(iC_NuPair) + WeightE &
             * ( Dnu(iN_E,iS,iN_X) &
                   * ( Chi_NuPair(iN_E,iS,iN_X) &
@@ -2170,12 +2172,15 @@ CONTAINS
         END IF
 
         IF ( Include_Brem ) THEN
-          IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
-                    * L_Brem_Ann_u_1(iN_E,iS,iN_X) &
-                + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
-                    * L_Brem_Ann_u_2(iN_E,iS,iN_X) &
-                + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
-                    * L_Brem_Ann_u_3(iN_E,iS,iN_X)
+          IdotL = Zero
+          IF( Include_LinCorr )THEN
+            IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
+                      * L_Brem_Ann_u_1(iN_E,iS,iN_X) &
+                  + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
+                      * L_Brem_Ann_u_2(iN_E,iS,iN_X) &
+                  + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X) &
+                      * L_Brem_Ann_u_3(iN_E,iS,iN_X)
+          END IF
           Numerator(iC_Brem) = Numerator(iC_Brem) + WeightE &
             * ( Dnu(iN_E,iS,iN_X) &
                   * ( Chi_Brem(iN_E,iS,iN_X) - Eta_Brem(iN_E,iS,iN_X) ) &
@@ -2832,12 +2837,12 @@ CONTAINS
         CALL TimersStart(Timer_OpacityRate_GeneralLepton)
         IF( FreezeOpacities )THEN
           CALL ComputeNeutrinoLeptonRates &
-            (T_Opacity,W2_N,Dnu,Opacity_Mask(iOp_NMS,:),Opacity_Mask(iOp_LFE,:), &
+            (T_Opacity,W2_N,Dnu,Dnu_0,Opacity_Mask(iOp_NMS,:),Opacity_Mask(iOp_LFE,:), &
              Opacity_Mask(iOp_LFC,:),Opacity_Mask(iOp_IMD,:), &
              Include_NMS,Include_LFE,Include_LFC,Include_IMD,nX_P_outer,UnpackIndex_outer)
         ELSE
           CALL ComputeNeutrinoLeptonRates &
-            (T,W2_N,Dnu,Opacity_Mask(iOp_NMS,:),Opacity_Mask(iOp_LFE,:), &
+            (T,W2_N,Dnu,Dnu_0,Opacity_Mask(iOp_NMS,:),Opacity_Mask(iOp_LFE,:), &
              Opacity_Mask(iOp_LFC,:),Opacity_Mask(iOp_IMD,:), &
              Include_NMS,Include_LFE,Include_LFC,Include_IMD,nX_P_outer,UnpackIndex_outer)
         END IF
@@ -3150,37 +3155,38 @@ CONTAINS
     REAL(DP), INTENT(out) :: ProjectionResidual(:),ProjectionHeating(:),FlavorCheck(:,:,:)
     LOGICAL, INTENT(out), OPTIONAL :: CouplingMask(:)
 
-    INTEGER :: NF,K,M,NA,NX,NB,Limit,Ierr,Rank,P,Q,R,S,J,B,IX,Start,Count,Point,TraceUnit,IOS
+    INTEGER :: NF,K,M,NA,NX,NB,Limit,Ierr,ProcessRank,P,Q,R,S,J,B,IX,Start,EntryCount,Point,TraceUnit,IOS
     INTEGER :: MaskCode
     INTEGER, ALLOCATABLE, TARGET :: Indices(:),Active(:),BatchIterations(:),BatchQueries(:),BatchFailure(:)
     INTEGER, ALLOCATABLE, TARGET :: QueryPack(:),QueryUnpack(:),LocalError(:),LocalIndex(:)
     INTEGER, ALLOCATABLE :: Codes(:),AllIndices(:)
     LOGICAL, INTENT(in) :: ComputeCollisionChecks
     LOGICAL :: Enabled(9),ElectronActive,MuonActive,RecordChecks
-    LOGICAL, ALLOCATABLE, TARGET :: StageMask(:),QueryMask(:),LocalElectron(:),LocalMuon(:),LocalOpacityMask(:,:)
+    LOGICAL, ALLOCATABLE, TARGET :: StageMask(:),QueryMask(:),LocalMuon(:)
     REAL(DP), ALLOCATABLE, TARGET :: D0(:,:),I0(:,:,:),V0(:,:),Fluid0(:,:),W(:,:),U(:,:),Roots(:,:)
     REAL(DP), ALLOCATABLE, TARGET :: BatchRadiationError(:),BatchConservationError(:)
     REAL(DP), ALLOCATABLE, TARGET :: BatchEmAb(:,:),BatchCheck(:,:,:)
     REAL(DP), ALLOCATABLE, TARGET :: WorkT(:),WorkYe(:),WorkYm(:),WorkE(:),WorkSqrtG(:)
     REAL(DP), ALLOCATABLE, TARGET :: OldE(:),OldYe(:),OldYm(:),OldV(:,:)
-    REAL(DP), ALLOCATABLE, TARGET :: LocalD(:),LocalT(:),LocalYe(:),LocalYm(:),LocalE(:),MuE(:),MuM(:)
-    REAL(DP), ALLOCATABLE, TARGET :: DBScatter(:,:,:),DBPair(:,:,:)
+    REAL(DP), ALLOCATABLE, TARGET :: LocalD(:),LocalT(:),LocalYe(:),LocalYm(:),LocalE(:)
     REAL(DP), TARGET :: KernelScale(5)
-    TYPE(RetainedReal), ALLOCATABLE, TARGET :: BatchX(:,:),BatchIncrement(:,:,:)
+    TYPE(RetainedReal), ALLOCATABLE, TARGET :: QueryTarget(:,:,:),BatchX(:,:),BatchIncrement(:,:,:)
+    REAL(DP), ALLOCATABLE, TARGET :: TargetOdds(:,:,:)
+    INTEGER, ALLOCATABLE, TARGET :: TargetPower(:,:,:)
     TYPE(RetainedReal) :: TF(7),DV(3),DI(3),NewD,NewI,DeltaEnergy,DeltaLepton
     REAL(DP) :: NClip,GClip(3),NBefore,GBefore(3),DBefore,DeltaDClip,DeltaNClip
-    REAL(DP) :: V(3),Fwd,Back,Diag,Scale,ChiValue,PairSusceptibility,ProbeY
+    REAL(DP) :: V(3),Fwd,Back,Diag,MagnitudeScale,ChiValue,PairSusceptibility,ProbeY
 
-    RecordChecks = ComputeCollisionChecks .OR. TraceNewtonSolve
+    RecordChecks = ComputeCollisionChecks
     NF = nSpecies/2
     K = NF+4
     M = nE_G*nSpecies
-    CALL MPI_COMM_RANK(MPI_COMM_WORLD,Rank,Ierr)
+    CALL MPI_COMM_RANK(MPI_COMM_WORLD,ProcessRank,Ierr)
     IF( nSpecies < 2 .OR. MOD(nSpecies,2) /= 0 .OR. nSpecies > 6 .OR. dt <= Zero ) &
       CALL Fail('invalid species count or stage interval',0,0)
     TraceUnit = 0
     IF( TraceNewtonSolve )THEN
-      OPEN(NEWUNIT=TraceUnit,FILE=TRIM(NewtonTraceFile)//'.newton_rank'//TRIM(IntegerString(Rank))//'.dat', &
+      OPEN(NEWUNIT=TraceUnit,FILE=TRIM(NewtonTraceFile)//'.newton_rank'//TRIM(IntegerString(ProcessRank))//'.dat', &
         STATUS='UNKNOWN',POSITION='APPEND',IOSTAT=IOS)
       IF( IOS /= 0 ) CALL Fail('cannot open Newton solver trace',0,IOS)
     END IF
@@ -3318,11 +3324,11 @@ CONTAINS
         WHERE(Codes == MaskCode) Codes = 0
         CYCLE
       END IF
-      Count = 0
+      EntryCount = 0
       DO IX = 1, nX_G
         IF( Codes(IX) /= MaskCode ) CYCLE
-        Count = Count+1
-        AllIndices(Count) = IX
+        EntryCount = EntryCount+1
+        AllIndices(EntryCount) = IX
       END DO
       NA = 4
       IF( ElectronActive ) NA = NA+1
@@ -3349,11 +3355,11 @@ CONTAINS
                  Include_LFC .AND. Opacity_Mask(iOp_LFC,Point), &
                  Include_IMD .AND. Opacity_Mask(iOp_IMD,Point)]
       IF( TraceUnit /= 0 )THEN
-        WRITE(TraceUnit,'(A,3I10,9L3)') 'newton_cohort ',MaskCode,Count,NA,Enabled
+        WRITE(TraceUnit,'(A,3I10,9L3)') 'newton_cohort ',MaskCode,EntryCount,NA,Enabled
         WRITE(TraceUnit,'(A,*(I6))') 'newton_active ',Active
       END IF
-      DO Start = 1, Count, Limit
-        NB = MIN(Limit,Count-Start+1)
+      DO Start = 1, EntryCount, Limit
+        NB = MIN(Limit,EntryCount-Start+1)
         ALLOCATE(Indices(NB),D0(M,NB),I0(M,3,NB),V0(3,NB),Fluid0(3,NB),W(M,NB),U(M,NB),Roots(3,NB))
         ALLOCATE(BatchX(NX,NB),BatchIncrement(M,4,NB),BatchIterations(NB),BatchQueries(NB),BatchFailure(NB))
         ALLOCATE(BatchRadiationError(NB),BatchConservationError(NB))
@@ -3366,9 +3372,9 @@ CONTAINS
     !$ACC ENTER DATA CREATE(BatchCheck)
 #endif
         END IF
-        ALLOCATE(LocalD(NB),LocalT(NB),LocalYe(NB),LocalYm(NB),LocalE(NB),MuE(NB),MuM(NB),LocalError(NB),LocalIndex(NB))
-        ALLOCATE(LocalElectron(NB),LocalMuon(NB),LocalOpacityMask(nOp,NB))
-        ALLOCATE(DBScatter(nE_G,nE_G,NB),DBPair(nE_G,nE_G,NB))
+        ALLOCATE(LocalD(NB),LocalT(NB),LocalYe(NB),LocalYm(NB),LocalE(NB),LocalError(NB),LocalIndex(NB))
+        ALLOCATE(LocalMuon(NB),QueryTarget(nE_G,nSpecies,NB))
+        ALLOCATE(TargetOdds(nE_G,nSpecies,NB),TargetPower(nE_G,nSpecies,NB))
         Indices = AllIndices(Start:Start+NB-1)
         IF( TraceUnit /= 0 )THEN
           WRITE(TraceUnit,'(A,3I10,ES24.15E3)') 'newton_batch ',Indices(1),Indices(NB),NB,dt
@@ -3378,15 +3384,15 @@ CONTAINS
     !$OMP TARGET ENTER DATA MAP(to:Indices,Active) &
     !$OMP MAP(alloc:D0,I0,V0,Fluid0,W,U,Roots,BatchX,BatchIncrement,BatchIterations,BatchQueries, &
     !$OMP   BatchRadiationError,BatchConservationError,BatchEmAb,&
-    !$OMP   LocalD,LocalT,LocalYe,LocalYm,LocalE,MuE,MuM,LocalError,LocalIndex, &
-    !$OMP   LocalElectron,LocalMuon,LocalOpacityMask,DBScatter,DBPair)
+    !$OMP   LocalD,LocalT,LocalYe,LocalYm,LocalE,LocalError,LocalIndex,QueryTarget,TargetOdds,TargetPower, &
+    !$OMP   LocalMuon)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(IX,S,Q,J)
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA COPYIN(Indices,Active)
     !$ACC ENTER DATA CREATE(D0,I0,V0,Fluid0,W,U,Roots,BatchX,BatchIncrement,BatchIterations,BatchQueries, &
     !$ACC   BatchRadiationError,BatchConservationError,BatchEmAb,&
-    !$ACC   LocalD,LocalT,LocalYe,LocalYm,LocalE,MuE,MuM,LocalError,LocalIndex, &
-    !$ACC   LocalElectron,LocalMuon,LocalOpacityMask,DBScatter,DBPair)
+    !$ACC   LocalD,LocalT,LocalYe,LocalYm,LocalE,LocalError,LocalIndex,QueryTarget,TargetOdds,TargetPower, &
+    !$ACC   LocalMuon)
     !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(IX,S,Q,J)
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO PRIVATE(IX,S,Q,J)
@@ -3412,7 +3418,7 @@ CONTAINS
           FluidSourceTolerance_Option=NewtonFluidSourceTolerance)
         IF( ANY(BatchFailure /= 0) )THEN
           B = FINDLOC(BatchFailure /= 0,.TRUE.,DIM=1)
-          CALL Fail('nonlinear batch failure',Indices(B),BatchFailure(B))
+          CALL Fail('nonlinear batch failure',Indices(B),BatchFailure(B),B)
         END IF
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(IX,J,Q,S,TF,DV,NewD,NewI)
@@ -3492,14 +3498,12 @@ CONTAINS
     !$OMP TARGET EXIT DATA MAP(release:Indices,Active,D0,I0,V0,Fluid0,W,U,Roots,BatchX,BatchIncrement, &
     !$OMP   BatchIterations,BatchQueries,BatchRadiationError,BatchConservationError,BatchEmAb,&
     !$OMP   LocalD,LocalT,LocalYe,LocalYm, &
-    !$OMP   LocalE,MuE,MuM,LocalError,LocalIndex,LocalElectron,LocalMuon,LocalOpacityMask,&
-    !$OMP   DBScatter,DBPair)
+    !$OMP   LocalE,LocalError,LocalIndex,LocalMuon,QueryTarget,TargetOdds,TargetPower)
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA DELETE(Indices,Active,D0,I0,V0,Fluid0,W,U,Roots,BatchX,BatchIncrement, &
     !$ACC   BatchIterations,BatchQueries,BatchRadiationError,BatchConservationError,BatchEmAb,&
     !$ACC   LocalD,LocalT,LocalYe,LocalYm, &
-    !$ACC   LocalE,MuE,MuM,LocalError,LocalIndex,LocalElectron,LocalMuon,LocalOpacityMask,&
-    !$ACC   DBScatter,DBPair)
+    !$ACC   LocalE,LocalError,LocalIndex,LocalMuon,QueryTarget,TargetOdds,TargetPower)
 #endif
         DEALLOCATE(Indices,D0,I0,V0,Fluid0,W,U,Roots,BatchX,BatchIncrement,BatchIterations,BatchQueries,BatchFailure)
         DEALLOCATE(BatchRadiationError,BatchConservationError,BatchEmAb)
@@ -3511,8 +3515,8 @@ CONTAINS
 #endif
           DEALLOCATE(BatchCheck)
         END IF
-        DEALLOCATE(LocalD,LocalT,LocalYe,LocalYm,LocalE,MuE,MuM,LocalError,LocalIndex)
-        DEALLOCATE(LocalElectron,LocalMuon,LocalOpacityMask,DBScatter,DBPair)
+        DEALLOCATE(LocalD,LocalT,LocalYe,LocalYm,LocalE,LocalError,LocalIndex)
+        DEALLOCATE(LocalMuon,QueryTarget,TargetOdds,TargetPower)
       END DO
       WHERE(Codes == MaskCode) Codes = 0
       DEALLOCATE(Active)
@@ -3534,22 +3538,104 @@ CONTAINS
 
   CONTAINS
 
-    SUBROUTINE Fail(Message,Point,Code)
+    SUBROUTINE Fail(Message,Point,Code,BatchSlot_Option)
+      USE UnitsModule, ONLY: Second
       CHARACTER(*), INTENT(in) :: Message
       INTEGER, INTENT(in) :: Point,Code
-      WRITE(ERROR_UNIT,'(A,A,3I10)') 'Balanced Newton: ',TRIM(Message),Rank,Point,Code
+      INTEGER, INTENT(in), OPTIONAL :: BatchSlot_Option
+      INTEGER :: Slot,Node,Cell,Unit,Status,Q,S,J
+      CHARACTER(256) :: Name
+      CHARACTER(96) :: Reason
+      WRITE(ERROR_UNIT,'(A,A)') 'Balanced Newton: ',TRIM(Message)
+      WRITE(ERROR_UNIT,'(A,I0,A,I0,A,I0)') '  rank=',ProcessRank,', rank-local point=',Point,', status=',Code
+      IF(PRESENT(BatchSlot_Option))THEN
+        Slot=BatchSlot_Option
+        SELECT CASE(Code)
+        CASE(1);Reason='incoming conservative-support construction failed'
+        CASE(2);Reason='initial thermodynamic/coefficient evaluation failed'
+        CASE(5);Reason='thermodynamic derivative probes failed on both sides'
+        CASE(6);Reason='Jacobian assembly or linear solve failed'
+        CASE(7);Reason='candidate search exhausted with a fresh Jacobian'
+        CASE(8);Reason='nonlinear iteration limit reached'
+        CASE(9);Reason='solver configuration rejected before iteration setup'
+        CASE DEFAULT;Reason='unclassified solver failure'
+        END SELECT
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM(D(Point:Point),T(Point:Point),OldE(Point:Point),OldYe(Point:Point), &
+    !$OMP   OldYm(Point:Point),OldV(:,Point:Point),D0(:,Slot:Slot),I0(:,:,Slot:Slot), &
+    !$OMP   W(:,Slot:Slot),U(:,Slot:Slot),Roots(:,Slot:Slot),Fluid0(:,Slot:Slot))
+        IF(Code/=9)THEN
+    !$OMP TARGET UPDATE FROM(BatchIterations(Slot:Slot),BatchQueries(Slot:Slot), &
+    !$OMP   BatchRadiationError(Slot:Slot),BatchConservationError(Slot:Slot),BatchX(:,Slot:Slot))
+        END IF
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE SELF(D(Point:Point),T(Point:Point),OldE(Point:Point),OldYe(Point:Point), &
+    !$ACC   OldYm(Point:Point),OldV(:,Point:Point),D0(:,Slot:Slot),I0(:,:,Slot:Slot), &
+    !$ACC   W(:,Slot:Slot),U(:,Slot:Slot),Roots(:,Slot:Slot),Fluid0(:,Slot:Slot))
+        IF(Code/=9)THEN
+    !$ACC UPDATE SELF(BatchIterations(Slot:Slot),BatchQueries(Slot:Slot), &
+    !$ACC   BatchRadiationError(Slot:Slot),BatchConservationError(Slot:Slot),BatchX(:,Slot:Slot))
+        END IF
+#endif
+        Cell=(Point-1)/nDOFX+1;Node=MOD(Point-1,nDOFX)+1
+        WRITE(ERROR_UNIT,'(A,A)') '  operation: ',TRIM(Reason)
+        WRITE(ERROR_UNIT,'(A,5(I0,1X))') '  local element, node, cohort, batch slot, batch size: ',Cell,Node,MaskCode,Slot,NB
+        WRITE(ERROR_UNIT,'(A,ES24.15E3)') '  stage dt [s]: ',dt/Second
+        WRITE(ERROR_UNIT,'(A,5(ES24.15E3,1X))') '  incoming rho[g/cm3], T[MeV], Ye, Ym, e[erg/g]: ', &
+          D(Point)/(Gram/Centimeter**3),BoltzmannConstant*T(Point)/MeV,OldYe(Point),OldYm(Point),OldE(Point)/(Erg/Gram)
+        WRITE(ERROR_UNIT,'(A,3(ES24.15E3,1X))') '  incoming orthonormal v/c: ',OldV(:,Point)/SpeedOfLight
+        WRITE(ERROR_UNIT,'(A,2L2)') '  electron/muon matter coupling: ',ElectronActive,MuonActive
+        WRITE(ERROR_UNIT,'(A,9L2)') '  NNS NES Pair NuPair Brem NMS LFE LFC IMD: ',Enabled
+        IF(Code/=9)THEN
+          WRITE(ERROR_UNIT,'(A,3(I0,1X))') '  accepted updates, coefficient evaluations, iteration limit: ', &
+            BatchIterations(Slot),BatchQueries(Slot),MaxIter_inner
+          WRITE(ERROR_UNIT,'(A,2(ES24.15E3,1X))') '  normalized radiation, conservation residuals: ', &
+            BatchRadiationError(Slot),BatchConservationError(Slot)
+        END IF
+        Name='balanced_newton_failure_rank'//TRIM(IntegerString(ProcessRank))//'_point'//TRIM(IntegerString(Point))//'.dat'
+        OPEN(NEWUNIT=Unit,FILE=TRIM(Name),STATUS='REPLACE',ACTION='WRITE',IOSTAT=Status)
+        IF(Status==0)THEN
+          WRITE(Unit,'(A)') '# balanced_newton_failure_input_v1; numeric solver inputs in internal units'
+          WRITE(Unit,*) ProcessRank,Point,Code,nE_G,nSpecies,nDOFE,NA,NX
+          WRITE(Unit,'(*(ES26.17E3,1X))') dt,DnuMax,Rtol_inner,NewtonFluidSourceTolerance
+          WRITE(Unit,*) MaxIter_inner,Active
+          WRITE(Unit,*) Enabled,ElectronActive,MuonActive
+          WRITE(Unit,'(*(ES26.17E3,1X))') D(Point),T(Point),Fluid0(:,Slot),OldV(:,Point),Roots(:,Slot)
+          WRITE(Unit,'(*(ES26.17E3,1X))') Gram,Centimeter,MeV,Kelvin,Second,Erg,SpeedOfLight
+          WRITE(Unit,'(A)') '# species, energy index, energy, D0, I0(3), number weight, energy weight'
+          DO S=1,nSpecies
+          DO Q=1,nE_G
+            J=(S-1)*nE_G+Q
+            WRITE(Unit,'(2(I0,1X),7(ES26.17E3,1X))') S,Q,E_N(Q),D0(J,Slot),I0(J,:,Slot),W(J,Slot),U(J,Slot)
+          END DO
+          END DO
+          IF(Code/=9)THEN
+            WRITE(Unit,'(A)') '# accepted retained iterate: index, high, low'
+            DO J=1,SIZE(BatchX,1)
+              WRITE(Unit,'(I0,1X,2(ES26.17E3,1X))') J,BatchX(J,Slot)%High,BatchX(J,Slot)%Low
+            END DO
+          END IF
+          CLOSE(Unit)
+          WRITE(ERROR_UNIT,'(A,A)') '  saved replay inputs: ',TRIM(Name)
+        ELSE
+          WRITE(ERROR_UNIT,'(A,I0)') '  could not write replay inputs; I/O status=',Status
+        END IF
+      END IF
       FLUSH(ERROR_UNIT)
       CALL MPI_ABORT(MPI_COMM_WORLD,-1,Ierr)
     END SUBROUTINE Fail
 
     SUBROUTINE QueryCoefficients &
-      ( Mode,Points,Requested,Transfer,Process,Species,QA,QB,KT,Mu,Susceptibility,Chi,Sigma,Gain,Loss,Error )
+      ( Mode,Points,Requested,MatterTransfer,Process,Species,QA,QB,KT,Susceptibility,EquilibriumTarget,Chi,Sigma,Gain,Loss,Error )
+      USE OpacityModule_TABLE, ONLY: C1,C2,C1_NuPair,C2_NuPair
+      INTRINSIC :: SCALE
       INTEGER, INTENT(in) :: Mode,Points(:),Process(:),Species(:),QA(:),QB(:)
       LOGICAL, INTENT(in) :: Requested(:)
-      TYPE(RetainedReal), INTENT(in) :: Transfer(:,:)
-      REAL(DP), INTENT(out) :: KT(:),Mu(:,:),Susceptibility(:),Chi(:,:),Sigma(:,:),Gain(:,:),Loss(:,:)
+      TYPE(RetainedReal), INTENT(in) :: MatterTransfer(:,:)
+      TYPE(RetainedReal), INTENT(inout) :: EquilibriumTarget(:,:)
+      REAL(DP), INTENT(out) :: KT(:),Susceptibility(:),Chi(:,:),Sigma(:,:),Gain(:,:),Loss(:,:)
       INTEGER, INTENT(out) :: Error(:)
-      INTEGER :: B,IX,Q,S,J,P,L,R,LO,HI,C,Count,RequestedCount,Ierr
+      INTEGER :: B,IX,Q,S,J,P,L,R,LO,HI,C,EntryCount,RequestedCount,Ierr
       REAL(DP) :: G,B0,V2,Fwd,Back,Diag,ProbeY,PairSusceptibility
       TYPE(RetainedReal) :: DV(3),Energy
 
@@ -3592,17 +3678,19 @@ CONTAINS
         LocalYm(C) = OldYm(IX)
         LocalE(C) = OldE(IX)
         LocalError(C) = 0
-        LocalElectron(C) = Opacity_Mask(iOp_EmAb_Electron,IX) .OR. Opacity_Mask(iOp_ECTable,IX)
         LocalMuon(C) = Opacity_Mask(iOp_EmAb_Muon,IX)
-        DV = -Transfer(NF+2:K,B)
-        Energy = OldE(IX)-Transfer(NF+1,B)-OldV(1,IX)*DV(1)-OldV(2,IX)*DV(2)-OldV(3,IX)*DV(3) &
+        DV = -MatterTransfer(NF+2:K,B)
+        Energy = OldE(IX)-MatterTransfer(NF+1,B)-OldV(1,IX)*DV(1)-OldV(2,IX)*DV(2)-OldV(3,IX)*DV(3) &
           -0.5_DP*(DV(1)*DV(1)+DV(2)*DV(2)+DV(3)*DV(3))
         LocalE(C) = RetainedValue(Energy)
-        LocalYe(C) = RetainedValue(OldYe(IX)-Transfer(1,B))
-        IF( NF >= 2 ) LocalYm(C) = RetainedValue(OldYm(IX)-Transfer(2,B))
-        IF( .NOT. IEEE_IS_FINITE(LocalE(C)) .OR. LocalYe(C) <= Zero .OR. LocalYe(C) >= One &
-            .OR. ABS(LocalYm(C)) >= One )THEN
-          Error(B) = 1
+        LocalYe(C) = RetainedValue(OldYe(IX)-MatterTransfer(1,B))
+        IF( NF >= 2 ) LocalYm(C) = RetainedValue(OldYm(IX)-MatterTransfer(2,B))
+        IF( .NOT. IEEE_IS_FINITE(LocalE(C)) .OR. .NOT. IEEE_IS_FINITE(LocalYe(C)) &
+            .OR. .NOT. IEEE_IS_FINITE(LocalYm(C)) ) Error(B) = 1
+        IF( Error(B) == 0 )THEN
+          IF( LocalYe(C) <= Zero .OR. LocalYe(C) >= One .OR. ABS(LocalYm(C)) >= One ) Error(B) = 1
+        END IF
+        IF( Error(B) /= 0 )THEN
           LocalYe(C) = OldYe(IX)
           LocalYm(C) = OldYm(IX)
           LocalE(C) = OldE(IX)
@@ -3633,12 +3721,6 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE SELF(Error)
 #endif
-      CALL ComputeElectronNeutrinoChemicalPotential_TABLE &
-        (LocalD(1:RequestedCount),LocalT(1:RequestedCount),LocalYe(1:RequestedCount),LocalYm(1:RequestedCount), &
-         MuE(1:RequestedCount),ChargedCurrentMask_Option=LocalElectron(1:RequestedCount))
-      CALL ComputeMuonNeutrinoChemicalPotential_TABLE &
-        (LocalD(1:RequestedCount),LocalT(1:RequestedCount),LocalYe(1:RequestedCount),LocalYm(1:RequestedCount), &
-         MuM(1:RequestedCount),ChargedCurrentMask_Option=LocalMuon(1:RequestedCount))
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(B,ProbeY,PairSusceptibility,Ierr,S)
 #elif defined(THORNADO_OACC)
@@ -3656,11 +3738,6 @@ CONTAINS
             ProbeY,PairSusceptibility,Ierr)
           IF( Ierr == 0 ) Susceptibility(B) = PairSusceptibility
         END IF
-        DO S = 1, nSpecies
-          Mu(S,B) = Zero
-          IF( S <= 2 ) Mu(S,B) = LeptonNumber(S)*MuE(C)
-          IF( S == 3 .OR. S == 4 ) Mu(S,B) = LeptonNumber(S)*MuM(C)
-        END DO
       END DO
       CALL TimersStop(Timer_Collisions_MatterFromRadiation)
       IF( Mode == 2 ) RETURN
@@ -3675,12 +3752,12 @@ CONTAINS
       DO IX = 1, nX_G
         QueryMask(IX) = .FALSE.
       END DO
-      Count = 0
+      EntryCount = 0
       DO B = 1, SIZE(Points)
         IF( .NOT. Requested(B) .OR. Error(B) /= 0 ) CYCLE
-        Count = Count+1
-        QueryUnpack(Count) = Points(B)
-        QueryPack(Points(B)) = Count
+        EntryCount = EntryCount+1
+        QueryUnpack(EntryCount) = Points(B)
+        QueryPack(Points(B)) = EntryCount
       END DO
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE TO(QueryUnpack,QueryPack)
@@ -3701,20 +3778,17 @@ CONTAINS
         WorkYm(IX) = LocalYm(C)
         WorkE(IX) = LocalE(C)
       END DO
-      IF( Count == 0 ) RETURN
+      IF( EntryCount == 0 ) RETURN
       CALL TimersStart(Timer_Collisions_ComputeOpacity)
-      CALL ComputeOpacities_Packed(D,WorkT,WorkYe,WorkYm,WorkSqrtG,QueryMask,Count,QueryPack,QueryUnpack,nX_G, &
-        Opacity_Mask_Input=Opacity_Mask)
+      CALL ComputeOpacities_Packed(D,WorkT,WorkYe,WorkYm,WorkSqrtG,QueryMask,EntryCount,QueryPack,QueryUnpack,nX_G, &
+        Opacity_Mask_Input=Opacity_Mask,RetainedTarget_Option=QueryTarget(:,:,1:EntryCount))
       CALL TimersStop(Timer_Collisions_ComputeOpacity)
-      CALL ComputeDetailedBalanceFactors(1,nE_G,1,RequestedCount,E_N,LocalT(1:RequestedCount), &
-        ANY(Enabled(1:2)) .OR. Enabled(6),ANY(Enabled(3:5)), &
-        DBScatter(:,:,1:RequestedCount),DBPair(:,:,1:RequestedCount))
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(B,IX,S,Q,R,J,P,L,LO,Fwd,Back,Diag)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(B,IX,S,Q,R,J,P,L,LO,HI,Fwd,Back,Diag)
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(B,IX,S,Q,R,J,P,L,LO,Fwd,Back,Diag)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(B,IX,S,Q,R,J,P,L,LO,HI,Fwd,Back,Diag)
 #elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO PRIVATE(B,IX,S,Q,R,J,P,L,LO,Fwd,Back,Diag)
+    !$OMP PARALLEL DO PRIVATE(B,IX,S,Q,R,J,P,L,LO,HI,Fwd,Back,Diag)
 #endif
       DO C=1,RequestedCount
         B=LocalIndex(C)
@@ -3724,12 +3798,29 @@ CONTAINS
         DO R = 1, nE_G
           J = (S-1)*nE_G+R
           LO = nChirals-(LeptonNumber(S)+1)/nChirals
+          EquilibriumTarget(J,B) = QueryTarget(R,S,QueryPack(IX))
+          Diag=RetainedValue(EquilibriumTarget(J,B))/RetainedValue(One-EquilibriumTarget(J,B))
+          TargetOdds(R,S,QueryPack(IX))=FRACTION(Diag)
+          TargetPower(R,S,QueryPack(IX))=EXPONENT(Diag)
           Chi(J,B) = Chi_EmAb(R,S,IX)
           Sigma(J,B) = Sigma_Iso(R,LO,IX)
           ! Diagonal self-scattering cancels identically in C0, but damps I.
           DO P = 1, 6
             IF( .NOT. Enabled(P) .OR. (P >= 3 .AND. P <= 5) ) CYCLE
-            CALL ComputeCollisionKernel_OrderV_Point(P,S,R,R,IX,KernelScale,Fwd,Back)
+            SELECT CASE(P)
+              CASE(1)
+                Back=Phi_NNS_0(R,R,IX)
+                IF(MOD(S,2)==0)Back=Phi_NbNS_0(R,R,IX)
+              CASE(2)
+                IF(UseGeneralNES)THEN
+                  Back=GetGeneralNESKernel(S,R,R,IX,1)
+                ELSE
+                  Back=C1(S)*H_I_0(R,R,IX)+C2(S)*H_II_0(R,R,IX)
+                END IF
+              CASE(6)
+                CALL GetGeneralLeptonCoefficient(1,S,R,R,IX,Fwd,Back)
+            END SELECT
+            IF(P<=2)Back=Back*KernelScale(P)
             Sigma(J,B) = Sigma(J,B)+Back*W2_N(R)
           END DO
         END DO
@@ -3739,11 +3830,59 @@ CONTAINS
           S = Species(L)
           R = QA(L)
           Q = QB(L)
-          CALL ComputeCollisionKernel_OrderV_Point(P,S,R,Q,IX,KernelScale,Fwd,Back)
-          IF( P <= 2 .OR. P == 6 )THEN
-            Fwd = Back*DBScatter(Q,R,C)
-          ELSE IF( P <= 5 )THEN
-            Fwd = Back*DBPair(Q,R,C)
+          LO = MIN(R,Q)
+          HI = MAX(R,Q)
+          Back = Zero
+          Fwd = Zero
+          SELECT CASE(P)
+            CASE(1)
+              Back = Phi_NNS_0(LO,HI,IX)
+              IF( MOD(S,2) == 0 ) Back = Phi_NbNS_0(LO,HI,IX)
+            CASE(2)
+              IF(UseGeneralNES)THEN
+                Back=GetGeneralNESKernel(S,R,Q,IX,1)
+              ELSE
+                Back = C1(S)*H_I_0(LO,HI,IX)+C2(S)*H_II_0(LO,HI,IX)
+              END IF
+            CASE(3)
+              IF( Q <= R )THEN
+                Back = C1(S)*J_I_0(LO,HI,IX)+C2(S)*J_II_0(LO,HI,IX)
+              ELSE
+                Back = C1(S)*J_II_0(LO,HI,IX)+C2(S)*J_I_0(LO,HI,IX)
+              END IF
+            CASE(4)
+              IF( Q <= R )THEN
+                Back = C1_NuPair(S)*Nu_J_I_0(LO,HI,IX)+C2_NuPair(S)*Nu_J_II_0(LO,HI,IX)
+              ELSE
+                Back = C1_NuPair(S)*Nu_J_II_0(LO,HI,IX)+C2_NuPair(S)*Nu_J_I_0(LO,HI,IX)
+              END IF
+            CASE(5)
+              Back = S_Sigma(LO,HI,IX)
+            CASE(6:9)
+              CALL GetGeneralLeptonCoefficient(P-5,S,R,Q,IX,Fwd,Back)
+          END SELECT
+          IF( P <= 5 )THEN
+            Back = Back*KernelScale(P)
+            Fwd = Back
+          END IF
+          J=QueryPack(IX)
+          IF( P<=2 .OR. P==6 )THEN
+            IF( TargetOdds(Q,S,J)>Zero )THEN
+              Fwd=SCALE(FRACTION(Back)*(TargetOdds(R,S,J)/TargetOdds(Q,S,J)), &
+                EXPONENT(Back)+TargetPower(R,S,J)-TargetPower(Q,S,J))
+            ELSE
+              Fwd=Back*DiscreteScatteringBalance(Dnu_0(Q,S,IX),Dnu_0(R,S,IX),E_N(Q),E_N(R),LocalT(C))
+            END IF
+          ELSE IF( P<=5 .OR. P==9 )THEN
+            HI=S+1
+            IF( P==9 ) HI=5-S
+            Fwd=SCALE((FRACTION(Back)*TargetOdds(R,S,J))*TargetOdds(Q,HI,J), &
+              EXPONENT(Back)+TargetPower(R,S,J)+TargetPower(Q,HI,J))
+          ELSE
+            IF( TargetOdds(R,S,J)>Zero )THEN
+              Back=SCALE(FRACTION(Fwd)*(TargetOdds(Q,S+2,J)/TargetOdds(R,S,J)), &
+                EXPONENT(Fwd)+TargetPower(Q,S+2,J)-TargetPower(R,S,J))
+            END IF
           END IF
           Gain(L,B) = Fwd*W2_N(Q)
           Loss(L,B) = Back*W2_N(Q)
@@ -3759,49 +3898,7 @@ CONTAINS
 
   END SUBROUTINE SolveNeutrinoMatterCoupling_Newton_OrderV
 
-  SUBROUTINE ComputeCollisionKernel_OrderV_Point(P,S,R,Q,IX,KernelScale,Fwd,Back)
-    USE OpacityModule_TABLE, ONLY: C1,C2,C1_NuPair,C2_NuPair
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-      INTEGER, INTENT(in) :: P,S,R,Q,IX
-      REAL(DP), INTENT(in) :: KernelScale(5)
-      REAL(DP), INTENT(out) :: Fwd,Back
-      INTEGER :: LO,HI
-      LO = MIN(R,Q)
-      HI = MAX(R,Q)
-      Back = Zero
-      Fwd = Zero
-      SELECT CASE(P)
-        CASE(1)
-          Back = Phi_NNS_0(LO,HI,IX)
-          IF( MOD(S,2) == 0 ) Back = Phi_NbNS_0(LO,HI,IX)
-        CASE(2)
-          Back = C1(S)*H_I_0(LO,HI,IX)+C2(S)*H_II_0(LO,HI,IX)
-        CASE(3)
-          IF( Q <= R )THEN
-            Back = C1(S)*J_I_0(LO,HI,IX)+C2(S)*J_II_0(LO,HI,IX)
-          ELSE
-            Back = C1(S)*J_II_0(LO,HI,IX)+C2(S)*J_I_0(LO,HI,IX)
-          END IF
-        CASE(4)
-          IF( Q <= R )THEN
-            Back = C1_NuPair(S)*Nu_J_I_0(LO,HI,IX)+C2_NuPair(S)*Nu_J_II_0(LO,HI,IX)
-          ELSE
-            Back = C1_NuPair(S)*Nu_J_II_0(LO,HI,IX)+C2_NuPair(S)*Nu_J_I_0(LO,HI,IX)
-          END IF
-        CASE(5)
-          Back = S_Sigma(LO,HI,IX)
-        CASE(6:9)
-          CALL GetGeneralLeptonCoefficient(P-5,S,R,Q,IX,Fwd,Back)
-      END SELECT
-      IF( P <= 5 )THEN
-        Back = Back*KernelScale(P)
-        Fwd = Back
-      END IF
-  END SUBROUTINE ComputeCollisionKernel_OrderV_Point
+
 #endif
 
 
@@ -4261,7 +4358,7 @@ CONTAINS
 
   SUBROUTINE ComputeOpacities_Packed &
     ( D, T, Ye, Ym, SqrtGm, MASK, nX_P, PackIndex, &
-      UnpackIndex, nX_P0, T0, Ye0, Ym0, Opacity_Mask_Input )
+      UnpackIndex, nX_P0, T0, Ye0, Ym0, Opacity_Mask_Input,RetainedTarget_Option )
 
     REAL(DP), DIMENSION(:), INTENT(in), TARGET   :: D, T, Ye, Ym, SqrtGm
     LOGICAL,  DIMENSION(:), INTENT(in), OPTIONAL :: MASK
@@ -4270,6 +4367,7 @@ CONTAINS
     INTEGER,                INTENT(in), OPTIONAL :: nX_P0
     REAL(DP), DIMENSION(:), INTENT(in), TARGET, OPTIONAL :: T0, Ye0, Ym0
     LOGICAL, DIMENSION(:,:), INTENT(in), TARGET :: Opacity_Mask_Input
+    TYPE(RetainedReal), INTENT(out), OPTIONAL :: RetainedTarget_Option(:,:,:)
 
     INTEGER                             :: nX, nX0, iX, iE, iC
     REAL(DP), DIMENSION(:)    , POINTER :: D_P, T_P, Ye_P, Ym_P, SqrtGm_P
@@ -4460,7 +4558,9 @@ CONTAINS
 
     CALL ComputeEquilibriumDistributions &
            ( 1, nE_G, 1, nSpecies, 1, nX, E_N, D_P, T_P, Ye_P, Ym_P, &
-             Dnu_0_P, OpacityMask_Option = Opacity_Mask_P )
+             Dnu_0_P, OpacityMask_Option = Opacity_Mask_P,Retained_Option=RetainedTarget_Option )
+    CALL LimitEquilibriumDistributions_DG &
+           ( 1, nE_G, 1, nSpecies, 1, nX, E_N, Dnu_0_P, DnuMax,Retained_Option=RetainedTarget_Option )
 
     CALL TimersStop( Timer_Opacity_D0 )
 
@@ -4539,6 +4639,9 @@ CONTAINS
 
       CALL TimersStart( Timer_Opacity_NES )
 
+      IF(UseGeneralNES)THEN
+        CALL ComputeGeneralNESKernels(D,T,Ye,Ym,Opacity_Mask_Input(iOp_NES,:),nX,UnpackIndex)
+      ELSE
       CALL ComputeNeutrinoOpacities_NES &
              ( 1, nE_G, 1, nX, D_P, T_P, Ye_P, Ym_P, iM0, H_I_0_P, H_II_0_P )
 
@@ -4549,6 +4652,7 @@ CONTAINS
 
       END IF
 
+      END IF
       CALL TimersStop( Timer_Opacity_NES )
 
     END IF
@@ -4613,7 +4717,7 @@ CONTAINS
 
       CALL TimersStart( Timer_Opacity_GeneralLepton )
       CALL ComputeNeutrinoLeptonKernels &
-             ( D, T, Ye, Ym, &
+             ( D, T, Ye, Ym, Dnu_0_P, &
                Opacity_Mask_Input(iOp_NMS,:), &
                Opacity_Mask_Input(iOp_LFE,:), &
                Opacity_Mask_Input(iOp_LFC,:), &
@@ -4645,6 +4749,7 @@ CONTAINS
         CALL ArrayUnpack &
                ( nX, MASK, PackIndex, Phi_NbNS_0_P, Phi_NbNS_0 )
 
+        IF(.NOT.UseGeneralNES) &
         CALL ArrayUnpack &
                ( nX, MASK, PackIndex, H_I_0_P, H_II_0_P, H_I_0, H_II_0 )
 
@@ -4663,6 +4768,7 @@ CONTAINS
                  ( nX, MASK, PackIndex, &
                    Phi_NNS_1_P, Phi_NbNS_1_P, Phi_NNS_1, Phi_NbNS_1 )
 
+          IF(.NOT.UseGeneralNES) &
           CALL ArrayUnpack &
                  ( nX, MASK, PackIndex, H_I_1_P, H_II_1_P, H_I_1, H_II_1 )
 
@@ -4867,6 +4973,7 @@ CONTAINS
         CALL ArrayPack &
                ( nX, UnpackIndex, Phi_NbNS_0, Phi_NbNS_0_P )
 
+        IF(.NOT.UseGeneralNES) &
         CALL ArrayPack &
                ( nX, UnpackIndex, H_I_0, H_II_0, H_I_0_P, H_II_0_P )
 
@@ -4885,6 +4992,7 @@ CONTAINS
                  ( nX, UnpackIndex, &
                    Phi_NNS_1, Phi_NbNS_1, Phi_NNS_1_P, Phi_NbNS_1_P )
 
+          IF(.NOT.UseGeneralNES) &
           CALL ArrayPack &
                  ( nX, UnpackIndex, H_I_1, H_II_1, H_I_1_P, H_II_1_P )
 
@@ -4988,13 +5096,6 @@ CONTAINS
 
     END IF
 
-    CALL ComputeDetailedBalanceFactors &
-           ( 1, nE_G, 1, nX, E_N, T_P, &
-             Include_NNS .OR. Include_NES, &
-             Include_Pair .OR. Include_NuPair .OR. Include_Brem, &
-             DetailedBalanceScattering_T(:,:,1:nX), &
-             DetailedBalancePair_T(:,:,1:nX) )
-
     ! --- NNS Emissivities and Opacities ---
 
     CALL TimersStart( Timer_OpacityRate_NNS )
@@ -5003,7 +5104,7 @@ CONTAINS
            ( 1, nE_G, 1, nSpecies, 1, nX, D_P, T_P, E_N, W2_N, &
              Dnu_P, &
              Phi_NNS_0_P, Phi_NbNS_0_P, Eta_NNS_P, Chi_NNS_P, R_NNS_P, &
-             Opacity_Mask_P, DetailedBalanceScattering_T(:,:,1:nX) )
+             Opacity_Mask_P, Dnu_0_P )
 
     IF ( Include_NNS .AND. UseFirstMomentRates ) &
       CALL ComputeNeutrinoOpacityRates_LinearCorrections_NNS &
@@ -5012,7 +5113,7 @@ CONTAINS
                Phi_NNS_1_P, Phi_NbNS_1_P, &
                L_NNS__In__u_1_P, L_NNS__In__u_2_P, L_NNS__In__u_3_P, &
                L_NNS__Out_u_1_P, L_NNS__Out_u_2_P, L_NNS__Out_u_3_P, &
-               Opacity_Mask_P, DetailedBalanceScattering_T(:,:,1:nX) )
+               Opacity_Mask_P, Dnu_0_P )
 
     CALL TimersStop( Timer_OpacityRate_NNS )
 
@@ -5020,11 +5121,12 @@ CONTAINS
 
     CALL TimersStart( Timer_OpacityRate_NES )
 
+    IF(.NOT.UseGeneralNES .OR. .NOT.Include_NES)THEN
     CALL ComputeNeutrinoOpacityRates_NES &
            ( 1, nE_G, 1, nSpecies, 1, nX, D_P, T_P, E_N, W2_N, &
              Dnu_P, &
              H_I_0_P, H_II_0_P, Eta_NES_P, Chi_NES_P, R_NES_P, &
-             Opacity_Mask_P, DetailedBalanceScattering_T(:,:,1:nX) )
+             Opacity_Mask_P, Dnu_0_P )
 
     IF( Include_NES .AND. UseFirstMomentRates )THEN
 
@@ -5035,10 +5137,11 @@ CONTAINS
                Inu_u_1_P, Inu_u_2_P, Inu_u_3_P, H_I_1_P, H_II_1_P, &
                L_NES__In__u_1_P, L_NES__In__u_2_P, L_NES__In__u_3_P, &
                L_NES__Out_u_1_P, L_NES__Out_u_2_P, L_NES__Out_u_3_P, &
-               Opacity_Mask_P, DetailedBalanceScattering_T(:,:,1:nX) )
+               Opacity_Mask_P, Dnu_0_P )
 
     END IF
 
+    END IF
     CALL TimersStop( Timer_OpacityRate_NES )
 
     ! --- Pair Emissivities and Opacities ---
@@ -5049,7 +5152,7 @@ CONTAINS
            ( 1, nE_G, 1, nSpecies, 1, nX, D_P, T_P, E_N, W2_N, &
              Dnu_P, &
              J_I_0_P, J_II_0_P, Eta_Pair_P, Chi_Pair_P, R_Pair_P, &
-             Opacity_Mask_P, DetailedBalancePair_T(:,:,1:nX) )
+             Opacity_Mask_P, Dnu_0_P )
 
     IF( Include_Pair .AND. UseFirstMomentRates )THEN
 
@@ -5060,7 +5163,7 @@ CONTAINS
                Inu_u_1_P, Inu_u_2_P, Inu_u_3_P, J_I_1_P, J_II_1_P, &
                L_Pair_Pro_u_1_P, L_Pair_Pro_u_2_P, L_Pair_Pro_u_3_P, &
                L_Pair_Ann_u_1_P, L_Pair_Ann_u_2_P, L_Pair_Ann_u_3_P, &
-               Opacity_Mask_P, DetailedBalancePair_T(:,:,1:nX) )
+               Opacity_Mask_P, Dnu_0_P )
 
     END IF
 
@@ -5074,7 +5177,7 @@ CONTAINS
            ( 1, nE_G, 1, nSpecies, 1, nX, D_P, T_P, E_N, W2_N, &
              Dnu_P, &
              Nu_J_I_0_P, Nu_J_II_0_P, Eta_NuPair_P, Chi_NuPair_P, &
-             R_NuPair_P, Opacity_Mask_P, DetailedBalancePair_T(:,:,1:nX) )
+             R_NuPair_P, Opacity_Mask_P, Dnu_0_P )
 
     IF ( Include_NuPair .AND. UseFirstMomentRates ) &
       CALL ComputeNeutrinoOpacityRates_LinearCorrections_NuPair &
@@ -5083,7 +5186,7 @@ CONTAINS
                Nu_J_I_1_P, Nu_J_II_1_P, &
                L_NuPair_Pro_u_1_P, L_NuPair_Pro_u_2_P, L_NuPair_Pro_u_3_P, &
                L_NuPair_Ann_u_1_P, L_NuPair_Ann_u_2_P, L_NuPair_Ann_u_3_P, &
-               Opacity_Mask_P, DetailedBalancePair_T(:,:,1:nX) )
+               Opacity_Mask_P, Dnu_0_P )
 
     CALL TimersStop( Timer_OpacityRate_NuPair )
 
@@ -5095,7 +5198,7 @@ CONTAINS
            ( 1, nE_G, 1, nSpecies, 1, nX, D_P, T_P, E_N, W2_N, &
              Dnu_P, &
              S_Sigma_P, Eta_Brem_P, Chi_Brem_P, R_Brem_P, &
-             Opacity_Mask_P, DetailedBalancePair_T(:,:,1:nX) )
+             Opacity_Mask_P, Dnu_0_P )
 
     IF( Include_Brem .AND. UseFirstMomentRates )THEN
 
@@ -5106,7 +5209,7 @@ CONTAINS
                Inu_u_1_P, Inu_u_2_P, Inu_u_3_P, S_Sigma_P, &
                L_Brem_Pro_u_1_P, L_Brem_Pro_u_2_P, L_Brem_Pro_u_3_P, &
                L_Brem_Ann_u_1_P, L_Brem_Ann_u_2_P, L_Brem_Ann_u_3_P, &
-               Opacity_Mask_P, DetailedBalancePair_T(:,:,1:nX) )
+               Opacity_Mask_P, Dnu_0_P )
 
     END IF
 
@@ -5116,7 +5219,7 @@ CONTAINS
 
       CALL TimersStart( Timer_OpacityRate_GeneralLepton )
       CALL ComputeNeutrinoLeptonRates &
-             ( T_Rates, W2_N, Dnu, &
+             ( T_Rates, W2_N, Dnu, Dnu_0, &
                Opacity_Mask_Input(iOp_NMS,:), &
                Opacity_Mask_Input(iOp_LFE,:), &
                Opacity_Mask_Input(iOp_LFC,:), &
@@ -5138,12 +5241,15 @@ CONTAINS
       CALL ArrayUnpack &
              ( nX, MASK, PackIndex, R_NNS_P, R_NNS )
 
+      IF(.NOT.UseGeneralNES .OR. .NOT.Include_NES)THEN
       CALL ArrayUnpack &
              ( nX, MASK, PackIndex, &
                Chi_NES_P, Eta_NES_P, Chi_NES, Eta_NES )
 
       CALL ArrayUnpack &
              ( nX, MASK, PackIndex, R_NES_P, R_NES )
+
+      END IF
 
       CALL ArrayUnpack &
              ( nX, MASK, PackIndex, &
@@ -5178,6 +5284,7 @@ CONTAINS
                  L_NNS__Out_u_1_P, L_NNS__Out_u_2_P, L_NNS__Out_u_3_P, &
                  L_NNS__Out_u_1  , L_NNS__Out_u_2  , L_NNS__Out_u_3 )
 
+        IF(.NOT.UseGeneralNES .OR. .NOT.Include_NES)THEN
         CALL ArrayUnpack &
                ( nX, MASK, PackIndex, &
                  L_NES__In__u_1_P, L_NES__In__u_2_P, L_NES__In__u_3_P, &
@@ -5187,6 +5294,8 @@ CONTAINS
                ( nX, MASK, PackIndex, &
                  L_NES__Out_u_1_P, L_NES__Out_u_2_P, L_NES__Out_u_3_P, &
                  L_NES__Out_u_1  , L_NES__Out_u_2  , L_NES__Out_u_3 )
+
+        END IF
 
         CALL ArrayUnpack &
                ( nX, MASK, PackIndex, &
@@ -5222,6 +5331,17 @@ CONTAINS
 
     END IF
 
+    IF(UseGeneralNES .AND. Include_NES)THEN
+      CALL TimersStart(Timer_OpacityRate_NES)
+      CALL ComputeGeneralNESRates(T_Rates,W2_N,Dnu,Dnu_0,Opacity_Mask_Input(iOp_NES,:),nX,UnpackIndex, &
+        Eta_NES,Chi_NES,R_NES)
+      IF(UseFirstMomentRates) &
+        CALL ComputeGeneralNESFluxRates(T_Rates,W2_N,Dnu_0,Inu_u_1,Inu_u_2,Inu_u_3, &
+          Opacity_Mask_Input(iOp_NES,:),nX,UnpackIndex, &
+          L_NES__In__u_1,L_NES__In__u_2,L_NES__In__u_3, &
+          L_NES__Out_u_1,L_NES__Out_u_2,L_NES__Out_u_3)
+      CALL TimersStop(Timer_OpacityRate_NES)
+    END IF
   END SUBROUTINE ComputeRates_Packed
 
 
@@ -7288,7 +7408,7 @@ CONTAINS
 
 
   PURE SUBROUTINE ComputeMuonLeptonSource_Point &
-    ( Weights, Chi, Equilibrium, Distribution, Transfer, &
+    ( Weights, Chi, Equilibrium, Distribution, MatterTransfer, &
       ActiveCC, ActiveTransfer, Source, AbsoluteSource )
 
 #if   defined( THORNADO_OMP_OL )
@@ -7299,7 +7419,7 @@ CONTAINS
 
     REAL(DP), DIMENSION(:),     INTENT(in)  :: Weights
     REAL(DP), DIMENSION(:,:),   INTENT(in)  :: Chi, Equilibrium, Distribution
-    REAL(DP), DIMENSION(:,:,:), INTENT(in)  :: Transfer
+    REAL(DP), DIMENSION(:,:,:), INTENT(in)  :: MatterTransfer
     LOGICAL,                   INTENT(in)  :: ActiveCC
     LOGICAL,  DIMENSION(3),     INTENT(in)  :: ActiveTransfer
     REAL(DP),                  INTENT(out) :: Source, AbsoluteSource
@@ -7331,7 +7451,7 @@ CONTAINS
 
         DO iP = 1, 3
           IF( .NOT. ActiveTransfer(iP) ) CYCLE
-          Rate = SignedWeight * Transfer(iN_E,iS,iP)
+          Rate = SignedWeight * MatterTransfer(iN_E,iS,iP)
           CALL AddMuonSourceCompensated( Rate, Total, Correction )
           AbsoluteSource = AbsoluteSource + ABS( Rate )
         END DO
@@ -9506,7 +9626,7 @@ CONTAINS
     INTEGER  :: iN_E, iN_X, iS, iV, iFile
     INTEGER  :: FailureEnergy, FailurePoint, FailureSpecies
     INTEGER  :: iOS
-    LOGICAL  :: CheckOpacity, CheckRates, Failed
+    LOGICAL  :: CheckOpacity, CheckRates, Failed, FmFinite, GmFinite
     REAL(DP) :: Mumu, MuonLeptonCurrent, MuonLeptonOld, vDotI
     REAL(DP) :: Dnu0Value, ChiValue, Fm_N, Gm_N
     REAL(DP) :: RNNSValue, RNESValue, RPairValue, RNuPairValue, RBremValue
@@ -9711,11 +9831,36 @@ CONTAINS
       ResidualMax       = Zero
       MapMax            = Zero
       RelativeResidualMax = Zero
-      IF( PRESENT(Fm_Option) ) &
-        ResidualMax = MAXVAL(ABS(Fm_Option(:,FailurePoint)))
-      IF( PRESENT(Gm_Option) ) &
-        MapMax = MAXVAL(ABS(Gm_Option(:,FailurePoint)))
+      FmFinite = .TRUE.
+      GmFinite = .TRUE.
       IF( PRESENT(Fm_Option) )THEN
+        DO iV = 1, SIZE(Fm_Option,1)
+          IF( .NOT. IsFiniteDebugValue(Fm_Option(iV,FailurePoint)) )THEN
+            FmFinite = .FALSE.
+            EXIT
+          END IF
+        END DO
+        IF( FmFinite )THEN
+          ResidualMax = MAXVAL(ABS(Fm_Option(:,FailurePoint)))
+        ELSE
+          ResidualMax = HUGE(One)
+          RelativeResidualMax = HUGE(One)
+        END IF
+      END IF
+      IF( PRESENT(Gm_Option) )THEN
+        DO iV = 1, SIZE(Gm_Option,1)
+          IF( .NOT. IsFiniteDebugValue(Gm_Option(iV,FailurePoint)) )THEN
+            GmFinite = .FALSE.
+            EXIT
+          END IF
+        END DO
+        IF( GmFinite )THEN
+          MapMax = MAXVAL(ABS(Gm_Option(:,FailurePoint)))
+        ELSE
+          MapMax = HUGE(One)
+        END IF
+      END IF
+      IF( PRESENT(Fm_Option) .AND. FmFinite )THEN
         DO iS = 1, nSpecies
           Fnorm_N  = Zero
           Fnorm_G1 = Zero
@@ -9900,9 +10045,13 @@ CONTAINS
 
   LOGICAL FUNCTION IsFiniteDebugValue( X )
 
-    REAL(DP), INTENT(in) :: X
+    USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
 
-    IsFiniteDebugValue = X == X .AND. ABS(X) <= HUGE(X)
+    REAL(DP), INTENT(in) :: X
+    INTEGER(INT64) :: Bits
+
+    Bits = TRANSFER( X, Bits )
+    IsFiniteDebugValue = IBITS( Bits, 52, 11 ) /= 2047_INT64
 
   END FUNCTION IsFiniteDebugValue
 #endif

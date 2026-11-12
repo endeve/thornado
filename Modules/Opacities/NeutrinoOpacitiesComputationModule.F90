@@ -9,6 +9,9 @@ MODULE NeutrinoOpacitiesComputationModule
 
   USE KindModule, ONLY: &
     DP, Zero, One, SqrtTiny, Pi, TwoPi, FourPi
+  USE TwoMoment_RetainedArithmeticModule, ONLY: &
+    RetainedReal, Retain, RetainedValue, RetainedAbs, &
+    ASSIGNMENT(=), OPERATOR(+), OPERATOR(-), OPERATOR(*), OPERATOR(/)
   USE PhysicalConstantsModule, ONLY: &
     AvogadroConstantMKS, &
     SpeedOfLightCGS, &
@@ -170,7 +173,7 @@ MODULE NeutrinoOpacitiesComputationModule
   PUBLIC :: dFermiDiracdY
   PUBLIC :: SetOpacityMask
   PUBLIC :: SetChargedCurrentMasks
-  PUBLIC :: ComputeDetailedBalanceFactors
+  PUBLIC :: DiscreteScatteringBalance, DiscretePairBalance, BalanceDiscreteScattering, BalanceDiscretePair
   PUBLIC :: GetCollisionKernelScale
 
   PUBLIC :: iM0, iM1
@@ -264,186 +267,103 @@ MODULE NeutrinoOpacitiesComputationModule
 CONTAINS
 
 
-  PURE FUNCTION GetCollisionKernelScale( Process ) RESULT(Scale)
+  PURE FUNCTION GetCollisionKernelScale( Process ) RESULT(MagnitudeScale)
     INTEGER, INTENT(in) :: Process
-    REAL(DP) :: Scale
-    Scale = One
+    REAL(DP) :: MagnitudeScale
+    MagnitudeScale = One
     SELECT CASE(Process)
       CASE(1)
-        Scale = UnitNNS
+        MagnitudeScale = UnitNNS
       CASE(2)
-        Scale = UnitNES
+        MagnitudeScale = UnitNES
       CASE(3,4)
-        Scale = UnitPair
+        MagnitudeScale = UnitPair
       CASE(5)
-        Scale = 3.0_DP*Brem_const
+        MagnitudeScale = 3.0_DP*Brem_const
     END SELECT
   END FUNCTION GetCollisionKernelScale
 
 
-  SUBROUTINE ComputeDetailedBalanceFactors &
-    ( iE_B, iE_E, iX_B, iX_E, E, T, ComputeScattering, ComputePairs, &
-      ScatteringFactor, PairFactor )
-
-    INTEGER,  INTENT(in)  :: iE_B, iE_E, iX_B, iX_E
-    REAL(DP), INTENT(in)  :: E(iE_B:iE_E), T(iX_B:iX_E)
-    LOGICAL,  INTENT(in)  :: ComputeScattering, ComputePairs
-    REAL(DP), INTENT(out) :: &
-      ScatteringFactor(iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
-    REAL(DP), INTENT(out) :: &
-      PairFactor(iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
-
-    INTEGER  :: iE1, iE2, iX
-    ! These factors depend only on the current opacity temperature and the
-    ! fixed energy grid.  Build them once per opacity state and reuse them in
-    ! every species, angular moment, and collision process.
-
-    IF( ComputePairs )THEN
-
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3)
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(3)
-#endif
-    DO iX  = iX_B, iX_E
-    DO iE2 = iE_B, iE_E
-    DO iE1 = iE_B, iE_E
-
-      PairFactor(iE1,iE2,iX) &
-        = DetailedBalance_Pair( E(iE1), E(iE2), T(iX) )
-
-    END DO
-    END DO
-    END DO
-
-    END IF
-
-    IF( ComputeScattering )THEN
-
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3)
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(3)
-#endif
-    DO iX  = iX_B, iX_E
-    DO iE2 = iE_B, iE_E
-    DO iE1 = iE_B, iE_E
-
-      ScatteringFactor(iE1,iE2,iX) &
-        = DetailedBalance_InelasticScattering &
-            ( MIN( E(iE1), E(iE2) ), MAX( E(iE1), E(iE2) ), T(iX) )
-
-    END DO
-    END DO
-    END DO
-
-    END IF
-
-  END SUBROUTINE ComputeDetailedBalanceFactors
-
-
-  FUNCTION DetailedBalance_InelasticScattering( E_Low, E_High, T ) &
-    RESULT( DetailedBalance )
+  PURE FUNCTION DiscreteScatteringBalance( Low, High, LowEnergy, HighEnergy, Temperature ) RESULT( Factor )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-
-    ! The kernel tables store the de-excitation direction.  Microscopic
-    ! reversibility fixes the inverse direction through the matter bath and
-    ! therefore depends on the energy transfer and temperature, not on a
-    ! numerically limited representation of the equilibrium distribution.
-
-    REAL(DP), INTENT(in) :: E_Low, E_High, T
-    REAL(DP) :: DetailedBalance
-    REAL(DP) :: Exponent
-
-    Exponent = - ( E_High - E_Low ) / ( BoltzmannConstant * T )
-
-    IF ( Exponent <= LOG( TINY( One ) ) ) THEN
-      DetailedBalance = Zero
-    ELSE
-      DetailedBalance = EXP( MIN( Exponent, Zero ) )
+    REAL(DP), INTENT(in) :: Low, High
+    REAL(DP), INTENT(in), OPTIONAL :: LowEnergy, HighEnergy, Temperature
+    REAL(DP) :: Factor
+    ! If both targets underflow, their ratio is undetermined; retain the
+    ! microscopic limiting ratio. The zero target is stationary either way.
+    Factor = One
+    IF( Low == Zero .AND. High == Zero .AND. PRESENT(Temperature) &
+        .AND. PRESENT(LowEnergy) .AND. PRESENT(HighEnergy) )THEN
+      Factor = EXP(-(HighEnergy-LowEnergy)/(BoltzmannConstant*Temperature))
+    ELSE IF( Low > Zero )THEN
+      Factor = (High/Low)*((One-Low)/(One-High))
+    ELSE IF( High > Zero )THEN
+      Factor = HUGE(One)
     END IF
+  END FUNCTION DiscreteScatteringBalance
 
-  END FUNCTION DetailedBalance_InelasticScattering
-
-
-  FUNCTION DetailedBalance_Pair( E_1, E_2, T ) RESULT( DetailedBalance )
+  PURE FUNCTION DiscretePairBalance( A, B ) RESULT( Factor )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+    REAL(DP), INTENT(in) :: A, B
+    REAL(DP) :: Factor
+    Factor = (A/(One-A))*(B/(One-B))
+  END FUNCTION DiscretePairBalance
 
-    ! For a neutrino-antineutrino pair the equilibrium chemical potentials
-    ! cancel.  Production/annihilation detailed balance is consequently the
-    ! Boltzmann factor for the total pair energy.
-
-    REAL(DP), INTENT(in) :: E_1, E_2, T
-    REAL(DP) :: DetailedBalance
-    REAL(DP) :: Exponent
-
-    Exponent = - ( E_1 + E_2 ) / ( BoltzmannConstant * T )
-
-    IF ( Exponent <= LOG( TINY( One ) ) ) THEN
-      DetailedBalance = Zero
-    ELSE
-      DetailedBalance = EXP( MIN( Exponent, Zero ) )
-    END IF
-
-  END FUNCTION DetailedBalance_Pair
-
-
-  FUNCTION CachedDetailedBalanceScattering &
-    ( iE1, iE2, iX, E, T, Cache_Option ) RESULT( DetailedBalance )
+  PURE SUBROUTINE BalanceDiscreteScattering( Forward, Reverse, A, B )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-
-    INTEGER,  INTENT(in) :: iE1, iE2, iX
-    REAL(DP), INTENT(in) :: E(:), T(:)
-    REAL(DP), INTENT(in), OPTIONAL :: Cache_Option(:,:,:)
-    REAL(DP) :: DetailedBalance
-
-    IF( PRESENT( Cache_Option ) )THEN
-      DetailedBalance = Cache_Option(iE1,iE2,iX)
+    REAL(DP), INTENT(inout) :: Forward, Reverse
+    REAL(DP), INTENT(in) :: A, B
+    REAL(DP) :: VacancyA, VacancyB, Mantissa
+    INTEGER :: BinaryExponent
+    ! Forward consumes A and produces B; preserve its physical normalization.
+    IF( A == Zero .AND. B == Zero ) RETURN
+    IF( A == Zero .AND. B > Zero )THEN
+      Reverse = Zero
+    ELSE IF( B == Zero .AND. A > Zero )THEN
+      Forward = Zero
+    ELSE IF( Forward == Zero )THEN
+      Reverse = Zero
+    ELSE IF( A > Zero .AND. A < One .AND. B > Zero .AND. B < One )THEN
+      VacancyA = One - A
+      VacancyB = One - B
+      Mantissa = FRACTION(Forward)*FRACTION(A)*FRACTION(VacancyB) &
+                   / ( FRACTION(B)*FRACTION(VacancyA) )
+      BinaryExponent = EXPONENT(Forward)+EXPONENT(A)+EXPONENT(VacancyB) &
+                         -EXPONENT(B)-EXPONENT(VacancyA)
+      Reverse = SCALE(Mantissa,BinaryExponent)
     ELSE
-      DetailedBalance = DetailedBalance_InelasticScattering &
-        ( MIN( E(iE1), E(iE2) ), MAX( E(iE1), E(iE2) ), T(iX) )
+      Reverse = Forward*DiscreteScatteringBalance(B,A)
     END IF
+  END SUBROUTINE BalanceDiscreteScattering
 
-  END FUNCTION CachedDetailedBalanceScattering
-
-
-  FUNCTION CachedDetailedBalancePair &
-    ( iE1, iE2, iX, E, T, Cache_Option ) RESULT( DetailedBalance )
+  PURE SUBROUTINE BalanceDiscretePair( Production, Annihilation, A, B )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-
-    INTEGER,  INTENT(in) :: iE1, iE2, iX
-    REAL(DP), INTENT(in) :: E(:), T(:)
-    REAL(DP), INTENT(in), OPTIONAL :: Cache_Option(:,:,:)
-    REAL(DP) :: DetailedBalance
-
-    IF( PRESENT( Cache_Option ) )THEN
-      DetailedBalance = Cache_Option(iE1,iE2,iX)
+    REAL(DP), INTENT(inout) :: Production, Annihilation
+    REAL(DP), INTENT(in) :: A, B
+    REAL(DP) :: Factor
+    Factor = DiscretePairBalance(A,B)
+    IF( Factor == Zero )THEN
+      Production = Zero
     ELSE
-      DetailedBalance = DetailedBalance_Pair( E(iE1), E(iE2), T(iX) )
+      Production = Annihilation*Factor
     END IF
-
-  END FUNCTION CachedDetailedBalancePair
-
+  END SUBROUTINE BalanceDiscretePair
 
   FUNCTION FermiDiracComplement_Scalar( E, Mu, kT ) RESULT( Complement )
 #if defined(THORNADO_OMP_OL)
@@ -516,7 +436,7 @@ CONTAINS
   SUBROUTINE ComputeEquilibriumDistributions &
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, D, T, Ye, Ym, f0, &
       OpacityMask_Option, ElectronChargedCurrentMask_Option, &
-      MuonChargedCurrentMask_Option )
+      MuonChargedCurrentMask_Option, Retained_Option )
 
     ! --- Equilibrium Neutrino Distributions (Multiple D,T,Y) ---
 
@@ -529,6 +449,7 @@ CONTAINS
     REAL(DP), INTENT(in)  :: Ye(iX_B:iX_E)
     REAL(DP), INTENT(in)  :: Ym(iX_B:iX_E)
     REAL(DP), INTENT(out) :: f0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
+    TYPE(RetainedReal), INTENT(out), OPTIONAL :: Retained_Option(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL, INTENT(in), OPTIONAL :: OpacityMask_Option(:,iX_B:)
     LOGICAL, INTENT(in), OPTIONAL :: &
       ElectronChargedCurrentMask_Option(iX_B:iX_E)
@@ -537,7 +458,7 @@ CONTAINS
 
     REAL(DP) :: Mnue(iX_B:iX_E)
     REAL(DP) :: Mnum(iX_B:iX_E)
-    REAL(DP) :: M, kT
+    REAL(DP) :: M, kT, Vacancy, Susceptibility
     LOGICAL  :: ElectronChargedCurrentMask(iX_B:iX_E)
     LOGICAL  :: MuonChargedCurrentMask(iX_B:iX_E)
     INTEGER  :: iE, iS, iX
@@ -551,6 +472,14 @@ CONTAINS
     !$ACC CREATE( f0, Mnue, Mnum ) &
     !$ACC COPYIN( E, D, T, Ye, Ym )
 #endif
+
+    IF( PRESENT(Retained_Option) )THEN
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA MAP(alloc: Retained_Option)
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA CREATE(Retained_Option)
+#endif
+    END IF
 
     ! --- Compute Chemical Potentials ---
 
@@ -579,13 +508,13 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
-    !$OMP PRIVATE( M, kT )
+    !$OMP PRIVATE( M, kT, Vacancy, Susceptibility )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( M, kT )
+    !$ACC PRIVATE( M, kT, Vacancy, Susceptibility )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( M, kT )
+    !$OMP PRIVATE( M, kT, Vacancy, Susceptibility )
 #endif
 
     DO iX = iX_B, iX_E
@@ -601,8 +530,17 @@ CONTAINS
         M = Zero
       END IF
 
-      f0(iE,iS,iX) &
-        = FermiDirac_Scalar( E(iE), M, kT )
+      IF( PRESENT(Retained_Option) )THEN
+        CALL FermiDiracPair(E(iE),M,kT,f0(iE,iS,iX),Vacancy,Susceptibility)
+        IF( E(iE)>=M )THEN
+          Retained_Option(iE,iS,iX)=Retain(f0(iE,iS,iX))
+        ELSE
+          Retained_Option(iE,iS,iX)=One-Retain(Vacancy)
+        END IF
+        f0(iE,iS,iX)=RetainedValue(Retained_Option(iE,iS,iX))
+      ELSE
+        f0(iE,iS,iX)=FermiDirac_Scalar(E(iE),M,kT)
+      END IF
 
     END DO
     END DO
@@ -622,11 +560,19 @@ CONTAINS
     !$ACC COPYOUT( f0 )
 #endif
 
+    IF( PRESENT(Retained_Option) )THEN
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA MAP(from: Retained_Option)
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA COPYOUT(Retained_Option)
+#endif
+    END IF
+
   END SUBROUTINE ComputeEquilibriumDistributions
 
 
   SUBROUTINE LimitEquilibriumDistributions_DG &
-    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, f0, f0_Max_Option )
+    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, f0, f0_Max_Option, Retained_Option )
 
     ! --- Equilibrium Neutrino Distributions (Multiple D,T,Y) ---
 
@@ -636,12 +582,16 @@ CONTAINS
     REAL(DP), INTENT(in)   , TARGET :: E(iE_B:iE_E)
     REAL(DP), INTENT(inout), TARGET :: f0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(in),  OPTIONAL :: f0_Max_Option
+    TYPE(RetainedReal), INTENT(inout), OPTIONAL, TARGET :: Retained_Option(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     REAL(DP), POINTER :: E_Q(:,:), f0_Q(:,:,:,:)
 
     REAL(DP), ALLOCATABLE :: f0_K(:,:,:)
+    TYPE(RetainedReal), POINTER :: Retained_Q(:,:,:,:)
+    TYPE(RetainedReal), ALLOCATABLE :: Retained_K(:,:,:)
+    TYPE(RetainedReal) :: SumWeight,SumTarget,Minimum,Maximum,PopulationFloor,Face,ThetaRetained,Ratio
 
-    REAL(DP) :: N_K, V_K, f0_Min, f0_Max, f0_P, Min_K, Max_K, Theta
+    REAL(DP) :: EnergyScale, EnergyWeight, N_K, V_K, f0_Min, f0_Max, f0_P, Min_K, Max_K, Theta
     INTEGER  :: iE, iS, iX, iNodeE, iP_E, nE, nS, nX
 
     IF ( PRESENT( f0_Max_Option ) ) THEN
@@ -653,6 +603,104 @@ CONTAINS
     nE = ( iE_E - iE_B + 1 ) / nDOFE
     nS = ( iS_E - iS_B + 1 )
     nX = ( iX_E - iX_B + 1 )
+
+    IF( PRESENT(Retained_Option) )THEN
+      E_Q(1:nDOFE,1:nE)=>E(:)
+      f0_Q(1:nDOFE,1:nE,1:nS,1:nX)=>f0(:,:,:)
+      Retained_Q(1:nDOFE,1:nE,1:nS,1:nX)=>Retained_Option(:,:,:)
+      ALLOCATE(Retained_K(nE,nS,nX))
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA MAP(to:E,Retained_Option) MAP(alloc:f0,Retained_K)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE(SumWeight,SumTarget,EnergyScale,EnergyWeight,iNodeE)
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA COPYIN(E,Retained_Option) CREATE(f0,Retained_K)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC PRIVATE(SumWeight,SumTarget,EnergyScale,EnergyWeight,iNodeE) &
+    !$ACC PRESENT(WeightsE)
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE(SumWeight,SumTarget,EnergyScale,EnergyWeight,iNodeE)
+#endif
+      DO iX=1,nX
+      DO iS=1,nS
+      DO iE=1,nE
+        EnergyScale=MAXVAL(ABS(E_Q(:,iE)))
+        SumWeight=Zero
+        SumTarget=Zero
+        DO iNodeE=1,nDOFE
+          EnergyWeight=WeightsE(iNodeE)*(E_Q(iNodeE,iE)/EnergyScale)**2
+          SumWeight=SumWeight+EnergyWeight
+          SumTarget=SumTarget+EnergyWeight*Retained_Q(iNodeE,iE,iS,iX)
+        END DO
+        Retained_K(iE,iS,iX)=SumTarget/SumWeight
+        IF( RetainedValue(Retained_K(iE,iS,iX)-f0_Max)>Zero )THEN
+          Retained_K(iE,iS,iX)=f0_Max
+          DO iNodeE=1,nDOFE
+            Retained_Q(iNodeE,iE,iS,iX)=f0_Max
+          END DO
+        END IF
+      END DO
+      END DO
+      END DO
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE(PopulationFloor,Minimum,Maximum,Face,ThetaRetained,Ratio,iNodeE,iP_E)
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC PRIVATE(PopulationFloor,Minimum,Maximum,Face,ThetaRetained,Ratio,iNodeE,iP_E) &
+    !$ACC PRESENT(InterpMat_E)
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE(PopulationFloor,Minimum,Maximum,Face,ThetaRetained,Ratio,iNodeE,iP_E)
+#endif
+      DO iX=1,nX
+      DO iS=1,nS
+      DO iE=1,nE
+        PopulationFloor=Zero
+        IF( iE<nE )THEN
+          PopulationFloor=Retained_K(iE+1,iS,iX)
+        ELSE IF( nE>1 )THEN
+          IF( RetainedValue(Retained_K(nE-1,iS,iX))>Zero ) &
+            PopulationFloor=Retained_K(nE,iS,iX)*(Retained_K(nE,iS,iX)/Retained_K(nE-1,iS,iX))
+        END IF
+        Minimum=PopulationFloor
+        Maximum=f0_Max
+        DO iP_E=1,nDOFE+2
+          ! Difference form preserves the polynomial's partition of unity.
+          Face=Retained_Q(1,iE,iS,iX)
+          DO iNodeE=2,nDOFE
+            Face=Face+InterpMat_E(iP_E,iNodeE) &
+              *(Retained_Q(iNodeE,iE,iS,iX)-Retained_Q(1,iE,iS,iX))
+          END DO
+          IF( RetainedValue(Face-Minimum)<Zero ) Minimum=Face
+          IF( RetainedValue(Face-Maximum)>Zero ) Maximum=Face
+        END DO
+        IF( RetainedValue(Minimum-PopulationFloor)<Zero .OR. RetainedValue(Maximum-f0_Max)>Zero )THEN
+          ThetaRetained=One
+          Ratio=RetainedAbs((PopulationFloor-Retained_K(iE,iS,iX))/(Minimum-Retained_K(iE,iS,iX)+SqrtTiny))
+          IF( RetainedValue(Ratio-ThetaRetained)<Zero ) ThetaRetained=Ratio
+          Ratio=RetainedAbs((Retain(f0_Max)-Retained_K(iE,iS,iX))/(Maximum-Retained_K(iE,iS,iX)+SqrtTiny))
+          IF( RetainedValue(Ratio-ThetaRetained)<Zero ) ThetaRetained=Ratio
+          DO iNodeE=1,nDOFE
+            Retained_Q(iNodeE,iE,iS,iX)=(One-ThetaRetained)*Retained_K(iE,iS,iX) &
+              +ThetaRetained*Retained_Q(iNodeE,iE,iS,iX)
+          END DO
+        END IF
+        DO iNodeE=1,nDOFE
+          f0_Q(iNodeE,iE,iS,iX)=RetainedValue(Retained_Q(iNodeE,iE,iS,iX))
+        END DO
+      END DO
+      END DO
+      END DO
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA MAP(from:f0,Retained_Option) MAP(release:E,Retained_K)
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA COPYOUT(f0,Retained_Option) DELETE(E,Retained_K)
+#endif
+      DEALLOCATE(Retained_K)
+      RETURN
+    END IF
 
     ALLOCATE( f0_K(nE,nS,nX) )
 
@@ -675,14 +723,14 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
-    !$OMP PRIVATE( V_K, N_K )
+    !$OMP PRIVATE( V_K, N_K, EnergyScale, EnergyWeight )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( V_K, N_K ) &
+    !$ACC PRIVATE( V_K, N_K, EnergyScale, EnergyWeight ) &
     !$ACC PRESENT( WeightsE )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( V_K, N_K )
+    !$OMP PRIVATE( V_K, N_K, EnergyScale, EnergyWeight )
 #endif
     DO iX = 1, nX
     DO iS = 1, nS
@@ -691,9 +739,12 @@ CONTAINS
       V_K = Zero
       N_K = Zero
 
+      ! The common energy scale cancels from the weighted average.
+      EnergyScale = MAXVAL( ABS(E_Q(:,iE)) )
       DO iNodeE = 1, nDOFE
-        V_K = V_K + WeightsE(iNodeE) * E_Q(iNodeE,iE)**2
-        N_K = N_K + WeightsE(iNodeE) * E_Q(iNodeE,iE)**2 * f0_Q(iNodeE,iE,iS,iX)
+        EnergyWeight = WeightsE(iNodeE) * ( E_Q(iNodeE,iE) / EnergyScale )**2
+        V_K = V_K + EnergyWeight
+        N_K = N_K + EnergyWeight * f0_Q(iNodeE,iE,iS,iX)
       END DO
 
       f0_K(iE,iS,iX) = N_K / V_K
@@ -1836,7 +1887,7 @@ CONTAINS
     CASE( 2 )
       CALL ComputeNeutrinoOpacities_EC_NuM_Nucleons_2D &
              ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, &
-               E, T, Mumu, &
+               E, D, T, Ye, Ym, Mumu, &
                Mun, Mn_eff, Un, Mup, Mp_eff, Up, &
                Opacity_Mask, opEC )
     END SELECT
@@ -1991,7 +2042,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeNeutrinoOpacities_EC_NuM_Nucleons_2D &
-    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, T, &
+    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, D, T, Ye, Ym, &
       Mumu, Mun, Mn_eff, Un, Mup, Mp_eff, Up, Opacity_Mask, opEC )
 
     ! --- Muon Capture Opacities (Multiple D,T,Y) ---
@@ -2000,6 +2051,7 @@ CONTAINS
     INTEGER,  INTENT(in)    :: iS_B, iS_E
     INTEGER,  INTENT(in)    :: iX_B, iX_E
     REAL(DP), INTENT(in)    :: E(iE_B:iE_E)
+    REAL(DP), INTENT(in)    :: D(iX_B:iX_E),Ye(iX_B:iX_E),Ym(iX_B:iX_E)
     REAL(DP), INTENT(in)    :: T(iX_B:iX_E)
     REAL(DP), INTENT(in)    :: Mumu(iX_B:iX_E)
     REAL(DP), INTENT(in)    :: Mun(iX_B:iX_E)
@@ -2164,7 +2216,7 @@ CONTAINS
     REAL(DP) :: Mumu_P, Mun_P, Mn_eff_P, Un_P
     REAL(DP) :: Mup_P, Mp_eff_P, Up_P
     REAL(DP) :: RawIntegral, FinalOpacity, CorrectedOpacity
-    REAL(DP) :: Mnum, kT, Exponent
+    REAL(DP) :: Mnum, kT, ExponentValue
     REAL(DP) :: NodeContribution
     INTEGER  :: iE, iReaction, iQ1, iQ2, iS, nRows, ierr
     TYPE(CC2D_CallData) :: CallData
@@ -2258,12 +2310,12 @@ CONTAINS
         CALL CC2D_ApplyPrefactor( CallData, FinalOpacity )
         IF( iReaction == 1 )THEN
           iS = iNuM
-          Exponent = ( Mnum-E(iE) ) / kT
+          ExponentValue = ( Mnum-E(iE) ) / kT
         ELSE
           iS = iNuM_Bar
-          Exponent = ( -Mnum-E(iE) ) / kT
+          ExponentValue = ( -Mnum-E(iE) ) / kT
         END IF
-        CorrectedOpacity = DivideByFermiDirac( FinalOpacity, Exponent )
+        CorrectedOpacity = DivideByFermiDirac( FinalOpacity, ExponentValue )
 
         WRITE(iFile,'(2I6,ES26.16E3,1X,L1,2ES26.16E3,I8,3ES26.16E3)') &
           iE, iReaction, E_P, CallData % HasPhaseSpace, &
@@ -2779,7 +2831,7 @@ CONTAINS
   SUBROUTINE ComputeNeutrinoOpacityRates_NNS &
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       J, Phi_NNS_0, Phi_NbNS_0, Eta, Chi, R, &
-      Opacity_Mask, DetailedBalanceScattering_Option, EnergyTransfer_Option )
+      Opacity_Mask, J0, EnergyTransfer_Option )
 
     ! --- Neutrino-Nucleon Scattering Rates (Multiple J) ---
 
@@ -2797,9 +2849,9 @@ CONTAINS
     REAL(DP), INTENT(out) :: Chi     (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: R       (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalanceScattering_Option &
-        (iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0 &
+        (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     ! Fully weighted fluid-energy source for this spectral row. Half of
     ! each ordered event is counted; sum rows/species for the total.
@@ -2813,13 +2865,13 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_In, Phi_Out, iC ) &
-    !$OMP MAP( to: Phi_NNS_0, Phi_NbNS_0, T, E, W2, J, D, &
+    !$OMP MAP( to: Phi_NNS_0, Phi_NbNS_0, T, E, W2, J, J0, D, &
     !$OMP          Opacity_Mask ) &
     !$OMP MAP( from: Eta, Chi, R, EnergyTransfer_Option )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_In, Phi_Out, iC ) &
-    !$ACC COPYIN( Phi_NNS_0, Phi_NbNS_0, T, E, W2, J, D, &
+    !$ACC COPYIN( Phi_NNS_0, Phi_NbNS_0, T, E, W2, J, J0, D, &
     !$ACC         Opacity_Mask ) &
     !$ACC COPYOUT( Eta, Chi, R, EnergyTransfer_Option )
 #elif defined( THORNADO_OMP    )
@@ -2843,13 +2895,15 @@ CONTAINS
           DO iE1 = iE_B, iE_E
 
             IF ( iE1 <= iE2 ) THEN
-              DetBal = CachedDetailedBalanceScattering &
-                ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
               Phi_Out = Phi_NNS_0(iE1,iE2,iX) * UnitNNS
               Phi_In  = Phi_Out * DetBal
             ELSE
-              DetBal = CachedDetailedBalanceScattering &
-                ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
               Phi_In  = Phi_NNS_0(iE2,iE1,iX) * UnitNNS
               Phi_Out = Phi_In * DetBal
             END IF
@@ -2872,13 +2926,15 @@ CONTAINS
           DO iE1 = iE_B, iE_E
 
             IF ( iE1 <= iE2 ) THEN
-              DetBal = CachedDetailedBalanceScattering &
-                ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
               Phi_Out = Phi_NbNS_0(iE1,iE2,iX) * UnitNNS
               Phi_In  = Phi_Out * DetBal
             ELSE
-              DetBal = CachedDetailedBalanceScattering &
-                ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
               Phi_In  = Phi_NbNS_0(iE2,iE1,iX) * UnitNNS
               Phi_Out = Phi_In * DetBal
             END IF
@@ -2919,7 +2975,7 @@ CONTAINS
       H_1, H_2, H_3, &
       Phi_NNS_1, Phi_NbNS_1, &
       L_In_1, L_In_2, L_In_3, L_Out_1, L_Out_2, L_Out_3, Opacity_Mask, &
-      DetailedBalanceScattering_Option )
+      J0 )
 
     ! --- Neutrino-Nucleon Scattering Rates (Linear Corrections) ---
 
@@ -2942,9 +2998,9 @@ CONTAINS
     REAL(DP), INTENT(out) :: L_Out_2   (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: L_Out_3   (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalanceScattering_Option &
-        (iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0 &
+        (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     REAL(DP) :: DetBal, Phi_1_In, Phi_1_Out
     REAL(DP) :: SUM1, SUM2, SUM3, SUM4, SUM5, SUM6
@@ -2954,14 +3010,14 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iC, SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$OMP          Phi_1_In, Phi_1_Out ) &
-    !$OMP MAP( to: Phi_NNS_1, Phi_NbNS_1, T, E, W2, H_1, H_2, H_3, &
+    !$OMP MAP( to: Phi_NNS_1, Phi_NbNS_1, T, E, W2, H_1, H_2, H_3, J0, &
     !$OMP          D, Opacity_Mask ) &
     !$OMP MAP( from: L_In_1, L_In_2, L_In_3, L_Out_1, L_Out_2, L_Out_3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( iC, SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$ACC          Phi_1_In, Phi_1_Out ) &
-    !$ACC COPYIN( Phi_NNS_1, Phi_NbNS_1, T, E, W2, H_1, H_2, H_3, &
+    !$ACC COPYIN( Phi_NNS_1, Phi_NbNS_1, T, E, W2, H_1, H_2, H_3, J0, &
     !$ACC         D, Opacity_Mask ) &
     !$ACC COPYOUT( L_In_1, L_In_2, L_In_3, L_Out_1, L_Out_2, L_Out_3 )
 #elif defined( THORNADO_OMP    )
@@ -2988,25 +3044,28 @@ CONTAINS
 
           IF ( iC == iNu ) THEN
             IF ( iE1 <= iE2 ) THEN
-              DetBal = CachedDetailedBalanceScattering &
-                ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
               Phi_1_Out = Phi_NNS_1(iE1,iE2,iX) * UnitNNS
               Phi_1_In  = Phi_1_Out * DetBal
             ELSE
-              DetBal = CachedDetailedBalanceScattering &
-                ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
               Phi_1_In  = Phi_NNS_1(iE2,iE1,iX) * UnitNNS
               Phi_1_Out = Phi_1_In * DetBal
             END IF
           ELSE
             IF ( iE1 <= iE2 ) THEN
-              DetBal = DetailedBalance_InelasticScattering &
-                         ( E(iE1), E(iE2), T(iX) )
+              DetBal = DiscreteScatteringBalance &
+                ( J0(iE1,iS,iX), J0(iE2,iS,iX), E(iE1), E(iE2), T(iX) )
               Phi_1_Out = Phi_NbNS_1(iE1,iE2,iX) * UnitNNS
               Phi_1_In  = Phi_1_Out * DetBal
             ELSE
-              DetBal = CachedDetailedBalanceScattering &
-                ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
               Phi_1_In  = Phi_NbNS_1(iE2,iE1,iX) * UnitNNS
               Phi_1_Out = Phi_1_In * DetBal
             END IF
@@ -3141,7 +3200,7 @@ CONTAINS
   SUBROUTINE ComputeNeutrinoOpacityRates_NES &
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       J, H_I, H_II, Eta, Chi, R, Opacity_Mask, &
-      DetailedBalanceScattering_Option, EnergyTransfer_Option )
+      J0, EnergyTransfer_Option )
 
     ! --- Neutrino-Electron Scattering Rates (Multiple J) ---
 
@@ -3159,9 +3218,9 @@ CONTAINS
     REAL(DP), INTENT(out) :: Chi (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: R   (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalanceScattering_Option &
-        (iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0 &
+        (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     ! Fully weighted fluid-energy source for this spectral row. Half of
     ! each ordered event is counted; sum rows/species for the total.
@@ -3175,12 +3234,12 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_In, Phi_Out ) &
-    !$OMP MAP( to: H_I, H_II, T, E, W2, J, D, Opacity_Mask ) &
+    !$OMP MAP( to: H_I, H_II, T, E, W2, J, J0, D, Opacity_Mask ) &
     !$OMP MAP( from: Eta, Chi, R, EnergyTransfer_Option )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_In, Phi_Out ) &
-    !$ACC COPYIN( H_I, H_II, T, E, W2, J, D, Opacity_Mask ) &
+    !$ACC COPYIN( H_I, H_II, T, E, W2, J, J0, D, Opacity_Mask ) &
     !$ACC COPYOUT( Eta, Chi, R, EnergyTransfer_Option ) &
     !$ACC PRESENT( C1, C2 )
 #elif defined( THORNADO_OMP    )
@@ -3201,14 +3260,16 @@ CONTAINS
         DO iE1 = iE_B, iE_E
 
           IF ( iE1 <= iE2 ) THEN
-            DetBal = CachedDetailedBalanceScattering &
-              ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+            DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
             Phi_Out = (   C1(iS) * H_I (iE1,iE2,iX) &
                         + C2(iS) * H_II(iE1,iE2,iX) ) * UnitNES
             Phi_In  = Phi_Out * DetBal
           ELSE
-            DetBal = CachedDetailedBalanceScattering &
-              ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+            DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
             Phi_In  = (   C1(iS) * H_I (iE2,iE1,iX) &
                         + C2(iS) * H_II(iE2,iE1,iX) ) * UnitNES
             Phi_Out = Phi_In * DetBal
@@ -3247,7 +3308,7 @@ CONTAINS
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       H_1, H_2, H_3, &
       H_I_1, H_II_1, L_In_1, L_In_2, L_In_3, L_Out_1, L_Out_2, L_Out_3, &
-      Opacity_Mask, DetailedBalanceScattering_Option )
+      Opacity_Mask, J0 )
 
     ! --- Neutrino-Electron Scattering Rates (Linear Corrections) ---
 
@@ -3270,9 +3331,9 @@ CONTAINS
     REAL(DP), INTENT(out) :: L_Out_2(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: L_Out_3(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalanceScattering_Option &
-        (iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0 &
+        (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     REAL(DP) :: DetBal, Phi_1_Out, Phi_1_In
     REAL(DP) :: SUM1, SUM2, SUM3, SUM4, SUM5, SUM6
@@ -3282,14 +3343,14 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$OMP          Phi_1_In, Phi_1_Out ) &
-    !$OMP MAP( to: H_I_1, H_II_1, T, E, W2, H_1, H_2, H_3, D, &
+    !$OMP MAP( to: H_I_1, H_II_1, T, E, W2, H_1, H_2, H_3, J0, D, &
     !$OMP          Opacity_Mask ) &
     !$OMP MAP( from: L_In_1, L_In_2, L_In_3, L_Out_1, L_Out_2, L_Out_3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$ACC          Phi_1_In, Phi_1_Out ) &
-    !$ACC COPYIN( H_I_1, H_II_1, T, E, W2, H_1, H_2, H_3, D, &
+    !$ACC COPYIN( H_I_1, H_II_1, T, E, W2, H_1, H_2, H_3, J0, D, &
     !$ACC         Opacity_Mask ) &
     !$ACC COPYOUT( L_In_1, L_In_2, L_In_3, L_Out_1, L_Out_2, L_Out_3 ) &
     !$ACC PRESENT( C1, C2 )
@@ -3314,14 +3375,16 @@ CONTAINS
         DO iE1 = iE_B, iE_E
 
           IF ( iE1 <= iE2 ) THEN
-            DetBal = CachedDetailedBalanceScattering &
-              ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+            DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
             Phi_1_Out = (   C1(iS) * H_I_1 (iE1,iE2,iX) &
                           + C2(iS) * H_II_1(iE1,iE2,iX) ) * UnitNES
             Phi_1_In  = Phi_1_Out * DetBal
           ELSE
-            DetBal = CachedDetailedBalanceScattering &
-              ( iE1, iE2, iX, E, T, DetailedBalanceScattering_Option )
+            DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
             Phi_1_In  = (   C1(iS) * H_I_1 (iE2,iE1,iX) &
                           + C2(iS) * H_II_1(iE2,iE1,iX) ) * UnitNES
             Phi_1_Out = Phi_1_In * DetBal
@@ -3460,7 +3523,7 @@ CONTAINS
   SUBROUTINE ComputeNeutrinoOpacityRates_Pair &
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       J, J_I, J_II, Eta, Chi, R, Opacity_Mask, &
-      DetailedBalancePair_Option, EnergyTransfer_Option )
+      J0, EnergyTransfer_Option )
 
     ! --- Pair Rates (Multiple J) ---
 
@@ -3478,8 +3541,8 @@ CONTAINS
     REAL(DP), INTENT(out) :: Chi (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: R   (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalancePair_Option(iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     ! Fully weighted fluid-energy source for this spectral row. Half of
     ! each ordered event is counted; sum rows/species for the total.
@@ -3494,13 +3557,13 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Pro, &
     !$OMP          Phi_0_Ann ) &
-    !$OMP MAP( to: J_I, J_II, T, E, W2, J, D, Opacity_Mask ) &
+    !$OMP MAP( to: J_I, J_II, T, E, W2, J, J0, D, Opacity_Mask ) &
     !$OMP MAP( from: Eta, Chi, R, EnergyTransfer_Option )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Pro, &
     !$ACC          Phi_0_Ann ) &
-    !$ACC COPYIN( J_I, J_II, T, E, W2, J, D, Opacity_Mask ) &
+    !$ACC COPYIN( J_I, J_II, T, E, W2, J, J0, D, Opacity_Mask ) &
     !$ACC COPYOUT( Eta, Chi, R, EnergyTransfer_Option ) &
     !$ACC PRESENT( C1, C2 )
 #elif defined( THORNADO_OMP    )
@@ -3524,8 +3587,8 @@ CONTAINS
 
         DO iE1 = iE_B, iE_E
 
-          DetBal = CachedDetailedBalancePair &
-            ( iE1, iE2, iX, E, T, DetailedBalancePair_Option )
+          DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
 
           IF ( iE1 <= iE2 ) THEN
             Phi_0_Ann = (   C1(iS) * J_I (iE1,iE2,iX) &
@@ -3569,7 +3632,7 @@ CONTAINS
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       H_1, H_2, H_3, &
       J_I_1, J_II_1, L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3, &
-      Opacity_Mask, DetailedBalancePair_Option )
+      Opacity_Mask, J0 )
 
     ! --- e^+ e^- Pair Rates (Linear Corrections) ---
 
@@ -3592,8 +3655,8 @@ CONTAINS
     REAL(DP), INTENT(out) :: L_Ann_2(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: L_Ann_3(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalancePair_Option(iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     REAL(DP) :: DetBal, Phi_1_Ann, Phi_1_Pro
     REAL(DP) :: SUM1, SUM2, SUM3, SUM4, SUM5, SUM6
@@ -3603,14 +3666,14 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$OMP          Phi_1_Pro, Phi_1_Ann ) &
-    !$OMP MAP( to: J_I_1, J_II_1, T, E, W2, H_1, H_2, H_3, D, &
+    !$OMP MAP( to: J_I_1, J_II_1, T, E, W2, H_1, H_2, H_3, J0, D, &
     !$OMP          Opacity_Mask ) &
     !$OMP MAP( from: L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( iS_A, SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$ACC          Phi_1_Pro, Phi_1_Ann ) &
-    !$ACC COPYIN( J_I_1, J_II_1, T, E, W2, H_1, H_2, H_3, D, &
+    !$ACC COPYIN( J_I_1, J_II_1, T, E, W2, H_1, H_2, H_3, J0, D, &
     !$ACC         Opacity_Mask ) &
     !$ACC COPYOUT( L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3 ) &
     !$ACC PRESENT( C1, C2 )
@@ -3637,8 +3700,8 @@ CONTAINS
 
         DO iE1 = iE_B, iE_E
 
-          DetBal = CachedDetailedBalancePair &
-            ( iE1, iE2, iX, E, T, DetailedBalancePair_Option )
+          DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
 
           IF ( iE1 <= iE2 ) THEN
             Phi_1_Ann = (   C1(iS) * J_I_1 (iE1,iE2,iX) &
@@ -3809,7 +3872,7 @@ CONTAINS
   SUBROUTINE ComputeNeutrinoOpacityRates_NuPair &
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       J, J_I, J_II, Eta, Chi, R, Opacity_Mask, &
-      DetailedBalancePair_Option, EnergyTransfer_Option )
+      J0, EnergyTransfer_Option )
 
     ! --- Pair Rates (Multiple J) ---
 
@@ -3827,8 +3890,8 @@ CONTAINS
     REAL(DP), INTENT(out) :: Chi (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: R   (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalancePair_Option(iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     ! Fully weighted fluid-energy source for this spectral row. Half of
     ! each ordered event is counted; sum rows/species for the total.
@@ -3843,13 +3906,13 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Pro, &
     !$OMP          Phi_0_Ann ) &
-    !$OMP MAP( to: J_I, J_II, T, E, W2, J, D, Opacity_Mask ) &
+    !$OMP MAP( to: J_I, J_II, T, E, W2, J, J0, D, Opacity_Mask ) &
     !$OMP MAP( from: Eta, Chi, R, EnergyTransfer_Option )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Pro, &
     !$ACC          Phi_0_Ann ) &
-    !$ACC COPYIN( J_I, J_II, T, E, W2, J, D, Opacity_Mask ) &
+    !$ACC COPYIN( J_I, J_II, T, E, W2, J, J0, D, Opacity_Mask ) &
     !$ACC COPYOUT( Eta, Chi, R, EnergyTransfer_Option ) &
     !$ACC PRESENT( C1_NuPair, C2_NuPair )
 #elif defined( THORNADO_OMP    )
@@ -3873,8 +3936,8 @@ CONTAINS
 
           DO iE1 = iE_B, iE_E
 
-            DetBal = CachedDetailedBalancePair &
-              ( iE1, iE2, iX, E, T, DetailedBalancePair_Option )
+            DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
 
             IF ( iE1 <= iE2 ) THEN
               Phi_0_Ann = (   C1_NuPair(iS) * J_I (iE1,iE2,iX) &
@@ -3918,7 +3981,7 @@ CONTAINS
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       H_1, H_2, H_3, &
       J_I_1, J_II_1, L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3, &
-      Opacity_Mask, DetailedBalancePair_Option )
+      Opacity_Mask, J0 )
 
     ! --- nue+nuebar Pair Rates (Linear Corrections) ---
 
@@ -3941,8 +4004,8 @@ CONTAINS
     REAL(DP), INTENT(out) :: L_Ann_2(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: L_Ann_3(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalancePair_Option(iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     REAL(DP) :: DetBal, Phi_1_Ann, Phi_1_Pro
     REAL(DP) :: SUM1, SUM2, SUM3, SUM4, SUM5, SUM6
@@ -3952,14 +4015,14 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$OMP          Phi_1_Pro, Phi_1_Ann ) &
-    !$OMP MAP( to: J_I_1, J_II_1, T, E, W2, H_1, H_2, H_3, D, &
+    !$OMP MAP( to: J_I_1, J_II_1, T, E, W2, H_1, H_2, H_3, J0, D, &
     !$OMP          Opacity_Mask ) &
     !$OMP MAP( from: L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( iS_A, SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$ACC          Phi_1_Pro, Phi_1_Ann ) &
-    !$ACC COPYIN( J_I_1, J_II_1, T, E, W2, H_1, H_2, H_3, D, &
+    !$ACC COPYIN( J_I_1, J_II_1, T, E, W2, H_1, H_2, H_3, J0, D, &
     !$ACC         Opacity_Mask ) &
     !$ACC COPYOUT( L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3 ) &
     !$ACC PRESENT( C1_NuPair, C2_NuPair )
@@ -3986,8 +4049,8 @@ CONTAINS
 
         DO iE1 = iE_B, iE_E
 
-          DetBal = CachedDetailedBalancePair &
-            ( iE1, iE2, iX, E, T, DetailedBalancePair_Option )
+          DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
 
           IF ( iE1 <= iE2 ) THEN
             Phi_1_Ann = (   C1_NuPair(iS) * J_I_1 (iE1,iE2,iX) &
@@ -4123,7 +4186,7 @@ CONTAINS
   SUBROUTINE ComputeNeutrinoOpacityRates_Brem &
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       J, S_Sigma, Eta, Chi, R, Opacity_Mask, &
-      DetailedBalancePair_Option, EnergyTransfer_Option )
+      J0, EnergyTransfer_Option )
 
     ! --- Brem Rates (Multiple J) ---
 
@@ -4140,8 +4203,8 @@ CONTAINS
     REAL(DP), INTENT(out) :: Chi    (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: R      (iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalancePair_Option(iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     ! Fully weighted fluid-energy source for this spectral row. Half of
     ! each ordered event is counted; sum rows/species for the total.
@@ -4161,13 +4224,13 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Ann, &
     !$OMP          Phi_0_Pro, medium_fac ) &
-    !$OMP MAP( to: S_Sigma, T, E, W2, J, D, Opacity_Mask ) &
+    !$OMP MAP( to: S_Sigma, T, E, W2, J, J0, D, Opacity_Mask ) &
     !$OMP MAP( from: Eta, Chi, R, EnergyTransfer_Option )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Ann, &
     !$ACC          Phi_0_Pro, medium_fac ) &
-    !$ACC COPYIN( S_Sigma, T, E, W2, J, D, Opacity_Mask ) &
+    !$ACC COPYIN( S_Sigma, T, E, W2, J, J0, D, Opacity_Mask ) &
     !$ACC COPYOUT( Eta, Chi, R, EnergyTransfer_Option )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(3) &
@@ -4195,8 +4258,8 @@ CONTAINS
 
         DO iE1 = iE_B, iE_E
 
-          DetBal = CachedDetailedBalancePair &
-            ( iE1, iE2, iX, E, T, DetailedBalancePair_Option )
+          DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
 
           IF ( iE1 <= iE2 ) THEN
             Phi_0_Ann = S_Sigma(iE1,iE2,iX) * 3.0d0 * Brem_const * medium_fac
@@ -4238,7 +4301,7 @@ CONTAINS
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, D, T, E, W2, &
       H_1, H_2, H_3, &
       S_Sigma, L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3, &
-      Opacity_Mask, DetailedBalancePair_Option )
+      Opacity_Mask, J0 )
 
     ! --- N N Brem Rates (Linear Corrections) ---
 
@@ -4260,8 +4323,8 @@ CONTAINS
     REAL(DP), INTENT(out) :: L_Ann_2(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(out) :: L_Ann_3(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL,  INTENT(in)  :: Opacity_Mask(nOp,iX_B:iX_E)
-    REAL(DP), INTENT(in), OPTIONAL :: &
-      DetailedBalancePair_Option(iE_B:iE_E,iE_B:iE_E,iX_B:iX_E)
+    REAL(DP), INTENT(in) :: &
+      J0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     REAL(DP) :: DetBal, Phi_1_Ann, Phi_1_Pro
     REAL(DP) :: SUM1, SUM2, SUM3, SUM4, SUM5, SUM6
@@ -4271,14 +4334,14 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$OMP          Phi_1_Pro, Phi_1_Ann ) &
-    !$OMP MAP( to: S_Sigma, T, E, W2, H_1, H_2, H_3, D, &
+    !$OMP MAP( to: S_Sigma, T, E, W2, H_1, H_2, H_3, J0, D, &
     !$OMP          Opacity_Mask ) &
     !$OMP MAP( from: L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( iS_A, SUM1, SUM2, SUM3, SUM4, SUM5, SUM6, DetBal, &
     !$ACC          Phi_1_Pro, Phi_1_Ann ) &
-    !$ACC COPYIN( S_Sigma, T, E, W2, H_1, H_2, H_3, D, &
+    !$ACC COPYIN( S_Sigma, T, E, W2, H_1, H_2, H_3, J0, D, &
     !$ACC         Opacity_Mask ) &
     !$ACC COPYOUT( L_Pro_1, L_Pro_2, L_Pro_3, L_Ann_1, L_Ann_2, L_Ann_3 )
 #elif defined( THORNADO_OMP    )
@@ -4304,8 +4367,8 @@ CONTAINS
 
         DO iE1 = iE_B, iE_E
 
-          DetBal = CachedDetailedBalancePair &
-            ( iE1, iE2, iX, E, T, DetailedBalancePair_Option )
+          DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
 
           IF ( iE1 <= iE2 ) THEN
             Phi_1_Ann = - S_Sigma(iE1,iE2,iX) * Brem_const

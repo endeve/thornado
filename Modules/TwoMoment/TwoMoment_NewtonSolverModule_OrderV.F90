@@ -1,5 +1,6 @@
 MODULE TwoMoment_NewtonSolverModule_OrderV
 
+  USE ISO_FORTRAN_ENV, ONLY: ERROR_UNIT
   USE KindModule, ONLY: DP
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
   USE LinearAlgebraModule, ONLY: LinearFactorBatched, LinearApplyBatched
@@ -34,13 +35,14 @@ MODULE TwoMoment_NewtonSolverModule_OrderV
 
   ABSTRACT INTERFACE
     SUBROUTINE QueryCollisionCoefficients_OrderV_Batch &
-      ( Mode, Indices, Requested, Transfer, Process, Species, QA, QB, &
-        KT, Mu, Susceptibility, Chi, Sigma, Gain, Loss, Error )
+      ( Mode, Indices, Requested, MatterTransfer, Process, Species, QA, QB, &
+        KT, Susceptibility, EquilibriumTarget, Chi, Sigma, Gain, Loss, Error )
       IMPORT :: DP, RetainedReal
       INTEGER, INTENT(in) :: Mode, Indices(:), Process(:), Species(:), QA(:), QB(:)
       LOGICAL, INTENT(in) :: Requested(:)
-      TYPE(RetainedReal), INTENT(in) :: Transfer(:,:)
-      REAL(DP), INTENT(out) :: KT(:), Mu(:,:), Susceptibility(:), Chi(:,:), Sigma(:,:)
+      TYPE(RetainedReal), INTENT(in) :: MatterTransfer(:,:)
+      TYPE(RetainedReal), INTENT(inout) :: EquilibriumTarget(:,:)
+      REAL(DP), INTENT(out) :: KT(:), Susceptibility(:), Chi(:,:), Sigma(:,:)
       REAL(DP), INTENT(out) :: Gain(:,:), Loss(:,:)
       INTEGER, INTENT(out) :: Error(:)
     END SUBROUTINE QueryCollisionCoefficients_OrderV_Batch
@@ -72,12 +74,12 @@ MODULE TwoMoment_NewtonSolverModule_OrderV
     INTEGER, POINTER, CONTIGUOUS :: SpectralPivot(:)=>NULL(),BorderPivot(:)=>NULL(),SearchCounts(:,:)=>NULL()
     LOGICAL, POINTER, CONTIGUOUS :: Running(:)=>NULL(),Requested(:)=>NULL(),Refresh(:)=>NULL(),ThermalNeeded(:)=>NULL()
     LOGICAL, POINTER, CONTIGUOUS :: Searching(:)=>NULL(),AcceptedTrial(:)=>NULL(),Fresh(:)=>NULL(),NeedsConstraint(:)=>NULL()
-    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Trial(:,:)=>NULL(),Transfer(:,:)=>NULL(),ProbeTransfer(:,:)=>NULL()
-    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Target(:,:)=>NULL(),ProbeTarget(:,:)=>NULL(),DTarget(:,:,:)=>NULL()
+    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Trial(:,:)=>NULL(),MatterTransfer(:,:)=>NULL(),ProbeTransfer(:,:)=>NULL()
+    TYPE(RetainedReal), POINTER, CONTIGUOUS :: EquilibriumTarget(:,:)=>NULL(),ProbeTarget(:,:)=>NULL(),DTarget(:,:,:)=>NULL()
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: C0(:,:)=>NULL(),C1(:,:,:)=>NULL(),Source(:,:)=>NULL(),KappaPair(:,:)=>NULL()
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: NewC0(:,:)=>NULL(),NewC1(:,:,:)=>NULL(),NewSource(:,:)=>NULL(),NewKappa(:,:)=>NULL()
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: DRadiation(:,:)=>NULL(),IRadiation(:,:,:)=>NULL(),ScratchIncrement(:,:,:)=>NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: KT(:)=>NULL(),Mu(:,:)=>NULL(),Susceptibility(:)=>NULL(),ProbeKT(:)=>NULL(),ProbeMu(:,:)=>NULL(),ProbeChiMu(:)=>NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: KT(:)=>NULL(),Susceptibility(:)=>NULL(),ProbeKT(:)=>NULL(),ProbeChiMu(:)=>NULL()
     REAL(DP), POINTER, CONTIGUOUS :: Chi(:,:)=>NULL(),Sigma(:,:)=>NULL(),Gain(:,:)=>NULL(),Loss(:,:)=>NULL()
     REAL(DP), POINTER, CONTIGUOUS :: ProbeChi(:,:)=>NULL(),ProbeSigma(:,:)=>NULL(),ProbeGain(:,:)=>NULL(),ProbeLoss(:,:)=>NULL()
     REAL(DP), POINTER, CONTIGUOUS :: DChi(:,:,:)=>NULL(),DSigma(:,:,:)=>NULL(),DGain(:,:,:)=>NULL(),DLoss(:,:,:)=>NULL()
@@ -89,7 +91,7 @@ MODULE TwoMoment_NewtonSolverModule_OrderV
     REAL(DP), POINTER, CONTIGUOUS :: SourceValue(:,:)=>NULL()
     REAL(DP), POINTER, CONTIGUOUS :: Matrix(:,:,:)=>NULL(),RHS(:,:)=>NULL(),OriginalRHS(:,:)=>NULL(),Correction(:,:)=>NULL()
     REAL(DP), POINTER, CONTIGUOUS :: RowScale(:,:)=>NULL(),ColumnScale(:,:)=>NULL(),Step(:,:)=>NULL(),Action(:,:)=>NULL(),Weights(:,:)=>NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: InitialNorm(:,:)=>NULL(),Merit(:)=>NULL(),Slope(:)=>NULL(),Fraction(:)=>NULL(),FDStep(:)=>NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: InitialNorm(:,:)=>NULL(),Merit(:)=>NULL(),Slope(:)=>NULL(),LineSearchFraction(:)=>NULL(),FDStep(:)=>NULL()
     REAL(DP), POINTER, CONTIGUOUS :: FluidSourceError(:,:)=>NULL()
     REAL(DP), POINTER, CONTIGUOUS :: SpectralRHS(:,:,:)=>NULL(),BorderLU(:,:,:)=>NULL(),BorderRHS(:,:)=>NULL()
   END TYPE NewtonWorkspaceType
@@ -445,15 +447,15 @@ CONTAINS
     END IF
   END FUNCTION RetainedFermi
 
-  PURE SUBROUTINE RetainedAccumulate( Sum, Term )
+  PURE SUBROUTINE RetainedAccumulate( Accumulator, Term )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(RetainedReal), INTENT(inout) :: Sum
+    TYPE(RetainedReal), INTENT(inout) :: Accumulator
     TYPE(RetainedReal), INTENT(in) :: Term
-    Sum = Sum + Term
+    Accumulator = Accumulator + Term
   END SUBROUTINE RetainedAccumulate
 
   ELEMENTAL FUNCTION RetainedProduct( A, B ) RESULT(C)
@@ -494,12 +496,12 @@ CONTAINS
     INTEGER, POINTER, CONTIGUOUS :: SpectralPivot(:),BorderPivot(:),SearchCounts(:,:)
     LOGICAL, POINTER, CONTIGUOUS :: Running(:),Requested(:),Refresh(:),ThermalNeeded(:)
     LOGICAL, POINTER, CONTIGUOUS :: Searching(:),AcceptedTrial(:),Fresh(:),NeedsConstraint(:)
-    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Trial(:,:),Transfer(:,:),ProbeTransfer(:,:)
-    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Target(:,:),ProbeTarget(:,:),DTarget(:,:,:)
+    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Trial(:,:),MatterTransfer(:,:),ProbeTransfer(:,:)
+    TYPE(RetainedReal), POINTER, CONTIGUOUS :: EquilibriumTarget(:,:),ProbeTarget(:,:),DTarget(:,:,:)
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: C0(:,:),C1(:,:,:),Source(:,:),KappaPair(:,:)
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: NewC0(:,:),NewC1(:,:,:),NewSource(:,:),NewKappa(:,:)
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: DRadiation(:,:),IRadiation(:,:,:),ScratchIncrement(:,:,:)
-    REAL(DP), POINTER, CONTIGUOUS :: KT(:),Mu(:,:),Susceptibility(:),ProbeKT(:),ProbeMu(:,:),ProbeChiMu(:)
+    REAL(DP), POINTER, CONTIGUOUS :: KT(:),Susceptibility(:),ProbeKT(:),ProbeChiMu(:)
     REAL(DP), POINTER, CONTIGUOUS :: Chi(:,:),Sigma(:,:),Gain(:,:),Loss(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: ProbeChi(:,:),ProbeSigma(:,:),ProbeGain(:,:),ProbeLoss(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: DChi(:,:,:),DSigma(:,:,:),DGain(:,:,:),DLoss(:,:,:)
@@ -511,7 +513,7 @@ CONTAINS
     REAL(DP), POINTER, CONTIGUOUS :: SourceValue(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: Matrix(:,:,:),RHS(:,:),OriginalRHS(:,:),Correction(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: RowScale(:,:),ColumnScale(:,:),Step(:,:),Action(:,:),Weights(:,:)
-    REAL(DP), POINTER, CONTIGUOUS :: InitialNorm(:,:),Merit(:),Slope(:),Fraction(:),FDStep(:)
+    REAL(DP), POINTER, CONTIGUOUS :: InitialNorm(:,:),Merit(:),Slope(:),LineSearchFraction(:),FDStep(:)
     REAL(DP), POINTER, CONTIGUOUS :: FluidSourceError(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: SpectralRHS(:,:,:),BorderLU(:,:,:),BorderRHS(:,:)
     IF( .NOT. ASSOCIATED(Workspace%Matrix) ) RETURN
@@ -571,9 +573,9 @@ CONTAINS
     Fresh=>Workspace%Fresh
     NeedsConstraint=>Workspace%NeedsConstraint
     Trial=>Workspace%Trial
-    Transfer=>Workspace%Transfer
+    MatterTransfer=>Workspace%MatterTransfer
     ProbeTransfer=>Workspace%ProbeTransfer
-    Target=>Workspace%Target
+    EquilibriumTarget=>Workspace%EquilibriumTarget
     ProbeTarget=>Workspace%ProbeTarget
     DTarget=>Workspace%DTarget
     C0=>Workspace%C0
@@ -588,10 +590,8 @@ CONTAINS
     IRadiation=>Workspace%IRadiation
     ScratchIncrement=>Workspace%ScratchIncrement
     KT=>Workspace%KT
-    Mu=>Workspace%Mu
     Susceptibility=>Workspace%Susceptibility
     ProbeKT=>Workspace%ProbeKT
-    ProbeMu=>Workspace%ProbeMu
     ProbeChiMu=>Workspace%ProbeChiMu
     Chi=>Workspace%Chi
     Sigma=>Workspace%Sigma
@@ -639,7 +639,7 @@ CONTAINS
     InitialNorm=>Workspace%InitialNorm
     Merit=>Workspace%Merit
     Slope=>Workspace%Slope
-    Fraction=>Workspace%Fraction
+    LineSearchFraction=>Workspace%LineSearchFraction
     FDStep=>Workspace%FDStep
     FluidSourceError=>Workspace%FluidSourceError
     SpectralRHS=>Workspace%SpectralRHS
@@ -649,46 +649,46 @@ CONTAINS
     !$OMP TARGET EXIT DATA &
     !$OMP MAP(release: ThermalNeeded,FluidSourceError,SearchCounts, &
     !$OMP   Info,Errors,Age,Accepted,FailedTrials,Running,Requested,Refresh,Fresh,Searching,AcceptedTrial,NeedsConstraint, &
-    !$OMP   Trial,Transfer,ProbeTransfer,Target,ProbeTarget,DTarget,C0,C1,Source,KappaPair,NewC0,NewC1,NewSource,NewKappa, &
-    !$OMP   DRadiation,IRadiation,ScratchIncrement,KT,Mu,Susceptibility,ProbeKT,ProbeMu,ProbeChiMu,Chi,Sigma,Gain,Loss, &
+    !$OMP   Trial,MatterTransfer,ProbeTransfer,EquilibriumTarget,ProbeTarget,DTarget,C0,C1,Source,KappaPair,NewC0,NewC1,NewSource,NewKappa, &
+    !$OMP   DRadiation,IRadiation,ScratchIncrement,KT,Susceptibility,ProbeKT,ProbeChiMu,Chi,Sigma,Gain,Loss, &
     !$OMP   ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,DChi,DSigma,DGain,DLoss,Residual,Physical,NewResidual, &
     !$OMP   NewPhysical,HScale,GScale,NewHScale,NewGScale,AbsoluteSource,NewAbsolute,DensityLoss,NewDensityLoss,Kappa,CN,KD,SD,SI, &
     !$OMP   ThermC,ThermS,Z0,LiftRows,BInverse,SourceValue,Matrix,RHS,OriginalRHS,Correction,RowScale,ColumnScale,Step,Action,Weights, &
-    !$OMP   InitialNorm,Merit,Slope,Fraction,FDStep, &
+    !$OMP   InitialNorm,Merit,Slope,LineSearchFraction,FDStep, &
     !$OMP   SpectralRHS,BorderLU,BorderRHS,SpectralPivot,BorderPivot, &
     !$OMP   NativeF,TransferG,TrialF,TrialG,RetainedStep,Velocity,Independent,TrialIndependent,NewtonStep)
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA DELETE(ThermalNeeded,FluidSourceError,SearchCounts, &
     !$ACC   Info,Errors,Age,Accepted,FailedTrials,Running,Requested,Refresh,Fresh,Searching,AcceptedTrial,NeedsConstraint, &
-    !$ACC   Trial,Transfer,ProbeTransfer,Target,ProbeTarget,DTarget,C0,C1,Source,KappaPair,NewC0,NewC1,NewSource,NewKappa, &
-    !$ACC   DRadiation,IRadiation,ScratchIncrement,KT,Mu,Susceptibility,ProbeKT,ProbeMu,ProbeChiMu,Chi,Sigma,Gain,Loss, &
+    !$ACC   Trial,MatterTransfer,ProbeTransfer,EquilibriumTarget,ProbeTarget,DTarget,C0,C1,Source,KappaPair,NewC0,NewC1,NewSource,NewKappa, &
+    !$ACC   DRadiation,IRadiation,ScratchIncrement,KT,Susceptibility,ProbeKT,ProbeChiMu,Chi,Sigma,Gain,Loss, &
     !$ACC   ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,DChi,DSigma,DGain,DLoss,Residual,Physical,NewResidual, &
     !$ACC   NewPhysical,HScale,GScale,NewHScale,NewGScale,AbsoluteSource,NewAbsolute,DensityLoss,NewDensityLoss,Kappa,CN,KD,SD,SI, &
     !$ACC   ThermC,ThermS,Z0,LiftRows,BInverse,SourceValue,Matrix,RHS,OriginalRHS,Correction,RowScale,ColumnScale,Step,Action,Weights, &
-    !$ACC   InitialNorm,Merit,Slope,Fraction,FDStep, &
+    !$ACC   InitialNorm,Merit,Slope,LineSearchFraction,FDStep, &
     !$ACC   SpectralRHS,BorderLU,BorderRHS,SpectralPivot,BorderPivot, &
     !$ACC   NativeF,TransferG,TrialF,TrialG,RetainedStep,Velocity,Independent,TrialIndependent,NewtonStep)
 #endif
 
     IF( ASSOCIATED(DirectionScale) )THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET EXIT DATA MAP(release:DirectionScale,Gradient,ConstraintJacobian)
+    !$OMP TARGET EXIT DATA MAP(release:DirectionScale,Gradient,ConstraintJacobian)
 #elif defined(THORNADO_OACC)
-      !$ACC EXIT DATA DELETE(DirectionScale,Gradient,ConstraintJacobian)
+    !$ACC EXIT DATA DELETE(DirectionScale,Gradient,ConstraintJacobian)
 #endif
     END IF
 
 
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET EXIT DATA MAP(release:ProcessIncrement,ProcessMoment,TrialIncrement,TrialMoment, &
-      !$OMP   DirectionIncrement,DirectionMoment,ProcessNumber,TrialNumber,DirectionNumber, &
-      !$OMP   ProcessEnergy,TrialEnergy,DirectionEnergy,SharedEndpointValid,SharedProjectionInfo, &
-      !$OMP   Incoming,IncomingEnergy,RecoveryResponse)
+    !$OMP TARGET EXIT DATA MAP(release:ProcessIncrement,ProcessMoment,TrialIncrement,TrialMoment, &
+    !$OMP   DirectionIncrement,DirectionMoment,ProcessNumber,TrialNumber,DirectionNumber, &
+    !$OMP   ProcessEnergy,TrialEnergy,DirectionEnergy,SharedEndpointValid,SharedProjectionInfo, &
+    !$OMP   Incoming,IncomingEnergy,RecoveryResponse)
 #elif defined(THORNADO_OACC)
-      !$ACC EXIT DATA DELETE(ProcessIncrement,ProcessMoment,TrialIncrement,TrialMoment, &
-      !$ACC   DirectionIncrement,DirectionMoment,ProcessNumber,TrialNumber,DirectionNumber, &
-      !$ACC   ProcessEnergy,TrialEnergy,DirectionEnergy,SharedEndpointValid,SharedProjectionInfo, &
-      !$ACC   Incoming,IncomingEnergy,RecoveryResponse)
+    !$ACC EXIT DATA DELETE(ProcessIncrement,ProcessMoment,TrialIncrement,TrialMoment, &
+    !$ACC   DirectionIncrement,DirectionMoment,ProcessNumber,TrialNumber,DirectionNumber, &
+    !$ACC   ProcessEnergy,TrialEnergy,DirectionEnergy,SharedEndpointValid,SharedProjectionInfo, &
+    !$ACC   Incoming,IncomingEnergy,RecoveryResponse)
 #endif
 
 #if defined(THORNADO_OMP_OL)
@@ -712,11 +712,11 @@ CONTAINS
     DEALLOCATE(LiftRows,Info,Errors,Age,Accepted)
     DEALLOCATE(FailedTrials,SpectralPivot,BorderPivot,SearchCounts,Running)
     DEALLOCATE(Requested,Refresh,ThermalNeeded,Searching,AcceptedTrial)
-    DEALLOCATE(Fresh,NeedsConstraint,Trial,Transfer,ProbeTransfer)
-    DEALLOCATE(Target,ProbeTarget,DTarget,C0,C1)
+    DEALLOCATE(Fresh,NeedsConstraint,Trial,MatterTransfer,ProbeTransfer)
+    DEALLOCATE(EquilibriumTarget,ProbeTarget,DTarget,C0,C1)
     DEALLOCATE(Source,KappaPair,NewC0,NewC1,NewSource)
     DEALLOCATE(NewKappa,DRadiation,IRadiation,ScratchIncrement,KT)
-    DEALLOCATE(Mu,Susceptibility,ProbeKT,ProbeMu,ProbeChiMu)
+    DEALLOCATE(Susceptibility,ProbeKT,ProbeChiMu)
     DEALLOCATE(Chi,Sigma,Gain,Loss,ProbeChi)
     DEALLOCATE(ProbeSigma,ProbeGain,ProbeLoss,DChi,DSigma)
     DEALLOCATE(DGain,DLoss,Residual,Physical,NewResidual)
@@ -726,7 +726,7 @@ CONTAINS
     DEALLOCATE(ThermS,Z0,BInverse,SourceValue,Matrix)
     DEALLOCATE(RHS,OriginalRHS,Correction,RowScale,ColumnScale)
     DEALLOCATE(Step,Action,Weights,InitialNorm,Merit)
-    DEALLOCATE(Slope,Fraction,FDStep,FluidSourceError,SpectralRHS)
+    DEALLOCATE(Slope,LineSearchFraction,FDStep,FluidSourceError,SpectralRHS)
     DEALLOCATE(BorderLU,BorderRHS)
     NULLIFY(Workspace%ProcessIncrement,Workspace%ProcessMoment,Workspace%TrialIncrement,Workspace%TrialMoment)
     NULLIFY(Workspace%DirectionIncrement,Workspace%DirectionMoment,Workspace%ProcessNumber,Workspace%TrialNumber)
@@ -742,12 +742,12 @@ CONTAINS
     NULLIFY(Workspace%SpectralPivot,Workspace%BorderPivot,Workspace%SearchCounts,Workspace%Running)
     NULLIFY(Workspace%Requested,Workspace%Refresh,Workspace%ThermalNeeded,Workspace%Searching)
     NULLIFY(Workspace%AcceptedTrial,Workspace%Fresh,Workspace%NeedsConstraint,Workspace%Trial)
-    NULLIFY(Workspace%Transfer,Workspace%ProbeTransfer,Workspace%Target,Workspace%ProbeTarget)
+    NULLIFY(Workspace%MatterTransfer,Workspace%ProbeTransfer,Workspace%EquilibriumTarget,Workspace%ProbeTarget)
     NULLIFY(Workspace%DTarget,Workspace%C0,Workspace%C1,Workspace%Source)
     NULLIFY(Workspace%KappaPair,Workspace%NewC0,Workspace%NewC1,Workspace%NewSource)
     NULLIFY(Workspace%NewKappa,Workspace%DRadiation,Workspace%IRadiation,Workspace%ScratchIncrement)
-    NULLIFY(Workspace%KT,Workspace%Mu,Workspace%Susceptibility,Workspace%ProbeKT)
-    NULLIFY(Workspace%ProbeMu,Workspace%ProbeChiMu,Workspace%Chi,Workspace%Sigma)
+    NULLIFY(Workspace%KT,Workspace%Susceptibility,Workspace%ProbeKT)
+    NULLIFY(Workspace%ProbeChiMu,Workspace%Chi,Workspace%Sigma)
     NULLIFY(Workspace%Gain,Workspace%Loss,Workspace%ProbeChi,Workspace%ProbeSigma)
     NULLIFY(Workspace%ProbeGain,Workspace%ProbeLoss,Workspace%DChi,Workspace%DSigma)
     NULLIFY(Workspace%DGain,Workspace%DLoss,Workspace%Residual,Workspace%Physical)
@@ -759,7 +759,7 @@ CONTAINS
     NULLIFY(Workspace%Matrix,Workspace%RHS,Workspace%OriginalRHS,Workspace%Correction)
     NULLIFY(Workspace%RowScale,Workspace%ColumnScale,Workspace%Step,Workspace%Action)
     NULLIFY(Workspace%Weights,Workspace%InitialNorm,Workspace%Merit,Workspace%Slope)
-    NULLIFY(Workspace%Fraction,Workspace%FDStep,Workspace%FluidSourceError,Workspace%SpectralRHS)
+    NULLIFY(Workspace%LineSearchFraction,Workspace%FDStep,Workspace%FluidSourceError,Workspace%SpectralRHS)
     NULLIFY(Workspace%BorderLU,Workspace%BorderRHS)
     Workspace%Key=0
   END SUBROUTINE FinalizeNewtonSolverWorkspace
@@ -804,7 +804,7 @@ CONTAINS
     REAL(DP), POINTER, CONTIGUOUS :: SpectralLU(:),BlockRHS(:),BlockCorrection(:)
     INTEGER :: SpectralSize,NGroups,Group,Block,LUSize,RHSSize,VectorSize,InfoSize
 
-    INTEGER :: M, N, NF, K, NA, NC, NX, NB, NV, B, J, Q, F, Loop, Cut, Pass, Ierr
+    INTEGER :: M, N, NF, K, NA, NC, NX, NB, NV, B, J, Q, F, Loop, Cut, SearchPass, Ierr
     INTEGER :: Status, VendorStatus, Mode, Therm
     INTEGER :: Choice,WorkspaceKey(9)
     LOGICAL :: ReuseWorkspace,FullDirectionAction
@@ -815,18 +815,18 @@ CONTAINS
     REAL(DP) :: ColumnWork(SIZE(X,1)), ScaleWork(SIZE(X,1)), VCWork(3)
     REAL(DP) :: ObjectiveScale, GradientLength, GradientNorm, ActionNorm
     REAL(DP), PARAMETER :: Multipliers(6)=[0.0_DP,1.0_DP,0.1_DP,0.01_DP,0.001_DP,0.0001_DP]
-    INTEGER, ALLOCATABLE :: A(:), EB(:), Kind(:), Process(:), Species(:), QA(:), QB(:), FM(:,:)
+    INTEGER, ALLOCATABLE :: A(:), EB(:), InteractionKind(:), Process(:), Species(:), QA(:), QB(:), FM(:,:)
     INTEGER, POINTER, CONTIGUOUS :: LiftRows(:,:)
     INTEGER, POINTER, CONTIGUOUS :: Info(:),Errors(:),Age(:),Accepted(:),FailedTrials(:)
     INTEGER, POINTER, CONTIGUOUS :: SpectralPivot(:),BorderPivot(:),SearchCounts(:,:)
     LOGICAL, POINTER, CONTIGUOUS :: Running(:),Requested(:),Refresh(:),ThermalNeeded(:)
     LOGICAL, POINTER, CONTIGUOUS :: Searching(:),AcceptedTrial(:),Fresh(:),NeedsConstraint(:)
-    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Trial(:,:),Transfer(:,:),ProbeTransfer(:,:)
-    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Target(:,:),ProbeTarget(:,:),DTarget(:,:,:)
+    TYPE(RetainedReal), POINTER, CONTIGUOUS :: Trial(:,:),MatterTransfer(:,:),ProbeTransfer(:,:)
+    TYPE(RetainedReal), POINTER, CONTIGUOUS :: EquilibriumTarget(:,:),ProbeTarget(:,:),DTarget(:,:,:)
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: C0(:,:),C1(:,:,:),Source(:,:),KappaPair(:,:)
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: NewC0(:,:),NewC1(:,:,:),NewSource(:,:),NewKappa(:,:)
     TYPE(RetainedReal), POINTER, CONTIGUOUS :: DRadiation(:,:),IRadiation(:,:,:),ScratchIncrement(:,:,:)
-    REAL(DP), POINTER, CONTIGUOUS :: KT(:),Mu(:,:),Susceptibility(:),ProbeKT(:),ProbeMu(:,:),ProbeChiMu(:)
+    REAL(DP), POINTER, CONTIGUOUS :: KT(:),Susceptibility(:),ProbeKT(:),ProbeChiMu(:)
     REAL(DP), POINTER, CONTIGUOUS :: Chi(:,:),Sigma(:,:),Gain(:,:),Loss(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: ProbeChi(:,:),ProbeSigma(:,:),ProbeGain(:,:),ProbeLoss(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: DChi(:,:,:),DSigma(:,:,:),DGain(:,:,:),DLoss(:,:,:)
@@ -838,7 +838,7 @@ CONTAINS
     REAL(DP), POINTER, CONTIGUOUS :: SourceValue(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: Matrix(:,:,:),RHS(:,:),OriginalRHS(:,:),Correction(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: RowScale(:,:),ColumnScale(:,:),Step(:,:),Action(:,:),Weights(:,:)
-    REAL(DP), POINTER, CONTIGUOUS :: InitialNorm(:,:),Merit(:),Slope(:),Fraction(:),FDStep(:)
+    REAL(DP), POINTER, CONTIGUOUS :: InitialNorm(:,:),Merit(:),Slope(:),LineSearchFraction(:),FDStep(:)
     REAL(DP), POINTER, CONTIGUOUS :: FluidSourceError(:,:)
     REAL(DP), POINTER, CONTIGUOUS :: SpectralRHS(:,:,:),BorderLU(:,:,:),BorderRHS(:,:)
     REAL(DP) :: IValues(SIZE(D0,1),3), TempSource(NS/2+4)
@@ -866,7 +866,7 @@ CONTAINS
       Failure=9
       RETURN
     END IF
-    CALL BuildCollisionEvents_OrderV(NE,NS,Enabled,A,EB,Kind,Process,Species,QA,QB,FM)
+    CALL BuildCollisionEvents_OrderV(NE,NS,Enabled,A,EB,InteractionKind,Process,Species,QA,QB,FM)
     NV = SIZE(A)
     CALL BuildSpectralBlocks(M,A,EB,SpectralRows,BlockMembers,BlockFirst,BlockLength)
     SpectralSize=SUM(BlockLength**2)
@@ -953,9 +953,9 @@ CONTAINS
     Fresh=>Workspace%Fresh
     NeedsConstraint=>Workspace%NeedsConstraint
     Trial=>Workspace%Trial
-    Transfer=>Workspace%Transfer
+    MatterTransfer=>Workspace%MatterTransfer
     ProbeTransfer=>Workspace%ProbeTransfer
-    Target=>Workspace%Target
+    EquilibriumTarget=>Workspace%EquilibriumTarget
     ProbeTarget=>Workspace%ProbeTarget
     DTarget=>Workspace%DTarget
     C0=>Workspace%C0
@@ -970,10 +970,8 @@ CONTAINS
     IRadiation=>Workspace%IRadiation
     ScratchIncrement=>Workspace%ScratchIncrement
     KT=>Workspace%KT
-    Mu=>Workspace%Mu
     Susceptibility=>Workspace%Susceptibility
     ProbeKT=>Workspace%ProbeKT
-    ProbeMu=>Workspace%ProbeMu
     ProbeChiMu=>Workspace%ProbeChiMu
     Chi=>Workspace%Chi
     Sigma=>Workspace%Sigma
@@ -1021,7 +1019,7 @@ CONTAINS
     InitialNorm=>Workspace%InitialNorm
     Merit=>Workspace%Merit
     Slope=>Workspace%Slope
-    Fraction=>Workspace%Fraction
+    LineSearchFraction=>Workspace%LineSearchFraction
     FDStep=>Workspace%FDStep
     FluidSourceError=>Workspace%FluidSourceError
     SpectralRHS=>Workspace%SpectralRHS
@@ -1053,26 +1051,26 @@ CONTAINS
       ALLOCATE(SharedProjectionInfo(NB))
       ALLOCATE(Incoming(M,NB),IncomingEnergy(NB),RecoveryResponse(4,4,M,NB))
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET ENTER DATA MAP(alloc:ProcessIncrement,ProcessMoment,TrialIncrement,TrialMoment, &
-      !$OMP   DirectionIncrement,DirectionMoment,ProcessNumber,TrialNumber,DirectionNumber, &
-      !$OMP   ProcessEnergy,TrialEnergy,DirectionEnergy,SharedEndpointValid,SharedProjectionInfo, &
-      !$OMP   Incoming,IncomingEnergy,RecoveryResponse)
+    !$OMP TARGET ENTER DATA MAP(alloc:ProcessIncrement,ProcessMoment,TrialIncrement,TrialMoment, &
+    !$OMP   DirectionIncrement,DirectionMoment,ProcessNumber,TrialNumber,DirectionNumber, &
+    !$OMP   ProcessEnergy,TrialEnergy,DirectionEnergy,SharedEndpointValid,SharedProjectionInfo, &
+    !$OMP   Incoming,IncomingEnergy,RecoveryResponse)
 #elif defined(THORNADO_OACC)
-      !$ACC ENTER DATA CREATE(ProcessIncrement,ProcessMoment,TrialIncrement,TrialMoment, &
-      !$ACC   DirectionIncrement,DirectionMoment,ProcessNumber,TrialNumber,DirectionNumber, &
-      !$ACC   ProcessEnergy,TrialEnergy,DirectionEnergy,SharedEndpointValid,SharedProjectionInfo, &
-      !$ACC   Incoming,IncomingEnergy,RecoveryResponse)
+    !$ACC ENTER DATA CREATE(ProcessIncrement,ProcessMoment,TrialIncrement,TrialMoment, &
+    !$ACC   DirectionIncrement,DirectionMoment,ProcessNumber,TrialNumber,DirectionNumber, &
+    !$ACC   ProcessEnergy,TrialEnergy,DirectionEnergy,SharedEndpointValid,SharedProjectionInfo, &
+    !$ACC   Incoming,IncomingEnergy,RecoveryResponse)
 #endif
     ALLOCATE(NativeF(N,NB),TransferG(K,NB),TrialF(N,NB),TrialG(K,NB),RetainedStep(NX,NB),Velocity(3,NB))
     ALLOCATE(Independent(N,NB),TrialIndependent(N,NB),NewtonStep(NX,NB))
     ALLOCATE(Info(NB),Errors(NB),Age(NB),Accepted(NB),FailedTrials(NB))
     ALLOCATE(Running(NB),Requested(NB),Refresh(NB),Fresh(NB),Searching(NB),AcceptedTrial(NB))
     ALLOCATE(NeedsConstraint(NB),ThermalNeeded(3))
-    ALLOCATE(Trial(NX,NB),Transfer(K,NB),ProbeTransfer(K,NB),Target(M,NB),ProbeTarget(M,NB),DTarget(M,3,NB))
+    ALLOCATE(Trial(NX,NB),MatterTransfer(K,NB),ProbeTransfer(K,NB),EquilibriumTarget(M,NB),ProbeTarget(M,NB),DTarget(M,3,NB))
     ALLOCATE(C0(M,NB),C1(M,3,NB),Source(K,NB),KappaPair(M,NB))
     ALLOCATE(NewC0(M,NB),NewC1(M,3,NB),NewSource(K,NB),NewKappa(M,NB))
     ALLOCATE(DRadiation(M,NB),IRadiation(M,3,NB),ScratchIncrement(M,4,NB))
-    ALLOCATE(KT(NB),Mu(NS,NB),Susceptibility(NB),ProbeKT(NB),ProbeMu(NS,NB),ProbeChiMu(NB))
+    ALLOCATE(KT(NB),Susceptibility(NB),ProbeKT(NB),ProbeChiMu(NB))
     ALLOCATE(Chi(M,NB),Sigma(M,NB),Gain(NV,NB),Loss(NV,NB))
     ALLOCATE(ProbeChi(M,NB),ProbeSigma(M,NB),ProbeGain(NV,NB),ProbeLoss(NV,NB))
     ALLOCATE(DChi(M,3,NB),DSigma(M,3,NB),DGain(NV,3,NB),DLoss(NV,3,NB))
@@ -1084,7 +1082,7 @@ CONTAINS
     ALLOCATE(SourceValue(K,NB))
     ALLOCATE(Matrix(NC,NC,NB),RHS(NC,NB),OriginalRHS(NC,NB),Correction(NC,NB))
     ALLOCATE(RowScale(NC,NB),ColumnScale(NC,NB),Step(NX,NB),Action(NX,NB),Weights(NX,NB))
-    ALLOCATE(InitialNorm(NS,NB),Merit(NB),Slope(NB),Fraction(NB),FDStep(NB))
+    ALLOCATE(InitialNorm(NS,NB),Merit(NB),Slope(NB),LineSearchFraction(NB),FDStep(NB))
     ALLOCATE(FluidSourceError(K,NB))
     ALLOCATE(SpectralRHS(M,NA+1,NB),BorderLU(NA,NA,NB),BorderRHS(NA,NB))
     ALLOCATE(SpectralPivot(M*NB),BorderPivot(NA*NB))
@@ -1145,9 +1143,9 @@ CONTAINS
     Workspace%Fresh=>Fresh
     Workspace%NeedsConstraint=>NeedsConstraint
     Workspace%Trial=>Trial
-    Workspace%Transfer=>Transfer
+    Workspace%MatterTransfer=>MatterTransfer
     Workspace%ProbeTransfer=>ProbeTransfer
-    Workspace%Target=>Target
+    Workspace%EquilibriumTarget=>EquilibriumTarget
     Workspace%ProbeTarget=>ProbeTarget
     Workspace%DTarget=>DTarget
     Workspace%C0=>C0
@@ -1162,10 +1160,8 @@ CONTAINS
     Workspace%IRadiation=>IRadiation
     Workspace%ScratchIncrement=>ScratchIncrement
     Workspace%KT=>KT
-    Workspace%Mu=>Mu
     Workspace%Susceptibility=>Susceptibility
     Workspace%ProbeKT=>ProbeKT
-    Workspace%ProbeMu=>ProbeMu
     Workspace%ProbeChiMu=>ProbeChiMu
     Workspace%Chi=>Chi
     Workspace%Sigma=>Sigma
@@ -1213,7 +1209,7 @@ CONTAINS
     Workspace%InitialNorm=>InitialNorm
     Workspace%Merit=>Merit
     Workspace%Slope=>Slope
-    Workspace%Fraction=>Fraction
+    Workspace%LineSearchFraction=>LineSearchFraction
     Workspace%FDStep=>FDStep
     Workspace%FluidSourceError=>FluidSourceError
     Workspace%SpectralRHS=>SpectralRHS
@@ -1222,7 +1218,6 @@ CONTAINS
     Workspace%Key=WorkspaceKey
     END IF
     FullDirectionAction=.FALSE.
-    IF( PRESENT(TraceUnit_Option) ) FullDirectionAction=TraceUnit_Option/=0
     ThermalNeeded = .FALSE.
     DO J = 1, NA
       IF( Active(J) <= MIN(NF,2) ) ThermalNeeded(Active(J)) = .TRUE.
@@ -1231,16 +1226,16 @@ CONTAINS
     Failure = 0
     IF( PRESENT(Check_Option) )THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET ENTER DATA MAP(alloc:Check_Option)
+    !$OMP TARGET ENTER DATA MAP(alloc:Check_Option)
 #elif defined(THORNADO_OACC)
-      !$ACC ENTER DATA CREATE(Check_Option)
+    !$ACC ENTER DATA CREATE(Check_Option)
 #endif
     END IF
     IF( PRESENT(EmAbRate_Option) )THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET ENTER DATA MAP(alloc:EmAbRate_Option)
+    !$OMP TARGET ENTER DATA MAP(alloc:EmAbRate_Option)
 #elif defined(THORNADO_OACC)
-      !$ACC ENTER DATA CREATE(EmAbRate_Option)
+    !$ACC ENTER DATA CREATE(EmAbRate_Option)
 #endif
     END IF
 
@@ -1248,26 +1243,26 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA MAP(to:ThermalNeeded) &
     !$OMP MAP(alloc: Info,Errors,Age,Accepted,FailedTrials,Running,Requested,Refresh,Fresh, &
-    !$OMP   Searching,AcceptedTrial,NeedsConstraint,Trial,Transfer,ProbeTransfer,Target,ProbeTarget,DTarget, &
+    !$OMP   Searching,AcceptedTrial,NeedsConstraint,Trial,MatterTransfer,ProbeTransfer,EquilibriumTarget,ProbeTarget,DTarget, &
     !$OMP   C0,C1,Source,KappaPair,NewC0,NewC1,NewSource,NewKappa,DRadiation,IRadiation,ScratchIncrement, &
-    !$OMP   KT,Mu,Susceptibility,ProbeKT,ProbeMu,ProbeChiMu,Chi,Sigma,Gain,Loss,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss, &
+    !$OMP   KT,Susceptibility,ProbeKT,ProbeChiMu,Chi,Sigma,Gain,Loss,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss, &
     !$OMP   DChi,DSigma,DGain,DLoss,Residual,Physical,NewResidual,NewPhysical, &
     !$OMP   HScale,GScale,NewHScale,NewGScale,AbsoluteSource,NewAbsolute,DensityLoss,NewDensityLoss,Kappa, &
     !$OMP   CN,KD,SD,SI,ThermC,ThermS,Z0,LiftRows,BInverse,SourceValue,Matrix,RHS,OriginalRHS,Correction, &
-    !$OMP   RowScale,ColumnScale,Step,Action,Weights,InitialNorm,Merit,Slope,Fraction,FDStep, &
+    !$OMP   RowScale,ColumnScale,Step,Action,Weights,InitialNorm,Merit,Slope,LineSearchFraction,FDStep, &
     !$OMP   FluidSourceError, &
     !$OMP   SpectralRHS,BorderLU,BorderRHS,SpectralPivot,BorderPivot, &
     !$OMP   NativeF,TransferG,TrialF,TrialG,RetainedStep,Velocity,Independent,TrialIndependent,NewtonStep,SearchCounts)
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA COPYIN(ThermalNeeded)
     !$ACC ENTER DATA CREATE(Info,Errors,Age,Accepted,FailedTrials,Running,Requested,Refresh,Fresh, &
-    !$ACC   Searching,AcceptedTrial,NeedsConstraint,Trial,Transfer,ProbeTransfer,Target,ProbeTarget,DTarget, &
+    !$ACC   Searching,AcceptedTrial,NeedsConstraint,Trial,MatterTransfer,ProbeTransfer,EquilibriumTarget,ProbeTarget,DTarget, &
     !$ACC   C0,C1,Source,KappaPair,NewC0,NewC1,NewSource,NewKappa,DRadiation,IRadiation,ScratchIncrement, &
-    !$ACC   KT,Mu,Susceptibility,ProbeKT,ProbeMu,ProbeChiMu,Chi,Sigma,Gain,Loss,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss, &
+    !$ACC   KT,Susceptibility,ProbeKT,ProbeChiMu,Chi,Sigma,Gain,Loss,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss, &
     !$ACC   DChi,DSigma,DGain,DLoss,Residual,Physical,NewResidual,NewPhysical, &
     !$ACC   HScale,GScale,NewHScale,NewGScale,AbsoluteSource,NewAbsolute,DensityLoss,NewDensityLoss,Kappa, &
     !$ACC   CN,KD,SD,SI,ThermC,ThermS,Z0,LiftRows,BInverse,SourceValue,Matrix,RHS,OriginalRHS,Correction, &
-    !$ACC   RowScale,ColumnScale,Step,Action,Weights,InitialNorm,Merit,Slope,Fraction,FDStep, &
+    !$ACC   RowScale,ColumnScale,Step,Action,Weights,InitialNorm,Merit,Slope,LineSearchFraction,FDStep, &
     !$ACC   FluidSourceError, &
     !$ACC   SpectralRHS,BorderLU,BorderRHS,SpectralPivot,BorderPivot, &
     !$ACC   NativeF,TransferG,TrialF,TrialG,RetainedStep,Velocity,Independent,TrialIndependent,NewtonStep,SearchCounts)
@@ -1275,12 +1270,12 @@ CONTAINS
 
     END IF
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA MAP(to:A,EB,Kind,Process,Species,QA,QB,FM,Active,Indices, &
+    !$OMP TARGET ENTER DATA MAP(to:A,EB,InteractionKind,Process,Species,QA,QB,FM,Active,Indices, &
     !$OMP   Energy,WeightE,Interp,W,U,D0,I0,V0,Fluid0) &
     !$OMP MAP(alloc:X,NativeIncrement,Iterations,RadiationError,ConservationError,CoefficientQueries,Failure)
     !$OMP TARGET UPDATE TO(ThermalNeeded)
 #elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA COPYIN(A,EB,Kind,Process,Species,QA,QB,FM,Active,Indices, &
+    !$ACC ENTER DATA COPYIN(A,EB,InteractionKind,Process,Species,QA,QB,FM,Active,Indices, &
     !$ACC   Energy,WeightE,Interp,W,U,D0,I0,V0,Fluid0)
     !$ACC ENTER DATA CREATE(X,NativeIncrement,Iterations,RadiationError,ConservationError,CoefficientQueries,Failure)
     !$ACC UPDATE DEVICE(ThermalNeeded)
@@ -1300,7 +1295,7 @@ CONTAINS
         RealEnergyRatio(Q,B)=U(Q,B)/W(Q,B)
       END DO
       X(:,B) = 0.0_DP
-      Transfer(:,B) = 0.0_DP
+      MatterTransfer(:,B) = 0.0_DP
       Failure(B) = 0
       Iterations(B) = 0
       CoefficientQueries(B) = 0
@@ -1310,6 +1305,8 @@ CONTAINS
         CurrentGeometry(B)%FrameEnergy=0.0_DP
         CurrentGeometry(B)%MomentumScale=0.0_DP
         CurrentGeometry(B)%Valid=.TRUE.
+        TrialGeometry(B)%FrameEnergy=0.0_DP
+        TrialGeometry(B)%MomentumScale=0.0_DP
         TrialGeometry(B)%Valid=.FALSE.
         ProcessIncrement(:,:,B)=0.0_DP
         ProcessMoment(:,B)=0.0_DP
@@ -1330,13 +1327,13 @@ CONTAINS
     ! own current coefficient packets; no opacity package is lagged.
     Requested = .TRUE.
     CALL SendRequested
-    CALL Query(0,Indices,Requested,Transfer,Process,Species,QA,QB,KT,Mu,Susceptibility,Chi,Sigma,Gain,Loss,Errors)
+    CALL Query(0,Indices,Requested,MatterTransfer,Process,Species,QA,QB,KT,Susceptibility,EquilibriumTarget,Chi,Sigma,Gain,Loss,Errors)
     CALL ReadErrors
     IF( ANY(Errors /= 0) )THEN
       Failure = 2
       GOTO 900
     END IF
-    CALL MakeTargets(.FALSE.)
+
     CALL EvaluateCurrent(.TRUE.)
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
@@ -1372,7 +1369,7 @@ CONTAINS
       FailedTrials=0
       CALL SendSearch
       CALL TimersStart(Timer_Newton_Search)
-      CALL SearchDirection(11,.FALSE.)
+      CALL SearchDirection(40,.FALSE.)
       ! At a reused Jacobian, two expensive trial packets trigger a refresh
       ! at the SAME iterate before any further fallback directions.
       DO B=1,NB
@@ -1388,13 +1385,13 @@ CONTAINS
       IF( PRESENT(TraceUnit_Option) )THEN
         IF( TraceUnit_Option/=0 )THEN
 #if defined(THORNADO_OMP_OL)
-          !$OMP TARGET UPDATE FROM(RadiationError,ConservationError,FluidSourceError,Accepted,CoefficientQueries,Fraction)
+    !$OMP TARGET UPDATE FROM(RadiationError,ConservationError,FluidSourceError,Accepted,CoefficientQueries,LineSearchFraction)
 #elif defined(THORNADO_OACC)
-          !$ACC UPDATE SELF(RadiationError,ConservationError,FluidSourceError,Accepted,CoefficientQueries,Fraction)
+    !$ACC UPDATE SELF(RadiationError,ConservationError,FluidSourceError,Accepted,CoefficientQueries,LineSearchFraction)
 #endif
           DO B=1,NB
             WRITE(TraceUnit_Option,'(A,3I8,3ES23.14E3,I9)') 'cpn ',Loop,Indices(B),Accepted(B), &
-              RadiationError(B),ConservationError(B),Fraction(B),CoefficientQueries(B)
+              RadiationError(B),ConservationError(B),LineSearchFraction(B),CoefficientQueries(B)
             WRITE(TraceUnit_Option,'(A,2I8,*(ES23.14E3))') 'cpn_source ',Indices(B),Accepted(B), &
               MAXVAL(FluidSourceError(:,B)),FluidSourceError(:,B)
           END DO
@@ -1420,11 +1417,11 @@ CONTAINS
     IF( PRESENT(Check_Option) )THEN
       IF( ALL(Failure == 0) )THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(J)
+    !$OMP PARALLEL DO PRIVATE(J)
 #endif
         DO B = 1, NB
           Check_Option(:,1,B) = Physical(N+1:N+K,B)
@@ -1436,50 +1433,63 @@ CONTAINS
         END DO
       END IF
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET EXIT DATA MAP(from:Check_Option)
+    !$OMP TARGET EXIT DATA MAP(from:Check_Option)
 #elif defined(THORNADO_OACC)
-      !$ACC EXIT DATA COPYOUT(Check_Option)
+    !$ACC EXIT DATA COPYOUT(Check_Option)
 #endif
     END IF
     IF( PRESENT(EmAbRate_Option) )THEN
       IF( ALL(Failure == 0) )THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(Q,Term)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(Q,Term)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(Q,Term)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(Q,Term)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(Q,Term)
+    !$OMP PARALLEL DO PRIVATE(Q,Term)
 #endif
         DO B = 1, NB
           DO Q = 1, M
-            Term = Chi(Q,B)*(Target(Q,B)-(D0(Q,B)+X(Q,B)))
+            Term = Chi(Q,B)*(EquilibriumTarget(Q,B)-(D0(Q,B)+X(Q,B)))
             EmAbRate_Option(Q,B) = RetainedValue(Term)
           END DO
         END DO
       END IF
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET EXIT DATA MAP(from:EmAbRate_Option)
+    !$OMP TARGET EXIT DATA MAP(from:EmAbRate_Option)
 #elif defined(THORNADO_OACC)
-      !$ACC EXIT DATA COPYOUT(EmAbRate_Option)
+    !$ACC EXIT DATA COPYOUT(EmAbRate_Option)
 #endif
     END IF
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE FROM(FluidSourceError,SearchCounts)
     !$OMP TARGET EXIT DATA MAP(from:X,NativeIncrement,Iterations,RadiationError,ConservationError,CoefficientQueries) &
-    !$OMP MAP(release:Failure,A,EB,Kind,Process,Species,QA,QB,FM,Active,Indices,Energy,WeightE,Interp,W,U,D0,I0,V0,Fluid0, &
+    !$OMP MAP(release:Failure,A,EB,InteractionKind,Process,Species,QA,QB,FM,Active,Indices,Energy,WeightE,Interp,W,U,D0,I0,V0,Fluid0, &
     !$OMP   SpectralRows,BlockMembers,BlockFirst,BlockLength)
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE SELF(FluidSourceError,SearchCounts)
     !$ACC EXIT DATA COPYOUT(X,NativeIncrement,Iterations,RadiationError,ConservationError,CoefficientQueries)
-    !$ACC EXIT DATA DELETE(Failure,A,EB,Kind,Process,Species,QA,QB,FM,Active,Indices,Energy,WeightE,Interp, &
+    !$ACC EXIT DATA DELETE(Failure,A,EB,InteractionKind,Process,Species,QA,QB,FM,Active,Indices,Energy,WeightE,Interp, &
     !$ACC   W,U,D0,I0,V0,Fluid0,SpectralRows,BlockMembers,BlockFirst,BlockLength)
 #endif
+    IF(ANY(Failure/=0))THEN
+      DO B=1,NB
+        IF(Failure(B)==0)CYCLE
+        WRITE(ERROR_UNIT,'(A,4(I0,1X),A,*(ES24.15E3,1X))') &
+          'Balanced Newton residual detail: point,status,updates,queries=', &
+          Indices(B),Failure(B),Iterations(B),CoefficientQueries(B), &
+          '; radiation,conservation,source-family/energy/momentum errors=', &
+          RadiationError(B),ConservationError(B),FluidSourceError(:,B)
+        WRITE(ERROR_UNIT,'(A,I0,A,6(I0,1X))') 'Balanced Newton search counts: point=',Indices(B), &
+          '; ordinary trials,projected entries,projected trials,derivative queries,projection candidates,gradients=',SearchCounts(:,B)
+      END DO
+      FLUSH(ERROR_UNIT)
+    END IF
       IF( PRESENT(TraceUnit_Option) )THEN
         IF( TraceUnit_Option/=0 )THEN
 #if defined(THORNADO_OMP_OL)
-          !$OMP TARGET UPDATE FROM(ProcessIncrement,ProcessMoment)
+    !$OMP TARGET UPDATE FROM(ProcessIncrement,ProcessMoment)
 #elif defined(THORNADO_OACC)
-          !$ACC UPDATE SELF(ProcessIncrement,ProcessMoment)
+    !$ACC UPDATE SELF(ProcessIncrement,ProcessMoment)
 #endif
           IF( ALL(Failure==0) ) CALL WriteSharedTrace
         END IF
@@ -1555,106 +1565,78 @@ CONTAINS
 
     SUBROUTINE ReadInfo
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM(Info)
+    !$OMP TARGET UPDATE FROM(Info)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE SELF(Info)
+    !$ACC UPDATE SELF(Info)
 #endif
     END SUBROUTINE ReadInfo
 
     SUBROUTINE ReadErrors
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM(Errors)
+    !$OMP TARGET UPDATE FROM(Errors)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE SELF(Errors)
+    !$ACC UPDATE SELF(Errors)
 #endif
     END SUBROUTINE ReadErrors
 
     SUBROUTINE SendRequested
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE TO(Requested)
+    !$OMP TARGET UPDATE TO(Requested)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE DEVICE(Requested)
+    !$ACC UPDATE DEVICE(Requested)
 #endif
     END SUBROUTINE SendRequested
 
     SUBROUTINE SendControl
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE TO(Running,Refresh,Age,Accepted)
+    !$OMP TARGET UPDATE TO(Running,Refresh,Age,Accepted)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE DEVICE(Running,Refresh,Age,Accepted)
+    !$ACC UPDATE DEVICE(Running,Refresh,Age,Accepted)
 #endif
     END SUBROUTINE SendControl
 
     SUBROUTINE SendSearch
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE TO(Searching,AcceptedTrial,NeedsConstraint,FailedTrials,Refresh)
+    !$OMP TARGET UPDATE TO(Searching,AcceptedTrial,NeedsConstraint,FailedTrials,Refresh)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE DEVICE(Searching,AcceptedTrial,NeedsConstraint,FailedTrials,Refresh)
+    !$ACC UPDATE DEVICE(Searching,AcceptedTrial,NeedsConstraint,FailedTrials,Refresh)
 #endif
     END SUBROUTINE SendSearch
 
     SUBROUTINE SetTransfers
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J)
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO PRIVATE(J)
+    !$OMP PARALLEL DO PRIVATE(J)
 #endif
       DO B = 1, NB
-        Transfer(:,B) = 0.0_DP
+        MatterTransfer(:,B) = 0.0_DP
         DO J = 1, NA
-          Transfer(Active(J),B) = X(N+J,B)
+          MatterTransfer(Active(J),B) = X(N+J,B)
         END DO
       END DO
     END SUBROUTINE SetTransfers
 
-    SUBROUTINE MakeTargets( Probing )
-      LOGICAL, INTENT(in) :: Probing
-      IF( Probing )THEN
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
-#elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR
-#elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO
-#endif
-        DO B = 1, NB
-          IF( .NOT. Requested(B) .OR. Errors(B) /= 0 ) CYCLE
-          CALL ComputeEquilibriumTarget_OrderV_Point(NE,NS,ND,Energy,WeightE,Interp,ProbeKT(B),ProbeMu(:,B), &
-            ProbeTarget(:,B))
-        END DO
-      ELSE
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
-#elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR
-#elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO
-#endif
-        DO B = 1, NB
-          CALL ComputeEquilibriumTarget_OrderV_Point(NE,NS,ND,Energy,WeightE,Interp,KT(B),Mu(:,B),Target(:,B))
-        END DO
-      END IF
-    END SUBROUTINE MakeTargets
 
     SUBROUTINE EvaluateCurrent( SetInitial )
       LOGICAL, INTENT(in) :: SetInitial
       CALL TimersStart(Timer_Newton_Residual)
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J)
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO PRIVATE(J)
+    !$OMP PARALLEL DO PRIVATE(J)
 #endif
       DO B = 1, NB
         DRadiation(:,B) = D0(:,B)+X(1:M,B)
         DO J = 1, 3
           IRadiation(:,J,B) = I0(:,J,B)+X(J*M+1:(J+1)*M,B)
         END DO
-        CALL ComputeCollisionRates_OrderV_Point(M,NF,A,EB,Kind,FM,W(:,B),U(:,B),Gain(:,B),Loss(:,B),Chi(:,B),Sigma(:,B), &
-          Target(:,B),DRadiation(:,B),IRadiation(:,:,B),C0(:,B),C1(:,:,B),Source(:,B), &
+        CALL ComputeCollisionRates_OrderV_Point(M,NF,A,EB,InteractionKind,FM,W(:,B),U(:,B),Gain(:,B),Loss(:,B),Chi(:,B),Sigma(:,B), &
+          EquilibriumTarget(:,B),DRadiation(:,B),IRadiation(:,:,B),C0(:,B),C1(:,:,B),Source(:,B), &
           AbsoluteSource(:,B),KappaPair(:,B),DensityLoss(:,B),EnergyRatio_Option=EnergyRatio(:,B), &
           NumberSource_Option=CurrentNumberSource(:,B),NonScatteringEnergy_Option=CurrentEnergySource(B))
         Kappa(:,B) = RetainedValue(KappaPair(:,B))
@@ -1683,20 +1665,20 @@ CONTAINS
 
     SUBROUTINE CheckConvergence
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
       DO B=1,NB
         IF( RadiationError(B)<Tolerance .AND. MAXVAL(FluidSourceError(:,B))<FluidSourceTolerance &
               .AND. ConservationError(B)<1.0_DP ) Running(B)=.FALSE.
       END DO
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM(Running,Accepted)
+    !$OMP TARGET UPDATE FROM(Running,Accepted)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE SELF(Running,Accepted)
+    !$ACC UPDATE SELF(Running,Accepted)
 #endif
     END SUBROUTINE CheckConvergence
 
@@ -1705,9 +1687,12 @@ CONTAINS
       INTEGER :: AttemptCounts(SIZE(Indices)),AcceptedCounts(SIZE(Indices)),SolvedCounts(4)
       LOGICAL :: Eligible(SIZE(Indices)),IsRoot,HadUnresolved
       REAL(DP) :: TrialPhi,OldMerit,OldRadiationError,OldSourceError(K),Contraction
+      REAL(DP) :: PicardFraction(NB),F0,F1,FS,Alpha
+      LOGICAL :: FoundBracket
       INTEGER :: StoppedCount,SourceField
       CALL CheckConvergence
       Eligible=Running
+      PicardFraction=1.0_DP
       AttemptCounts=0
       AcceptedCounts=0
       SolvedCounts=0
@@ -1724,11 +1709,18 @@ CONTAINS
         DirectionMoment(:,B)=DT*Source(:,B)
         DirectionNumber(:,B)=DT*CurrentNumberSource(:,B)
         DirectionEnergy(B)=DT*CurrentEnergySource(B)
+        IF(PicardFraction(B)<1.0_DP)THEN
+          DirectionIncrement(:,:,B)=PicardFraction(B)*DirectionIncrement(:,:,B)
+          DirectionMoment(:,B)=PicardFraction(B)*DirectionMoment(:,B)
+          DirectionNumber(:,B)=PicardFraction(B)*DirectionNumber(:,B)
+          DirectionEnergy(B)=PicardFraction(B)*DirectionEnergy(B)
+        END IF
         CALL ProjectSharedProcessEndpoint(M,NF,Active,W(:,B),U(:,B),D0(:,B),I0(:,:,B),V0(:,B),Cap, &
-          A,EB,Kind,Gain(:,B),Loss(:,B),Chi(:,B),Sigma(:,B),X(:,B),DirectionIncrement(:,:,B),DirectionMoment(:,B), &
+          A,EB,InteractionKind,Gain(:,B),Loss(:,B),Chi(:,B),Sigma(:,B),X(:,B),DirectionIncrement(:,:,B),DirectionMoment(:,B), &
           Trial(:,B),Info(B),NumberIncrement_Option=DirectionNumber(:,B),NonScatteringEnergy_Option=DirectionEnergy(B), &
           Incoming_Option=Incoming(:,B),IncomingEnergy_Option=IncomingEnergy(B), &
           Response_Option=RecoveryResponse(:,:,:,B),EnergyRatio_Option=EnergyRatio(:,B),Geometry_Option=TrialGeometry(B))
+
         IF( Info(B)/=0 )THEN
           Requested(B)=.FALSE.
           Eligible(B)=.FALSE.
@@ -1742,8 +1734,8 @@ CONTAINS
       PreflightCount=COUNT(Requested)
       IF( PreflightCount==0 ) EXIT
       CALL Query(0,Indices,Requested,ProbeTransfer,Process,Species,QA,QB, &
-        ProbeKT,ProbeMu,ProbeChiMu,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,Errors)
-      CALL MakeTargets(.TRUE.)
+        ProbeKT,ProbeChiMu,ProbeTarget,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,Errors)
+
       Passed=0
       DO B=1,NB
         IF( .NOT. Requested(B) ) CYCLE
@@ -1757,7 +1749,7 @@ CONTAINS
         DO J=1,3
           IRadiation(:,J,B)=I0(:,J,B)+Trial(J*M+1:(J+1)*M,B)
         END DO
-        CALL ComputeCollisionRates_OrderV_Point(M,NF,A,EB,Kind,FM,W(:,B),U(:,B),ProbeGain(:,B),ProbeLoss(:,B), &
+        CALL ComputeCollisionRates_OrderV_Point(M,NF,A,EB,InteractionKind,FM,W(:,B),U(:,B),ProbeGain(:,B),ProbeLoss(:,B), &
           ProbeChi(:,B),ProbeSigma(:,B),ProbeTarget(:,B),DRadiation(:,B),IRadiation(:,:,B), &
           NewC0(:,B),NewC1(:,:,B),NewSource(:,B),NewAbsolute(:,B),NewKappa(:,B),NewDensityLoss(:,B), &
           EnergyRatio_Option=EnergyRatio(:,B),NumberSource_Option=TrialNumber(:,B), &
@@ -1777,6 +1769,7 @@ CONTAINS
         OldRadiationError=RadiationError(B)
         OldSourceError=FluidSourceError(:,B)
         TrialPhi=ComputeCoupledMerit(N,Weights(:,B),TrialIndependent(:,B),NewPhysical(:,B))
+
         CALL ComputeIndependentMetrics(NE,NS,Active,W(:,B),U(:,B),D0(:,B),I0(:,:,B),Trial(:,B),DT,NewPhysical(:,B), &
           TrialIndependent(:,B),RetainedValue(NewKappa(:,B)),NewDensityLoss(:,B),NewHScale(:,B),NewGScale(:,B), &
           InitialNorm(:,B),.FALSE.,RadiationError(B),ConservationError(B),Weights(:,B),Merit(B))
@@ -1786,6 +1779,7 @@ CONTAINS
             .AND. ConservationError(B)<1.0_DP
         IF( IsRoot .OR. (IEEE_IS_FINITE(TrialPhi) .AND. TrialPhi<OldMerit) )THEN
           AcceptedCounts(B)=AcceptedCounts(B)+1
+          PicardFraction(B)=1.0_DP
           IF( IsRoot )THEN
             Passed=Passed+1
             SolvedCounts(CheapLoop)=SolvedCounts(CheapLoop)+1
@@ -1796,13 +1790,12 @@ CONTAINS
           ProcessMoment(:,B)=DirectionMoment(:,B)
           ProcessNumber(:,B)=DirectionNumber(:,B)
           ProcessEnergy(B)=DirectionEnergy(B)
-          Target(:,B)=ProbeTarget(:,B)
+          EquilibriumTarget(:,B)=ProbeTarget(:,B)
           Chi(:,B)=ProbeChi(:,B)
           Sigma(:,B)=ProbeSigma(:,B)
           Gain(:,B)=ProbeGain(:,B)
           Loss(:,B)=ProbeLoss(:,B)
           KT(B)=ProbeKT(B)
-          Mu(:,B)=ProbeMu(:,B)
           Susceptibility(B)=ProbeChiMu(B)
           Residual(:,B)=NewResidual(:,B)
           Physical(:,B)=NewPhysical(:,B)
@@ -1846,6 +1839,23 @@ CONTAINS
           ComponentsValid(B)=.FALSE.
         ELSE
           Eligible(B)=.FALSE.
+          IF(CheapLoop==1 .AND. Accepted(B)==0)THEN
+            FoundBracket=.FALSE.
+            DO J=1,NA
+              IF(Active(J)>MIN(NF,2)) CYCLE
+              F0=Physical(N+K+J,B)
+              F1=NewPhysical(N+K+J,B)
+              IF(.NOT. IEEE_IS_FINITE(F0) .OR. .NOT. IEEE_IS_FINITE(F1)) CYCLE
+              IF(.NOT. ((F0<0.0_DP .AND. F1>0.0_DP) .OR. (F0>0.0_DP .AND. F1<0.0_DP))) CYCLE
+              FS=MAX(ABS(F0),ABS(F1))
+              Alpha=(ABS(F0)/FS)/(ABS(F0)/FS+ABS(F1)/FS)
+              IF(Alpha<=0.0_DP .OR. Alpha>=1.0_DP) CYCLE
+              PicardFraction(B)=MIN(PicardFraction(B),Alpha)
+              FoundBracket=.TRUE.
+            END DO
+            Eligible(B)=FoundBracket
+
+          END IF
           CALL ComputeIndependentMetrics(NE,NS,Active,W(:,B),U(:,B),D0(:,B),I0(:,:,B),X(:,B),DT,Physical(:,B), &
             Independent(:,B),Kappa(:,B),DensityLoss(:,B),HScale(:,B),GScale(:,B),InitialNorm(:,B),.FALSE., &
             RadiationError(B),ConservationError(B),Weights(:,B),Merit(B))
@@ -1864,11 +1874,11 @@ CONTAINS
     SUBROUTINE RefreshDerivatives
       INTEGER :: Attempt, Field
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
       DO B = 1, NB
         Fresh(B) = Running(B) .AND. (Refresh(B) .OR. Age(B) >= 3)
@@ -1887,59 +1897,59 @@ CONTAINS
         Field = Therm
         IF( Therm == 3 ) Field = NF+1
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
         DO B = 1, NB
           Requested(B) = Fresh(B)
-          ProbeTransfer(:,B) = Transfer(:,B)
+          ProbeTransfer(:,B) = MatterTransfer(:,B)
           IF( Therm == 1 ) FDStep(B) = 1.0e-5_DP*MAX(ABS(Fluid0(2,B)),0.01_DP)
           IF( Therm == 2 ) FDStep(B) = 1.0e-4_DP &
-            *MAX(ABS(RetainedValue(Fluid0(3,B)-Transfer(2,B))),ABS(Susceptibility(B)),TINY(1.0_DP))
+            *MAX(ABS(RetainedValue(Fluid0(3,B)-MatterTransfer(2,B))),ABS(Susceptibility(B)),TINY(1.0_DP))
           IF( Therm == 3 ) FDStep(B) = 1.0e-5_DP*MAX(ABS(Fluid0(1,B)-1.0_DP),1.0e-4_DP)
-          ProbeTransfer(Field,B) = ProbeTransfer(Field,B)+FDStep(B)
+          ProbeTransfer(Field,B) = MatterTransfer(Field,B)+FDStep(B)
         END DO
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET UPDATE FROM(Requested)
+    !$OMP TARGET UPDATE FROM(Requested)
 #elif defined(THORNADO_OACC)
-        !$ACC UPDATE SELF(Requested)
+    !$ACC UPDATE SELF(Requested)
 #endif
         IF( .NOT. ANY(Requested) ) CYCLE
         Mode = 0
         CALL Query(Mode,Indices,Requested,ProbeTransfer,Process,Species,QA,QB, &
-          ProbeKT,ProbeMu,ProbeChiMu,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,Errors)
+          ProbeKT,ProbeChiMu,ProbeTarget,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,Errors)
         CALL ReadErrors
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
         DO B = 1, NB
           IF( .NOT. Requested(B) ) CYCLE
           CoefficientQueries(B) = CoefficientQueries(B)+1
           SearchCounts(4,B) = SearchCounts(4,B)+1
         END DO
-        CALL MakeTargets(.TRUE.)
+
         CALL StoreProbeDerivatives
         IF( ANY(Errors /= 0 .AND. Requested) )THEN
           ! One-sided EOS-domain probe, as in the checked reference.
 #if defined(THORNADO_OMP_OL)
-          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-          !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-          !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
           DO B = 1, NB
             Requested(B)=Requested(B) .AND. Errors(B)/=0
             IF( .NOT. Requested(B) ) CYCLE
             FDStep(B) = -FDStep(B)
-            ProbeTransfer(Field,B) = Transfer(Field,B)+FDStep(B)
+            ProbeTransfer(Field,B) = MatterTransfer(Field,B)+FDStep(B)
           END DO
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE FROM(Requested)
@@ -1947,14 +1957,14 @@ CONTAINS
     !$ACC UPDATE SELF(Requested)
 #endif
           CALL Query(Mode,Indices,Requested,ProbeTransfer,Process,Species,QA,QB, &
-            ProbeKT,ProbeMu,ProbeChiMu,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,Errors)
+            ProbeKT,ProbeChiMu,ProbeTarget,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,Errors)
           CALL ReadErrors
 #if defined(THORNADO_OMP_OL)
-          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-          !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-          !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
           DO B = 1, NB
             IF( .NOT. Requested(B) ) CYCLE
@@ -1965,27 +1975,70 @@ CONTAINS
             Failure = 5
             RETURN
           END IF
-          CALL MakeTargets(.TRUE.)
+
           CALL StoreProbeDerivatives
         END IF
       END DO
     END SUBROUTINE RefreshDerivatives
 
     SUBROUTINE StoreProbeDerivatives
+      INTEGER :: L,IA,IB,P,Q
+      REAL(DP) :: Canonical,Inverse,DCanonical,Base
+      TYPE(RetainedReal) :: LogResponse(M),Response
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE(L,IA,IB,P,Q,Canonical,Inverse,DCanonical,Base,LogResponse,Response)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE(L,IA,IB,P,Q,Canonical,Inverse,DCanonical,Base,LogResponse,Response)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE(L,IA,IB,P,Q,Canonical,Inverse,DCanonical,Base,LogResponse,Response)
 #endif
         DO B = 1, NB
           IF( .NOT. Requested(B) .OR. Errors(B)/=0 ) CYCLE
-          DTarget(:,Therm,B) = (ProbeTarget(:,B)-Target(:,B))/FDStep(B)
+          DTarget(:,Therm,B) = (ProbeTarget(:,B)-EquilibriumTarget(:,B))/FDStep(B)
           DChi(:,Therm,B) = (ProbeChi(:,B)-Chi(:,B))/FDStep(B)
           DSigma(:,Therm,B) = (ProbeSigma(:,B)-Sigma(:,B))/FDStep(B)
-          DGain(:,Therm,B) = (ProbeGain(:,B)-Gain(:,B))/FDStep(B)
-          DLoss(:,Therm,B) = (ProbeLoss(:,B)-Loss(:,B))/FDStep(B)
+          LogResponse=0.0_DP
+          DO Q=1,M
+            IF( RetainedValue(EquilibriumTarget(Q,B))<=0.0_DP ) CYCLE
+            LogResponse(Q)=(DTarget(Q,Therm,B)/EquilibriumTarget(Q,B))/(1.0_DP-EquilibriumTarget(Q,B))
+          END DO
+          DO L=1,SIZE(A)
+            IA=A(L);IB=EB(L);P=Process(L)
+            IF( P==7 .OR. P==8 )THEN
+              Canonical=Gain(L,B);Inverse=Loss(L,B)
+              DCanonical=(ProbeGain(L,B)-Gain(L,B))/FDStep(B)
+              DGain(L,Therm,B)=DCanonical
+              DLoss(L,Therm,B)=(ProbeLoss(L,B)-Loss(L,B))/FDStep(B)
+              Response=LogResponse(IB)-LogResponse(IA)
+            ELSE
+              Canonical=Loss(L,B);Inverse=Gain(L,B)
+              DCanonical=(ProbeLoss(L,B)-Loss(L,B))/FDStep(B)
+              DLoss(L,Therm,B)=DCanonical
+              DGain(L,Therm,B)=(ProbeGain(L,B)-Gain(L,B))/FDStep(B)
+              IF( InteractionKind(L)==0 )THEN
+                Response=LogResponse(IA)-LogResponse(IB)
+              ELSE
+                Response=LogResponse(IA)+LogResponse(IB)
+              END IF
+            END IF
+            ! At zero-rate/zero-target activation boundaries keep the existing
+            ! one-sided numerical derivative; the logarithmic identity is undefined.
+            IF( Canonical<=0.0_DP .OR. Inverse<=0.0_DP ) CYCLE
+            IF( RetainedValue(EquilibriumTarget(IA,B))<=0.0_DP .OR. RetainedValue(EquilibriumTarget(IB,B))<=0.0_DP ) CYCLE
+            ! Inverse/Canonical can overflow before multiplying a small derivative.
+            Base=SCALE(FRACTION(DCanonical)*(FRACTION(Inverse)/FRACTION(Canonical)), &
+              EXPONENT(DCanonical)+EXPONENT(Inverse)-EXPONENT(Canonical))
+            Response=Retain(Base)+Inverse*Response
+            IF( .NOT. IEEE_IS_FINITE(RetainedValue(Response)) ) CYCLE
+            IF( P==7 .OR. P==8 )THEN
+              DLoss(L,Therm,B)=RetainedValue(Response)
+            ELSE
+              DGain(L,Therm,B)=RetainedValue(Response)
+            END IF
+          END DO
         END DO
     END SUBROUTINE StoreProbeDerivatives
 
@@ -1993,14 +2046,14 @@ CONTAINS
       INTEGER :: Refine
       CALL TimersStart(Timer_Newton_Jacobian)
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE(IValues,TempSource)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE(IValues,TempSource)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE(IValues,TempSource)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE(IValues,TempSource)
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO &
-      !$OMP PRIVATE(IValues,TempSource)
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE(IValues,TempSource)
 #endif
       DO B = 1, NB
         RHS(:,B) = 0.0_DP
@@ -2026,9 +2079,9 @@ CONTAINS
           IRadiation(:,J,B) = I0(:,J,B)+X(J*M+1:(J+1)*M,B)
         END DO
         IValues = RetainedValue(IRadiation(:,:,B))
-        CALL ComputeCollisionRatesAndDerivatives_OrderV_Point(M,NF,A,EB,Kind,FM,W(:,B),U(:,B),Gain(:,B),Loss(:,B),Chi(:,B), &
+        CALL ComputeCollisionRatesAndDerivatives_OrderV_Point(M,NF,A,EB,InteractionKind,FM,W(:,B),U(:,B),Gain(:,B),Loss(:,B),Chi(:,B), &
           DRadiation(:,B),IRadiation(:,:,B),IValues,Kappa(:,B),DGain(:,:,B),DLoss(:,:,B),DChi(:,:,B),DSigma(:,:,B), &
-          Target(:,B),DTarget(:,:,B),ThermalNeeded,CN(:,:,B),KD(:,:,B),SD(:,:,B),SI(:,:,B), &
+          EquilibriumTarget(:,B),DTarget(:,:,B),ThermalNeeded,CN(:,:,B),KD(:,:,B),SD(:,:,B),SI(:,:,B), &
           ThermC(:,:,:,B),ThermS(:,:,B),ScratchIncrement(:,1:3,B),NewC1(:,:,B), &
           EnergyRatio_Option=EnergyRatio(:,B),RealEnergyRatio_Option=RealEnergyRatio(:,B), &
           SpectralRows_Option=SpectralRows)
@@ -2053,11 +2106,11 @@ CONTAINS
       IF( ANY(Failure /= 0) ) RETURN
       CALL TimersStart(Timer_Newton_Jacobian)
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(TempSource,VCWork,J)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(TempSource,VCWork,J)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(TempSource,VCWork,J)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(TempSource,VCWork,J)
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO PRIVATE(TempSource,VCWork,J)
+    !$OMP PARALLEL DO PRIVATE(TempSource,VCWork,J)
 #endif
       DO B = 1, NB
         Step(:,B) = 0.0_DP
@@ -2097,11 +2150,11 @@ CONTAINS
       CALL FactorSpectralBlocks
       IF( ANY(Failure/=0) ) RETURN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
       DO B = 1, NB
         BorderLU(:,:,B) = Matrix(M+K+1:NC,M+1:M+NA,B) &
@@ -2120,11 +2173,11 @@ CONTAINS
         RETURN
       END IF
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
       DO B = 1, NB
         RHS(M+1:M+NA,B) = BorderRHS(:,B)
@@ -2133,11 +2186,11 @@ CONTAINS
       END DO
       DO Refine = 1, 2
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
         DO B = 1, NB
           Correction(:,B) = OriginalRHS(:,B)-MATMUL(Matrix(:,:,B),RHS(:,B))
@@ -2145,11 +2198,11 @@ CONTAINS
         CALL ApplySpectralCorrection
         IF( ANY(Failure/=0) ) RETURN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
         DO B = 1, NB
           BorderRHS(:,B) = Correction(M+K+1:NC,B)-MATMUL(Matrix(M+K+1:NC,1:M,B),Correction(1:M,B))
@@ -2160,11 +2213,11 @@ CONTAINS
           RETURN
         END IF
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR
+    !$ACC PARALLEL LOOP GANG VECTOR
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
         DO B = 1, NB
           Correction(1:M,B) = Correction(1:M,B)-MATMUL(SpectralRHS(:,2:BorderSize+1,B),BorderRHS(:,B))
@@ -2191,11 +2244,11 @@ CONTAINS
         Matrices(1:BS,1:BS*GN)=>SpectralLU(LB:LB+BS*BS*GN-1)
         Vectors(1:BS,1:(NA+1)*GN)=>BlockRHS(RB:RB+BS*(NA+1)*GN-1)
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(BB,Block,II,JJ,Row,Col,Offset)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(BB,Block,II,JJ,Row,Col,Offset)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(BB,Block,II,JJ,Row,Col,Offset)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(BB,Block,II,JJ,Row,Col,Offset)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(BB,Block,II,JJ,Row,Col,Offset)
+    !$OMP PARALLEL DO PRIVATE(BB,Block,II,JJ,Row,Col,Offset)
 #endif
         DO TT=1,GN
           BB=MOD(TT-1,NB)+1
@@ -2218,9 +2271,9 @@ CONTAINS
         END DO
         CALL LinearFactorBatched(BS,Matrices,BS,SpectralPivot(PB:PB+BS*GN-1),BlockInfo(IB:IB+GN-1),GN,VendorStatus)
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET UPDATE FROM(BlockInfo)
+    !$OMP TARGET UPDATE FROM(BlockInfo)
 #elif defined(THORNADO_OACC)
-        !$ACC UPDATE SELF(BlockInfo)
+    !$ACC UPDATE SELF(BlockInfo)
 #endif
         IF( VendorStatus/=0 .OR. ANY(BlockInfo(IB:IB+GN-1)/=0) )THEN
           Failure=6
@@ -2233,11 +2286,11 @@ CONTAINS
           RETURN
         END IF
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(BB,Block,II,JJ,Row,Offset)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(BB,Block,II,JJ,Row,Offset)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(BB,Block,II,JJ,Row,Offset)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(BB,Block,II,JJ,Row,Offset)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(BB,Block,II,JJ,Row,Offset)
+    !$OMP PARALLEL DO PRIVATE(BB,Block,II,JJ,Row,Offset)
 #endif
         DO TT=1,GN
           BB=MOD(TT-1,NB)+1
@@ -2265,11 +2318,11 @@ CONTAINS
         Matrices(1:BS,1:BS*GN)=>SpectralLU(LB:LB+BS*BS*GN-1)
         Vectors(1:BS,1:GN)=>BlockCorrection(PB:PB+BS*GN-1)
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(BB,Block,II,Row,Offset)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(BB,Block,II,Row,Offset)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(BB,Block,II,Row,Offset)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(BB,Block,II,Row,Offset)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(BB,Block,II,Row,Offset)
+    !$OMP PARALLEL DO PRIVATE(BB,Block,II,Row,Offset)
 #endif
         DO TT=1,GN
           BB=MOD(TT-1,NB)+1
@@ -2286,11 +2339,11 @@ CONTAINS
           RETURN
         END IF
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(BB,Block,II,Row,Offset)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(BB,Block,II,Row,Offset)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(BB,Block,II,Row,Offset)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(BB,Block,II,Row,Offset)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(BB,Block,II,Row,Offset)
+    !$OMP PARALLEL DO PRIVATE(BB,Block,II,Row,Offset)
 #endif
         DO TT=1,GN
           BB=MOD(TT-1,NB)+1
@@ -2309,11 +2362,11 @@ CONTAINS
       TYPE(RetainedReal) :: DD(M),DI(M,3),DC(M),DS(M),DTar(M),TD(3),TC(K),Factor
       INTEGER :: F,J
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(DD,DI,DC,DS,DTar,TD,TC,Factor,F,J,VCWork)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(DD,DI,DC,DS,DTar,TD,TC,Factor,F,J,VCWork)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(DD,DI,DC,DS,DTar,TD,TC,Factor,F,J,VCWork)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(DD,DI,DC,DS,DTar,TD,TC,Factor,F,J,VCWork)
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO PRIVATE(DD,DI,DC,DS,DTar,TD,TC,Factor,F,J,VCWork)
+    !$OMP PARALLEL DO PRIVATE(DD,DI,DC,DS,DTar,TD,TC,Factor,F,J,VCWork)
 #endif
       DO B=1,NB
         IF( .NOT. Searching(B) .OR. AcceptedTrial(B) ) CYCLE
@@ -2341,8 +2394,8 @@ CONTAINS
           DS=DS+TD(F)*DSigma(:,F,B)
           DTar=DTar+TD(F)*DTarget(:,F,B)
         END DO
-        CALL ComputeCollisionRateDirection_OrderV_Point(M,NF,A,EB,Kind,FM,W(:,B),U(:,B),Gain(:,B),Loss(:,B), &
-          Chi(:,B),Sigma(:,B),Target(:,B),DRadiation(:,B),IRadiation(:,:,B),DD,DI, &
+        CALL ComputeCollisionRateDirection_OrderV_Point(M,NF,A,EB,InteractionKind,FM,W(:,B),U(:,B),Gain(:,B),Loss(:,B), &
+          Chi(:,B),Sigma(:,B),EquilibriumTarget(:,B),DRadiation(:,B),IRadiation(:,:,B),DD,DI, &
           DGain(:,:,B),DLoss(:,:,B),TD,DC,DS,DTar,DirectionIncrement(:,1,B), &
           DirectionIncrement(:,2:4,B),DirectionMoment(:,B),NumberSource_Option=DirectionNumber(:,B), &
           NonScatteringEnergy_Option=DirectionEnergy(B),EnergyRatio_Option=EnergyRatio(:,B))
@@ -2356,11 +2409,11 @@ CONTAINS
         TrialEnergy(B)=0.0_DP
         IF( NF>=2 ) TrialEnergy(B)=DirectionMoment(2,B)
         IF( .NOT. ComponentsValid(B) )THEN
-          CALL BuildScatteringComponents(M,NF,A,EB,Kind,Gain(:,B),Loss(:,B),Components(:,B))
+          CALL BuildScatteringComponents(M,NF,A,EB,InteractionKind,Gain(:,B),Loss(:,B),Components(:,B))
           ComponentsValid(B)=.TRUE.
         END IF
         CALL ProjectSharedProcessEndpoint(M,NF,Active,W(:,B),U(:,B),D0(:,B),I0(:,:,B),V0(:,B),Cap, &
-          A,EB,Kind,Gain(:,B),Loss(:,B),Chi(:,B),Sigma(:,B),X(:,B),DirectionIncrement(:,:,B),DirectionMoment(:,B), &
+          A,EB,InteractionKind,Gain(:,B),Loss(:,B),Chi(:,B),Sigma(:,B),X(:,B),DirectionIncrement(:,:,B),DirectionMoment(:,B), &
           Trial(:,B),Info(B),NumberIncrement_Option=DirectionNumber(:,B),NonScatteringEnergy_Option=DirectionEnergy(B), &
           Incoming_Option=Incoming(:,B),IncomingEnergy_Option=IncomingEnergy(B), &
             Response_Option=RecoveryResponse(:,:,:,B),EnergyRatio_Option=EnergyRatio(:,B), &
@@ -2375,7 +2428,7 @@ CONTAINS
             Response_Option=RecoveryResponse(:,:,:,B),Incoming_Option=Incoming(:,B))
         IF( Info(B)/=0 )THEN
           Slope(B)=0.0_DP
-          Fraction(B)=0.0_DP
+          LineSearchFraction(B)=0.0_DP
           CYCLE
         END IF
         ! Globalize the actual paired candidate curve, including a projected
@@ -2396,16 +2449,16 @@ CONTAINS
         ! This is a curved kinematic candidate, not an affine primitive step.
         ! A tangent cone bound can discard a valid full endpoint in an empty
         ! bin. Check the recovered endpoint before any thermodynamic query.
-        Fraction(B)=1.0_DP
+        LineSearchFraction(B)=1.0_DP
       END DO
       CALL WriteLinearTrace('process-curve')
       IF( PRESENT(TraceUnit_Option) )THEN
         IF( TraceUnit_Option/=0 )THEN
           CALL ReadInfo
 #if defined(THORNADO_OMP_OL)
-          !$OMP TARGET UPDATE FROM(SharedProjectionInfo,TrialEnergy,DirectionMoment,SourceValue)
+    !$OMP TARGET UPDATE FROM(SharedProjectionInfo,TrialEnergy,DirectionMoment,SourceValue)
 #elif defined(THORNADO_OACC)
-          !$ACC UPDATE SELF(SharedProjectionInfo,TrialEnergy,DirectionMoment,SourceValue)
+    !$ACC UPDATE SELF(SharedProjectionInfo,TrialEnergy,DirectionMoment,SourceValue)
 #endif
           DO B=1,NB
             IF( Searching(B) .AND. .NOT. AcceptedTrial(B) .AND. NF>=2 ) &
@@ -2416,9 +2469,9 @@ CONTAINS
           END DO
           IF( .NOT. Projected .AND. Indices(1)==1 .AND. Accepted(1)==0 )THEN
 #if defined(THORNADO_OMP_OL)
-            !$OMP TARGET UPDATE FROM(DirectionIncrement,DirectionMoment,Trial,D0,I0,W,U,V0,Chi,Sigma)
+    !$OMP TARGET UPDATE FROM(DirectionIncrement,DirectionMoment,Trial,D0,I0,W,U,V0,Chi,Sigma)
 #elif defined(THORNADO_OACC)
-            !$ACC UPDATE SELF(DirectionIncrement,DirectionMoment,Trial,D0,I0,W,U,V0,Chi,Sigma)
+    !$ACC UPDATE SELF(DirectionIncrement,DirectionMoment,Trial,D0,I0,W,U,V0,Chi,Sigma)
 #endif
             WRITE(TraceUnit_Option,'(A,*(ES23.14E3))') 'cpn_shared_packet_velocity ',V0(:,1)
             WRITE(TraceUnit_Option,'(A,*(ES23.14E3))') 'cpn_shared_packet_moments ',RetainedValue(DirectionMoment(:,1))
@@ -2440,29 +2493,28 @@ CONTAINS
       CALL MakeProcessDirection(Projected)
       DO L = 1, Cuts
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(J)
+    !$OMP PARALLEL DO PRIVATE(J)
 #endif
         DO B = 1, NB
           ContinueSearch(B)=Searching(B) .AND. .NOT. AcceptedTrial(B)
-          Requested(B) = Searching(B) .AND. .NOT. AcceptedTrial(B) .AND. Fraction(B) >= 2.0_DP**(-18) &
-            .AND. IEEE_IS_FINITE(Slope(B)) &
-            .AND. (Slope(B)<0.0_DP .OR. (.TRUE. .AND. L==1))
+          Requested(B) = Searching(B) .AND. .NOT. AcceptedTrial(B) .AND. LineSearchFraction(B) >= 2.0_DP**(-40) &
+            .AND. IEEE_IS_FINITE(Slope(B))
           Info(B)=0
           IF( .NOT. Requested(B) )THEN
-            IF( Searching(B) ) Fraction(B)=0.5_DP*Fraction(B)
+            IF( Searching(B) ) LineSearchFraction(B)=0.5_DP*LineSearchFraction(B)
             CYCLE
           END IF
           IF( Requested(B) )THEN
-              TrialIncrement(:,:,B)=(1.0_DP-Fraction(B))*ProcessIncrement(:,:,B) &
-                +Fraction(B)*DirectionIncrement(:,:,B)
-              TrialMoment(:,B)=(1.0_DP-Fraction(B))*ProcessMoment(:,B)+Fraction(B)*DirectionMoment(:,B)
-              TrialNumber(:,B)=(1.0_DP-Fraction(B))*ProcessNumber(:,B)+Fraction(B)*DirectionNumber(:,B)
-              TrialEnergy(B)=(1.0_DP-Fraction(B))*ProcessEnergy(B)+Fraction(B)*DirectionEnergy(B)
-              IF( L/=1 .OR. Fraction(B)/=1.0_DP .OR. .NOT. SharedEndpointValid(B) )THEN
+              TrialIncrement(:,:,B)=(1.0_DP-LineSearchFraction(B))*ProcessIncrement(:,:,B) &
+                +LineSearchFraction(B)*DirectionIncrement(:,:,B)
+              TrialMoment(:,B)=(1.0_DP-LineSearchFraction(B))*ProcessMoment(:,B)+LineSearchFraction(B)*DirectionMoment(:,B)
+              TrialNumber(:,B)=(1.0_DP-LineSearchFraction(B))*ProcessNumber(:,B)+LineSearchFraction(B)*DirectionNumber(:,B)
+              TrialEnergy(B)=(1.0_DP-LineSearchFraction(B))*ProcessEnergy(B)+LineSearchFraction(B)*DirectionEnergy(B)
+              IF( L/=1 .OR. LineSearchFraction(B)/=1.0_DP .OR. .NOT. SharedEndpointValid(B) )THEN
                 Trial(:,B)=X(:,B)
                 CALL RecoverSharedProcessState(M,NF,Active,W(:,B),U(:,B),D0(:,B),I0(:,:,B),V0(:,B),Cap, &
                   TrialIncrement(:,:,B),TrialMoment(:,B),Trial(:,B),Info(B),Incoming(:,B),IncomingEnergy(B), &
@@ -2470,44 +2522,46 @@ CONTAINS
               END IF
             IF( Info(B)/=0 ) Requested(B)=.FALSE.
           END IF
-          IF( .NOT. CollisionStateAdmissible_OrderV_Point(M,D0(:,B),I0(:,:,B),Trial(:,B),Cap) ) Requested(B) = .FALSE.
-          IF( Searching(B) .AND. .NOT. Requested(B) ) Fraction(B)=0.5_DP*Fraction(B)
+          IF( Requested(B) )THEN
+            IF( .NOT. CollisionStateAdmissible_OrderV_Point(M,D0(:,B),I0(:,:,B),Trial(:,B),Cap) ) Requested(B) = .FALSE.
+          END IF
+          IF( Searching(B) .AND. .NOT. Requested(B) ) LineSearchFraction(B)=0.5_DP*LineSearchFraction(B)
           ProbeTransfer(:,B) = 0.0_DP
           DO J = 1, NA
             ProbeTransfer(Active(J),B) = Trial(N+J,B)
           END DO
         END DO
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET UPDATE FROM(Requested,ContinueSearch)
+    !$OMP TARGET UPDATE FROM(Requested,ContinueSearch)
 #elif defined(THORNADO_OACC)
-        !$ACC UPDATE SELF(Requested,ContinueSearch)
+    !$ACC UPDATE SELF(Requested,ContinueSearch)
 #endif
         IF( .NOT. ANY(ContinueSearch) ) EXIT
         IF( .TRUE. .AND. L==1 .AND. PRESENT(TraceUnit_Option) )THEN
           IF( TraceUnit_Option/=0 )THEN
 #if defined(THORNADO_OMP_OL)
-            !$OMP TARGET UPDATE FROM(Info,Slope,Fraction)
+    !$OMP TARGET UPDATE FROM(Info,Slope,LineSearchFraction)
 #elif defined(THORNADO_OACC)
-            !$ACC UPDATE SELF(Info,Slope,Fraction)
+    !$ACC UPDATE SELF(Info,Slope,LineSearchFraction)
 #endif
             DO B=1,NB
               WRITE(TraceUnit_Option,'(A,2I10,2ES23.14E3)') &
-                'cpn_shared_trial ',Indices(B),Info(B),Slope(B),Fraction(B)
+                'cpn_shared_trial ',Indices(B),Info(B),Slope(B),LineSearchFraction(B)
             END DO
           END IF
         END IF
         IF( .NOT. ANY(Requested) ) CYCLE
         Mode = 0
         CALL Query(Mode,Indices,Requested,ProbeTransfer,Process,Species,QA,QB, &
-          ProbeKT,ProbeMu,ProbeChiMu,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,Errors)
+          ProbeKT,ProbeChiMu,ProbeTarget,ProbeChi,ProbeSigma,ProbeGain,ProbeLoss,Errors)
         CALL ReadErrors
-        CALL MakeTargets(.TRUE.)
+
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J,Predicted,Ratio,TrialPhi)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J,Predicted,Ratio,TrialPhi)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J,Predicted,Ratio,TrialPhi)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J,Predicted,Ratio,TrialPhi)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(J,Predicted,Ratio,TrialPhi)
+    !$OMP PARALLEL DO PRIVATE(J,Predicted,Ratio,TrialPhi)
 #endif
         DO B = 1, NB
           IF( .NOT. Requested(B) ) CYCLE
@@ -2523,7 +2577,7 @@ CONTAINS
             DO J = 1, 3
               IRadiation(:,J,B) = I0(:,J,B)+Trial(J*M+1:(J+1)*M,B)
             END DO
-            CALL ComputeCollisionRates_OrderV_Point(M,NF,A,EB,Kind,FM,W(:,B),U(:,B),ProbeGain(:,B),ProbeLoss(:,B), &
+            CALL ComputeCollisionRates_OrderV_Point(M,NF,A,EB,InteractionKind,FM,W(:,B),U(:,B),ProbeGain(:,B),ProbeLoss(:,B), &
               ProbeChi(:,B),ProbeSigma(:,B),ProbeTarget(:,B),DRadiation(:,B),IRadiation(:,:,B), &
               NewC0(:,B),NewC1(:,:,B),NewSource(:,B),NewAbsolute(:,B),NewKappa(:,B),NewDensityLoss(:,B), &
               EnergyRatio_Option=EnergyRatio(:,B))
@@ -2543,9 +2597,9 @@ CONTAINS
               TrialF(:,B),TrialG(:,B),TrialIndependent(:,B), &
             LiftRows_Option=LiftRows(:,B))
             TrialPhi=ComputeCoupledMerit(N,Weights(:,B),TrialIndependent(:,B),NewPhysical(:,B))
-            Predicted=Fraction(B)*Slope(B)
+            Predicted=LineSearchFraction(B)*Slope(B)
             ! A bounded normalized composition equation can have an enormous
-            ! slope near a vanishing incoming fraction. Do not demand a merit
+            ! slope near a vanishing incoming LineSearchFraction. Do not demand a merit
             ! decrease larger than its nonnegative lower bound permits. This
             ! is ordinary Armijo again once the step is sufficiently small.
             Predicted=MAX(Predicted,-Merit(B))
@@ -2556,7 +2610,7 @@ CONTAINS
             IF( .TRUE. .AND. Slope(B)>=0.0_DP ) Predicted=-Merit(B)
             IF( IEEE_IS_FINITE(TrialPhi) .AND. TrialPhi <= Merit(B)+1.0e-4_DP*Predicted )THEN
               Predicted=Merit(B)-ComputeCoupledMerit(N,Weights(:,B), &
-                Independent(:,B)+Fraction(B)*Action(1:N,B),Physical(:,B)+Fraction(B)*Action(:,B))
+                Independent(:,B)+LineSearchFraction(B)*Action(1:N,B),Physical(:,B)+LineSearchFraction(B)*Action(:,B))
               Ratio = 0.0_DP
               IF( Predicted > 0.0_DP ) Ratio = (Merit(B)-TrialPhi)/Predicted
               X(:,B) = Trial(:,B)
@@ -2565,14 +2619,13 @@ CONTAINS
                 ProcessMoment(:,B)=TrialMoment(:,B)
                 ProcessNumber(:,B)=TrialNumber(:,B)
                 ProcessEnergy(B)=TrialEnergy(B)
-              Target(:,B) = ProbeTarget(:,B)
+              EquilibriumTarget(:,B) = ProbeTarget(:,B)
               Chi(:,B) = ProbeChi(:,B)
               Sigma(:,B) = ProbeSigma(:,B)
               Gain(:,B) = ProbeGain(:,B)
               Loss(:,B) = ProbeLoss(:,B)
               ComponentsValid(B)=.FALSE.
               KT(B) = ProbeKT(B)
-              Mu(:,B) = ProbeMu(:,B)
               Susceptibility(B) = ProbeChiMu(B)
               ! Adopt the accepted result and its OWN scales, without a
               ! second EOS, opacity or rate evaluation at the next iterate.
@@ -2602,7 +2655,7 @@ CONTAINS
               Accepted(B) = Accepted(B)+1
               Iterations(B) = Accepted(B)
               Age(B) = Age(B)+1
-              Refresh(B) = Ratio < 0.1_DP .OR. Fraction(B) < 0.25_DP
+              Refresh(B) = Ratio < 0.1_DP .OR. LineSearchFraction(B) < 0.25_DP
               CYCLE
             END IF
           END IF
@@ -2610,15 +2663,14 @@ CONTAINS
           DO J=1,NA
             IF( Active(J)>NF+1 ) Velocity(Active(J)-NF-1,B)=Velocity(Active(J)-NF-1,B)-X(N+J,B)
           END DO
-          Fraction(B) = 0.5_DP*Fraction(B)
-          IF( .TRUE. .AND. Slope(B)>=0.0_DP ) Fraction(B)=0.0_DP
-          IF( .NOT. Fresh(B) .AND. FailedTrials(B) >= 2 ) Fraction(B) = 0.0_DP
+          LineSearchFraction(B) = 0.5_DP*LineSearchFraction(B)
+          IF( .NOT. Fresh(B) .AND. FailedTrials(B) >= 2 ) LineSearchFraction(B) = 0.0_DP
         END DO
       END DO
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM(Searching,AcceptedTrial,Fresh,Refresh,FailedTrials)
+    !$OMP TARGET UPDATE FROM(Searching,AcceptedTrial,Fresh,Refresh,FailedTrials)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE SELF(Searching,AcceptedTrial,Fresh,Refresh,FailedTrials)
+    !$ACC UPDATE SELF(Searching,AcceptedTrial,Fresh,Refresh,FailedTrials)
 #endif
     END SUBROUTINE SearchDirection
 
@@ -2632,22 +2684,22 @@ CONTAINS
         Workspace%Gradient=>Gradient
         Workspace%ConstraintJacobian=>ConstraintJacobian
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET ENTER DATA MAP(alloc:DirectionScale,Gradient,ConstraintJacobian)
+    !$OMP TARGET ENTER DATA MAP(alloc:DirectionScale,Gradient,ConstraintJacobian)
 #elif defined(THORNADO_OACC)
-        !$ACC ENTER DATA CREATE(DirectionScale,Gradient,ConstraintJacobian)
+    !$ACC ENTER DATA CREATE(DirectionScale,Gradient,ConstraintJacobian)
 #endif
       END IF
       ! Prepare only the constraint Jacobian and projection scales here.
       ! The backup gradient is needed only if projected Newton fails.
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE(J,Q,ColumnWork,VCWork)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE(J,Q,ColumnWork,VCWork)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE(J,Q,ColumnWork,VCWork)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE(J,Q,ColumnWork,VCWork)
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO &
-      !$OMP PRIVATE(J,Q,ColumnWork,VCWork)
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE(J,Q,ColumnWork,VCWork)
 #endif
       DO B=1,NB
         IF( .NOT. NeedsConstraint(B) ) CYCLE
@@ -2682,11 +2734,11 @@ CONTAINS
                       .AND. (Fresh .OR. FailedTrials<2)) ) EXIT
         IF( Choice==2 ) CALL BuildProjectedGradient
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J,VCWork)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(J,VCWork)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J,VCWork)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE(J,VCWork)
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO PRIVATE(J,VCWork)
+    !$OMP PARALLEL DO PRIVATE(J,VCWork)
 #endif
         DO B=1,NB
           IF( .NOT. NeedsConstraint(B) .OR. AcceptedTrial(B) ) CYCLE
@@ -2705,7 +2757,7 @@ CONTAINS
           SearchCounts(5,B) = SearchCounts(5,B)+1
           CALL ProjectConservativeDirection(M,K,NA,DRadiation(:,B),IRadiation(:,:,B),DirectionScale(:,B), &
             ConstraintJacobian(:,:,B),Physical(N+1:N+K,B),Step(1:N+NA,B),RetainedStep(1:N+NA,B),Info(B))
-          Fraction(B)=0.0_DP
+          LineSearchFraction(B)=0.0_DP
           IF( Info(B)/=0 ) CYCLE
           Step(:,B)=RetainedValue(RetainedStep(:,B))
           CALL ComputeCollisionLinearAction_OrderV_Point(M,NF,Active,W(:,B),U(:,B),D0(:,B),I0(:,:,B),V0(:,B),X(:,B), &
@@ -2733,14 +2785,14 @@ CONTAINS
       ! Reuse the projection scales at the unchanged iterate; retain the
       ! original gradient and step-length formulas and candidate ordering.
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE(J,ColumnWork,VCWork,ObjectiveScale,GradientNorm,ActionNorm,GradientLength)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE(J,ColumnWork,VCWork,ObjectiveScale,GradientNorm,ActionNorm,GradientLength)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE(J,ColumnWork,VCWork,ObjectiveScale,GradientNorm,ActionNorm,GradientLength)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE(J,ColumnWork,VCWork,ObjectiveScale,GradientNorm,ActionNorm,GradientLength)
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO &
-      !$OMP PRIVATE(J,ColumnWork,VCWork,ObjectiveScale,GradientNorm,ActionNorm,GradientLength)
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE(J,ColumnWork,VCWork,ObjectiveScale,GradientNorm,ActionNorm,GradientLength)
 #endif
       DO B=1,NB
         IF( .NOT. NeedsConstraint(B) .OR. AcceptedTrial(B) ) CYCLE
@@ -2824,13 +2876,13 @@ CONTAINS
       INQUIRE(UNIT=TraceUnit_Option,NAME=TraceName,IOSTAT=Status)
       IF( Status/=0 ) RETURN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM(X,Target,Chi,Sigma,Gain,Loss,Source,Physical,Residual, &
-      !$OMP   CN,KD,SD,SI,ThermC,ThermS,Z0,LiftRows,NewtonStep,DChi,DSigma,DGain,DLoss,DTarget,Kappa, &
-      !$OMP   ProcessIncrement,ProcessMoment,KT,Susceptibility)
+    !$OMP TARGET UPDATE FROM(X,EquilibriumTarget,Chi,Sigma,Gain,Loss,Source,Physical,Residual, &
+    !$OMP   CN,KD,SD,SI,ThermC,ThermS,Z0,LiftRows,NewtonStep,DChi,DSigma,DGain,DLoss,DTarget,Kappa, &
+    !$OMP   ProcessIncrement,ProcessMoment,KT,Susceptibility)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE SELF(X,Target,Chi,Sigma,Gain,Loss,Source,Physical,Residual, &
-      !$ACC   CN,KD,SD,SI,ThermC,ThermS,Z0,LiftRows,NewtonStep,DChi,DSigma,DGain,DLoss,DTarget,Kappa, &
-      !$ACC   ProcessIncrement,ProcessMoment,KT,Susceptibility)
+    !$ACC UPDATE SELF(X,EquilibriumTarget,Chi,Sigma,Gain,Loss,Source,Physical,Residual, &
+    !$ACC   CN,KD,SD,SI,ThermC,ThermS,Z0,LiftRows,NewtonStep,DChi,DSigma,DGain,DLoss,DTarget,Kappa, &
+    !$ACC   ProcessIncrement,ProcessMoment,KT,Susceptibility)
 #endif
       DO Point=1,NB
         IF( Failure(Point)/=7 ) CYCLE
@@ -2842,8 +2894,8 @@ CONTAINS
         WRITE(Unit) M,NF,NA,NV,Indices(Point)
         WRITE(Unit) DT,Cap,Tolerance,FluidSourceTolerance,KT(Point),Susceptibility(Point)
         WRITE(Unit) W(:,Point),U(:,Point),D0(:,Point),I0(:,:,Point),V0(:,Point),Fluid0(:,Point)
-        WRITE(Unit) Active,A,EB,Kind,FM
-        WRITE(Unit) X(:,Point)%High,X(:,Point)%Low,Target(:,Point)%High,Target(:,Point)%Low
+        WRITE(Unit) Active,A,EB,InteractionKind,FM
+        WRITE(Unit) X(:,Point)%High,X(:,Point)%Low,EquilibriumTarget(:,Point)%High,EquilibriumTarget(:,Point)%Low
         WRITE(Unit) Chi(:,Point),Sigma(:,Point),Gain(:,Point),Loss(:,Point),Kappa(:,Point)
         WRITE(Unit) Source(:,Point)%High,Source(:,Point)%Low,Residual(:,Point),Physical(:,Point)
         WRITE(Unit) DenseCaptureSpectral(CN(:,:,Point)),DenseCaptureSpectral(KD(:,:,Point)), &
@@ -2865,9 +2917,9 @@ CONTAINS
       ! No transfers or extra reductions when tracing is disabled. These are
       ! linear-model diagnostics, not another acceptance or stopping threshold.
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM(Independent,Physical,Action,Weights,Merit,Slope,Running,Searching,Accepted)
+    !$OMP TARGET UPDATE FROM(Independent,Physical,Action,Weights,Merit,Slope,Running,Searching,Accepted)
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE SELF(Independent,Physical,Action,Weights,Merit,Slope,Running,Searching,Accepted)
+    !$ACC UPDATE SELF(Independent,Physical,Action,Weights,Merit,Slope,Running,Searching,Accepted)
 #endif
       DO Point=1,NB
         IF( .NOT. Running(Point) ) CYCLE

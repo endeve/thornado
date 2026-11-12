@@ -28,7 +28,7 @@ endif
 
 TwoMoment_RetainedArithmeticModule.o TwoMoment_CollisionOperatorModule_OrderV.o \
 TwoMoment_RadiationStateRecoveryModule_OrderV.o TwoMoment_NewtonSolverModule_OrderV.o \
-TwoMoment_NeutrinoMatterSolverModule.o NeutrinoLeptonInteractionsModule.o: %.o: %.F90
+TwoMoment_NeutrinoMatterSolverModule.o NeutrinoLeptonInteractionsModule.o NeutrinoOpacitiesComputationModule.o: %.o: %.F90
 	$(FORTRAN) -c $(DEFINES) $(FLAGS) $(RETAINED_FP_FLAGS) $(INCLUDE) $(SUFFIX_f90) $<
 
 TWO_MOMENT += \

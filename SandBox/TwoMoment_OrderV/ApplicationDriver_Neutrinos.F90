@@ -110,6 +110,10 @@ PROGRAM ApplicationDriver_Neutrinos
   CHARACTER(64) :: OpacityTableName_NES
   CHARACTER(64) :: OpacityTableName_Pair
   CHARACTER(64) :: OpacityTableName_Brem
+  CHARACTER(256) :: OpacityTableName_NLS, OpacityTableName_LF, OpacityTableName_IMD
+  CHARACTER(256) :: LeptonicTableFileString
+  LOGICAL :: UseGeneralNES = .FALSE.
+  CHARACTER(64) :: GeneralNESString
   LOGICAL       :: EvolveEuler
   LOGICAL       :: UseSlopeLimiter_Euler
   LOGICAL       :: UseSlopeLimiter_TwoMoment
@@ -271,13 +275,19 @@ PROGRAM ApplicationDriver_Neutrinos
 
   !EosTableName          = 'wl-EOS-SFHo-15-25-50.h5'
   !EosTableName          = 'BaryonsPlusHelmPlusMuonsEOS_interpolated.h5'
-  EosTableName          = 'BaryonsPlusPhotonsPlusLeptonsEOS_1.h5'
+  EosTableName          = 'BaryonsPlusPhotonsPlusLeptonsEOS_new.h5'
   OpacityTableName_EmAb = 'wl-Op-SFHo-15-25-50-E40-EmAb.h5'
   OpacityTableName_Iso  = 'wl-Op-SFHo-15-25-50-E40-Iso.h5'
   OpacityTableName_NNS  = 'wl-Op-SFHo-15-25-50-E40-NNS.h5'
   OpacityTableName_NES  = 'wl-Op-SFHo-15-25-50-E40-NES.h5'
   OpacityTableName_Pair = 'wl-Op-SFHo-15-25-50-E40-Pair.h5'
   OpacityTableName_Brem = 'wl-Op-SFHo-15-25-50-E40-Brem.h5'
+  OpacityTableName_NLS = ''
+  OpacityTableName_LF  = ''
+  OpacityTableName_IMD = ''
+  !OpacityTableName_NLS = 'wl-Op-SFHo-15-25-50-E40-NLS.h5'
+  !OpacityTableName_LF  = 'wl-Op-SFHo-15-25-50-E40-LF.h5'
+  !OpacityTableName_IMD = 'wl-Op-SFHo-15-25-50-E40-IMD.h5'
 
   PrescribedTimeStep = .FALSE.
 
@@ -338,6 +348,31 @@ PROGRAM ApplicationDriver_Neutrinos
   dEquidistantX = 1.0_DP * Kilometer
 
   ProgramNameString = ''
+  CALL GET_ENVIRONMENT_VARIABLE('THORNADO_NLS_FILE',LeptonicTableFileString, &
+    LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
+  IF(EnvironmentStatus==-1)ERROR STOP 'THORNADO_NLS_FILE path is too long.'
+  IF(EnvironmentStatus==0)OpacityTableName_NLS=LeptonicTableFileString
+  CALL GET_ENVIRONMENT_VARIABLE('THORNADO_LF_FILE',LeptonicTableFileString, &
+    LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
+  IF(EnvironmentStatus==-1)ERROR STOP 'THORNADO_LF_FILE path is too long.'
+  IF(EnvironmentStatus==0)OpacityTableName_LF=LeptonicTableFileString
+  CALL GET_ENVIRONMENT_VARIABLE('THORNADO_IMD_FILE',LeptonicTableFileString, &
+    LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
+  IF(EnvironmentStatus==-1)ERROR STOP 'THORNADO_IMD_FILE path is too long.'
+  IF(EnvironmentStatus==0)OpacityTableName_IMD=LeptonicTableFileString
+  GeneralNESString=''
+  CALL GET_ENVIRONMENT_VARIABLE('THORNADO_USE_GENERAL_NES',GeneralNESString, &
+    LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
+  IF(EnvironmentStatus==0 .AND. EnvironmentLength>0)THEN
+    SELECT CASE(TRIM(ADJUSTL(GeneralNESString)))
+    CASE('1','true','TRUE','.true.','.TRUE.')
+      UseGeneralNES=.TRUE.
+    CASE('0','false','FALSE','.false.','.FALSE.')
+      UseGeneralNES=.FALSE.
+    CASE DEFAULT
+      ERROR STOP 'Invalid THORNADO_USE_GENERAL_NES.'
+    END SELECT
+  END IF
   CALL GET_ENVIRONMENT_VARIABLE &
          ( 'THORNADO_PROGRAM_NAME', ProgramNameString, &
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
@@ -878,7 +913,7 @@ PROGRAM ApplicationDriver_Neutrinos
       !ProfileName = 'input_thornado_VX_100ms.dat'
       ProfileName = 'input_thornado_20M_100ms.dat'
 
-      wMatterRHS = [ One, One, One, Zero, Zero, Zero ] ! --- Keep Velocity Fixed
+      wMatterRHS = [ One, One, One, One, One, One ] ! --- Keep Velocity Fixed
       !wMatterRHS = [ Zero, Zero, Zero, Zero, Zero, Zero ] ! --- Keep Fluid Fixed
 
       Include_NNS     = .TRUE.
@@ -929,7 +964,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
   NewtonTraceFile = 'newton_trace'
 
-  UseSourceAwareLLF = .true.
+  UseSourceAwareLLF = .FALSE.
   UseAbsorptionDiffusionScaledLLF = .FALSE.
   AbsorptionDiffusionLLFPenaltyFactor = One
   WriteMatterDiagnostics = .FALSE.
@@ -938,7 +973,7 @@ PROGRAM ApplicationDriver_Neutrinos
   WriteSolverHistory = .FALSE.
   ComputeMatterExchangeShadows = .FALSE.
   MuonChargedCurrentMethod = 2
-  MuonCCQuadratureOrder = 8
+  MuonCCQuadratureOrder = 16
   GeneralLeptonQuadratureOrder = 8
   MatterDiagnosticsFileName = 'matter_diagnostics.dat'
   !ProfileName = ''
@@ -4013,12 +4048,12 @@ CONTAINS
       B(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
 
     INTEGER :: iCF
-    REAL(DP) :: Scale
+    REAL(DP) :: MagnitudeScale
 
     Difference = Zero
 
     DO iCF = 1, SIZE(A,5)
-      Scale = MAX &
+      MagnitudeScale = MAX &
         ( MAXVAL &
             ( ABS( B(:,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
                        iX_B0(3):iX_E0(3),iCF) ) ), &
@@ -4029,7 +4064,7 @@ CONTAINS
             ( ABS( A(:,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
                        iX_B0(3):iX_E0(3),iCF) &
                  - B(:,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
-                       iX_B0(3):iX_E0(3),iCF) ) ) / Scale )
+                       iX_B0(3):iX_E0(3),iCF) ) ) / MagnitudeScale )
     END DO
 
   END FUNCTION RelativeFluidDifference
@@ -4042,13 +4077,13 @@ CONTAINS
       B(1:,iE_B1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:,1:)
 
     INTEGER :: iCR, iS
-    REAL(DP) :: Scale
+    REAL(DP) :: MagnitudeScale
 
     Difference = Zero
 
     DO iS = 1, SIZE(A,7)
     DO iCR = 1, SIZE(A,6)
-      Scale = MAX &
+      MagnitudeScale = MAX &
         ( MAXVAL &
             ( ABS( B(:,iE_B0:iE_E0, &
                        iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
@@ -4067,7 +4102,7 @@ CONTAINS
                        iX_B0(3):iX_E0(3),iCR,iS) &
                  - B(:,iE_B0:iE_E0, &
                        iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
-                       iX_B0(3):iX_E0(3),iCR,iS) ) ) / Scale )
+                       iX_B0(3):iX_E0(3),iCR,iS) ) ) / MagnitudeScale )
     END DO
     END DO
 
@@ -4081,18 +4116,18 @@ CONTAINS
       State(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
 
     INTEGER :: iCF
-    REAL(DP) :: Scale
+    REAL(DP) :: MagnitudeScale
 
     Norm = Zero
 
     DO iCF = 1, SIZE(Rate,5)
-      Scale = MAX &
+      MagnitudeScale = MAX &
         ( MAXVAL &
             ( ABS( State(:,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
                            iX_B0(3):iX_E0(3),iCF) ) ), &
           TINY(One) )
       IF( iCF >= iCF_S1 .AND. iCF <= iCF_S3 ) &
-        Scale = MAX &
+        MagnitudeScale = MAX &
           ( MAXVAL &
               ( ABS( State(:,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
                              iX_B0(3):iX_E0(3),iCF_E) ) ), &
@@ -4101,7 +4136,7 @@ CONTAINS
         ( Norm, &
           MAXVAL &
             ( ABS( Rate(:,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
-                         iX_B0(3):iX_E0(3),iCF) ) ) / Scale )
+                         iX_B0(3):iX_E0(3),iCF) ) ) / MagnitudeScale )
     END DO
 
   END FUNCTION FluidRateNorm
@@ -4116,12 +4151,12 @@ CONTAINS
         (1:,iE_B1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:,1:)
 
     INTEGER :: iCR, iS
-    REAL(DP) :: Scale
+    REAL(DP) :: MagnitudeScale
 
     Norm = Zero
 
     DO iS = 1, SIZE(Rate,7)
-      Scale = MAX &
+      MagnitudeScale = MAX &
         ( MAXVAL &
             ( ABS( State(:,iE_B0:iE_E0, &
                          iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
@@ -4133,7 +4168,7 @@ CONTAINS
             MAXVAL &
               ( ABS( Rate(:,iE_B0:iE_E0, &
                            iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2), &
-                           iX_B0(3):iX_E0(3),iCR,iS) ) ) / Scale )
+                           iX_B0(3):iX_E0(3),iCR,iS) ) ) / MagnitudeScale )
       END DO
     END DO
 
@@ -4297,7 +4332,12 @@ CONTAINS
              Verbose_Option = .TRUE., &
              EmAb_Muon_Method_Option = MuonChargedCurrentMethod, &
              nE_Muon_2D_Option = MuonCCQuadratureOrder, &
-             EmAb_Muon_MinD_Option = MuonCCMinDensityCGS )
+             EmAb_Muon_MinD_Option = MuonCCMinDensityCGS, &
+             OpacityTableName_NLS_Option = OpacityTableName_NLS, &
+             OpacityTableName_LF_Option = OpacityTableName_LF, &
+             OpacityTableName_IMD_Option = OpacityTableName_IMD, &
+             UseGeneralNES_Option = UseGeneralNES, &
+             LeptonicProcesses_Option = [UseGeneralNES .AND. Include_NES,Include_NMS,Include_LFE,Include_LFC,Include_IMD] )
 
     ! --- Initialize Moment Closure ---
 

@@ -384,15 +384,15 @@ CONTAINS
     END IF
   END FUNCTION RetainedFermi
 
-  PURE SUBROUTINE RetainedAccumulate( Sum, Term )
+  PURE SUBROUTINE RetainedAccumulate( Accumulator, Term )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(RetainedReal), INTENT(inout) :: Sum
+    TYPE(RetainedReal), INTENT(inout) :: Accumulator
     TYPE(RetainedReal), INTENT(in) :: Term
-    Sum = Sum + Term
+    Accumulator = Accumulator + Term
   END SUBROUTINE RetainedAccumulate
 
   ELEMENTAL FUNCTION RetainedProduct( A, B ) RESULT(C)

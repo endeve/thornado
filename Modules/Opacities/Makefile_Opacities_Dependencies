@@ -29,6 +29,8 @@ OpacityModule_TABLE.o: \
   wlGridModule.o \
   wlInterpolationUtilitiesModule.o \
   wlSemiLeptonicOpacityModule2D.o \
+  wlLeptonicOpacityTableIOModule.o \
+  EquationOfStateModule_TABLE.o \
   KindModule.o \
   UnitsModule.o \
   ProgramHeaderModule.o \
@@ -50,6 +52,7 @@ NeutrinoOpacitiesModule.o: \
   NeutrinoOpacitiesModule.f90
 
 NeutrinoOpacitiesComputationModule.o: \
+  TwoMoment_RetainedArithmeticModule.o \
   KindModule.o \
   PhysicalConstantsModule.o \
   UnitsModule.o \
@@ -65,11 +68,13 @@ NeutrinoOpacitiesComputationModule.o: \
 ifeq ($(MICROPHYSICS),WEAKLIB)
 ifndef LIBNAME
 NeutrinoOpacitiesComputationModule.o: \
+  TwoMoment_RetainedArithmeticModule.o \
   wlSemiLeptonicOpacityIntegrationModule2D.o
 endif
 endif
 
 NeutrinoLeptonInteractionsModule.o: \
+  NeutrinoOpacitiesComputationModule.o \
   KindModule.o \
   TwoMoment_RetainedArithmeticModule.o \
   UnitsModule.o \
@@ -77,9 +82,25 @@ NeutrinoLeptonInteractionsModule.o: \
   RadiationFieldsModule.o \
   NeutrinoLeptonInteractionsModule.F90
 
+NeutrinoElectronScatteringModule.o: \
+  NeutrinoOpacitiesComputationModule.o \
+  KindModule.o \
+  UnitsModule.o \
+  RadiationFieldsModule.o \
+  EquationOfStateModule_TABLE.o \
+  NeutrinoLeptonInteractionsModule.o \
+  NeutrinoElectronScatteringModule.F90
+
+
 ifeq ($(MICROPHYSICS),WEAKLIB)
+OpacityModule_TABLE.o: EquationOfStateModule_TABLE.o
 ifndef LIBNAME
 NeutrinoLeptonInteractionsModule.o: \
-  wlGeneralLeptonScatteringModuleThornadoInterface.o
+  wlGeneralLeptonScatteringModuleThornadoInterface.o \
+  wlLeptonicTableSourceModule.o \
+  wlLeptonicOpacityTableModule.o \
+  wlChargedLeptonScatteringTableModule.o
+
+NeutrinoElectronScatteringModule.o: wlLeptonicTableSourceModule.o wlChargedLeptonScatteringTableModule.o
 endif
 endif

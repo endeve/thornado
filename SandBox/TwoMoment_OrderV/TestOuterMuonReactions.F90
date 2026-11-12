@@ -30,7 +30,7 @@ PROGRAM TestOuterMuonReactions
   REAL(DP), ALLOCATABLE :: Energy(:), Weight(:), Radius(:), Rho(:), Temp(:)
   REAL(DP), ALLOCATABLE :: D(:), T(:), Ye(:), Ym(:), Mu(:), MuNu(:)
   REAL(DP), ALLOCATABLE :: Saved(:,:,:), Equilibrium(:,:,:), Chi(:,:,:)
-  REAL(DP), ALLOCATABLE :: Distribution(:,:), Transfer(:,:,:)
+  REAL(DP), ALLOCATABLE :: Distribution(:,:), MatterTransfer(:,:,:)
   LOGICAL, ALLOCATABLE :: Mask(:,:)
   REAL(DP) :: Value, Derivative, Source, AbsoluteSource, Theta, X, Vacancy
   REAL(DP) :: Raw(2), NumberPerBaryon
@@ -52,14 +52,14 @@ PROGRAM TestOuterMuonReactions
   ALLOCATE( Point(nX), Sample(nX), Radius(nX), Rho(nX), Temp(nX), &
             D(nX), T(nX), Ye(nX), Ym(nX), Mu(nX), MuNu(nX) )
   ALLOCATE( Saved(nE,3:4,nX), Equilibrium(nE,3:4,nX), Chi(nE,3:4,nX) )
-  ALLOCATE( Distribution(nE,2), Transfer(nE,2,3), Mask(nOp,nX) )
+  ALLOCATE( Distribution(nE,2), MatterTransfer(nE,2,3), Mask(nOp,nX) )
 
   CALL InitializeEquationOfState_TABLE &
          ( EquationOfStateTableName_Option = TRIM(TableName), &
            UseChemicalPotentialShift_Option = .FALSE., Verbose_Option = .FALSE. )
   LeptonNumber = [ One, -One, One, -One, One, -One ]
   EmAb_Muon_Method = 2
-  Transfer = Zero
+  MatterTransfer = Zero
   Mask = .FALSE.
   Mask(iOp_EmAb_Muon,:) = .TRUE.
 
@@ -142,7 +142,7 @@ PROGRAM TestOuterMuonReactions
         END SELECT
         CALL MuonMaterialNumberSource_Point &
                ( Weight, Chi(:,:,iX), Equilibrium(:,:,iX), Distribution, &
-                 Transfer, .TRUE., [.FALSE.,.FALSE.,.FALSE.], &
+                 MatterTransfer, .TRUE., [.FALSE.,.FALSE.,.FALSE.], &
                  Source, AbsoluteSource )
         WRITE(iOutput,'(4I7,9ES26.16E3)') &
           Order(iOrder), Point(iX), Sample(iX), iCase, &

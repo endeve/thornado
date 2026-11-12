@@ -405,15 +405,15 @@ CONTAINS
     END IF
   END FUNCTION RetainedFermi
 
-  PURE SUBROUTINE RetainedAccumulate( Sum, Term )
+  PURE SUBROUTINE RetainedAccumulate( Accumulator, Term )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(RetainedReal), INTENT(inout) :: Sum
+    TYPE(RetainedReal), INTENT(inout) :: Accumulator
     TYPE(RetainedReal), INTENT(in) :: Term
-    Sum = Sum + Term
+    Accumulator = Accumulator + Term
   END SUBROUTINE RetainedAccumulate
 
   ELEMENTAL FUNCTION RetainedProduct( A, B ) RESULT(C)
@@ -599,11 +599,11 @@ CONTAINS
   END SUBROUTINE PrepareIncomingRadiationCache
 
   SUBROUTINE BuildCollisionEvents_OrderV &
-    ( NE, NS, Enabled, A, B, Kind, Process, Species, QA, QB, FamilyMoment )
+    ( NE, NS, Enabled, A, B, InteractionKind, Process, Species, QA, QB, FamilyMoment )
 
     INTEGER, INTENT(in) :: NE, NS
     LOGICAL, INTENT(in) :: Enabled(9)
-    INTEGER, ALLOCATABLE, INTENT(out) :: A(:), B(:), Kind(:), Process(:)
+    INTEGER, ALLOCATABLE, INTENT(out) :: A(:), B(:), InteractionKind(:), Process(:)
     INTEGER, ALLOCATABLE, INTENT(out) :: Species(:), QA(:), QB(:), FamilyMoment(:,:)
     INTEGER :: P, S, R, Q, N, J, Partner, SignB, F
 
@@ -618,7 +618,7 @@ CONTAINS
         N = N + 2 * NE * NE
       END IF
     END DO
-    ALLOCATE(A(N),B(N),Kind(N),Process(N),Species(N),QA(N),QB(N))
+    ALLOCATE(A(N),B(N),InteractionKind(N),Process(N),Species(N),QA(N),QB(N))
     ALLOCATE(FamilyMoment(NS/2,N))
     FamilyMoment = 0
     J = 0
@@ -637,14 +637,14 @@ CONTAINS
           J = J + 1
           A(J) = ( S - 1 ) * NE + R
           B(J) = ( Partner - 1 ) * NE + Q
-          Kind(J) = 0
-          IF( (P >= 3 .AND. P <= 5) .OR. P == 9 ) Kind(J) = 1
+          InteractionKind(J) = 0
+          IF( (P >= 3 .AND. P <= 5) .OR. P == 9 ) InteractionKind(J) = 1
           Process(J) = P
           Species(J) = S
           QA(J) = R
           QB(J) = Q
           SignB = -1
-          IF( Kind(J) == 1 ) SignB = 1
+          IF( InteractionKind(J) == 1 ) SignB = 1
           F = ( S + 1 ) / 2
           ! Integer stoichiometry, including both partners, before any sum.
           FamilyMoment(F,J) = MERGE(1,-1,MOD(S,2)==1)
@@ -782,7 +782,7 @@ CONTAINS
     END DO
   END SUBROUTINE ComputeCollisionClosureDerivatives_OrderV_Point
 
-  PURE SUBROUTINE ComputeEquilibriumTarget_OrderV_Point( NE, NS, ND, Energy, Weight, Interp, KT, Mu, Target )
+  PURE SUBROUTINE ComputeEquilibriumTarget_OrderV_Point( NE, NS, ND, Energy, Weight, Interp, KT, Mu, EquilibriumTarget )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -790,7 +790,7 @@ CONTAINS
 #endif
     INTEGER, INTENT(in) :: NE, NS, ND
     REAL(DP), INTENT(in) :: Energy(NE), Weight(ND), Interp(ND+2,ND), KT, Mu(NS)
-    TYPE(RetainedReal), INTENT(out) :: Target(NE,NS)
+    TYPE(RetainedReal), INTENT(out) :: EquilibriumTarget(NE,NS)
     INTEGER :: S, Q, Previous
     ! The active target is the thermodynamic Fermi--Dirac distribution.
     ! Do not restore a DG cap here during a naming/organization cleanup.
@@ -801,11 +801,11 @@ CONTAINS
         Previous = Previous+1
       END DO
       IF( Previous < S )THEN
-        Target(:,S) = Target(:,Previous)
+        EquilibriumTarget(:,S) = EquilibriumTarget(:,Previous)
         CYCLE
       END IF
       DO Q = 1, NE
-        Target(Q,S) = RetainedFermi((Retain(Energy(Q))-Mu(S))/KT)
+        EquilibriumTarget(Q,S) = RetainedFermi((Retain(Energy(Q))-Mu(S))/KT)
       END DO
     END DO
   END SUBROUTINE ComputeEquilibriumTarget_OrderV_Point
@@ -822,8 +822,16 @@ CONTAINS
     TYPE(RetainedReal) :: D, R2, I, Slack, Flux(3)
     INTEGER :: Q, J
     Valid = .FALSE.
+    IF( .NOT. IEEE_IS_FINITE(Cap) ) RETURN
     DO Q = 1, M
+      IF( .NOT. IEEE_IS_FINITE(D0(Q)) ) RETURN
+      IF( .NOT. IEEE_IS_FINITE(X(Q)%High) .OR. .NOT. IEEE_IS_FINITE(X(Q)%Low) ) RETURN
+      DO J = 1, 3
+        IF( .NOT. IEEE_IS_FINITE(I0(Q,J)) ) RETURN
+        IF( .NOT. IEEE_IS_FINITE(X(J*M+Q)%High) .OR. .NOT. IEEE_IS_FINITE(X(J*M+Q)%Low) ) RETURN
+      END DO
       D = D0(Q)+X(Q)
+      IF( .NOT. IEEE_IS_FINITE(D%High) .OR. .NOT. IEEE_IS_FINITE(D%Low) ) RETURN
       IF( D % High <= 0.0_DP ) RETURN
       Slack = Cap-D
       IF( Slack % High < -8.0_DP*EPSILON(1.0_DP) ) RETURN
@@ -845,16 +853,16 @@ CONTAINS
   END FUNCTION CollisionStateAdmissible_OrderV_Point
 
   PURE SUBROUTINE ComputeCollisionRates_OrderV_Point &
-    ( M, NF, A, B, Kind, FamilyMoment, W, U, Gain, Loss, Chi, Sigma, Target, D, I, &
+    ( M, NF, A, B, InteractionKind, FamilyMoment, W, U, Gain, Loss, Chi, Sigma, EquilibriumTarget, D, I, &
       C0, C1, Source, AbsoluteSource, Kappa, DensityLoss, EnergyRatio_Option, NumberSource_Option,NonScatteringEnergy_Option,UsedWeighted_Option )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER, INTENT(in) :: M, NF, A(:), B(:), Kind(:), FamilyMoment(:,:)
+    INTEGER, INTENT(in) :: M, NF, A(:), B(:), InteractionKind(:), FamilyMoment(:,:)
     REAL(DP), INTENT(in) :: W(M), U(M), Gain(:), Loss(:), Chi(M), Sigma(M)
-    TYPE(RetainedReal), INTENT(in) :: Target(M), D(M), I(M,3)
+    TYPE(RetainedReal), INTENT(in) :: EquilibriumTarget(M), D(M), I(M,3)
     TYPE(RetainedReal), INTENT(out) :: C0(M), C1(M,3), Source(NF+4), Kappa(M)
     REAL(DP), INTENT(out) :: AbsoluteSource(NF+4), DensityLoss(M)
     TYPE(RetainedReal), INTENT(in), OPTIONAL :: EnergyRatio_Option(M)
@@ -867,8 +875,8 @@ CONTAINS
     REAL(DP) :: SignB
     IF( PRESENT(UsedWeighted_Option) ) UsedWeighted_Option=.FALSE.
     IF( SIZE(A)==0 .OR. ANY(W<=0.0_DP) )THEN
-      CALL ComputeCollisionRatesDirect_OrderV_Point(M,NF,A,B,Kind,FamilyMoment,W,U,Gain,Loss, &
-        Chi,Sigma,Target,D,I,C0,C1,Source,AbsoluteSource,Kappa,DensityLoss, &
+      CALL ComputeCollisionRatesDirect_OrderV_Point(M,NF,A,B,InteractionKind,FamilyMoment,W,U,Gain,Loss, &
+        Chi,Sigma,EquilibriumTarget,D,I,C0,C1,Source,AbsoluteSource,Kappa,DensityLoss, &
         EnergyRatio_Option,NumberSource_Option,NonScatteringEnergy_Option)
       RETURN
     END IF
@@ -879,8 +887,8 @@ CONTAINS
       IF( Loss(L)/=0.0_DP ) MaximumExponent=MAX(MaximumExponent,EXPONENT(ABS(Loss(L)))+EXPONENT(W(A(L))))
     END DO
     IF( MaximumExponent+Gap+2*DIGITS(1.0_DP)>=MAXEXPONENT(1.0_DP) )THEN
-      CALL ComputeCollisionRatesDirect_OrderV_Point(M,NF,A,B,Kind,FamilyMoment,W,U,Gain,Loss, &
-        Chi,Sigma,Target,D,I,C0,C1,Source,AbsoluteSource,Kappa,DensityLoss, &
+      CALL ComputeCollisionRatesDirect_OrderV_Point(M,NF,A,B,InteractionKind,FamilyMoment,W,U,Gain,Loss, &
+        Chi,Sigma,EquilibriumTarget,D,I,C0,C1,Source,AbsoluteSource,Kappa,DensityLoss, &
         EnergyRatio_Option,NumberSource_Option,NonScatteringEnergy_Option)
       RETURN
     END IF
@@ -893,7 +901,7 @@ CONTAINS
     AbsoluteSource = 0.0_DP
     DO Q = 1, M
       Vacancy(Q)=1.0_DP-D(Q)
-      CC = Chi(Q)*(Target(Q)-D(Q))
+      CC = Chi(Q)*(EquilibriumTarget(Q)-D(Q))
       C0(Q) = 0.0_DP
       IF( PRESENT(NumberSource_Option) ) NumberSource_Option(Q)=CC
       IF( PRESENT(NonScatteringEnergy_Option) ) NonScatteringEnergy_Option=NonScatteringEnergy_Option+U(Q)*CC
@@ -918,7 +926,7 @@ CONTAINS
       HY=Vacancy(IB)
       GPair = Retain(Gain(L))*W(IA)
       LPair = Retain(Loss(L))*W(IA)
-      IF( Kind(L) == 0 )THEN
+      IF( InteractionKind(L) == 0 )THEN
         GX = GPair*Y
         LX = LPair*X
         Event = GX*HX-LX*HY
@@ -943,7 +951,7 @@ CONTAINS
       DampingMagnitude(IA)=DampingMagnitude(IA)+ABS(CA%High)+ABS(CA%Low)
       DampingMagnitude(IB)=DampingMagnitude(IB)+ABS(CB%High)+ABS(CB%Low)
       IF( PRESENT(NumberSource_Option) )THEN
-        IF( (IA-1)/NE/=(IB-1)/NE .OR. Kind(L)/=0 )THEN
+        IF( (IA-1)/NE/=(IB-1)/NE .OR. InteractionKind(L)/=0 )THEN
           RadiationA=Event/W(IA)
           RadiationB=SignB*Event/W(IB)
           NumberSource_Option(IA)=NumberSource_Option(IA)+RadiationA
@@ -968,20 +976,20 @@ CONTAINS
         Source(NF+1) = Source(NF+1)+Term
         AbsoluteSource(NF+1) = AbsoluteSource(NF+1)+ABS(RetainedValue(Term))
         IF( PRESENT(NonScatteringEnergy_Option) )THEN
-          IF( (IA-1)/NE/=(IB-1)/NE .OR. Kind(L)/=0 ) &
+          IF( (IA-1)/NE/=(IB-1)/NE .OR. InteractionKind(L)/=0 ) &
             NonScatteringEnergy_Option=NonScatteringEnergy_Option+Term
         END IF
       END IF
     END DO
     IF( ANY(SpectralMagnitude>0.0_DP .AND. SpectralMagnitude<SafeMinimum) .OR. &
         ANY(DampingMagnitude>0.0_DP .AND. DampingMagnitude<SafeMinimum) )THEN
-      CALL ComputeCollisionRatesDirect_OrderV_Point(M,NF,A,B,Kind,FamilyMoment,W,U,Gain,Loss, &
-        Chi,Sigma,Target,D,I,C0,C1,Source,AbsoluteSource,Kappa,DensityLoss, &
+      CALL ComputeCollisionRatesDirect_OrderV_Point(M,NF,A,B,InteractionKind,FamilyMoment,W,U,Gain,Loss, &
+        Chi,Sigma,EquilibriumTarget,D,I,C0,C1,Source,AbsoluteSource,Kappa,DensityLoss, &
         EnergyRatio_Option,NumberSource_Option,NonScatteringEnergy_Option)
       RETURN
     END IF
     DO Q=1,M
-      C0(Q)=Chi(Q)*(Target(Q)-D(Q))+C0(Q)/W(Q)
+      C0(Q)=Chi(Q)*(EquilibriumTarget(Q)-D(Q))+C0(Q)/W(Q)
       Kappa(Q)=Retain(Chi(Q)+Sigma(Q))+Kappa(Q)/W(Q)
     END DO
     IF( PRESENT(UsedWeighted_Option) ) UsedWeighted_Option=.TRUE.
@@ -996,16 +1004,16 @@ CONTAINS
   END SUBROUTINE ComputeCollisionRates_OrderV_Point
 
   PURE SUBROUTINE ComputeCollisionRatesDirect_OrderV_Point &
-    ( M, NF, A, B, Kind, FamilyMoment, W, U, Gain, Loss, Chi, Sigma, Target, D, I, &
+    ( M, NF, A, B, InteractionKind, FamilyMoment, W, U, Gain, Loss, Chi, Sigma, EquilibriumTarget, D, I, &
       C0, C1, Source, AbsoluteSource, Kappa, DensityLoss, EnergyRatio_Option, NumberSource_Option,NonScatteringEnergy_Option )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER, INTENT(in) :: M, NF, A(:), B(:), Kind(:), FamilyMoment(:,:)
+    INTEGER, INTENT(in) :: M, NF, A(:), B(:), InteractionKind(:), FamilyMoment(:,:)
     REAL(DP), INTENT(in) :: W(M), U(M), Gain(:), Loss(:), Chi(M), Sigma(M)
-    TYPE(RetainedReal), INTENT(in) :: Target(M), D(M), I(M,3)
+    TYPE(RetainedReal), INTENT(in) :: EquilibriumTarget(M), D(M), I(M,3)
     TYPE(RetainedReal), INTENT(out) :: C0(M), C1(M,3), Source(NF+4), Kappa(M)
     REAL(DP), INTENT(out) :: AbsoluteSource(NF+4), DensityLoss(M)
     TYPE(RetainedReal), INTENT(in), OPTIONAL :: EnergyRatio_Option(M)
@@ -1019,7 +1027,7 @@ CONTAINS
     AbsoluteSource = 0.0_DP
     DO Q = 1, M
       Vacancy(Q)=1.0_DP-D(Q)
-      CC = Chi(Q)*(Target(Q)-D(Q))
+      CC = Chi(Q)*(EquilibriumTarget(Q)-D(Q))
       C0(Q) = CC
       IF( PRESENT(NumberSource_Option) ) NumberSource_Option(Q)=CC
       IF( PRESENT(NonScatteringEnergy_Option) ) NonScatteringEnergy_Option=NonScatteringEnergy_Option+U(Q)*CC
@@ -1044,7 +1052,7 @@ CONTAINS
       HY=Vacancy(IB)
       GPair = Retain(Gain(L))*W(IA)
       LPair = Retain(Loss(L))*W(IA)
-      IF( Kind(L) == 0 )THEN
+      IF( InteractionKind(L) == 0 )THEN
         GX = GPair*Y
         LX = LPair*X
         Event = GX*HX-LX*HY
@@ -1067,7 +1075,7 @@ CONTAINS
       Kappa(IA) = Kappa(IA)+CA/W(IA)
       Kappa(IB) = Kappa(IB)+CB/W(IB)
       IF( PRESENT(NumberSource_Option) )THEN
-        IF( (IA-1)/NE/=(IB-1)/NE .OR. Kind(L)/=0 )THEN
+        IF( (IA-1)/NE/=(IB-1)/NE .OR. InteractionKind(L)/=0 )THEN
           NumberSource_Option(IA)=NumberSource_Option(IA)+RadiationA
           NumberSource_Option(IB)=NumberSource_Option(IB)+RadiationB
         END IF
@@ -1090,7 +1098,7 @@ CONTAINS
         Source(NF+1) = Source(NF+1)+Term
         AbsoluteSource(NF+1) = AbsoluteSource(NF+1)+ABS(RetainedValue(Term))
         IF( PRESENT(NonScatteringEnergy_Option) )THEN
-          IF( (IA-1)/NE/=(IB-1)/NE .OR. Kind(L)/=0 ) &
+          IF( (IA-1)/NE/=(IB-1)/NE .OR. InteractionKind(L)/=0 ) &
             NonScatteringEnergy_Option=NonScatteringEnergy_Option+Term
         END IF
       END IF
@@ -1106,7 +1114,7 @@ CONTAINS
   END SUBROUTINE ComputeCollisionRatesDirect_OrderV_Point
 
   PURE SUBROUTINE ComputeCollisionRateDirection_OrderV_Point &
-    ( M, NF, A, B, Kind, FamilyMoment, W, U, Gain, Loss, Chi, Sigma, Target, D, I, &
+    ( M, NF, A, B, InteractionKind, FamilyMoment, W, U, Gain, Loss, Chi, Sigma, EquilibriumTarget, D, I, &
       DD, DI, DGain, DLoss, ThermDirection, DChi, DSigma, DTarget, C0, C1, Source, &
       NumberSource_Option, NonScatteringEnergy_Option, EnergyRatio_Option )
 #if defined(THORNADO_OMP_OL)
@@ -1117,9 +1125,9 @@ CONTAINS
     ! Evaluate C + DC[d] by reaction.  The very same retained event supplies
     ! both radiation partners and its allowed fluid moments.  In particular,
     ! do not obtain Source by taking moments of the assembled C0/C1 arrays.
-    INTEGER, INTENT(in) :: M, NF, A(:), B(:), Kind(:), FamilyMoment(:,:)
+    INTEGER, INTENT(in) :: M, NF, A(:), B(:), InteractionKind(:), FamilyMoment(:,:)
     REAL(DP), INTENT(in) :: W(M), U(M), Gain(:), Loss(:), Chi(M), Sigma(M)
-    TYPE(RetainedReal), INTENT(in) :: Target(M), D(M), I(M,3), DD(M), DI(M,3)
+    TYPE(RetainedReal), INTENT(in) :: EquilibriumTarget(M), D(M), I(M,3), DD(M), DI(M,3)
     REAL(DP), INTENT(in) :: DGain(:,:), DLoss(:,:)
     TYPE(RetainedReal), INTENT(in) :: ThermDirection(3), DChi(M), DSigma(M), DTarget(M)
     TYPE(RetainedReal), INTENT(out) :: C0(M), C1(M,3), Source(NF+4)
@@ -1134,8 +1142,8 @@ CONTAINS
     IF( PRESENT(NonScatteringEnergy_Option) ) NonScatteringEnergy_Option=0.0_DP
     DO Q = 1, M
       Vacancy(Q)=1.0_DP-D(Q)
-      Term = Chi(Q)*(Target(Q)-D(Q)) &
-               + DChi(Q)*(Target(Q)-D(Q)) + Chi(Q)*(DTarget(Q)-DD(Q))
+      Term = Chi(Q)*(EquilibriumTarget(Q)-D(Q)) &
+               + DChi(Q)*(EquilibriumTarget(Q)-D(Q)) + Chi(Q)*(DTarget(Q)-DD(Q))
       C0(Q) = Term
       IF( PRESENT(NumberSource_Option) ) NumberSource_Option(Q)=Term
       Kappa(Q) = Chi(Q)+Retain(Sigma(Q))
@@ -1169,7 +1177,7 @@ CONTAINS
       END DO
       DG = DG*W(IA)
       DL = DL*W(IA)
-      IF( Kind(E) == 0 )THEN
+      IF( InteractionKind(E) == 0 )THEN
         GX = G*Y
         LX = L*X
         CA = GX+L*HY
@@ -1204,7 +1212,7 @@ CONTAINS
       IF( PRESENT(NumberSource_Option) )THEN
         ! Same-species scattering has zero number source in every connected
         ! spectral component. Preserve this before materializing its two legs.
-        IF( (IA-1)/NE/=(IB-1)/NE .OR. Kind(E)/=0 )THEN
+        IF( (IA-1)/NE/=(IB-1)/NE .OR. InteractionKind(E)/=0 )THEN
           NumberSource_Option(IA)=NumberSource_Option(IA)+RadiationA
           NumberSource_Option(IB)=NumberSource_Option(IB)+RadiationB
         END IF
@@ -1220,7 +1228,7 @@ CONTAINS
       END IF
       IF( EM%High /= 0.0_DP .OR. EM%Low /= 0.0_DP ) Source(NF+1) = Source(NF+1)+EM*Event
       IF( PRESENT(NonScatteringEnergy_Option) )THEN
-        IF( (IA-1)/NE/=(IB-1)/NE .OR. Kind(E)/=0 ) &
+        IF( (IA-1)/NE/=(IB-1)/NE .OR. InteractionKind(E)/=0 ) &
           NonScatteringEnergy_Option=NonScatteringEnergy_Option+EM*Event
       END IF
     END DO
@@ -1234,13 +1242,13 @@ CONTAINS
   END SUBROUTINE ComputeCollisionRateDirection_OrderV_Point
 
   PURE SUBROUTINE ComputeCollisionRateDerivatives_OrderV_Point &
-    ( M, NF, A, B, Kind, FamilyMoment, W, U, Gain, Loss, Chi, D, I, Kappa, CN, KD, SD, SI )
+    ( M, NF, A, B, InteractionKind, FamilyMoment, W, U, Gain, Loss, Chi, D, I, Kappa, CN, KD, SD, SI )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER, INTENT(in) :: M, NF, A(:), B(:), Kind(:), FamilyMoment(:,:)
+    INTEGER, INTENT(in) :: M, NF, A(:), B(:), InteractionKind(:), FamilyMoment(:,:)
     REAL(DP), INTENT(in) :: W(M), U(M), Gain(:), Loss(:), Chi(M), I(M,3), Kappa(M)
     TYPE(RetainedReal), INTENT(in) :: D(M)
     REAL(DP), INTENT(out) :: CN(M,M), KD(M,M), SD(NF+4,M), SI(NF+4,3*M)
@@ -1263,7 +1271,7 @@ CONTAINS
       IB = B(L)
       G = Gain(L)*W(IA)
       L0 = Loss(L)*W(IA)
-      IF( Kind(L) == 0 )THEN
+      IF( InteractionKind(L) == 0 )THEN
         DA = RetainedValue(-G*D(IB)-L0*(1.0_DP-D(IB)))
         DB = RetainedValue(G*(1.0_DP-D(IA))+L0*D(IA))
         SignB = -1.0_DP
@@ -1299,7 +1307,7 @@ CONTAINS
     END DO
   END SUBROUTINE ComputeCollisionRateDerivatives_OrderV_Point
 
-  PURE SUBROUTINE ComputeCollisionDensityJacobian_OrderV_Point(M,A,B,Kind,W,Gain,Loss,Chi,D,CN,SpectralRows_Option)
+  PURE SUBROUTINE ComputeCollisionDensityJacobian_OrderV_Point(M,A,B,InteractionKind,W,Gain,Loss,Chi,D,CN,SpectralRows_Option)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -1307,7 +1315,7 @@ CONTAINS
 #endif
     ! Restore the density Jacobian after its storage was used by vendor LU.
     ! Use exactly the event order and arithmetic of the derivative kernel.
-    INTEGER, INTENT(in) :: M,A(:),B(:),Kind(:)
+    INTEGER, INTENT(in) :: M,A(:),B(:),InteractionKind(:)
     REAL(DP), INTENT(in) :: W(M),Gain(:),Loss(:),Chi(M)
     TYPE(RetainedReal), INTENT(in) :: D(M)
     REAL(DP), INTENT(out) :: CN(:,:)
@@ -1332,7 +1340,7 @@ CONTAINS
       IB=B(L)
       G=Gain(L)*W(IA)
       L0=Loss(L)*W(IA)
-      IF( Kind(L)==0 )THEN
+      IF( InteractionKind(L)==0 )THEN
         DA=RetainedValue(-G*D(IB)-L0*(1.0_DP-D(IB)))
         DB=RetainedValue(G*(1.0_DP-D(IA))+L0*D(IA))
         SignB=-1.0_DP
@@ -1349,18 +1357,18 @@ CONTAINS
   END SUBROUTINE ComputeCollisionDensityJacobian_OrderV_Point
 
   PURE SUBROUTINE ComputeCollisionRatesAndDerivatives_OrderV_Point &
-    (M,NF,A,B,Kind,FamilyMoment,W,U,Gain,Loss,Chi,D,I,IDP,Kappa, &
-     DGain,DLoss,DChi,DSigma,Target,DTarget,ThermalNeeded, &
+    (M,NF,A,B,InteractionKind,FamilyMoment,W,U,Gain,Loss,Chi,D,I,IDP,Kappa, &
+     DGain,DLoss,DChi,DSigma,EquilibriumTarget,DTarget,ThermalNeeded, &
      CN,KD,SD,SI,ThermC,ThermS,C0Work,KappaWork,EnergyRatio_Option,RealEnergyRatio_Option,SpectralRows_Option)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER, INTENT(in) :: M,NF,A(:),B(:),Kind(:),FamilyMoment(:,:)
+    INTEGER, INTENT(in) :: M,NF,A(:),B(:),InteractionKind(:),FamilyMoment(:,:)
     REAL(DP), INTENT(in) :: W(M),U(M),Gain(:),Loss(:),Chi(M),IDP(M,3),Kappa(M)
     REAL(DP), INTENT(in) :: DGain(:,:),DLoss(:,:),DChi(M,3),DSigma(M,3)
-    TYPE(RetainedReal), INTENT(in) :: D(M),I(M,3),Target(M),DTarget(M,3)
+    TYPE(RetainedReal), INTENT(in) :: D(M),I(M,3),EquilibriumTarget(M),DTarget(M,3)
     TYPE(RetainedReal), INTENT(in), OPTIONAL :: EnergyRatio_Option(M)
     REAL(DP), INTENT(in), OPTIONAL :: RealEnergyRatio_Option(M)
     INTEGER, INTENT(in), OPTIONAL :: SpectralRows_Option(:,:)
@@ -1399,7 +1407,7 @@ CONTAINS
       SD(NF+1,Q)=-U(Q)*Chi(Q)
       DO H=1,3
         IF( .NOT. ThermalNeeded(H) ) CYCLE
-        Term=DChi(Q,H)*(Target(Q)-D(Q))
+        Term=DChi(Q,H)*(EquilibriumTarget(Q)-D(Q))
         C0Work(Q,H)=Term
         KappaWork(Q,H)=DChi(Q,H)+DSigma(Q,H)
         TS(F,H)=TS(F,H)+W(Q)*MERGE(1.0_DP,-1.0_DP,MOD(S,2)==1)*Term
@@ -1418,7 +1426,7 @@ CONTAINS
       HY=Vacancy(IB)
       G=Gain(L)*W(IA)
       L0=Loss(L)*W(IA)
-      IF( Kind(L)==0 )THEN
+      IF( InteractionKind(L)==0 )THEN
         DA=RetainedValue(-G*Y-L0*HY)
         DB=RetainedValue(G*HX+L0*X)
         SignB=-1.0_DP
@@ -1457,7 +1465,7 @@ CONTAINS
         IF( DGain(L,H)==0.0_DP .AND. DLoss(L,H)==0.0_DP ) CYCLE
         GP=Retain(DGain(L,H))*W(IA)
         LP=Retain(DLoss(L,H))*W(IA)
-        IF( Kind(L)==0 )THEN
+        IF( InteractionKind(L)==0 )THEN
           GX=GP*Y
           LX=LP*X
           Event=GX*HX-LX*HY
@@ -1567,7 +1575,7 @@ CONTAINS
     TYPE(RetainedReal) :: T(NF+4), DV(3), V(3), DI(3), DK(3,3), K0(3,3)
     TYPE(RetainedReal) :: Moment(NF+4), Frame(NF+4), Source(NF+4), Lambda(NF+4)
     TYPE(RetainedReal) :: SharedMoment(NF+4)
-    TYPE(RetainedReal) :: DeltaI, DeltaKV, DeltaVI, DN, Term, Sum, Lift, VDotL, V2
+    TYPE(RetainedReal) :: DeltaI, DeltaKV, DeltaVI, DN, Term, Accumulator, Lift, VDotL, V2
     INTEGER :: K, NA, Q, S, F, J, L, N
     REAL(DP) :: G
     LOGICAL :: UseGeometry
@@ -1691,11 +1699,11 @@ CONTAINS
       V2 = V2+V(J)*V(J)
       VDotL = VDotL+V(J)*Lambda(NF+1+J)
     END DO
-    Sum = (Lambda(NF+1)-VDotL)/(1.0_DP-V2)
+    Accumulator = (Lambda(NF+1)-VDotL)/(1.0_DP-V2)
     DO J = 1, 3
-      Lambda(NF+1+J) = Lambda(NF+1+J)-V(J)*Sum
+      Lambda(NF+1+J) = Lambda(NF+1+J)-V(J)*Accumulator
     END DO
-    Lambda(NF+1) = Sum
+    Lambda(NF+1) = Accumulator
     IF( PRESENT(LiftRows_Option) )THEN
       DO Q = 1, SIZE(LiftRows_Option)
         Lift = 0.0_DP
@@ -2162,7 +2170,9 @@ CONTAINS
     END DO
     Info = 1
     DO J = 1, 3
-      P = J-1+MAXLOC(ABS(B(J:3,J)),DIM=1)
+      P = MAXLOC(ABS(B(J:3,J)),DIM=1)
+      IF( P == 0 ) RETURN
+      P = J-1+P
       IF( ABS(B(P,J)) <= TINY(1.0_DP) ) RETURN
       Swap = B(J,:)
       B(J,:) = B(P,:)
@@ -2612,7 +2622,7 @@ CONTAINS
     REAL(DP), INTENT(inout) :: InitialNorm(NS)
     LOGICAL, INTENT(in) :: SetInitial
     REAL(DP), INTENT(out) :: RadiationError, ConservationError, Weights(:), Merit
-    REAL(DP) :: Norm, Scale, Population, Maximum, SumD, SumR, Denom, Tau, MomentumScale
+    REAL(DP) :: Norm, MagnitudeScale, Population, Maximum, SumD, SumR, Denom, Tau, MomentumScale
     REAL(DP) :: Residual(NE), Density(NE), Norms(4), NormD, Relative, DenomH
     REAL(DP) :: Totals(NS/2+4), Expected(NS/2+4)
     INTEGER :: M, N, K, Q, S, J, L, F
@@ -2639,14 +2649,14 @@ CONTAINS
       Maximum = MAXVAL(ABS(Density))
       NormD = 0.0_DP
       IF( Maximum > 0.0_DP ) NormD = Maximum*SQRT(SUM(W(1:NE)*(Density/Maximum)**2))
-      Scale = MAX(NormD,0.01_DP*InitialNorm(S))
-      IF( Scale > 0.0_DP ) RadiationError = MAX(RadiationError,Norm/Scale)
+      MagnitudeScale = MAX(NormD,0.01_DP*InitialNorm(S))
+      IF( MagnitudeScale > 0.0_DP ) RadiationError = MAX(RadiationError,Norm/MagnitudeScale)
       DO J = 0, 3
       DO Q = 1, NE
         L = (S-1)*NE+Q
         Denom = 1.0_DP+DT*Kappa(L)
         IF( J == 0 ) Denom = 1.0_DP+DT*DensityLoss(L)
-        Weights(J*M+L) = SQRT(W(Q))/(MAX(Scale,TINY(1.0_DP))*Denom)
+        Weights(J*M+L) = SQRT(W(Q))/(MAX(MagnitudeScale,TINY(1.0_DP))*Denom)
       END DO
       END DO
     END DO
@@ -2704,7 +2714,7 @@ CONTAINS
     REAL(DP) :: R(SIZE(X)),Physical(SIZE(X)),HScale(NF+4),GScale(NF+4)
     REAL(DP) :: Previous,Current,Pivot,Factor,Row(NF+4)
     TYPE(RetainedReal) :: Trial(SIZE(X)),C0(M),C1(M,3),Source(NF+4),Increment(M,4),Term
-    INTEGER :: N,K,Pass,J,L,P,Q,Status
+    INTEGER :: N,K,IterationPass,J,L,P,Q,Status
     N=4*M
     K=NF+4
     Corrections=0
@@ -2721,7 +2731,7 @@ CONTAINS
       R,Physical,HScale,GScale,ZeroS,Increment)
     Previous=MAXVAL(ABS(Physical(N+1:N+K))/MAX(128.0_DP*EPSILON(1.0_DP)*HScale,1.0e-300_DP))
     IF( Previous<1.0_DP ) RETURN
-    DO Pass=1,4
+    DO IterationPass=1,4
       D=RetainedValue(D0+X(1:M))
       DO J=1,3
         I(:,J)=RetainedValue(I0(:,J)+X(J*M+1:(J+1)*M))
