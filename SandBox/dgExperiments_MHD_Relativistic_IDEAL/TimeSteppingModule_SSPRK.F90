@@ -10,6 +10,8 @@ MODULE TimeSteppingModule_SSPRK
     iX_E0, &
     iX_E1, &
     nDOFX
+  USE GeometryFieldsModule, ONLY: &
+    iGF_Psi
   USE MagnetofluidFieldsModule, ONLY: &
     nCM
   USE MHD_SlopeLimiterModule_Relativistic_IDEAL, ONLY: &
@@ -288,7 +290,7 @@ CONTAINS
         IF( a_SSPRK(iS,jS) .NE. Zero )THEN
 
           CALL AddIncrement_Magnetofluid &
-                 ( jS, One, U_SSPRK, dt * a_SSPRK(iS,jS), D_SSPRK )
+                 ( jS, One, G, U_SSPRK, dt * a_SSPRK(iS,jS), D_SSPRK )
 
         END IF
 
@@ -336,7 +338,7 @@ CONTAINS
       IF( w_SSPRK(iS) .NE. Zero )THEN
 
         CALL AddIncrement_Magnetofluid &
-               ( iS, One, U, dt * w_SSPRK(iS), D_SSPRK )
+               ( iS, One, G, U, dt * w_SSPRK(iS), D_SSPRK )
 
       END IF
 
@@ -353,12 +355,14 @@ CONTAINS
   END SUBROUTINE UpdateMagnetofluid_SSPRK
 
 
-  SUBROUTINE AddIncrement_Magnetofluid( iS, alpha, U, beta, D )
+  SUBROUTINE AddIncrement_Magnetofluid( iS, alpha, G, U, beta, D )
 
     INTEGER,  INTENT(in)    :: &
       iS
     REAL(DP), INTENT(in)    :: &
       alpha, beta
+    REAL(DP), INTENT(in)    :: &
+      G(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
     REAL(DP), INTENT(inout) :: &
       U(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
     REAL(DP), INTENT(in)    :: &
@@ -383,7 +387,7 @@ CONTAINS
 
           U(iNX,iX1,iX2,iX3,iCM) &
             = alpha * U(iNX,iX1,iX2,iX3,iCM) &
-                + beta * D(iNX,iX1,iX2,iX3,iCM,iS)
+                + beta * D(iNX,iX1,iX2,iX3,iCM,iS) / G(iNX,iX1,iX2,iX3,iGF_Psi)**6
 
         END IF
 
@@ -391,7 +395,7 @@ CONTAINS
 
           U(iNX,iX1,iX2,iX3,iCM) &
             = alpha * U(iNX,iX1,iX2,iX3,iCM) &
-                + beta * D(iNX,iX1,iX2,iX3,iCM,iS)
+                + beta * D(iNX,iX1,iX2,iX3,iCM,iS) / G(iNX,iX1,iX2,iX3,iGF_Psi)**6
 
       END IF
 
