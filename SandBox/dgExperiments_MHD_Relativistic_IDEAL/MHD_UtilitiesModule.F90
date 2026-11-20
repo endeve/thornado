@@ -479,7 +479,7 @@ CONTAINS
 
     NumericalFlux_MHD_X1 &
       = NumericalFlux_MHD_HLL &
-          ( uL, uR, fL, fR, aP, aM )
+          ( uL, uR, fL, fR, aP / g(4), aM / g(4) )
 
 #endif
 
@@ -509,7 +509,7 @@ CONTAINS
 
     NumericalFlux_MHD_X2 &
       = NumericalFlux_MHD_HLL &
-          ( uL, uR, fL, fR, aP, aM )
+          ( uL, uR, fL, fR, aP / g(4), aM / g(4) )
 
 #endif
 
@@ -539,7 +539,7 @@ CONTAINS
 
     NumericalFlux_MHD_X3 &
       = NumericalFlux_MHD_HLL &
-          ( uL, uR, fL, fR, aP, aM )
+          ( uL, uR, fL, fR, aP / g(4), aM / g(4) )
 
 #endif
 
