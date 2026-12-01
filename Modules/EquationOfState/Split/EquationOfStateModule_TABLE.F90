@@ -44,7 +44,7 @@ MODULE EquationOfStateModule_TABLE
   USE wlLeptonPhotonGasEOS, ONLY: &
     LeptonGasType, PhotonGasType, &
     LeptonGasEOS,  PhotonGasEOS , &
-    GetPhotonLeptonGasEOS, ComputePairLeptonFraction, &
+    GetPhotonLeptonGasEOS, ComputePairLeptonFraction, ComputePairDegeneracy, &
     PairSymmetricEtaMin
   USE wlEosConstantsModule, ONLY: kmev
   USE wlHelmIOModuleHDF, ONLY: &
@@ -56,7 +56,7 @@ MODULE EquationOfStateModule_TABLE
   USE wlInterpolationUtilitiesModule, ONLY: &
     Index1D_Lin, Index1D_Log, &
     GetIndexAndDelta_Log, GetIndexAndDelta_Lin, &
-    LinearInterpDeriv_Array_Point
+    LinearInterpDeriv_Array_Point,TriLinear
 
   ! ----------------------------------------------
 
@@ -76,10 +76,12 @@ MODULE EquationOfStateModule_TABLE
     Erg, &
     MeV
 
+
   IMPLICIT NONE
   PRIVATE
 
-  CHARACTER(256) :: &
+  ! Read-only startup provenance for application failure/replay records.
+  CHARACTER(256), PUBLIC, PROTECTED :: &
     EquationOfStateTableName
   INTEGER :: &
     iD_T, iT_T, iYp_T, &
@@ -148,6 +150,7 @@ MODULE EquationOfStateModule_TABLE
 
   REAL(DP), PUBLIC :: Min_D, Min_T, Min_Y
   REAL(DP), PUBLIC :: Max_D, Max_T, Max_Y
+
 
   INTERFACE ApplyEquationOfState_TABLE
     MODULE PROCEDURE ApplyEquationOfState_TABLE_Scalar
@@ -342,6 +345,8 @@ MODULE EquationOfStateModule_TABLE
 #endif
 
 CONTAINS
+
+
 
   SUBROUTINE InitializeEquationOfState_TABLE &
     ( EquationOfStateTableName_Option, &
@@ -983,8 +988,7 @@ CONTAINS
 
     REAL(DP) :: D_P, T_P, Ye_P, Ym_P, &
                 Pbary, Sbary, Ebary, &
-                P_LeptPhot, S_LeptPhot, E_LeptPhot, &
-                P_mu, S_mu, E_mu, Cs_P
+                P_LeptPhot, S_LeptPhot, E_LeptPhot, Cs_P
 
     TYPE(LeptonGasType) :: ElectronGasState
     TYPE(LeptonGasType) :: MuonGasState
@@ -1033,9 +1037,15 @@ CONTAINS
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
            ( D, T, Ye, Ym, E, E_T, OS_E, One )
 
-    E = ( E + E_LeptPhot + E_mu ) * UnitE
-    P = ( P + P_LeptPhot + P_mu ) * UnitP
-    S = ( S + S_LeptPhot + S_mu ) * UnitS
+    ! E_LeptPhot/P_LeptPhot/S_LeptPhot already include MuonGasState.
+    ! Add their cgs values once, then convert to the native EOS output units.
+    E = ( E + E_LeptPhot ) * UnitE
+    P = ( P + P_LeptPhot ) * UnitP
+    S = ( S + S_LeptPhot ) * UnitS
+    CALL CalculateSoundSpeed( D_P, T_P, Ye_P, Ym_P, &
+        D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
+        HelmTableElectrons, HelmTableMuons, Gm, Cs_P, .TRUE. )
+    Gm = Gm * UnitGm
 
 #else
 
@@ -1837,6 +1847,9 @@ CONTAINS
     REAL(DP), INTENT(out) :: P, T, Ye, Ym, S, Em, Gm, Cs
 
     REAL(DP) :: E_P
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
+    REAL(DP) :: P_LeptPhot,E_LeptPhot,S_LeptPhot
+#endif
 
     Em  = Ev / D
     Ye  = Ne * ( BaryonMass / D )
@@ -1846,6 +1859,14 @@ CONTAINS
            ( D, Em, Ye, Ym, T )
 
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
+    CALL ComputePressure_TABLE_Scalar( D, T, Ye, Ym, P )
+    CALL ComputeDependentVariableBaryons_TABLE_Scalar &
+           ( D, T, Ye, Ym, S, S_T, OS_S, One )
+    CALL GetPhotonLeptonGasEOS &
+           ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
+             HelmTableElectrons, HelmTableMuons, &
+             P_LeptPhot, E_LeptPhot, S_LeptPhot )
+    S = ( S + S_LeptPhot ) * UnitS
     CALL CalculateSoundSpeed( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
         D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
         HelmTableElectrons, HelmTableMuons, Gm, Cs, .TRUE.)
@@ -1939,7 +1960,7 @@ CONTAINS
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
 
       WRITE(*,*) 'Still needs to be implemented, can be a bit tedious, maybe I can avoid doing this'
-      STOP
+      CALL AbortEquationOfState('Unsupported Separate EOS thermodynamic partial request.')
 
 #else
 
@@ -2042,7 +2063,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeSpecificInternalEnergy_TABLE_Scalar &
-    ( D, T, Ye, Ym, E, dEdD_Option, dEdT_Option, dEdYe_Option, dEdYm_Option )
+    ( D, T, Ye, Ym, E, dEdD_Option, dEdT_Option, dEdYe_Option, dEdYm_Option, Error_Option )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -2057,6 +2078,8 @@ CONTAINS
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdYe_Option
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdYm_Option
 
+    INTEGER,INTENT(out),OPTIONAL::Error_Option
+    REAL(DP)::EnergyGradient(4)
     LOGICAL :: ComputeDerivatives
     REAL(DP), TARGET  :: dEdD_Local, dEdT_Local, dEdYe_Local, dEdYm_Local
     REAL(DP), POINTER :: dEdD,       dEdT,       dEdYe, dEdYm
@@ -2065,6 +2088,7 @@ CONTAINS
     REAL(DP) :: P_LeptPhot, E_LeptPhot, S_LeptPhot
 #endif
 
+    IF(PRESENT(Error_Option))Error_Option=0
     ComputeDerivatives &
       =      PRESENT( dEdD_Option ) &
         .OR. PRESENT( dEdT_Option ) &
@@ -2100,12 +2124,13 @@ CONTAINS
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
 
       WRITE(*,*) 'Still needs to be implemented, can be a bit tedious, maybe I can avoid doing this'
-      STOP
+      CALL AbortEquationOfState('Unsupported Separate EOS thermodynamic partial request.')
 #else
 
-  CALL ComputeDependentVariableAndDerivativesTotal_TABLE_Scalar &
-        ( D, T, Ye, Ym, E, dEdD, dEdT, dEdYe, dEdYm, E_T, OS_E, &
-        UnitE, 0, 1, 0 )
+  CALL ComputeDependentVariableTotal_TABLE_Scalar &
+        (D,T,Ye,Ym,E,E_T,OS_E,UnitE,0,1,0,EnergyGradient,Error_Option)
+  dEdD=EnergyGradient(1);dEdT=EnergyGradient(2)
+  dEdYe=EnergyGradient(3);dEdYm=EnergyGradient(4)
 
 #endif
 
@@ -2127,7 +2152,7 @@ CONTAINS
 
   CALL ComputeDependentVariableTotal_TABLE_Scalar &
       ( D, T, Ye, Ym, E, E_T, OS_E, &
-      UnitE, 0, 1, 0 )
+      UnitE, 0, 1, 0, Error_Option=Error_Option )
 
 #endif
     END IF
@@ -2213,7 +2238,7 @@ CONTAINS
 
   ! The Mue and Mum subroutines are special since you only need electron (muon) info
   SUBROUTINE ComputeElectronChemicalPotential_TABLE_Scalar &
-    ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option )
+    ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option, Error_Option )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -2228,6 +2253,9 @@ CONTAINS
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option
 
+    INTEGER, INTENT(out), OPTIONAL :: Error_Option
+    INTEGER :: ResponseError
+    REAL(DP) :: MuDerivatives(2)
     LOGICAL :: ComputeDerivatives
     REAL(DP), TARGET  :: dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
     REAL(DP), POINTER :: dMdD      , dMdT      , dMdYe, dMdYm
@@ -2236,6 +2264,8 @@ CONTAINS
     REAL(DP) :: aD, aT
 
     TYPE(LeptonGasType) :: ElectronGasState
+
+    IF( PRESENT(Error_Option) ) Error_Option = 0
 
     ComputeDerivatives &
       =      PRESENT( dMdD_Option ) &
@@ -2269,18 +2299,21 @@ CONTAINS
         dMdYm => dMdYm_Local
       END IF
 
-      ! This routine is never really used anyway
-      dMdD = 0.0_dp
-      dMdT = 0.0_dp
-      dMdYe = 0.0_dp
-      dMdYm = 0.0_dp
-
       ElectronGasState % t   = T  / UnitT
       ElectronGasState % rho = D  / UnitD
       ElectronGasState % yL  = Ye / UnitY
-
-      CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
-
+      CALL LeptonGasEOS(HelmTableElectrons,ElectronGasState,MuDerivatives,ResponseError)
+      IF( PRESENT(Error_Option) ) Error_Option = ResponseError
+      IF( ResponseError /= 0 )THEN
+        IF( PRESENT(Error_Option) ) RETURN
+        CALL AbortEquationOfState('Electron chemical-potential response is outside resolved EOS range')
+        RETURN
+      END IF
+      ! Convert the potential derivatives from (K,YL) to code units.
+      dMdT  = MuDerivatives(1)*(UnitMl/UnitT)
+      dMdYe = MuDerivatives(2)*(UnitMl/UnitY)
+      dMdD  = dMdYe*(Ye/D)
+      dMdYm = Zero
       M = ElectronGasState % mu
 
     ELSE
@@ -2300,7 +2333,7 @@ CONTAINS
   END SUBROUTINE ComputeElectronChemicalPotential_TABLE_Scalar
 
   SUBROUTINE ComputeElectronChemicalPotential_TABLE_Vector &
-    ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option )
+    ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option, Error_Option )
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:) ! Ym is a dummy variable
     REAL(DP), INTENT(out)                   :: M(1:)
@@ -2309,6 +2342,7 @@ CONTAINS
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option(1:)
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option(1:)
 
+    INTEGER, INTENT(out), OPTIONAL :: Error_Option(:)
     LOGICAL :: ComputeDerivatives
     REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
       dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
@@ -2324,6 +2358,7 @@ CONTAINS
         .OR. PRESENT( dMdYm_Option )
 
     nP = SIZE( D )
+    IF( PRESENT(Error_Option) ) Error_Option = 0
 
     IF( ComputeDerivatives )THEN
 
@@ -2353,9 +2388,16 @@ CONTAINS
         dMdYm(1:nP) => dMdYm_Local(:)
       END IF
 
-      DO iP=1,nP
+      DO iP = 1, nP
+        IF( PRESENT(Error_Option) )THEN
           CALL ComputeElectronChemicalPotential_TABLE_Scalar &
-                (D(iP), T(iP), Ye(iP), Ym(iP), M(iP), dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP))
+            ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
+              dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP), Error_Option(iP) )
+        ELSE
+          CALL ComputeElectronChemicalPotential_TABLE_Scalar &
+            ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
+              dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP) )
+        END IF
       END DO
 
     ELSE
@@ -2370,7 +2412,7 @@ CONTAINS
   END SUBROUTINE ComputeElectronChemicalPotential_TABLE_Vector
 
   SUBROUTINE ComputeMuonChemicalPotential_TABLE_Scalar &
-    ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option )
+    ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option, Error_Option, PairCapacity_Option )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -2385,11 +2427,25 @@ CONTAINS
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option
 
+    INTEGER, INTENT(out), OPTIONAL :: Error_Option
+    ! sec:coupledmaterialresponse: PairCapacity_Option is the finite
+    ! classical pair-capacity estimate in native fraction units when Ym or
+    ! M is zero; otherwise it is zero and the caller uses its nonzero formula.
+    ! This optional value reuses ComputePairDegeneracy and never requests
+    ! MuDerivatives. It is not an exact susceptibility of the blended EOS.
+    ! D,T,Ye,Ym retain their native input units and M its native energy units.
+    ! Refresh with each chemical query; no caller output may alias an input.
+    REAL(DP), INTENT(out), OPTIONAL :: PairCapacity_Option
+    INTEGER :: ResponseError
+    REAL(DP) :: MuDerivatives(2), PairFraction, PairDegeneracy, EtaConversion
     LOGICAL :: ComputeDerivatives
     REAL(DP), TARGET  :: dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
     REAL(DP), POINTER :: dMdD, dMdT, dMdYe, dMdYm
 
     TYPE(LeptonGasType) :: MuonGasState
+
+    IF( PRESENT(Error_Option) ) Error_Option = 0
+    IF( PRESENT(PairCapacity_Option) ) PairCapacity_Option = Zero
 
     ComputeDerivatives &
       =      PRESENT( dMdD_Option ) &
@@ -2423,10 +2479,6 @@ CONTAINS
         dMdYm => dMdYm_Local
       END IF
 
-      dMdD  = Zero
-      dMdT  = Zero
-      dMdYe = Zero
-      dMdYm = Zero
 
     END IF
 
@@ -2434,17 +2486,42 @@ CONTAINS
     MuonGasState % rho = D  / UnitD
     MuonGasState % yL  = Ym / UnitY
 
-    CALL LeptonGasEOS( HelmTableMuons, MuonGasState )
+    IF( ComputeDerivatives )THEN
+      CALL LeptonGasEOS(HelmTableMuons,MuonGasState,MuDerivatives,ResponseError)
+      IF( PRESENT(Error_Option) ) Error_Option = ResponseError
+      IF( ResponseError /= 0 )THEN
+        IF( PRESENT(Error_Option) ) RETURN
+        CALL AbortEquationOfState('Muon chemical-potential response is outside resolved EOS range')
+        RETURN
+      END IF
+      dMdT  = MuDerivatives(1)*(UnitMl/UnitT)
+      dMdYm = MuDerivatives(2)*(UnitMl/UnitY)
+      dMdD  = dMdYm*(Ym/D)
+      dMdYe = Zero
+    ELSE
+      CALL LeptonGasEOS( HelmTableMuons, MuonGasState )
+    END IF
 
     M = MuonGasState % mu
 
     M = M * UnitMl
 
+    IF( PRESENT(PairCapacity_Option) )THEN
+      IF( Ym == Zero .OR. M == Zero )THEN
+        CALL ComputePairDegeneracy &
+          ( HelmTableMuons, T/UnitT, D/UnitD, Ym/UnitY, PairDegeneracy, PairFraction )
+        ! Match the existing degeneracy-to-fraction conversion: WeakLib's
+        ! tabulated thermal constant and Thornado's BoltzmannConstant differ.
+        EtaConversion = BoltzmannConstant*UnitT/(MeV*HelmTableMuons%ThermalConstant)
+        PairCapacity_Option = PairFraction*UnitY*EtaConversion
+      END IF
+    END IF
+
   END SUBROUTINE ComputeMuonChemicalPotential_TABLE_Scalar
 
 
   SUBROUTINE ComputeMuonChemicalPotential_TABLE_Vector &
-    ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option )
+    ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option, Error_Option )
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: M(1:)
@@ -2453,6 +2530,7 @@ CONTAINS
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option(1:)
     REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option(1:)
 
+    INTEGER, INTENT(out), OPTIONAL :: Error_Option(:)
     LOGICAL :: ComputeDerivatives
     REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE :: &
       dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
@@ -2460,6 +2538,7 @@ CONTAINS
     INTEGER :: iP, nP
 
     nP = SIZE( D )
+    IF( PRESENT(Error_Option) ) Error_Option = 0
 
     ComputeDerivatives &
       =      PRESENT( dMdD_Option ) &
@@ -2508,9 +2587,15 @@ CONTAINS
     !$OMP PARALLEL DO
 #endif
       DO iP = 1, nP
-        CALL ComputeMuonChemicalPotential_TABLE_Scalar &
-               ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
-                 dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP) )
+        IF( PRESENT(Error_Option) )THEN
+          CALL ComputeMuonChemicalPotential_TABLE_Scalar &
+            ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
+              dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP), Error_Option(iP) )
+        ELSE
+          CALL ComputeMuonChemicalPotential_TABLE_Scalar &
+            ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
+              dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP) )
+        END IF
       END DO
 
       DEALLOCATE( dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
@@ -3677,7 +3762,7 @@ CONTAINS
     CALL ComputeMuonChemicalPotential_TABLE_Scalar &
       ( D, T, Ye, Ym, Mum )
 
-    Munum = ( Mum + Mup ) - Mun
+    Munum = Mum - ( Mun - Mup )
 
 #else
 
@@ -3744,7 +3829,7 @@ CONTAINS
         CALL ComputeMuonChemicalPotential_TABLE_Scalar &
           ( D_P, T_P, Ye_P, Ym_P, Mum )
 
-        Munum(iP) = ( Mum + Mup ) - Mun
+        Munum(iP) = Mum - ( Mun - Mup )
       ELSE
         Munum(iP) = Zero
       END IF
@@ -4460,7 +4545,7 @@ CONTAINS
 
   SUBROUTINE ComputeDependentVariableTotal_TABLE_Scalar &
     ( D, T, Ye, Ym, V, V_T, OS_V, Units_V, &
-    ReturnP, ReturnE, ReturnS )
+    ReturnP, ReturnE, ReturnS, Derivatives_Option, Error_Option )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -4473,6 +4558,13 @@ CONTAINS
     REAL(DP), INTENT(in)  :: V_T(1:,1:,1:)
     REAL(DP), INTENT(in)  :: OS_V, Units_V
     INTEGER,  INTENT(in)  :: ReturnP, ReturnE, ReturnS
+    ! Complete derivative of the same corner-based combined energy.
+    ! Composition ratios also move the lepton values at each baryon corner.
+    REAL(DP),INTENT(out),OPTIONAL::Derivatives_Option(4) ! rho,T,Ye,Ym in code units
+    INTEGER,INTENT(out),OPTIONAL::Error_Option
+    REAL(DP)::EnergyResponse(2),CornerEnergyResponse(2,2,2,2),RelativeResponse(2,2,2)
+    REAL(DP)::LocalDerivative(3),DerivativeValue,RatioResponse,CellFraction(3)
+    INTEGER::ResponseError,LocalIndex,iComposition
 
     REAL(DP) :: D_P, T_P, Yp_P, Ye_P, Ym_P, V_P
     REAL(DP) :: Ye_over_Yp, Ym_over_Yp
@@ -4485,6 +4577,15 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
+    IF(PRESENT(Error_Option))Error_Option=0
+    IF(PRESENT(Derivatives_Option))THEN
+      Derivatives_Option=0.0_DP
+      IF(ReturnE/=1)THEN
+        V=0.0_DP
+        IF(PRESENT(Error_Option))Error_Option=1
+        RETURN
+      END IF
+    END IF
     D_P  = D / UnitD
     T_P  = T / UnitT
     Ye_P = Ye / UnitY
@@ -4521,12 +4622,28 @@ CONTAINS
           Ye_Cube = Yp_T(iYp+iL_Y-1) * Ye_over_Yp
           Ym_Cube = Yp_T(iYp+iL_Y-1) * Ym_over_Yp
 
+          IF(PRESENT(Derivatives_Option))THEN
+            CALL GetPhotonLeptonGasEOS( &
+              D_Cube,T_Cube,Ye_Cube,Ym_Cube,HelmTableElectrons,HelmTableMuons, &
+              P_LeptPhot(iL_D,iL_T,iL_Y),E_LeptPhot(iL_D,iL_T,iL_Y),S_LeptPhot(iL_D,iL_T,iL_Y), &
+              EnergyResponse,ResponseError)
+            IF(ResponseError/=0)THEN
+              V=0.0_DP
+              IF(PRESENT(Error_Option))Error_Option=ResponseError
+              RETURN
+            END IF
+            ! At fixed Yp corner, differentiate the composition ratios.
+            RatioResponse=(Yp_T(iYp+iL_Y-1)/Yp_P)*(EnergyResponse(1)-EnergyResponse(2))
+            CornerEnergyResponse(iL_D,iL_T,iL_Y,1)=Ym_over_Yp*RatioResponse
+            CornerEnergyResponse(iL_D,iL_T,iL_Y,2)=-Ye_over_Yp*RatioResponse
+          ELSE
           CALL GetPhotonLeptonGasEOS( &
             D_Cube, T_Cube, Ye_Cube, Ym_Cube, &
             HelmTableElectrons, HelmTableMuons, &
             P_LeptPhot(iL_D,iL_T,iL_Y), &
             E_LeptPhot(iL_D,iL_T,iL_Y), &
             S_LeptPhot(iL_D,iL_T,iL_Y))
+          END IF
 
         END DO
       END DO
@@ -4545,6 +4662,25 @@ CONTAINS
            OS_V, LOG10(Vtot), V_P )
 
     V = V_P * Units_V
+    IF(PRESENT(Derivatives_Option))THEN
+      ! Reuse the existing WeakLib log-interpolant derivative and linear
+      ! interpolator. Never feed unlogged corner energies to a log routine.
+      CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
+        (D_P,T_P,Yp_P,D_T(iD:iD+1),T_T(iT:iT+1),Yp_T(iYp:iYp+1), &
+         OS_V,LOG10(Vtot),DerivativeValue,LocalDerivative)
+      CALL GetIndexAndDelta_Log(D_P,D_T(iD:iD+1),LocalIndex,CellFraction(1))
+      CALL GetIndexAndDelta_Log(T_P,T_T(iT:iT+1),LocalIndex,CellFraction(2))
+      CALL GetIndexAndDelta_Lin(Yp_P,Yp_T(iYp:iYp+1),LocalIndex,CellFraction(3))
+      Derivatives_Option(1)=LocalDerivative(1)*Units_V/UnitD
+      Derivatives_Option(2)=LocalDerivative(2)*Units_V/UnitT
+      DO iComposition=1,2
+        RelativeResponse=CornerEnergyResponse(:,:,:,iComposition)/Vtot
+        RatioResponse=TriLinear(RelativeResponse(1,1,1),RelativeResponse(2,1,1), &
+          RelativeResponse(1,2,1),RelativeResponse(2,2,1),RelativeResponse(1,1,2),RelativeResponse(2,1,2), &
+          RelativeResponse(1,2,2),RelativeResponse(2,2,2),CellFraction(1),CellFraction(2),CellFraction(3))
+        Derivatives_Option(iComposition+2)=(LocalDerivative(3)+(V_P+OS_V)*RatioResponse)*Units_V/UnitY
+      END DO
+    END IF
 
 #else
 
@@ -4785,6 +4921,7 @@ CONTAINS
     REAL(DP), INTENT(in)  :: OS_V, Units_V
     INTEGER , INTENT(in)  :: ReturnP, ReturnE, ReturnS
 
+    REAL(DP) :: EnergyGradient(4)
     REAL(DP) :: D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, dV_P(3), dVbary_P(3)
     REAL(DP) :: Ye_over_Yp, Ym_over_Yp
     REAL(DP) :: D_Cube, T_cube, Ye_Cube, Ym_Cube
@@ -4805,6 +4942,13 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
+    IF(ReturnE==1)THEN
+      CALL ComputeDependentVariableTotal_TABLE_Scalar &
+        (D,T,Ye,Ym,V,V_T,OS_V,Units_V,ReturnP,ReturnE,ReturnS,Derivatives_Option=EnergyGradient)
+      dVdD=EnergyGradient(1);dVdT=EnergyGradient(2)
+      dVdYe=EnergyGradient(3);dVdYm=EnergyGradient(4)
+      RETURN
+    END IF
     D_P = D / UnitD
     T_P = T / UnitT
     Ye_P = Ye / UnitY

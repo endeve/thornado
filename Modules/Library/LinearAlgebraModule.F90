@@ -128,6 +128,8 @@ MODULE LinearAlgebraModule
     MagmaFull
 #endif
 
+  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
+
   IMPLICIT NONE
   PRIVATE
 
@@ -142,6 +144,8 @@ MODULE LinearAlgebraModule
   PUBLIC :: VectorVectorAdd
   PUBLIC :: LinearLeastSquares_LWORK
   PUBLIC :: LinearLeastSquares
+  PUBLIC :: SolveLS_FP
+  PUBLIC :: FactorLeastSquaresPivoted
   PUBLIC :: LinearSolveBatched
   PUBLIC :: LinearFactorBatched
   PUBLIC :: LinearApplyBatched
@@ -429,7 +433,7 @@ CONTAINS
       CALL hipblasCheck( hipblasDgemm &
              ( hipblas_handle, itransa, itransb, m, n, k, alpha, da, lda, db, ldb, beta, dc, ldc ) )
 #elif defined(THORNADO_LA_ONEMKL)
-      !$OMP DISPATCH
+    !$OMP DISPATCH
       CALL DGEMM &
              ( transa, transb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc )
 #elif defined(THORNADO_LA_MAGMA)
@@ -542,7 +546,7 @@ CONTAINS
              ( hipblas_handle, itransa, itransb, m, n, k, alpha, da, lda, stridea_l, &
                db, ldb, strideb_l, beta, dc, ldc, stridec_l, batchcount ) )
 #elif defined(THORNADO_LA_ONEMKL)
-      !$OMP DISPATCH 
+    !$OMP DISPATCH 
       CALL DGEMM_BATCH_STRIDED &
              ( transa, transb, m, n, k, alpha, a, lda, stridea, b, ldb, strideb, beta, c, ldc, stridec, batchcount )
 #elif defined(THORNADO_LA_MAGMA)
@@ -661,11 +665,11 @@ CONTAINS
 #if defined(THORNADO_LA_CUBLAS)
 
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET ENTER DATA &
-      !$OMP MAP( to: da, db, dipiv )
+    !$OMP TARGET ENTER DATA &
+    !$OMP MAP( to: da, db, dipiv )
 #elif defined(THORNADO_OACC)
-      !$ACC ENTER DATA &
-      !$ACC COPYIN( da, db, dipiv )
+    !$ACC ENTER DATA &
+    !$ACC COPYIN( da, db, dipiv )
 #endif
       da_array = dev_ptr( da(1) )
       db_array = dev_ptr( db(1) )
@@ -677,11 +681,11 @@ CONTAINS
              ( cublas_handle, itrans, n, nrhs, da_array, lda, dipiv(1), db_array, ldb, hinfo, batchcount )
 
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET EXIT DATA &
-      !$OMP MAP( release: da, db, dipiv )
+    !$OMP TARGET EXIT DATA &
+    !$OMP MAP( release: da, db, dipiv )
 #elif defined(THORNADO_OACC)
-      !$ACC EXIT DATA &
-      !$ACC DELETE( da, db, dipiv )
+    !$ACC EXIT DATA &
+    !$ACC DELETE( da, db, dipiv )
 #endif
 
 #elif defined(THORNADO_LA_ROCM)
@@ -697,10 +701,10 @@ CONTAINS
       CALL hipblasCheck( hipblasDgetrsStridedBatched &
              ( hipblas_handle, itrans, n, nrhs, da(1), lda, stridea_64, dipiv(1), strideP_64, db(1), ldb, strideb_64, hinfo, batchcount ) )
 #elif defined(THORNADO_LA_ONEMKL)
-      !$OMP DISPATCH 
+    !$OMP DISPATCH 
       CALL DGETRF_BATCH_STRIDED &
              ( n, n, a, lda, stridea, ipiv, strideipiv, batchcount, info )
-      !$OMP DISPATCH 
+    !$OMP DISPATCH 
       CALL DGETRS_BATCH_STRIDED &
              ( trans, n, nrhs, a, lda, stridea, ipiv, strideipiv, b, ldb, strideb, info )
 #elif defined(THORNADO_LA_MAGMA)
@@ -773,9 +777,9 @@ CONTAINS
       pi = dev_ptr(info(1))
 #if defined(THORNADO_LA_CUBLAS) || defined(THORNADO_LA_MAGMA)
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET ENTER DATA MAP(to: da,dpiv)
+    !$OMP TARGET ENTER DATA MAP(to: da,dpiv)
 #elif defined(THORNADO_OACC)
-      !$ACC ENTER DATA COPYIN(da,dpiv)
+    !$ACC ENTER DATA COPYIN(da,dpiv)
 #endif
       pa = dev_ptr(da(1))
       pp = dev_ptr(dpiv(1))
@@ -790,7 +794,7 @@ CONTAINS
 #elif defined(THORNADO_LA_MAGMA)
       CALL magma_dgetrf_batched(n,n,pa,lda,pp,pi,batchcount,magma_queue)
 #elif defined(THORNADO_LA_ONEMKL)
-      !$OMP DISPATCH
+    !$OMP DISPATCH
       CALL DGETRF_BATCH_STRIDED(n,n,a,lda,lda*n,ipiv,n,batchcount,info)
 #else
       status = -1001
@@ -800,14 +804,14 @@ CONTAINS
 #endif
 #if defined(THORNADO_LA_CUBLAS) || defined(THORNADO_LA_MAGMA)
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET EXIT DATA MAP(release: da,dpiv)
+    !$OMP TARGET EXIT DATA MAP(release: da,dpiv)
 #elif defined(THORNADO_OACC)
-      !$ACC EXIT DATA DELETE(da,dpiv)
+    !$ACC EXIT DATA DELETE(da,dpiv)
 #endif
 #endif
     ELSE
 #if defined(THORNADO_OMP)
-      !$OMP PARALLEL DO
+    !$OMP PARALLEL DO
 #endif
       DO i = 1, batchcount
         CALL DGETRF(n,n,a(1,(i-1)*n+1),lda,ipiv((i-1)*n+1),info(i))
@@ -851,9 +855,9 @@ CONTAINS
       itrans = itrans_from_char(trans)
 #if defined(THORNADO_LA_CUBLAS) || defined(THORNADO_LA_MAGMA)
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET ENTER DATA MAP(to: da,db,dpiv)
+    !$OMP TARGET ENTER DATA MAP(to: da,db,dpiv)
 #elif defined(THORNADO_OACC)
-      !$ACC ENTER DATA COPYIN(da,db,dpiv)
+    !$ACC ENTER DATA COPYIN(da,db,dpiv)
 #endif
       pa = dev_ptr(da(1))
       pb = dev_ptr(db(1))
@@ -874,10 +878,10 @@ CONTAINS
 #elif defined(THORNADO_LA_ONEMKL)
       ! GETRS has per-system INFO and a batch-size argument, unlike CUDA.
       ! See Intel oneMKL Fortran ?getrs_batch_strided reference.
-      !$OMP TARGET ENTER DATA MAP(alloc:batch_info)
-      !$OMP DISPATCH
+    !$OMP TARGET ENTER DATA MAP(alloc:batch_info)
+    !$OMP DISPATCH
       CALL DGETRS_BATCH_STRIDED(trans,n,nrhs,a,lda,lda*n,ipiv,n,b,ldb,ldb*nrhs,batchcount,batch_info)
-      !$OMP TARGET EXIT DATA MAP(from:batch_info)
+    !$OMP TARGET EXIT DATA MAP(from:batch_info)
       solve_status = MAXVAL(ABS(batch_info))
 #else
       status = -1001
@@ -888,14 +892,14 @@ CONTAINS
       IF( status == 0 ) status = solve_status
 #if defined(THORNADO_LA_CUBLAS) || defined(THORNADO_LA_MAGMA)
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET EXIT DATA MAP(release: da,db,dpiv)
+    !$OMP TARGET EXIT DATA MAP(release: da,db,dpiv)
 #elif defined(THORNADO_OACC)
-      !$ACC EXIT DATA DELETE(da,db,dpiv)
+    !$ACC EXIT DATA DELETE(da,db,dpiv)
 #endif
 #endif
     ELSE
 #if defined(THORNADO_OMP)
-      !$OMP PARALLEL DO PRIVATE(local_status) REDUCTION(max: status)
+    !$OMP PARALLEL DO PRIVATE(local_status) REDUCTION(max: status)
 #endif
       DO i = 1, batchcount
         CALL DGETRS(trans,n,nrhs,a(1,(i-1)*n+1),lda,ipiv((i-1)*n+1), &
@@ -968,7 +972,7 @@ CONTAINS
       CALL hipblasCheck( hipblasDgemv &
              ( hipblas_handle, itrans, m, n, alpha, da, lda, dx, incx, beta, dy, incy ) )
 #elif defined(THORNADO_LA_ONEMKL)
-      !$OMP DISPATCH
+    !$OMP DISPATCH
       CALL DGEMV &
              ( trans, m, n, alpha, a, lda, x, incx, beta, y, incy )
 #elif defined(THORNADO_LA_MAGMA)
@@ -1273,7 +1277,7 @@ CONTAINS
 
       END IF
 #elif defined(THORNADO_LA_ONEMKL)
-      !$OMP DISPATCH
+    !$OMP DISPATCH
       CALL DGELS &
              ( trans, m, n, nrhs, a, lda, b, ldb, work, lwork, info )
 #elif defined(THORNADO_LA_MAGMA)
@@ -1429,7 +1433,7 @@ CONTAINS
       !CALL rocblasCheck( rocblas_dnrm2( rocblas_handle, n, dx, incx, xnorm ) )
       CALL hipblasCheck( hipblasDnrm2( hipblas_handle, n, dx, incx, hxnorm ) )
 #elif defined(THORNADO_LA_ONEMKL)
-      !$OMP DISPATCH
+    !$OMP DISPATCH
       xnorm = DNRM2( n, x, incx )
 #elif defined(THORNADO_LA_MAGMA)
       xnorm = magma_dnrm2( n, dx, incx, magma_queue )
@@ -1531,7 +1535,7 @@ CONTAINS
       !CALL rocblasCheck( rocblas_daxpy( rocblas_handle, n, alpha, dx, incx, dy, incy ) )
       CALL hipblasCheck( hipblasDaxpy( hipblas_handle, n, alpha, dx, incx, dy, incy ) )
 #elif defined(THORNADO_LA_ONEMKL)
-      !$OMP DISPATCH
+    !$OMP DISPATCH
       CALL DAXPY( n, alpha, x, incx, y, incy )
 #elif defined(THORNADO_LA_MAGMA)
       CALL magma_daxpy( n, alpha, dx, incx, dy, incy, magma_queue )
@@ -1617,5 +1621,326 @@ CONTAINS
 
 
 
+
+
+  SUBROUTINE FactorLeastSquaresPivoted &
+    ( nRows, nColumns, Matrix, Pivots, Reflectors, Work, Info, Query_Option )
+
+    ! Reusable CPU QR factorization. Matrix is overwritten by LAPACK factors;
+    ! subsequent correction solves use ApplyLeastSquaresPivoted, without
+    ! repeating the factorization. Wide matrices are allowed for selecting
+    ! a column support; ApplyLeastSquaresPivoted still requires a tall solve.
+    ! All storage belongs to the caller.
+
+    INTEGER, INTENT(in) :: nRows, nColumns
+    REAL(DP), INTENT(inout) :: Matrix(nRows,nColumns), Work(:)
+    INTEGER, INTENT(out) :: Pivots(nColumns), Info
+    REAL(DP), INTENT(out) :: Reflectors(MIN(nRows,nColumns))
+    LOGICAL, INTENT(in), OPTIONAL :: Query_Option
+    REAL(DP) :: QueryWork(1)
+    INTEGER :: RequiredWork
+
+    INTERFACE
+      SUBROUTINE DGEQP3( m, n, a, lda, jpvt, tau, work, lwork, info )
+        IMPORT :: DP
+        INTEGER, INTENT(in) :: m, n, lda, lwork
+        INTEGER, INTENT(inout) :: jpvt(*)
+        REAL(DP), INTENT(inout) :: a(lda,*), work(*)
+        REAL(DP), INTENT(out) :: tau(*)
+        INTEGER, INTENT(out) :: info
+      END SUBROUTINE DGEQP3
+    END INTERFACE
+
+    Info = -1
+    Pivots = 0
+    Reflectors = Zero
+    IF( nRows < 1 .OR. nColumns < 1 ) RETURN
+    Info = -6
+    IF( SIZE(Work) < 1 ) RETURN
+    ! Workspace sizing belongs to initialization. Actual factorization uses
+    ! the already allocated Work; LAPACK checks its minimum required extent.
+    IF( PRESENT(Query_Option) )THEN
+      IF( Query_Option )THEN
+        CALL DGEQP3(nRows,nColumns,Matrix,nRows,Pivots,Reflectors,QueryWork,-1,Info)
+        IF( Info /= 0 ) RETURN
+        Work(1)=REAL(MAX(3*nColumns+1,CEILING(QueryWork(1))),DP)
+        RETURN
+      END IF
+    END IF
+    RequiredWork=3*nColumns+1
+    Info = -6
+    IF( SIZE(Work) < RequiredWork ) RETURN
+    Info = -3
+    CALL DGEQP3(nRows,nColumns,Matrix,nRows,Pivots,Reflectors,Work,SIZE(Work),Info)
+
+  END SUBROUTINE FactorLeastSquaresPivoted
+
+
+  SUBROUTINE SolveLS_FP &
+    ( MASK, n_FP, M, Mk, Fm, Gm, F, G, A, B, Alpha, TAU, LWORK, WORK, Info_Option )
+
+    ! Original Thornado Anderson fixed-point least-squares update. Extracted
+    ! from the neutrino-matter owner for reuse by sec:couplednative; its
+    ! arithmetic, history coefficients and small-history formulas are unchanged.
+    ! MASK(nPoints) selects points; n_FP is the coordinate extent, M is
+    ! history capacity, Mk the current occupied history slot, 1<=Mk<=M.
+    ! Fm/Gm(n_FP,nPoints) are current fixed-point change/map output. Histories
+    ! F/G(n_FP,M,nPoints), A(n_FP,M-1,nPoints), B(n_FP,nPoints),
+    ! Alpha(M,nPoints), TAU(M-1,nPoints), WORK(LWORK,nPoints) are disjoint
+    ! caller-owned scratch/history. Gm returns the common affine map output.
+    ! Coordinate weighting, units, admissibility and physical acceptance are
+    ! caller-owned. No rate, EOS, recovery or opacity operation occurs here.
+    ! Optional Info_Option(nPoints) reports existing LinearLeastSquares status;
+    ! zero is returned for its unused points/small-history branches. No new
+    ! rank policy, history reset or fallback is introduced. All input extents
+    ! and workspace sizing are established by the caller before this routine.
+    LOGICAL,  DIMENSION(:)    , INTENT(in)    :: MASK
+    INTEGER,                    INTENT(in)    :: n_FP, M, Mk
+    REAL(DP), DIMENSION(:,:)  , INTENT(inout) :: Fm, Gm, B
+    REAL(DP), DIMENSION(:,:,:), INTENT(inout) :: F, G, A
+    REAL(DP), DIMENSION(:,:)  , INTENT(inout) :: Alpha, TAU
+    INTEGER,                    INTENT(in)    :: LWORK
+    REAL(DP), DIMENSION(:,:)  , INTENT(inout) :: WORK
+
+    INTEGER, OPTIONAL, INTENT(out) :: Info_Option(:)
+    INTEGER :: LocalInfo(SIZE(MASK))
+    INTEGER  :: iN_X, iFP, iM
+    REAL(DP) :: AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1
+
+    LocalInfo = 0
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2)
+#elif defined(THORNADO_OACC  )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2)
+#elif defined(THORNADO_OMP   )
+    !$OMP PARALLEL DO COLLAPSE(2)
+#endif
+    DO iN_X = 1, SIZE(MASK)
+    DO iFP  = 1, n_FP
+      IF( MASK(iN_X) )THEN
+        F(iFP,Mk,iN_X) = Fm(iFP,iN_X)
+        G(iFP,Mk,iN_X) = Gm(iFP,iN_X)
+      END IF
+    END DO
+    END DO
+
+    IF ( Mk > 1 ) THEN
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2)
+#elif defined(THORNADO_OACC  )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2)
+#elif defined(THORNADO_OMP   )
+    !$OMP PARALLEL DO COLLAPSE(2)
+#endif
+      DO iN_X = 1, SIZE(MASK)
+      DO iFP  = 1, n_FP
+        IF( MASK(iN_X) )THEN
+          B(iFP,iN_X) = - Fm(iFP,iN_X)
+        END IF
+      END DO
+      END DO
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
+#elif defined(THORNADO_OACC  )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3)
+#elif defined(THORNADO_OMP   )
+    !$OMP PARALLEL DO COLLAPSE(3)
+#endif
+      DO iN_X = 1, SIZE(MASK)
+      DO iM   = 1, Mk-1
+      DO iFP  = 1, n_FP
+        IF ( MASK(iN_X) ) THEN
+          A(iFP,iM,iN_X) = F(iFP,iM,iN_X) - Fm(iFP,iN_X)
+        END IF
+      END DO
+      END DO
+      END DO
+
+      IF ( Mk == 2 ) THEN
+
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE &
+    !$OMP PRIVATE( AA11, AB1 )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG &
+    !$ACC PRIVATE( AA11, AB1 )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE( AA11, AB1 )
+#endif
+        DO iN_X = 1, SIZE(MASK)
+          IF( MASK(iN_X) )THEN
+
+            AA11 = Zero
+            AB1  = Zero
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP PARALLEL DO SIMD &
+    !$OMP REDUCTION( +: AA11, AB1 )
+#elif defined(THORNADO_OACC  )
+    !$ACC LOOP VECTOR &
+    !$ACC REDUCTION( +: AA11, AB1 )
+#endif
+            DO iFP = 1, n_FP
+
+              AA11 = AA11 + A(iFP,1,iN_X) * A(iFP,1,iN_X)
+              AB1  = AB1  + A(iFP,1,iN_X) * B(iFP  ,iN_X)
+
+            END DO
+
+            IF( ABS( AA11 ) < SqrtTiny )THEN
+
+              B(1,iN_X) = Zero
+
+            ELSE
+
+              B(1,iN_X) = AB1 / AA11
+
+            END IF
+
+          END IF
+        END DO
+
+      ELSE IF ( Mk == 3 ) THEN
+
+#if defined  ( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE &
+    !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG &
+    !$ACC PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA )
+#endif
+        DO iN_X = 1, SIZE(MASK)
+          IF ( MASK(iN_X) ) THEN
+
+            AA11 = Zero
+            AA12 = Zero
+            AA22 = Zero
+            AB1  = Zero
+            AB2  = Zero
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP PARALLEL DO SIMD &
+    !$OMP REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
+#elif defined(THORNADO_OACC  )
+    !$ACC LOOP VECTOR &
+    !$ACC REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
+#endif
+            DO iFP = 1, n_FP
+
+              AA11 = AA11 + A(iFP,1,iN_X) * A(iFP,1,iN_X)
+              AA12 = AA12 + A(iFP,1,iN_X) * A(iFP,2,iN_X)
+              AA22 = AA22 + A(iFP,2,iN_X) * A(iFP,2,iN_X)
+
+              AB1  = AB1  + A(iFP,1,iN_X) * B(iFP,iN_X)
+              AB2  = AB2  + A(iFP,2,iN_X) * B(iFP,iN_X)
+
+            END DO
+
+            DET_AA = AA11 * AA22 - AA12 * AA12
+
+            IF( ABS( DET_AA ) < SqrtTiny )THEN
+
+              B(1,iN_X) = Zero
+              B(2,iN_X) = Zero
+
+            ELSE
+
+              B(1,iN_X) = ( + AA22 * AB1 - AA12 * AB2 ) / DET_AA
+              B(2,iN_X) = ( - AA12 * AB1 + AA11 * AB2 ) / DET_AA
+
+            END IF
+
+          END IF
+        END DO
+
+      ELSE IF ( Mk > 3 ) THEN
+
+        DO iN_X = 1, SIZE(MASK)
+          IF( MASK(iN_X) )THEN
+
+            CALL LinearLeastSquares &
+                   ( 'N', n_FP, Mk-1, 1, A(:,:,iN_X), n_FP, B(:,iN_X), n_FP, &
+                     TAU(:,iN_X), WORK(:,iN_X), LWORK, LocalInfo(iN_X) )
+
+          END IF
+        END DO
+
+      END IF
+
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP PRIVATE( SUM1 )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( SUM1 )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE( SUM1 )
+#endif
+      DO iN_X = 1, SIZE(MASK)
+        IF( MASK(iN_X) )THEN
+
+          SUM1 = Zero
+          DO iM = 1, Mk-1
+            Alpha(iM,iN_X) = B(iM,iN_X)
+            SUM1 = SUM1 + B(iM,iN_X)
+          END DO
+          Alpha(Mk,iN_X) = One - SUM1
+
+        END IF
+      END DO
+
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP PRIVATE( SUM1 )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
+    !$ACC PRIVATE( SUM1 )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(2) &
+    !$OMP PRIVATE( SUM1 )
+#endif
+      DO iN_X = 1, SIZE(MASK)
+      DO iFP  = 1, n_FP
+        IF( MASK(iN_X) )THEN
+
+          SUM1 = Zero
+          DO iM = 1, Mk
+            SUM1 = SUM1 + G(iFP,iM,iN_X) * Alpha(iM,iN_X)
+          END DO
+          Gm(iFP,iN_X) = SUM1
+
+        END IF
+      END DO
+      END DO
+
+    ELSE
+
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO
+#endif
+      DO iN_X = 1, SIZE(MASK)
+        IF( MASK(iN_X) )THEN
+
+          Alpha(Mk,iN_X) = One
+
+        END IF
+      END DO
+
+    END IF
+
+    IF ( PRESENT(Info_Option) ) Info_Option = LocalInfo
+  END SUBROUTINE SolveLS_FP
 
 END MODULE LinearAlgebraModule

@@ -44,10 +44,9 @@ MODULE TwoMoment_TimeSteppingModule
   USE TwoMoment_PositivityLimiterModule, ONLY: &
     ApplyPositivityLimiter_TwoMoment, &
     dEnergyMomentum_PL_TwoMoment
-  USE TwoMoment_DiscretizationModule_Streaming, ONLY: &
-    ComputeIncrement_TwoMoment_Explicit, &
-    SourceAwareImplicitOpacityAvailable, &
-    OffGridFlux_TwoMoment, OffGridLeptonFlux_TwoMoment
+  USE TwoMoment_DiscretizationModule_Streaming, ONLY:ComputeIncrement_TwoMoment_Explicit, &
+    OffGridFlux_TwoMoment, &
+    OffGridLeptonFlux_TwoMoment
   USE TwoMoment_TallyModule, ONLY: &
     IncrementOffGridTally_Euler, &
     IncrementOffGridTally_TwoMoment, &
@@ -495,7 +494,6 @@ CONTAINS
 
     DO iS = 1, nStages
 
-      SourceAwareImplicitOpacityAvailable = .FALSE.
 
       CALL CopyArray( Ui, One, U0 )
       CALL CopyArray( Mi, One, M0 )
@@ -541,18 +539,18 @@ CONTAINS
               CALL TimersStart( Timer_Poisson )
 
 #if   defined( THORNADO_OMP_OL )
-              !$OMP TARGET UPDATE FROM( Ui )
+    !$OMP TARGET UPDATE FROM( Ui )
 #elif defined( THORNADO_OACC   )
-              !$ACC UPDATE HOST       ( Ui )
+    !$ACC UPDATE HOST       ( Ui )
 #endif
 
               CALL SolveGravity &
                      ( iX_B0, iX_E0, iX_B1, iX_E1, GX, Ui(:,:,:,:,iCF_D) )
 
 #if   defined( THORNADO_OMP_OL )
-              !$OMP TARGET UPDATE TO( GX )
+    !$OMP TARGET UPDATE TO( GX )
 #elif defined( THORNADO_OACC   )
-              !$ACC UPDATE DEVICE   ( GX )
+    !$ACC UPDATE DEVICE   ( GX )
 #endif
 
               CALL TimersStop( Timer_Poisson )
@@ -883,18 +881,18 @@ CONTAINS
       CALL TimersStart( Timer_Poisson )
 
 #if   defined( THORNADO_OMP_OL )
-              !$OMP TARGET UPDATE FROM( Ui )
+    !$OMP TARGET UPDATE FROM( Ui )
 #elif defined( THORNADO_OACC   )
-              !$ACC UPDATE HOST       ( Ui )
+    !$ACC UPDATE HOST       ( Ui )
 #endif
 
       CALL SolveGravity &
              ( iX_B0, iX_E0, iX_B1, iX_E1, GX, Ui(:,:,:,:,iCF_D) )
 
 #if   defined( THORNADO_OMP_OL )
-              !$OMP TARGET UPDATE TO( GX )
+    !$OMP TARGET UPDATE TO( GX )
 #elif defined( THORNADO_OACC   )
-              !$ACC UPDATE DEVICE   ( GX )
+    !$ACC UPDATE DEVICE   ( GX )
 #endif
 
       CALL TimersStop( Timer_Poisson )
@@ -1286,7 +1284,11 @@ CONTAINS
         WRITE(*,'(A6,A)') '', 'IMEX_PDARS'
         WRITE(*,'(A6,A)') '', 'IMEX_RKCB2'
         WRITE(*,*)
-        STOP
+        BLOCK
+          USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+          INTEGER :: AbortStatus
+          CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+        END BLOCK
 
     END SELECT
 

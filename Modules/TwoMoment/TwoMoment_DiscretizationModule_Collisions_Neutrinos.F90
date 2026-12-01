@@ -54,7 +54,7 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
     AssembleTransportOpacity, &
     ComputeOpacities_Packed, &
     ComputeRates_Packed, &
-    UseNewtonSolve, NewtonRadiationIncrement, NewtonFluidIncrement, &
+    UseConservedCollisionIncrements, CollisionRadiationIncrement, CollisionFluidIncrement, &
     nQ, nC, &
     nLeptonFamilies, nLeptonFlavorCheck, &
     iLFC_InputConversion, iLFC_EntryProjection, &
@@ -62,15 +62,7 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
     iLFC_MapProjection, iLFC_FixedPointResidual, &
     iLFC_EquationResidual, &
     iQ_Le, iQ_Lm, iQ_E, iQ_H, iQ_M1, iQ_M2, iQ_M3
-  USE TwoMoment_DiscretizationModule_Streaming, ONLY: &
-    ComputeIncrement_TwoMoment_Explicit, &
-    AllocateSourceAwareTransportOpacity, &
-    StoreSourceAwareTransportOpacity, &
-    CacheSourceAwareTransportOpacity_Flattened, &
-    RestoreSourceAwareTransportOpacity, &
-    SetSourceAwareLLFActive, &
-    MarkStreamingBoundaryConditionsApplied, &
-    UseSourceAwareLLF
+  USE TwoMoment_DiscretizationModule_Streaming, ONLY:ComputeIncrement_TwoMoment_Explicit
   USE Euler_BoundaryConditionsModule, ONLY: &
     ApplyBoundaryConditions_Euler
   USE TwoMoment_BoundaryConditionsModule, ONLY: &
@@ -121,10 +113,9 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
   PUBLIC :: GetNeutrinoMatterSolverConvergenceDiagnostics
   PUBLIC :: SetNeutrinoMatterSolverConvergenceDiagnostics
 #if defined( TWOMOMENT_ORDER_V )
+  PUBLIC :: ComputeTransportOpacityFromConserved_OrderV
   PUBLIC :: ComputeMatterRHS_Collisions_OrderV
   PUBLIC :: ComputeMeanInverseMeanFreePaths_OrderV
-  PUBLIC :: ComputeTransportOpacityFromConserved_OrderV
-  PUBLIC :: ComputeIncrement_TwoMoment_Explicit_AP
   PUBLIC :: nQ, nC
   PUBLIC :: nLeptonFamilies, nLeptonFlavorCheck
   PUBLIC :: iLFC_InputConversion, iLFC_EntryProjection
@@ -209,6 +200,121 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
   LOGICAL, PARAMETER :: ReportConvergenceData = .FALSE.
 
 CONTAINS
+
+  SUBROUTINE ComputeTransportOpacityFromConserved_OrderV &
+    ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
+      GE, GX, U_F, U_R, TransportOpacity_Option )
+
+    INTEGER, INTENT(in) :: &
+      iZ_B0_Input(4), iZ_E0_Input(4), iZ_B1_Input(4), iZ_E1_Input(4)
+    REAL(DP), INTENT(in) :: &
+      GE(1:nDOFE,iZ_B1_Input(1):iZ_E1_Input(1),1:nGE)
+    REAL(DP), INTENT(in) :: &
+      GX(1:nDOFX, &
+         iZ_B1_Input(2):iZ_E1_Input(2), &
+         iZ_B1_Input(3):iZ_E1_Input(3), &
+         iZ_B1_Input(4):iZ_E1_Input(4),1:nGF)
+    REAL(DP), INTENT(in) :: &
+      U_F(1:nDOFX, &
+          iZ_B1_Input(2):iZ_E1_Input(2), &
+          iZ_B1_Input(3):iZ_E1_Input(3), &
+          iZ_B1_Input(4):iZ_E1_Input(4),1:nCF)
+    REAL(DP), INTENT(in) :: &
+      U_R(1:nDOFZ, &
+          iZ_B1_Input(1):iZ_E1_Input(1), &
+          iZ_B1_Input(2):iZ_E1_Input(2), &
+          iZ_B1_Input(3):iZ_E1_Input(3), &
+          iZ_B1_Input(4):iZ_E1_Input(4),1:nCR,1:nSpecies)
+    REAL(DP), INTENT(out), OPTIONAL :: TransportOpacity_Option(:,:,:)
+    INTEGER :: iN_X
+    LOGICAL :: PatchHasCollisions
+    REAL(DP), ALLOCATABLE :: TransportOpacity_N(:,:,:)
+
+    CALL InitializeCollisions &
+           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input )
+
+    ALLOCATE( TransportOpacity_N(nE_G,nSpecies,nX_G) )
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA &
+    !$OMP MAP( to: GE, GX, U_F, U_R ) &
+    !$OMP MAP( alloc: TransportOpacity_N )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA &
+    !$ACC COPYIN( GE, GX, U_F, U_R ) &
+    !$ACC CREATE( TransportOpacity_N )
+#endif
+
+    CALL MapDataForCollisions &
+           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
+             GE, GX, U_F, U_R )
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRESENT( CF_N, PF_N, GX_N )
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO
+#endif
+    DO iN_X = 1, nX_G
+
+      CALL ComputePrimitive_Euler_NonRelativistic &
+             ( CF_N(iN_X,iCF_D ), &
+               CF_N(iN_X,iCF_S1), CF_N(iN_X,iCF_S2), CF_N(iN_X,iCF_S3), &
+               CF_N(iN_X,iCF_E ), CF_N(iN_X,iCF_Ne), CF_N(iN_X,iCF_Nm), &
+               PF_N(iN_X,iPF_D ), &
+               PF_N(iN_X,iPF_V1), PF_N(iN_X,iPF_V2), PF_N(iN_X,iPF_V3), &
+               PF_N(iN_X,iPF_E ), PF_N(iN_X,iPF_Ne), PF_N(iN_X,iPF_Nm), &
+               GX_N(iN_X,iGF_Gm_dd_11), GX_N(iN_X,iGF_Gm_dd_22), &
+               GX_N(iN_X,iGF_Gm_dd_33) )
+
+    END DO
+
+    CALL ComputePrimitive_TwoMoment &
+           ( N_P, G1_P, G2_P, G3_P, J_P, H1_P, H2_P, H3_P, &
+             PF_N(:,iPF_V1), PF_N(:,iPF_V2), PF_N(:,iPF_V3), &
+             GX_N(:,iGF_Gm_dd_11), GX_N(:,iGF_Gm_dd_22), &
+             GX_N(:,iGF_Gm_dd_33), PositionIndexZ, nIterations_Prim )
+
+    CALL ComputeThermodynamicStates_Auxiliary_TABLE &
+           ( PF_N(:,iPF_D), PF_N(:,iPF_E), PF_N(:,iPF_Ne), PF_N(:,iPF_Nm), &
+             AF_N(:,iAF_T), AF_N(:,iAF_E), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym) )
+
+    CALL ComputeTransportOpacity &
+           ( PF_N(:,iPF_D), AF_N(:,iAF_T), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym), &
+             GX_N(:,iGF_SqrtGm), &
+             PR_N(:,:,:,iPR_D), &
+             PR_N(:,:,:,iPR_I1), PR_N(:,:,:,iPR_I2), PR_N(:,:,:,iPR_I3), &
+             TransportOpacity_N, &
+             PatchHasCollisions_Option = PatchHasCollisions )
+
+    IF( PRESENT( TransportOpacity_Option ) )THEN
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM( TransportOpacity_N )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE HOST( TransportOpacity_N )
+    !$ACC WAIT
+#endif
+      TransportOpacity_Option = TransportOpacity_N
+    END IF
+
+
+
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA &
+    !$OMP MAP( release: GE, GX, U_F, U_R, TransportOpacity_N )
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA &
+    !$ACC DELETE( GE, GX, U_F, U_R, TransportOpacity_N )
+    !$ACC WAIT
+#endif
+
+    DEALLOCATE( TransportOpacity_N )
+    CALL FinalizeCollisions
+
+  END SUBROUTINE ComputeTransportOpacityFromConserved_OrderV
 
 
   ! --- Public Subroutines ---
@@ -321,207 +427,6 @@ CONTAINS
 
 
 #if defined( TWOMOMENT_ORDER_V )
-  SUBROUTINE ComputeIncrement_TwoMoment_Explicit_AP &
-    ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
-      GE, GX, U_F, U_R, dU_R, &
-      LLFPenaltyFactor_Option, SurfaceTermFactor_Option, &
-      VolumeTermFactor_Option, IncludeObserverCorrections_Option )
-
-    INTEGER, INTENT(in) :: &
-      iZ_B0_Input(4), iZ_E0_Input(4), iZ_B1_Input(4), iZ_E1_Input(4)
-    REAL(DP), INTENT(in) :: &
-      GE(1:nDOFE,iZ_B1_Input(1):iZ_E1_Input(1),1:nGE)
-    REAL(DP), INTENT(in) :: &
-      GX(1:nDOFX, &
-         iZ_B1_Input(2):iZ_E1_Input(2), &
-         iZ_B1_Input(3):iZ_E1_Input(3), &
-         iZ_B1_Input(4):iZ_E1_Input(4),1:nGF)
-    REAL(DP), INTENT(inout) :: &
-      U_F(1:nDOFX, &
-          iZ_B1_Input(2):iZ_E1_Input(2), &
-          iZ_B1_Input(3):iZ_E1_Input(3), &
-          iZ_B1_Input(4):iZ_E1_Input(4),1:nCF)
-    REAL(DP), INTENT(inout) :: &
-      U_R(1:nDOFZ, &
-          iZ_B1_Input(1):iZ_E1_Input(1), &
-          iZ_B1_Input(2):iZ_E1_Input(2), &
-          iZ_B1_Input(3):iZ_E1_Input(3), &
-          iZ_B1_Input(4):iZ_E1_Input(4),1:nCR,1:nSpecies)
-    REAL(DP), INTENT(out) :: &
-      dU_R(1:nDOFZ, &
-           iZ_B1_Input(1):iZ_E1_Input(1), &
-           iZ_B1_Input(2):iZ_E1_Input(2), &
-           iZ_B1_Input(3):iZ_E1_Input(3), &
-           iZ_B1_Input(4):iZ_E1_Input(4),1:nCR,1:nSpecies)
-    REAL(DP), INTENT(in), OPTIONAL :: LLFPenaltyFactor_Option
-    REAL(DP), INTENT(in), OPTIONAL :: SurfaceTermFactor_Option
-    REAL(DP), INTENT(in), OPTIONAL :: VolumeTermFactor_Option
-    LOGICAL,  INTENT(in), OPTIONAL :: IncludeObserverCorrections_Option
-
-    INTEGER :: iZ_B_Opacity(4), iZ_E_Opacity(4)
-    INTEGER :: iX_B0_Local(3), iX_E0_Local(3)
-    INTEGER :: iX_B1_Local(3), iX_E1_Local(3)
-    IF( UseSourceAwareLLF )THEN
-
-      iX_B0_Local = iZ_B0_Input(2:4)
-      iX_E0_Local = iZ_E0_Input(2:4)
-      iX_B1_Local = iZ_B1_Input(2:4)
-      iX_E1_Local = iZ_E1_Input(2:4)
-
-      CALL ApplyBoundaryConditions_Euler &
-             ( iX_B0_Local, iX_E0_Local, &
-               iX_B1_Local, iX_E1_Local, U_F )
-
-      CALL ApplyBoundaryConditions_TwoMoment &
-             ( iZ_B0_Input, iZ_E0_Input, &
-               iZ_B1_Input, iZ_E1_Input, U_R )
-
-      iZ_B_Opacity(1)   = iZ_B0_Input(1)
-      iZ_E_Opacity(1)   = iZ_E0_Input(1)
-      iZ_B_Opacity(2:4) = iZ_B1_Input(2:4)
-      iZ_E_Opacity(2:4) = iZ_E1_Input(2:4)
-
-      CALL ComputeTransportOpacityFromConserved_OrderV &
-             ( iZ_B_Opacity, iZ_E_Opacity, iZ_B1_Input, iZ_E1_Input, &
-               GE, GX, U_F, U_R )
-
-      CALL RestoreSourceAwareTransportOpacity
-
-      CALL MarkStreamingBoundaryConditionsApplied
-
-    END IF
-
-    CALL ComputeIncrement_TwoMoment_Explicit &
-           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
-             GE, GX, U_F, U_R, dU_R, &
-             LLFPenaltyFactor_Option = LLFPenaltyFactor_Option, &
-             SurfaceTermFactor_Option = SurfaceTermFactor_Option, &
-             VolumeTermFactor_Option = VolumeTermFactor_Option, &
-             IncludeObserverCorrections_Option &
-               = IncludeObserverCorrections_Option )
-
-  END SUBROUTINE ComputeIncrement_TwoMoment_Explicit_AP
-
-
-  SUBROUTINE ComputeTransportOpacityFromConserved_OrderV &
-    ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
-      GE, GX, U_F, U_R, TransportOpacity_Option )
-
-    INTEGER, INTENT(in) :: &
-      iZ_B0_Input(4), iZ_E0_Input(4), iZ_B1_Input(4), iZ_E1_Input(4)
-    REAL(DP), INTENT(in) :: &
-      GE(1:nDOFE,iZ_B1_Input(1):iZ_E1_Input(1),1:nGE)
-    REAL(DP), INTENT(in) :: &
-      GX(1:nDOFX, &
-         iZ_B1_Input(2):iZ_E1_Input(2), &
-         iZ_B1_Input(3):iZ_E1_Input(3), &
-         iZ_B1_Input(4):iZ_E1_Input(4),1:nGF)
-    REAL(DP), INTENT(in) :: &
-      U_F(1:nDOFX, &
-          iZ_B1_Input(2):iZ_E1_Input(2), &
-          iZ_B1_Input(3):iZ_E1_Input(3), &
-          iZ_B1_Input(4):iZ_E1_Input(4),1:nCF)
-    REAL(DP), INTENT(in) :: &
-      U_R(1:nDOFZ, &
-          iZ_B1_Input(1):iZ_E1_Input(1), &
-          iZ_B1_Input(2):iZ_E1_Input(2), &
-          iZ_B1_Input(3):iZ_E1_Input(3), &
-          iZ_B1_Input(4):iZ_E1_Input(4),1:nCR,1:nSpecies)
-    REAL(DP), INTENT(out), OPTIONAL :: TransportOpacity_Option(:,:,:)
-    INTEGER :: iN_X
-    LOGICAL :: PatchHasCollisions
-    REAL(DP), ALLOCATABLE :: TransportOpacity_N(:,:,:)
-
-    CALL InitializeCollisions &
-           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input )
-
-    ALLOCATE( TransportOpacity_N(nE_G,nSpecies,nX_G) )
-
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: GE, GX, U_F, U_R ) &
-    !$OMP MAP( alloc: TransportOpacity_N )
-#elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA &
-    !$ACC COPYIN( GE, GX, U_F, U_R ) &
-    !$ACC CREATE( TransportOpacity_N )
-#endif
-
-    CALL MapDataForCollisions &
-           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
-             GE, GX, U_F, U_R )
-
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRESENT( CF_N, PF_N, GX_N )
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
-#endif
-    DO iN_X = 1, nX_G
-
-      CALL ComputePrimitive_Euler_NonRelativistic &
-             ( CF_N(iN_X,iCF_D ), &
-               CF_N(iN_X,iCF_S1), CF_N(iN_X,iCF_S2), CF_N(iN_X,iCF_S3), &
-               CF_N(iN_X,iCF_E ), CF_N(iN_X,iCF_Ne), CF_N(iN_X,iCF_Nm), &
-               PF_N(iN_X,iPF_D ), &
-               PF_N(iN_X,iPF_V1), PF_N(iN_X,iPF_V2), PF_N(iN_X,iPF_V3), &
-               PF_N(iN_X,iPF_E ), PF_N(iN_X,iPF_Ne), PF_N(iN_X,iPF_Nm), &
-               GX_N(iN_X,iGF_Gm_dd_11), GX_N(iN_X,iGF_Gm_dd_22), &
-               GX_N(iN_X,iGF_Gm_dd_33) )
-
-    END DO
-
-    CALL ComputePrimitive_TwoMoment &
-           ( N_P, G1_P, G2_P, G3_P, J_P, H1_P, H2_P, H3_P, &
-             PF_N(:,iPF_V1), PF_N(:,iPF_V2), PF_N(:,iPF_V3), &
-             GX_N(:,iGF_Gm_dd_11), GX_N(:,iGF_Gm_dd_22), &
-             GX_N(:,iGF_Gm_dd_33), PositionIndexZ, nIterations_Prim )
-
-    CALL ComputeThermodynamicStates_Auxiliary_TABLE &
-           ( PF_N(:,iPF_D), PF_N(:,iPF_E), PF_N(:,iPF_Ne), PF_N(:,iPF_Nm), &
-             AF_N(:,iAF_T), AF_N(:,iAF_E), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym) )
-
-    CALL ComputeTransportOpacity &
-           ( PF_N(:,iPF_D), AF_N(:,iAF_T), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym), &
-             GX_N(:,iGF_SqrtGm), &
-             PR_N(:,:,:,iPR_D), &
-             PR_N(:,:,:,iPR_I1), PR_N(:,:,:,iPR_I2), PR_N(:,:,:,iPR_I3), &
-             TransportOpacity_N, &
-             PatchHasCollisions_Option = PatchHasCollisions )
-
-    IF( PRESENT( TransportOpacity_Option ) )THEN
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE FROM( TransportOpacity_N )
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE HOST( TransportOpacity_N )
-    !$ACC WAIT
-#endif
-      TransportOpacity_Option = TransportOpacity_N
-    END IF
-
-    CALL AllocateSourceAwareTransportOpacity &
-           ( iZ_B0_Input, iZ_E0_Input )
-
-    CALL StoreSourceAwareTransportOpacity &
-           ( iZ_B0_Input, iZ_E0_Input, nX, TransportOpacity_N )
-
-    CALL SetSourceAwareLLFActive( PatchHasCollisions )
-
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: GE, GX, U_F, U_R, TransportOpacity_N )
-#elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA &
-    !$ACC DELETE( GE, GX, U_F, U_R, TransportOpacity_N )
-    !$ACC WAIT
-#endif
-
-    DEALLOCATE( TransportOpacity_N )
-    CALL FinalizeCollisions
-
-  END SUBROUTINE ComputeTransportOpacityFromConserved_OrderV
 
 
   SUBROUTINE ComputeMeanInverseMeanFreePaths_OrderV &
@@ -647,9 +552,14 @@ CONTAINS
 
     IF( PRESENT(GeneralLeptonPairingResidual_Option) .OR. &
         PRESENT(GeneralLeptonPairingScale_Option) )THEN
-      IF( .NOT. PRESENT(GeneralLeptonPairingResidual_Option) .OR. &
-          .NOT. PRESENT(GeneralLeptonPairingScale_Option) ) &
-        ERROR STOP 'Both general-lepton pairing outputs are required.'
+      IF( .NOT. PRESENT(GeneralLeptonPairingResidual_Option) .OR. .NOT. PRESENT(GeneralLeptonPairingScale_Option) )THEN
+      BLOCK
+        USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+        INTEGER :: AbortStatus
+        WRITE(*,'(A)')'Both general-lepton pairing outputs are required.'
+        CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+      END BLOCK
+      END IF
       ALLOCATE( GeneralLeptonWeight2_Diagnostic(nE_G) )
       GeneralLeptonWeight2_Diagnostic &
         = EnergyQuadratureWeight_N * GE_N(:,iGE_Ep2)
@@ -816,8 +726,6 @@ CONTAINS
     IF( PRESENT( IMEX_ImplicitWeight_Option ) ) &
       IMEX_ImplicitWeight = IMEX_ImplicitWeight_Option
 
-    IF( UseSourceAwareLLF ) &
-      ALLOCATE( TransportOpacity_N(nE_G,nSpecies,nX_G) )
 #endif
 
 #if   defined(THORNADO_OMP_OL)
@@ -863,13 +771,6 @@ CONTAINS
 #endif
     END IF
 
-    IF( UseSourceAwareLLF )THEN
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA MAP( alloc: TransportOpacity_N )
-#elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA CREATE( TransportOpacity_N )
-#endif
-    END IF
 
     IF( PRESENT( LeptonFlavorCheck_Rate_Option ) )THEN
 #if   defined(THORNADO_OMP_OL)
@@ -1075,7 +976,8 @@ CONTAINS
              RelativeResidual_Inner_First, &
              MatterCoupling_Mask_N &
 #if defined( TWOMOMENT_ORDER_V )
-             , RetainSolverConvergenceDiagnostics, &
+             , RetainSolverConvergenceDiagnostics .OR. PRESENT(MatterCollisionExchange_Rate_Option) &
+                 .OR. PRESENT(MatterCollisionRHS_Option), &
                MatterEquationResidual_Rate_Final, &
                InitialRadiationLimiter_Rate_Final, &
                RadiationResidual_Relative_Final, &
@@ -1126,14 +1028,6 @@ CONTAINS
 
     END IF
 
-    IF( UseSourceAwareLLF )THEN
-
-      CALL AssembleTransportOpacity( TransportOpacity_N )
-
-      CALL CacheSourceAwareTransportOpacity_Flattened &
-             ( iZ_B0, iZ_E0, nX, TransportOpacity_N )
-
-    END IF
 
     IF(      PRESENT( MatterCollisionExchange_Rate_Option ) &
         .OR. PRESENT( MatterCollisionRHS_Option ) )THEN
@@ -1145,7 +1039,7 @@ CONTAINS
                GX_N(:,iGF_Gm_dd_11), GX_N(:,iGF_Gm_dd_22), &
                GX_N(:,iGF_Gm_dd_33), MatterCoupling_Mask_N, &
                MatterCollisionRHS_N, &
-               UseAcceptedEmAbRate_Option = UseNewtonSolve )
+               UseAcceptedEmAbRate_Option = UseConservedCollisionIncrements )
 
     END IF
 #endif
@@ -1327,7 +1221,7 @@ CONTAINS
             = FLOOR(   REAL( nIterations_Inner(iN_X), DP ) &
                      / REAL( nIterations_Outer(iN_X), DP ) )
 
-        ENDIF
+        END IF
 
         uDR_Option(iX1,iX2,iX3,iDR_iter_outer) &
           = MAX( uDR_Option(iX1,iX2,iX3,iDR_iter_outer), &
@@ -1612,14 +1506,6 @@ CONTAINS
     END IF
 
 
-    IF( UseSourceAwareLLF )THEN
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP( release: TransportOpacity_N )
-#elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA DELETE( TransportOpacity_N )
-#endif
-      DEALLOCATE( TransportOpacity_N )
-    END IF
 #endif
 
 #if   defined(THORNADO_OMP_OL)
@@ -1698,10 +1584,14 @@ CONTAINS
 
     INTEGER :: iE, iN_X, iN_E, iNodeE, iS, iZ, nZ_G
 
-    iE_B0 = iZ_B0(1)  ; iE_E0 = iZ_E0(1)
-    iE_B1 = iZ_B1(1)  ; iE_E1 = iZ_E1(1)
-    iX_B0 = iZ_B0(2:4); iX_E0 = iZ_E0(2:4)
-    iX_B1 = iZ_B1(2:4); iX_E1 = iZ_E1(2:4)
+    iE_B0 = iZ_B0(1)
+    iE_E0 = iZ_E0(1)
+    iE_B1 = iZ_B1(1)
+    iE_E1 = iZ_E1(1)
+    iX_B0 = iZ_B0(2:4)
+    iX_E0 = iZ_E0(2:4)
+    iX_B1 = iZ_B1(2:4)
+    iX_E1 = iZ_E1(2:4)
 
     nE = iE_E0 - iE_B0 + 1
     nX = iX_E0 - iX_B0 + 1
@@ -2418,8 +2308,8 @@ CONTAINS
 
       IF ( MatterCoupling_Mask_N(iN_X) ) THEN
 #if defined(TWOMOMENT_ORDER_V)
-        IF( UseNewtonSolve )THEN
-          dU_F(iNodeX,iX1,iX2,iX3,iCF) = NewtonFluidIncrement(iN_X,iCF)/dt
+        IF( UseConservedCollisionIncrements )THEN
+          dU_F(iNodeX,iX1,iX2,iX3,iCF) = CollisionFluidIncrement(iN_X,iCF)/dt
         ELSE
 #endif
           dU_F(iNodeX,iX1,iX2,iX3,iCF) &
@@ -2471,8 +2361,8 @@ CONTAINS
 
       IF ( MatterCoupling_Mask_N(iN_X) ) THEN
 #if defined(TWOMOMENT_ORDER_V)
-        IF( UseNewtonSolve )THEN
-          dU_R(iNodeZ,iE,iX1,iX2,iX3,iCR,iS) = NewtonRadiationIncrement(iN_E,iS,iN_X,iCR)/dt
+        IF( UseConservedCollisionIncrements )THEN
+          dU_R(iNodeZ,iE,iX1,iX2,iX3,iCR,iS) = CollisionRadiationIncrement(iN_E,iS,iN_X,iCR)/dt
         ELSE
 #endif
           dU_R(iNodeZ,iE,iX1,iX2,iX3,iCR,iS) &

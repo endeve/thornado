@@ -48,15 +48,10 @@ PROGRAM ApplicationDriver_Neutrinos
     ApplyPositivityLimiter_TwoMoment
   USE TwoMoment_DiscretizationModule_Collisions_Neutrinos, ONLY: &
     ComputeIncrement_TwoMoment_Implicit, &
-    ComputeIncrement_TwoMoment_Explicit_AP, &
     SetNeutrinoMatterSolverConvergenceDiagnostics, &
     GetNeutrinoMatterSolverConvergenceDiagnostics, &
     nLeptonFamilies, nLeptonFlavorCheck
-  USE TwoMoment_DiscretizationModule_Streaming, ONLY: &
-    InitializeSourceAwareLLF, &
-    SetSourceAwareTransportOpacity_Flattened, &
-    ClearSourceAwareTransportOpacity, &
-    ComputeIncrement_TwoMoment_Explicit, &
+  USE TwoMoment_DiscretizationModule_Streaming, ONLY:ComputeIncrement_TwoMoment_Explicit, &
     SetStreamingCheckSurfaceTermFactors, &
     ClearStreamingCheckSurfaceTermFactors
   USE TwoMoment_NeutrinoMatterSolverModule, ONLY: &
@@ -133,10 +128,8 @@ PROGRAM ApplicationDriver_Neutrinos
   LOGICAL       :: Include_LinCorr
   LOGICAL       :: FreezeOpacities
   LOGICAL       :: UseMuonLeptonSource
-  REAL(DP)      :: NewtonFluidSourceTolerance
+  REAL(DP)      :: CollisionFluidSourceTolerance
   LOGICAL       :: DebugMuonCoupling
-  LOGICAL       :: TraceNewtonSolve
-  LOGICAL       :: UseSourceAwareLLF
   LOGICAL       :: UseAbsorptionDiffusionScaledLLF
   LOGICAL       :: MovingAllProcesses
   LOGICAL       :: ProfileAllProcesses
@@ -184,12 +177,10 @@ PROGRAM ApplicationDriver_Neutrinos
   CHARACTER(128) :: SpatialElementsString
   CHARACTER(128) :: CoupledDiffusionSchemeString
   CHARACTER(128) :: NodesString
-  CHARACTER(128) :: SourceAwareLLFString
-  CHARACTER(128) :: SolverMethodString = 'nested-aa'
+  CHARACTER(128) :: SolverMethodString
+  CHARACTER(128) :: MuonCollisionNormalization = 'nested-aa'
   CHARACTER(128) :: EnvironmentValue
   CHARACTER(128) :: DebugMuonCouplingString
-  CHARACTER(128) :: TraceNewtonSolveString
-  CHARACTER(512) :: NewtonTraceFile
   CHARACTER(128) :: MatterExchangeShadowsString
   CHARACTER(128) :: MaxCyclesString
   CHARACTER(128) :: EndTimeMillisecondsString
@@ -275,7 +266,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
   !EosTableName          = 'wl-EOS-SFHo-15-25-50.h5'
   !EosTableName          = 'BaryonsPlusHelmPlusMuonsEOS_interpolated.h5'
-  EosTableName          = 'BaryonsPlusPhotonsPlusLeptonsEOS_new.h5'
+  EosTableName          = 'BaryonsPlusPhotonsPlusLeptonsEOS_1.h5'
   OpacityTableName_EmAb = 'wl-Op-SFHo-15-25-50-E40-EmAb.h5'
   OpacityTableName_Iso  = 'wl-Op-SFHo-15-25-50-E40-Iso.h5'
   OpacityTableName_NNS  = 'wl-Op-SFHo-15-25-50-E40-NNS.h5'
@@ -315,14 +306,11 @@ PROGRAM ApplicationDriver_Neutrinos
 
   UseMuonLeptonSource = .FALSE.
 
-  NewtonFluidSourceTolerance = Zero
+  CollisionFluidSourceTolerance = Zero
 
   DebugMuonCoupling = .FALSE.
-  TraceNewtonSolve = .FALSE.
 
-  NewtonTraceFile = 'newton_trace'
 
-  UseSourceAwareLLF = .FALSE.
   UseAbsorptionDiffusionScaledLLF = .FALSE.
   AbsorptionDiffusionLLFPenaltyFactor = One
   WriteMatterDiagnostics = .FALSE.
@@ -350,15 +338,15 @@ PROGRAM ApplicationDriver_Neutrinos
   ProgramNameString = ''
   CALL GET_ENVIRONMENT_VARIABLE('THORNADO_NLS_FILE',LeptonicTableFileString, &
     LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
-  IF(EnvironmentStatus==-1)ERROR STOP 'THORNADO_NLS_FILE path is too long.'
+  IF(EnvironmentStatus==-1)CALL AbortDriver('THORNADO_NLS_FILE path is too long.')
   IF(EnvironmentStatus==0)OpacityTableName_NLS=LeptonicTableFileString
   CALL GET_ENVIRONMENT_VARIABLE('THORNADO_LF_FILE',LeptonicTableFileString, &
     LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
-  IF(EnvironmentStatus==-1)ERROR STOP 'THORNADO_LF_FILE path is too long.'
+  IF(EnvironmentStatus==-1)CALL AbortDriver('THORNADO_LF_FILE path is too long.')
   IF(EnvironmentStatus==0)OpacityTableName_LF=LeptonicTableFileString
   CALL GET_ENVIRONMENT_VARIABLE('THORNADO_IMD_FILE',LeptonicTableFileString, &
     LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
-  IF(EnvironmentStatus==-1)ERROR STOP 'THORNADO_IMD_FILE path is too long.'
+  IF(EnvironmentStatus==-1)CALL AbortDriver('THORNADO_IMD_FILE path is too long.')
   IF(EnvironmentStatus==0)OpacityTableName_IMD=LeptonicTableFileString
   GeneralNESString=''
   CALL GET_ENVIRONMENT_VARIABLE('THORNADO_USE_GENERAL_NES',GeneralNESString, &
@@ -370,7 +358,7 @@ PROGRAM ApplicationDriver_Neutrinos
     CASE('0','false','FALSE','.false.','.FALSE.')
       UseGeneralNES=.FALSE.
     CASE DEFAULT
-      ERROR STOP 'Invalid THORNADO_USE_GENERAL_NES.'
+      CALL AbortDriver('Invalid THORNADO_USE_GENERAL_NES.')
     END SELECT
   END IF
   CALL GET_ENVIRONMENT_VARIABLE &
@@ -862,7 +850,7 @@ PROGRAM ApplicationDriver_Neutrinos
         UsePositivityLimiter_TwoMoment = .FALSE.
         UseEnergyLimiter_TwoMoment     = .FALSE.
       
-      ENDIF
+      END IF
 
     CASE( 'DeleptonizationWave1D' )
 
@@ -913,7 +901,7 @@ PROGRAM ApplicationDriver_Neutrinos
       !ProfileName = 'input_thornado_VX_100ms.dat'
       ProfileName = 'input_thornado_20M_100ms.dat'
 
-      wMatterRHS = [ One, One, One, One, One, One ] ! --- Keep Velocity Fixed
+      wMatterRHS = [ One, One, One, Zero, Zero, Zero ] ! --- Keep Velocity Fixed
       !wMatterRHS = [ Zero, Zero, Zero, Zero, Zero, Zero ] ! --- Keep Fluid Fixed
 
       Include_NNS     = .TRUE.
@@ -960,11 +948,8 @@ PROGRAM ApplicationDriver_Neutrinos
   FreezeOpacities = .FALSE.
 
   DebugMuonCoupling = .FALSE.
-  TraceNewtonSolve = .FALSE.
 
-  NewtonTraceFile = 'newton_trace'
 
-  UseSourceAwareLLF = .FALSE.
   UseAbsorptionDiffusionScaledLLF = .FALSE.
   AbsorptionDiffusionLLFPenaltyFactor = One
   WriteMatterDiagnostics = .FALSE.
@@ -973,7 +958,7 @@ PROGRAM ApplicationDriver_Neutrinos
   WriteSolverHistory = .FALSE.
   ComputeMatterExchangeShadows = .FALSE.
   MuonChargedCurrentMethod = 2
-  MuonCCQuadratureOrder = 16
+  MuonCCQuadratureOrder = 8
   GeneralLeptonQuadratureOrder = 8
   MatterDiagnosticsFileName = 'matter_diagnostics.dat'
   !ProfileName = ''
@@ -1025,8 +1010,7 @@ PROGRAM ApplicationDriver_Neutrinos
                LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
       IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
         READ(MovingSpeciesString,*,IOSTAT=ReadStatus) nSpecies
-        IF( ReadStatus /= 0 .OR. .NOT. ANY( nSpecies == [ 2, 6 ] ) ) &
-          ERROR STOP 'THORNADO_MOVING_NSPECIES must be 2 or 6.'
+        IF( ReadStatus /= 0 .OR. .NOT. ANY( nSpecies == [ 2, 6 ] ) ) CALL AbortDriver('THORNADO_MOVING_NSPECIES must be 2 or 6.')
       END IF
 
       nNodes   = 2
@@ -1074,8 +1058,7 @@ PROGRAM ApplicationDriver_Neutrinos
           CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
             MovingAllProcesses = .FALSE.
           CASE DEFAULT
-            ERROR STOP &
-              'THORNADO_MOVING_ALL_PROCESSES must be true or false.'
+            CALL AbortDriver('THORNADO_MOVING_ALL_PROCESSES must be true or false.')
         END SELECT
       END IF
 
@@ -1100,7 +1083,7 @@ PROGRAM ApplicationDriver_Neutrinos
       WRITE(*,*)
       WRITE(*,'(A6,A,A)') '', 'Unknown Program Name: ', TRIM( ProgramName )
       WRITE(*,*)
-      STOP
+      CALL AbortDriver('Application driver terminated.')
 
   END SELECT
 
@@ -1111,8 +1094,7 @@ PROGRAM ApplicationDriver_Neutrinos
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ( MuonChargedCurrentMethodString, *, IOSTAT = ReadStatus ) &
       MuonChargedCurrentMethod
-    IF( ReadStatus /= 0 ) &
-      ERROR STOP 'THORNADO_MUON_CC_METHOD must be 1 or 2.'
+    IF( ReadStatus /= 0 ) CALL AbortDriver('THORNADO_MUON_CC_METHOD must be 1 or 2.')
   END IF
 
   EnvironmentValue = ''
@@ -1121,15 +1103,19 @@ PROGRAM ApplicationDriver_Neutrinos
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ( EnvironmentValue, *, IOSTAT = ReadStatus ) MuonCCMinDensityCGS
-    IF( ReadStatus /= 0 ) ERROR STOP 'Invalid muon charged-current density cutoff.'
-    IF( .NOT. IEEE_IS_FINITE(MuonCCMinDensityCGS) .OR. MuonCCMinDensityCGS < Zero ) &
-      ERROR STOP 'Muon charged-current density cutoff must be finite and nonnegative.'
+    IF( ReadStatus /= 0 ) CALL AbortDriver('Invalid muon charged-current density cutoff.')
+    IF( .NOT. IEEE_IS_FINITE(MuonCCMinDensityCGS) .OR. MuonCCMinDensityCGS < Zero ) CALL AbortDriver('Muon charged-current density cutoff must be finite and nonnegative.')
   END IF
 
   CALL GET_ENVIRONMENT_VARIABLE &
          ( 'THORNADO_COLLISION_SOLVER', SolverMethodString, &
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
   IF( EnvironmentStatus /= 0 .OR. EnvironmentLength == 0 ) SolverMethodString = 'nested-aa'
+  MuonCollisionNormalization='standard'
+  CALL GET_ENVIRONMENT_VARIABLE &
+         ( 'THORNADO_MUON_COLLISION_NORMALIZATION', MuonCollisionNormalization, &
+           LENGTH=EnvironmentLength, STATUS=EnvironmentStatus )
+  IF(EnvironmentStatus/=0.OR.EnvironmentLength==0)MuonCollisionNormalization='standard' 
 
   CALL GET_ENVIRONMENT_VARIABLE &
          ( 'THORNADO_MUON_LEPTON_SOURCE', EnvironmentValue, &
@@ -1141,45 +1127,18 @@ PROGRAM ApplicationDriver_Neutrinos
       CASE('false','FALSE','off','OFF','0')
         UseMuonLeptonSource = .FALSE.
       CASE DEFAULT
-        ERROR STOP 'THORNADO_MUON_LEPTON_SOURCE must be true or false.'
+        CALL AbortDriver('THORNADO_MUON_LEPTON_SOURCE must be true or false.')
     END SELECT
   END IF
 
   CALL GET_ENVIRONMENT_VARIABLE &
-         ( 'THORNADO_NEWTON_FLUID_SOURCE_TOLERANCE', EnvironmentValue, &
+         ( 'THORNADO_COLLISION_SOURCE_TOLERANCE', EnvironmentValue, &
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
-    READ(EnvironmentValue,*,IOSTAT=ReadStatus) NewtonFluidSourceTolerance
-    IF( ReadStatus/=0 ) ERROR STOP 'Invalid THORNADO_NEWTON_FLUID_SOURCE_TOLERANCE.'
-    IF( .NOT. IEEE_IS_FINITE(NewtonFluidSourceTolerance) .OR. NewtonFluidSourceTolerance<=Zero ) &
-      ERROR STOP 'THORNADO_NEWTON_FLUID_SOURCE_TOLERANCE must be finite and positive.'
+    READ(EnvironmentValue,*,IOSTAT=ReadStatus) CollisionFluidSourceTolerance
+    IF( ReadStatus/=0 ) CALL AbortDriver('Invalid THORNADO_COLLISION_SOURCE_TOLERANCE.')
+    IF( .NOT. IEEE_IS_FINITE(CollisionFluidSourceTolerance) .OR. CollisionFluidSourceTolerance<=Zero ) CALL AbortDriver('THORNADO_COLLISION_SOURCE_TOLERANCE must be finite and positive.')
   END IF
-
-  TraceNewtonSolveString = ''
-  CALL GET_ENVIRONMENT_VARIABLE &
-         ( 'THORNADO_TRACE_NEWTON', &
-           TraceNewtonSolveString, &
-           LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
-
-  IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
-
-    SELECT CASE( TRIM( ADJUSTL( TraceNewtonSolveString ) ) )
-      CASE( 'true', 'TRUE', 'on', 'ON', '1' )
-        TraceNewtonSolve = .TRUE.
-      CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
-        TraceNewtonSolve = .FALSE.
-      CASE DEFAULT
-        ERROR STOP &
-          'THORNADO_TRACE_NEWTON must be true or false.'
-    END SELECT
-
-  END IF
-
-  CALL GET_ENVIRONMENT_VARIABLE &
-         ( 'THORNADO_NEWTON_TRACE_FILE', NewtonTraceFile, &
-           LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
-  IF( EnvironmentStatus /= 0 .OR. EnvironmentLength == 0 ) &
-    NewtonTraceFile = 'newton_trace'
 
   DebugMuonCouplingString = ''
   CALL GET_ENVIRONMENT_VARIABLE &
@@ -1194,8 +1153,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
         DebugMuonCoupling = .FALSE.
       CASE DEFAULT
-        ERROR STOP &
-          'THORNADO_DEBUG_MUON_COUPLING must be true or false.'
+        CALL AbortDriver('THORNADO_DEBUG_MUON_COUPLING must be true or false.')
     END SELECT
 
   END IF
@@ -1208,9 +1166,7 @@ PROGRAM ApplicationDriver_Neutrinos
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ( MuonCCQuadratureOrderString, *, IOSTAT = ReadStatus ) &
       MuonCCQuadratureOrder
-    IF( ReadStatus /= 0 .OR. MuonCCQuadratureOrder < 1 ) &
-      ERROR STOP &
-        'THORNADO_MUON_CC_QUADRATURE_ORDER must be a positive integer.'
+    IF( ReadStatus /= 0 .OR. MuonCCQuadratureOrder < 1 ) CALL AbortDriver('THORNADO_MUON_CC_QUADRATURE_ORDER must be a positive integer.')
   END IF
 
   GeneralLeptonQuadratureOrderString = ''
@@ -1221,17 +1177,14 @@ PROGRAM ApplicationDriver_Neutrinos
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ( GeneralLeptonQuadratureOrderString, *, IOSTAT = ReadStatus ) &
       GeneralLeptonQuadratureOrder
-    IF( ReadStatus /= 0 .OR. GeneralLeptonQuadratureOrder < 1 ) &
-      ERROR STOP &
-        'THORNADO_GENERAL_LEPTON_QUADRATURE_ORDER must be a positive integer.'
+    IF( ReadStatus /= 0 .OR. GeneralLeptonQuadratureOrder < 1 ) CALL AbortDriver('THORNADO_GENERAL_LEPTON_QUADRATURE_ORDER must be a positive integer.')
   END IF
   ProfileNameString = ''
   CALL GET_ENVIRONMENT_VARIABLE &
          ( 'THORNADO_PROFILE_NAME', ProfileNameString, &
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
-    IF( EnvironmentLength > LEN( ProfileName ) ) &
-      ERROR STOP 'THORNADO_PROFILE_NAME is too long.'
+    IF( EnvironmentLength > LEN( ProfileName ) ) CALL AbortDriver('THORNADO_PROFILE_NAME is too long.')
     ProfileName = TRIM( ProfileNameString )
   END IF
 
@@ -1243,8 +1196,7 @@ PROGRAM ApplicationDriver_Neutrinos
        LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
     IF( EnvironmentStatus==0 .AND. EnvironmentLength>0 )THEN
       READ(ProfileMaximumIterationsString,*,IOSTAT=ReadStatus) MaxIter_inner
-      IF( ReadStatus/=0 .OR. MaxIter_inner<1 ) &
-        ERROR STOP 'THORNADO_PROFILE_MAX_INNER_ITERATIONS must be a positive integer.'
+      IF( ReadStatus/=0 .OR. MaxIter_inner<1 ) CALL AbortDriver('THORNADO_PROFILE_MAX_INNER_ITERATIONS must be a positive integer.')
     END IF
     ProfileMaximumIterationsString = ''
     CALL GET_ENVIRONMENT_VARIABLE &
@@ -1252,8 +1204,7 @@ PROGRAM ApplicationDriver_Neutrinos
        LENGTH=EnvironmentLength,STATUS=EnvironmentStatus)
     IF( EnvironmentStatus==0 .AND. EnvironmentLength>0 )THEN
       READ(ProfileMaximumIterationsString,*,IOSTAT=ReadStatus) MaxIter_outer
-      IF( ReadStatus/=0 .OR. MaxIter_outer<1 ) &
-        ERROR STOP 'THORNADO_PROFILE_MAX_OUTER_ITERATIONS must be a positive integer.'
+      IF( ReadStatus/=0 .OR. MaxIter_outer<1 ) CALL AbortDriver('THORNADO_PROFILE_MAX_OUTER_ITERATIONS must be a positive integer.')
     END IF
 
     ProfileSpeciesString = ''
@@ -1262,8 +1213,7 @@ PROGRAM ApplicationDriver_Neutrinos
              LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
     IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
       READ(ProfileSpeciesString,*,IOSTAT=ReadStatus) nSpecies
-      IF( ReadStatus /= 0 .OR. .NOT. ANY( nSpecies == [ 2, 6 ] ) ) &
-        ERROR STOP 'THORNADO_PROFILE_NSPECIES must be 2 or 6.'
+      IF( ReadStatus /= 0 .OR. .NOT. ANY( nSpecies == [ 2, 6 ] ) ) CALL AbortDriver('THORNADO_PROFILE_NSPECIES must be 2 or 6.')
     END IF
 
     ProfileAllProcesses = .FALSE.
@@ -1279,8 +1229,7 @@ PROGRAM ApplicationDriver_Neutrinos
         CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
           ProfileAllProcesses = .FALSE.
         CASE DEFAULT
-          ERROR STOP &
-            'THORNADO_PROFILE_ALL_PROCESSES must be true or false.'
+          CALL AbortDriver('THORNADO_PROFILE_ALL_PROCESSES must be true or false.')
       END SELECT
       Include_NNS    = ProfileAllProcesses
       Include_NES    = ProfileAllProcesses
@@ -1305,7 +1254,7 @@ PROGRAM ApplicationDriver_Neutrinos
         CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
           Include_NNS = .FALSE.
         CASE DEFAULT
-          ERROR STOP 'THORNADO_PROFILE_NNS must be true or false.'
+          CALL AbortDriver('THORNADO_PROFILE_NNS must be true or false.')
       END SELECT
       WRITE(*,'(A,L1)') '  Profile NNS enabled: ', Include_NNS
     END IF
@@ -1330,8 +1279,7 @@ PROGRAM ApplicationDriver_Neutrinos
           Include_LFC = .FALSE.
           Include_IMD = .FALSE.
         CASE DEFAULT
-          ERROR STOP &
-            'THORNADO_PROFILE_GENERAL_LEPTON_PROCESSES must be true or false.'
+          CALL AbortDriver('THORNADO_PROFILE_GENERAL_LEPTON_PROCESSES must be true or false.')
       END SELECT
     END IF
 
@@ -1348,8 +1296,7 @@ PROGRAM ApplicationDriver_Neutrinos
         CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
           ProfileMomentumCoupling = .FALSE.
         CASE DEFAULT
-          ERROR STOP &
-            'THORNADO_PROFILE_MOMENTUM_COUPLING must be true or false.'
+          CALL AbortDriver('THORNADO_PROFILE_MOMENTUM_COUPLING must be true or false.')
       END SELECT
     END IF
     IF( ProfileMomentumCoupling ) wMatterRHS = One
@@ -1367,8 +1314,7 @@ PROGRAM ApplicationDriver_Neutrinos
         CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
           ProfileRadiationLimiters = .FALSE.
         CASE DEFAULT
-          ERROR STOP &
-            'THORNADO_PROFILE_RADIATION_LIMITERS must be true or false.'
+          CALL AbortDriver('THORNADO_PROFILE_RADIATION_LIMITERS must be true or false.')
       END SELECT
     END IF
     IF( ProfileRadiationLimiters )THEN
@@ -1389,7 +1335,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
         WriteSolverHistory = .FALSE.
       CASE DEFAULT
-        ERROR STOP 'THORNADO_WRITE_SOLVER_HISTORY must be true or false.'
+        CALL AbortDriver('THORNADO_WRITE_SOLVER_HISTORY must be true or false.')
     END SELECT
   END IF
 
@@ -1405,8 +1351,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
         WriteMatterDiagnostics = .FALSE.
       CASE DEFAULT
-        ERROR STOP &
-          'THORNADO_WRITE_MATTER_DIAGNOSTICS must be true or false.'
+        CALL AbortDriver('THORNADO_WRITE_MATTER_DIAGNOSTICS must be true or false.')
     END SELECT
   END IF
 
@@ -1422,8 +1367,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
         WriteMatterExchangeAttribution = .FALSE.
       CASE DEFAULT
-        ERROR STOP &
-          'THORNADO_WRITE_MATTER_EXCHANGE_ATTRIBUTION must be true or false.'
+        CALL AbortDriver('THORNADO_WRITE_MATTER_EXCHANGE_ATTRIBUTION must be true or false.')
     END SELECT
   END IF
 
@@ -1439,8 +1383,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
         WriteCumulativeConservation = .FALSE.
       CASE DEFAULT
-        ERROR STOP &
-          'THORNADO_WRITE_CUMULATIVE_CONSERVATION must be true or false.'
+        CALL AbortDriver('THORNADO_WRITE_CUMULATIVE_CONSERVATION must be true or false.')
     END SELECT
   END IF
 
@@ -1456,8 +1399,7 @@ PROGRAM ApplicationDriver_Neutrinos
              LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
     IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
       READ(MovingVelocityString,*,IOSTAT=ReadStatus) MovingVelocityFraction
-      IF( ReadStatus /= 0 ) &
-        ERROR STOP 'Invalid THORNADO_MOVING_VELOCITY_FRACTION.'
+      IF( ReadStatus /= 0 ) CALL AbortDriver('Invalid THORNADO_MOVING_VELOCITY_FRACTION.')
     END IF
 
     MovingVelocityDirectionString = ''
@@ -1477,8 +1419,7 @@ PROGRAM ApplicationDriver_Neutrinos
         CASE( 'diagonal', 'DIAGONAL' )
           MovingVelocityDirection = [ One, One, One ]
         CASE DEFAULT
-          ERROR STOP &
-            'THORNADO_MOVING_VELOCITY_DIRECTION must be x1, x2, x3, or diagonal.'
+          CALL AbortDriver('THORNADO_MOVING_VELOCITY_DIRECTION must be x1, x2, x3, or diagonal.')
       END SELECT
 
     END IF
@@ -1490,8 +1431,7 @@ PROGRAM ApplicationDriver_Neutrinos
              LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
     IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
       READ(MovingRadiationScaleString,*,IOSTAT=ReadStatus) MovingRadiationScale
-      IF( ReadStatus /= 0 ) &
-        ERROR STOP 'Invalid THORNADO_MOVING_RADIATION_SCALE.'
+      IF( ReadStatus /= 0 ) CALL AbortDriver('Invalid THORNADO_MOVING_RADIATION_SCALE.')
     END IF
 
     CALL SetMovingHomogeneousRelaxationParameters &
@@ -1506,8 +1446,7 @@ PROGRAM ApplicationDriver_Neutrinos
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ(AndersonDepthString,*,IOSTAT=ReadStatus) M_inner
-    IF( ReadStatus /= 0 .OR. M_inner < 1 ) &
-      ERROR STOP 'THORNADO_M_INNER must be a positive integer.'
+    IF( ReadStatus /= 0 .OR. M_inner < 1 ) CALL AbortDriver('THORNADO_M_INNER must be a positive integer.')
   END IF
 
   EndTimeMillisecondsString = ''
@@ -1517,8 +1456,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ(EndTimeMillisecondsString,*,IOSTAT=ReadStatus) t_end
-    IF( ReadStatus /= 0 .OR. t_end <= Zero ) &
-      ERROR STOP 'THORNADO_T_END_MS must be positive.'
+    IF( ReadStatus /= 0 .OR. t_end <= Zero ) CALL AbortDriver('THORNADO_T_END_MS must be positive.')
     t_end = t_end * Millisecond
   END IF
 
@@ -1528,8 +1466,7 @@ PROGRAM ApplicationDriver_Neutrinos
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ(TimeStepMillisecondsString,*,IOSTAT=ReadStatus) dt_0
-    IF( ReadStatus /= 0 .OR. dt_0 <= Zero ) &
-      ERROR STOP 'THORNADO_DT_MS must be positive.'
+    IF( ReadStatus /= 0 .OR. dt_0 <= Zero ) CALL AbortDriver('THORNADO_DT_MS must be positive.')
     PrescribedTimeStep = .TRUE.
     dt_0 = dt_0 * Millisecond
     dt_MAX = dt_0
@@ -1549,7 +1486,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
         ComputeMatterExchangeShadows = .FALSE.
       CASE DEFAULT
-        ERROR STOP 'THORNADO_MATTER_EXCHANGE_SHADOWS must be true or false.'
+        CALL AbortDriver('THORNADO_MATTER_EXCHANGE_SHADOWS must be true or false.')
     END SELECT
   END IF
 
@@ -1559,8 +1496,7 @@ PROGRAM ApplicationDriver_Neutrinos
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ(NodesString,*,IOSTAT=ReadStatus) nNodes
-    IF( ReadStatus /= 0 .OR. nNodes < 1 ) &
-      ERROR STOP 'THORNADO_NNODES must be a positive integer.'
+    IF( ReadStatus /= 0 .OR. nNodes < 1 ) CALL AbortDriver('THORNADO_NNODES must be a positive integer.')
   END IF
 
   SpatialElementsString = ''
@@ -1569,32 +1505,7 @@ PROGRAM ApplicationDriver_Neutrinos
            LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ(SpatialElementsString,*,IOSTAT=ReadStatus) nX(1)
-    IF( ReadStatus /= 0 .OR. nX(1) < 1 ) &
-      ERROR STOP 'THORNADO_NX1 must be a positive integer.'
-  END IF
-
-  SourceAwareLLFString = ''
-  CALL GET_ENVIRONMENT_VARIABLE &
-         ( 'THORNADO_WELL_BALANCED_TRANSPORT', SourceAwareLLFString, &
-           LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
-
-  IF( EnvironmentStatus /= 0 .OR. EnvironmentLength == 0 ) &
-    CALL GET_ENVIRONMENT_VARIABLE &
-           ( 'THORNADO_SOURCE_AWARE_LLF', SourceAwareLLFString, &
-             LENGTH = EnvironmentLength, STATUS = EnvironmentStatus )
-
-  IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
-
-    SELECT CASE( TRIM( ADJUSTL( SourceAwareLLFString ) ) )
-      CASE( 'true', 'TRUE', 'on', 'ON', '1' )
-        UseSourceAwareLLF = .TRUE.
-      CASE( 'false', 'FALSE', 'off', 'OFF', '0' )
-        UseSourceAwareLLF = .FALSE.
-      CASE DEFAULT
-        ERROR STOP &
-          'THORNADO_SOURCE_AWARE_LLF must be true or false.'
-    END SELECT
-
+    IF( ReadStatus /= 0 .OR. nX(1) < 1 ) CALL AbortDriver('THORNADO_NX1 must be a positive integer.')
   END IF
 
   MatterDiagnosticsFileString = ''
@@ -1605,8 +1516,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
 
-    IF( EnvironmentLength > LEN( MatterDiagnosticsFileName ) ) &
-      ERROR STOP 'THORNADO_MATTER_DIAGNOSTICS_FILE is too long.'
+    IF( EnvironmentLength > LEN( MatterDiagnosticsFileName ) ) CALL AbortDriver('THORNADO_MATTER_DIAGNOSTICS_FILE is too long.')
 
     MatterDiagnosticsFileName = TRIM( MatterDiagnosticsFileString )
 
@@ -1619,8 +1529,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
   IF( EnvironmentStatus == 0 .AND. EnvironmentLength > 0 )THEN
     READ(MaxCyclesString,*,IOSTAT=ReadStatus) maxCycles
-    IF( ReadStatus /= 0 .OR. maxCycles < 1 ) &
-      ERROR STOP 'THORNADO_MAX_CYCLES must be a positive integer.'
+    IF( ReadStatus /= 0 .OR. maxCycles < 1 ) CALL AbortDriver('THORNADO_MAX_CYCLES must be a positive integer.')
   END IF
 
   IF( RunAbsorptionDiffusionBalance )THEN
@@ -1635,8 +1544,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
       READ(AbsorptionDiffusionOpticalDepthString,*,IOSTAT=ReadStatus) &
         AbsorptionDiffusionMeanOpticalDepth
-      IF( ReadStatus /= 0 ) &
-        ERROR STOP 'Invalid THORNADO_ABSORPTION_DIFFUSION_OPTICAL_DEPTH.'
+      IF( ReadStatus /= 0 ) CALL AbortDriver('Invalid THORNADO_ABSORPTION_DIFFUSION_OPTICAL_DEPTH.')
 
       CALL SetVariableOpacityDiffusionMeanOpticalDepth &
              ( AbsorptionDiffusionMeanOpticalDepth )
@@ -1657,8 +1565,7 @@ PROGRAM ApplicationDriver_Neutrinos
         CASE( 'scaled' )
           UseAbsorptionDiffusionScaledLLF = .TRUE.
         CASE DEFAULT
-          ERROR STOP &
-            'THORNADO_ABSORPTION_DIFFUSION_LLF_SCALING must be standard or scaled.'
+          CALL AbortDriver('THORNADO_ABSORPTION_DIFFUSION_LLF_SCALING must be standard or scaled.')
       END SELECT
 
     END IF
@@ -1677,8 +1584,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
       READ(AbsorptionDiffusionOpticalDepthString,*,IOSTAT=ReadStatus) &
         AbsorptionDiffusionMeanOpticalDepth
-      IF( ReadStatus /= 0 ) &
-        ERROR STOP 'Invalid THORNADO_SCATTERING_DIFFUSION_OPTICAL_DEPTH.'
+      IF( ReadStatus /= 0 ) CALL AbortDriver('Invalid THORNADO_SCATTERING_DIFFUSION_OPTICAL_DEPTH.')
 
       CALL SetVariableOpacityDiffusionMeanOpticalDepth &
              ( AbsorptionDiffusionMeanOpticalDepth )
@@ -1695,8 +1601,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
       READ(ScatteringDiffusionNXString,*,IOSTAT=ReadStatus) &
         ScatteringDiffusionNX
-      IF( ReadStatus /= 0 .OR. ScatteringDiffusionNX < 2 ) &
-        ERROR STOP 'THORNADO_SCATTERING_DIFFUSION_NX must be at least 2.'
+      IF( ReadStatus /= 0 .OR. ScatteringDiffusionNX < 2 ) CALL AbortDriver('THORNADO_SCATTERING_DIFFUSION_NX must be at least 2.')
 
       nX(1) = ScatteringDiffusionNX
 
@@ -1734,8 +1639,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
       READ(AbsorptionDiffusionOpticalDepthString,*,IOSTAT=ReadStatus) &
         AbsorptionDiffusionMeanOpticalDepth
-      IF( ReadStatus /= 0 .OR. AbsorptionDiffusionMeanOpticalDepth <= Zero ) &
-        ERROR STOP 'Invalid THORNADO_COUPLED_DIFFUSION_OPTICAL_DEPTH.'
+      IF( ReadStatus /= 0 .OR. AbsorptionDiffusionMeanOpticalDepth <= Zero ) CALL AbortDriver('Invalid THORNADO_COUPLED_DIFFUSION_OPTICAL_DEPTH.')
 
       CALL SetVariableOpacityDiffusionMeanOpticalDepth &
              ( AbsorptionDiffusionMeanOpticalDepth )
@@ -1752,8 +1656,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
       READ(ScatteringDiffusionNXString,*,IOSTAT=ReadStatus) &
         ScatteringDiffusionNX
-      IF( ReadStatus /= 0 .OR. ScatteringDiffusionNX < 2 ) &
-        ERROR STOP 'THORNADO_COUPLED_DIFFUSION_NX must be at least 2.'
+      IF( ReadStatus /= 0 .OR. ScatteringDiffusionNX < 2 ) CALL AbortDriver('THORNADO_COUPLED_DIFFUSION_NX must be at least 2.')
 
       nX(1) = ScatteringDiffusionNX
 
@@ -1772,8 +1675,7 @@ PROGRAM ApplicationDriver_Neutrinos
           TimeSteppingScheme &
             = TRIM( ADJUSTL( CoupledDiffusionSchemeString ) )
         CASE DEFAULT
-          ERROR STOP &
-            'THORNADO_COUPLED_DIFFUSION_SCHEME must be IMEX_ARS_111 or IMEX_PDARS.'
+          CALL AbortDriver('THORNADO_COUPLED_DIFFUSION_SCHEME must be IMEX_ARS_111 or IMEX_PDARS.')
       END SELECT
 
     END IF
@@ -1803,9 +1705,6 @@ PROGRAM ApplicationDriver_Neutrinos
 
   IF( RunAbsorptionDiffusionBalance )THEN
 
-    IF( UseSourceAwareLLF .AND. UseAbsorptionDiffusionScaledLLF ) &
-      ERROR STOP &
-        'Select either source-aware or globally scaled LLF, not both.'
 
     AbsorptionDiffusionMeanCellWidth &
       = SUM( MeshX(1) % Width(iX_B0(1):iX_E0(1)) ) &
@@ -1840,11 +1739,11 @@ PROGRAM ApplicationDriver_Neutrinos
       .OR. RunAbsorptionDiffusionBalance &
       .OR. RunCoupledAbsorptionDiffusion )THEN
     CALL InitializeFields( ProfileName, DnuMax_Option = DnuMax )
-  ELSE IF (Relaxation_restart_from_file) THEN
+  ELSE IF(Relaxation_restart_from_file)THEN
     CALL InitializeFields( ProfileName, 'Relaxation_input.dat' )
   ELSE
     CALL InitializeFields( ProfileName )
-  ENDIF
+  END IF
 
 
   CALL ComputeFromConserved_TwoMoment &
@@ -2119,7 +2018,6 @@ PROGRAM ApplicationDriver_Neutrinos
       CR_AttributionAP        = uCR
       CR_AttributionStandard  = uCR
 
-      CALL InitializeSourceAwareLLF( Use_Option = .FALSE. )
       CALL Update_IMEX_RK &
              ( dt, uGE, uGF, &
                CF_AttributionNoStream, CR_AttributionNoStream, &
@@ -2128,29 +2026,15 @@ PROGRAM ApplicationDriver_Neutrinos
                  = ComputeIncrement_TwoMoment_Explicit_Zero, &
                UpdateTallies_Option = .FALSE. )
 
-      IF( UseSourceAwareLLF )THEN
 
-        CALL Update_IMEX_RK &
-               ( dt, uGE, uGF, &
-                 CF_AttributionStandard, CR_AttributionStandard, &
-                 ComputeIncrement_TwoMoment_Implicit, &
-                 ComputeIncrement_TwoMoment_Explicit_Option &
-                   = ComputeIncrement_TwoMoment_Explicit_AP, &
-                 UpdateTallies_Option = .FALSE. )
-
-      ELSE
-
-        CALL InitializeSourceAwareLLF( Use_Option = .TRUE. )
         CALL Update_IMEX_RK &
                ( dt, uGE, uGF, CF_AttributionAP, CR_AttributionAP, &
                  ComputeIncrement_TwoMoment_Implicit, &
                  ComputeIncrement_TwoMoment_Explicit_Option &
-                   = ComputeIncrement_TwoMoment_Explicit_AP, &
+                   = ComputeIncrement_TwoMoment_Explicit, &
                  UpdateTallies_Option = .FALSE. )
 
-      END IF
 
-      CALL InitializeSourceAwareLLF( Use_Option = UseSourceAwareLLF )
 
     END IF
 
@@ -2182,8 +2066,7 @@ PROGRAM ApplicationDriver_Neutrinos
                OffGridRadiationLeptonFlavorIncrement_Option &
                  = OffGridRadiationLeptonFlavorIncrement )
 
-    ELSE IF(      RunManufacturedVariableOpacityDiffusion &
-             .OR. RunScatteringDiffusionLimit )THEN
+    ELSE IF(      RunManufacturedVariableOpacityDiffusion .OR. RunScatteringDiffusionLimit )THEN
 
       CALL Update_IMEX_RK &
              ( dt, uGE, uGF, uCF, uCR, &
@@ -2212,7 +2095,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CALL Update_IMEX_RK &
              ( dt, uGE, uGF, uCF, uCR, ComputeIncrement_TwoMoment_Implicit, &
                ComputeIncrement_TwoMoment_Explicit_Option &
-                 = ComputeIncrement_TwoMoment_Explicit_AP, &
+                 = ComputeIncrement_TwoMoment_Explicit, &
                MatterCollisionExchange_Rate_Option = MatterCollisionExchange_Rate_LastStep, &
                MatterUpdate_Rate_Option = MatterUpdate_Rate_LastStep, &
                MatterCollisionRHS_FinalStage_Option &
@@ -2238,13 +2121,12 @@ PROGRAM ApplicationDriver_Neutrinos
                OffGridRadiationLeptonFlavorIncrement_Option &
                  = OffGridRadiationLeptonFlavorIncrement )
 
-    ELSE IF(      WriteMatterExchangeAttribution &
-             .AND. ComputeMatterExchangeShadows )THEN
+    ELSE IF(      WriteMatterExchangeAttribution .AND. ComputeMatterExchangeShadows )THEN
 
       CALL Update_IMEX_RK &
              ( dt, uGE, uGF, uCF, uCR, ComputeIncrement_TwoMoment_Implicit, &
                ComputeIncrement_TwoMoment_Explicit_Option &
-                 = ComputeIncrement_TwoMoment_Explicit_AP, &
+                 = ComputeIncrement_TwoMoment_Explicit, &
                IMEX_Stage_FluidState_Option &
                  = IMEX_Stage_FluidState, &
                IMEX_Stage_RadiationState_Option &
@@ -2269,7 +2151,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CALL Update_IMEX_RK &
              ( dt, uGE, uGF, uCF, uCR, ComputeIncrement_TwoMoment_Implicit, &
                ComputeIncrement_TwoMoment_Explicit_Option &
-                 = ComputeIncrement_TwoMoment_Explicit_AP, &
+                 = ComputeIncrement_TwoMoment_Explicit, &
                IMEX_Stage_FluidState_Option &
                  = IMEX_Stage_FluidState, &
                IMEX_Stage_RadiationState_Option &
@@ -2294,7 +2176,7 @@ PROGRAM ApplicationDriver_Neutrinos
       CALL Update_IMEX_RK &
              ( dt, uGE, uGF, uCF, uCR, ComputeIncrement_TwoMoment_Implicit, &
                ComputeIncrement_TwoMoment_Explicit_Option &
-                 = ComputeIncrement_TwoMoment_Explicit_AP, &
+                 = ComputeIncrement_TwoMoment_Explicit, &
                OffGridFluidIncrement_Option = OffGridFluidIncrement, &
                OffGridRadiationIncrement_Option = OffGridRadiationIncrement, &
                OffGridRadiationLeptonFlavorIncrement_Option &
@@ -2319,13 +2201,8 @@ PROGRAM ApplicationDriver_Neutrinos
 
       IF( ComputeMatterExchangeShadows )THEN
 
-        IF( UseSourceAwareLLF )THEN
-          CF_AttributionAP = uCF
-          CR_AttributionAP = uCR
-        ELSE
           CF_AttributionStandard = uCF
           CR_AttributionStandard = uCR
-        END IF
 
         CALL AccumulateMatterExchangeAttribution &
                ( t + dt, dt, DnuMax, &
@@ -2396,7 +2273,7 @@ PROGRAM ApplicationDriver_Neutrinos
 
   IF( WriteMatterDiagnostics )THEN
     IF( MatterDiagnosticsTimeStep <= Zero )THEN
-      ERROR STOP 'No completed timestep is available for matter diagnostics.'
+      CALL AbortDriver('No completed timestep is available for matter diagnostics.')
     END IF
 
 #if   defined( THORNADO_OMP_OL )
@@ -2464,6 +2341,17 @@ PROGRAM ApplicationDriver_Neutrinos
   CALL FinalizeDriver
 
 CONTAINS
+
+  SUBROUTINE AbortDriver(Message)
+    ! Fatal application-boundary error; terminate the complete communicator.
+    ! Message is immutable descriptive text, no numerical state is modified.
+    USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+    CHARACTER(*),INTENT(in) :: Message
+    INTEGER :: AbortStatus
+    WRITE(*,'(A)')TRIM(Message)
+    CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+  END SUBROUTINE AbortDriver
+
 
 
   SUBROUTINE InitializeSolverDiagnostics( FileName )
@@ -2573,70 +2461,6 @@ CONTAINS
   END SUBROUTINE ComputeIncrement_TwoMoment_Explicit_Zero
 
 
-  SUBROUTINE SetAnalyticSourceAwareTransportOpacity &
-    ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
-      UseVariableOpacity, &
-      ConstantOpacity_Option )
-
-    INTEGER, INTENT(in) :: &
-      iZ_B0_Input(4), iZ_E0_Input(4), iZ_B1_Input(4), iZ_E1_Input(4)
-    LOGICAL, INTENT(in) :: UseVariableOpacity
-    REAL(DP), INTENT(in), OPTIONAL :: ConstantOpacity_Option
-
-    INTEGER :: iN_E, iN_X, iS
-    INTEGER :: iNodeX, iNodeX1, iX1
-    INTEGER :: iZ_B_Opacity(4), iZ_E_Opacity(4), nX_Opacity(3)
-    INTEGER :: nE_Opacity, nE_G_Opacity, nX_G_Opacity
-    REAL(DP) :: X, Opacity
-    REAL(DP), ALLOCATABLE :: TransportOpacity(:,:,:)
-
-    IF( .NOT. UseSourceAwareLLF ) RETURN
-
-    IF( .NOT. UseVariableOpacity .AND. &
-        .NOT. PRESENT( ConstantOpacity_Option ) ) &
-      ERROR STOP 'A constant source-aware transport opacity is required.'
-
-    iZ_B_Opacity(1)   = iZ_B0_Input(1)
-    iZ_E_Opacity(1)   = iZ_E0_Input(1)
-    iZ_B_Opacity(2:4) = iZ_B1_Input(2:4)
-    iZ_E_Opacity(2:4) = iZ_E1_Input(2:4)
-
-    nE_Opacity   = iZ_E_Opacity(1) - iZ_B_Opacity(1) + 1
-    nX_Opacity   = iZ_E_Opacity(2:4) - iZ_B_Opacity(2:4) + 1
-    nE_G_Opacity = nDOFE * nE_Opacity
-    nX_G_Opacity = nDOFX * PRODUCT( nX_Opacity )
-
-    ALLOCATE( TransportOpacity(nE_G_Opacity,nSpecies,nX_G_Opacity) )
-
-    DO iS   = 1, nSpecies
-    DO iN_X = 1, nX_G_Opacity
-
-      iX1     = MOD( (iN_X-1) / nDOFX, nX_Opacity(1) ) &
-                  + iZ_B_Opacity(2)
-      iNodeX  = MOD(  iN_X-1,          nDOFX ) + 1
-
-      IF( UseVariableOpacity )THEN
-        iNodeX1 = NodeNumberTableX(1,iNodeX)
-        X = NodeCoordinate( MeshX(1), iX1, iNodeX1 )
-        Opacity = VariableOpacityDiffusionOpacity( X )
-      ELSE
-        Opacity = ConstantOpacity_Option
-      END IF
-
-      DO iN_E = 1, nE_G_Opacity
-        TransportOpacity(iN_E,iS,iN_X) = Opacity
-      END DO
-
-    END DO
-    END DO
-
-    CALL SetSourceAwareTransportOpacity_Flattened &
-           ( iZ_B_Opacity, iZ_E_Opacity, nX_Opacity, TransportOpacity )
-
-    DEALLOCATE( TransportOpacity )
-
-  END SUBROUTINE SetAnalyticSourceAwareTransportOpacity
-
 
   SUBROUTINE ComputeIncrement_CoupledAbsorptionDiffusion_Explicit &
     ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
@@ -2675,9 +2499,6 @@ CONTAINS
     REAL(DP), INTENT(in), OPTIONAL :: VolumeTermFactor_Option
     LOGICAL, INTENT(in), OPTIONAL :: IncludeObserverCorrections_Option
 
-    CALL SetAnalyticSourceAwareTransportOpacity &
-           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, .FALSE., &
-             ConstantOpacity_Option = VariableOpacityDiffusionMeanOpacity )
 
     CALL ComputeIncrement_TwoMoment_Explicit &
            ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
@@ -2688,7 +2509,6 @@ CONTAINS
              IncludeObserverCorrections_Option &
                = IncludeObserverCorrections_Option )
 
-    IF( UseSourceAwareLLF ) CALL ClearSourceAwareTransportOpacity
 
     ! Species two is the non-streaming finite-capacity matter reservoir.
     dU_R(:,:,:,:,:,:,2) = Zero
@@ -2871,8 +2691,6 @@ CONTAINS
       LLFPenaltyFactor &
         = LLFPenaltyFactor * LLFPenaltyFactor_Option
 
-    CALL SetAnalyticSourceAwareTransportOpacity &
-           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, .TRUE. )
 
     CALL ComputeIncrement_TwoMoment_Explicit &
            ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
@@ -2883,7 +2701,6 @@ CONTAINS
              IncludeObserverCorrections_Option &
                = IncludeObserverCorrections_Option )
 
-    IF( UseSourceAwareLLF ) CALL ClearSourceAwareTransportOpacity
 
   END SUBROUTINE ComputeIncrement_AbsorptionDiffusionBalance_Explicit
 
@@ -3281,9 +3098,6 @@ CONTAINS
     REAL(DP), INTENT(in), OPTIONAL :: VolumeTermFactor_Option
     LOGICAL, INTENT(in), OPTIONAL :: IncludeObserverCorrections_Option
 
-    CALL SetAnalyticSourceAwareTransportOpacity &
-           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, .FALSE., &
-             ConstantOpacity_Option = OpaqueDiffusionOpacity )
 
     CALL ComputeIncrement_TwoMoment_Explicit &
            ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
@@ -3294,7 +3108,6 @@ CONTAINS
              IncludeObserverCorrections_Option &
                = IncludeObserverCorrections_Option )
 
-    IF( UseSourceAwareLLF ) CALL ClearSourceAwareTransportOpacity
 
   END SUBROUTINE ComputeIncrement_ManufacturedOpaqueDiffusion_Explicit
 
@@ -3461,8 +3274,6 @@ CONTAINS
     INTEGER :: iE, iX1, iX2, iX3, iNodeX, iNodeX1, iNodeZ
     REAL(DP) :: X, DensitySource
 
-    CALL SetAnalyticSourceAwareTransportOpacity &
-           ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, .TRUE. )
 
     CALL ComputeIncrement_TwoMoment_Explicit &
            ( iZ_B0_Input, iZ_E0_Input, iZ_B1_Input, iZ_E1_Input, &
@@ -3473,7 +3284,6 @@ CONTAINS
              IncludeObserverCorrections_Option &
                = IncludeObserverCorrections_Option )
 
-    IF( UseSourceAwareLLF ) CALL ClearSourceAwareTransportOpacity
 
     DO iX3 = iZ_B0_Input(4), iZ_E0_Input(4)
     DO iX2 = iZ_B0_Input(3), iZ_E0_Input(3)
@@ -3977,7 +3787,7 @@ CONTAINS
 
     IF( MAX( CollisionFluidUpdate_PreLimiter, &
              CollisionRadiationUpdate_PreLimiter ) > TestTolerance )THEN
-      ERROR STOP 'Local-equilibrium collision test failed.'
+      CALL AbortDriver('Local-equilibrium collision test failed.')
     END IF
 
     IF( RequireZeroStreaming )THEN
@@ -3986,7 +3796,7 @@ CONTAINS
                CollisionFluidResponse_PostLimiter, &
                CollisionRadiationResponse_PostLimiter ) &
             > TestTolerance )THEN
-        ERROR STOP 'Homogeneous-equilibrium operator test failed.'
+        CALL AbortDriver('Homogeneous-equilibrium operator test failed.')
       END IF
     END IF
 
@@ -4026,7 +3836,7 @@ CONTAINS
     IF( RequireStationaryState )THEN
       IF( MAX( FluidRelativeChange, RadiationRelativeChange ) &
             > TestTolerance )THEN
-        ERROR STOP 'Homogeneous-equilibrium evolution test failed.'
+        CALL AbortDriver('Homogeneous-equilibrium evolution test failed.')
       END IF
       WRITE(*,'(A)') '  result                        = PASS'
     ELSE
@@ -4461,20 +4271,14 @@ CONTAINS
              SolverMethod_Option = TRIM(SolverMethodString), &
              DebugMuonCoupling_Option &
                = DebugMuonCoupling, &
-             TraceNewtonSolve_Option &
-               = TraceNewtonSolve, &
-             NewtonTraceFile_Option &
-               = TRIM( NewtonTraceFile ), &
              UseMuonLeptonSource_Option &
                = UseMuonLeptonSource, &
-             NewtonFluidSourceTolerance_Option &
-               = NewtonFluidSourceTolerance, &
+             CollisionFluidSourceTolerance_Option &
+               = CollisionFluidSourceTolerance, &
+             MuonCollisionNormalization_Option = TRIM(MuonCollisionNormalization), &
              Verbose_Option &
                = .TRUE. )
 
-    CALL InitializeSourceAwareLLF &
-           ( Use_Option = UseSourceAwareLLF, &
-             Verbose_Option = .TRUE. )
 
     ! --- Initialize Tally ---
 

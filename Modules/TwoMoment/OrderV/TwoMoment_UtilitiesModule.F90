@@ -69,11 +69,20 @@ MODULE TwoMoment_UtilitiesModule
     Timer_Streaming_LinearAlgebra
   USE LinearAlgebraModule, ONLY: &
     MatrixMatrixMultiply, &
-    EigenvaluesSymmetric3
+    EigenvaluesSymmetric3,VectorNorm2
+
+
+  USE TwoMoment_ClosureModule, ONLY: ComputeMinerboTensor_Scalar,ProjectRadiationCone_Scalar
+  USE TwoMoment_DiscreteCollisionModule_OrderV, ONLY: IsFiniteCollisionInput, &
+    ComputeMovingIncrement,ComputeMovingMoments
+  USE TwoMoment_CollisionTypesModule, ONLY: RadiationRecoveryInfoType, &
+    RadiationRecoveryAnderson,IncomingRadiationType
 
   IMPLICIT NONE
   PRIVATE
 
+  PUBLIC :: RecoverIncoming_TwoMoment
+  PUBLIC :: InitializeIncomingRadiation,FinalizeIncomingRadiation
   PUBLIC :: InitializeComputePrimitive_TwoMoment
   PUBLIC :: FinalizeComputePrimitive_TwoMoment
   PUBLIC :: ComputePrimitive_TwoMoment
@@ -106,6 +115,205 @@ MODULE TwoMoment_UtilitiesModule
   END INTERFACE ComputePrimitive_TwoMoment
 
 CONTAINS
+
+  SUBROUTINE InitializeIncomingRadiation(Native, &
+      Estimate, &
+      Beta, &
+      Cap, &
+      UseInteractions, &
+      MaxIterations, &
+      Incoming, &
+      Error, &
+      FailureBin)
+    ! Stage ownership / closurebinding / v2recoverycomparison. This part of
+    ! stage initialization owns the fixed incoming native tuples. It does
+    ! NOT implement a collision Newton solve. Freeze NativeDefect as the
+    ! signed shared-forward-map residual, in native occupation-moment units.
+    ! Native remains unchanged. Current adapter's exchange reference is the
+    ! Anderson result before projection; ExchangeDefect preserves it exactly.
+    ! This source convention is reported through ExchangeFromRecovery.
+    ! Native/Estimate=(number,momentum1:3,bin), orthonormal dimensionless;
+    ! the actual coordinate/metric adapter remains outside this owner.
+    ! Anderson uses its established stopping tolerance. Cache allocations
+    ! are reused on equal extents and never occur in trial collision queries.
+    ! Error1 invalid input;5 allocation; otherwise first selected inverse's
+    ! actual status, with FailureBin. No fallback, I/O, EOS or opacity routines or abort.
+    REAL(DP),INTENT(in) :: Native(:,:), &
+      Estimate(:,:), &
+      Beta(3), &
+      Cap
+    INTEGER,INTENT(in) :: MaxIterations
+    LOGICAL,INTENT(in)::UseInteractions
+    TYPE(IncomingRadiationType),INTENT(inout)::Incoming
+    INTEGER,INTENT(out)::Error,FailureBin
+    REAL(DP) :: Forward(4), &
+      Exchange(4)
+    REAL(DP) ::Recovered(4),Projected(4),ProjectionDerivative(4,4),ProjectionNative(4),ProjectionFrame(4)
+    INTEGER :: nBins,iBin,iField,AllocationError
+    LOGICAL::HaveStorage
+    Incoming%Ready=.FALSE.
+    Incoming%Bypass=.FALSE.
+    Incoming%ExchangeFromRecovery=.FALSE.
+    Error=1
+    FailureBin=0
+    nBins=SIZE(Native,2)
+    IF(nBins<1.OR.SIZE(Native,1)/=4.OR.ANY(SHAPE(Estimate)/=[4,nBins]))RETURN
+    IF((.NOT.(ALL(IsFiniteCollisionInput(Native)))).OR.(.NOT.(ALL(IsFiniteCollisionInput([Beta,Cap])))))RETURN
+    IF((Cap<=0.0_DP).OR.(Cap>1.0_DP))RETURN
+    HaveStorage=ALLOCATED(Incoming%LimitingNativeIncrement).AND.ALLOCATED(Incoming%Native).AND.ALLOCATED(Incoming%Primitive).AND.ALLOCATED(Incoming%Recovery).AND.ALLOCATED(Incoming%NativeDefect).AND.ALLOCATED(Incoming%ExchangeDefect)
+    IF(HaveStorage)HaveStorage=ALL(SHAPE(Incoming%Native)==[4,nBins]).AND.ALL(SHAPE(Incoming%Primitive)==[4,nBins]) &
+      .AND.SIZE(Incoming%Recovery)==nBins.AND.ALL(SHAPE(Incoming%NativeDefect)==[4,nBins]) &
+      .AND.ALL(SHAPE(Incoming%ExchangeDefect)==[4,nBins])
+    IF(.NOT.(HaveStorage))THEN
+      CALL FinalizeIncomingRadiation(Incoming)
+      ALLOCATE(Incoming%Native(4,nBins),Incoming%Primitive(4,nBins),Incoming%Recovery(nBins),Incoming%NativeDefect(4,nBins),Incoming%ExchangeDefect(4,nBins),Incoming%LimitingNativeIncrement(4,nBins),STAT=AllocationError)
+      Error=5
+      IF(AllocationError/=0)RETURN
+    END IF
+    Incoming%Native=Native
+    Incoming%Primitive=Estimate
+    Incoming%Beta=Beta
+    Incoming%Cap=Cap
+    Incoming%Method=RadiationRecoveryAnderson
+    Incoming%NativeDefect=0.0_DP
+    Incoming%ExchangeDefect=0.0_DP
+    Incoming%LimitingNativeIncrement=0.0_DP
+    Incoming%Recovery=RadiationRecoveryInfoType()
+    Incoming%Recovery%Method=RadiationRecoveryAnderson
+    IF(.NOT.(UseInteractions))THEN
+      Incoming%Bypass=.TRUE.
+      Incoming%Ready=.TRUE.
+      Error=0
+      RETURN
+    END IF
+    Error=1
+    IF(.NOT.ALL(IsFiniteCollisionInput(Estimate)))RETURN
+    DO iBin=1,nBins
+      CALL RecoverIncoming_TwoMoment(Incoming%Native(:,iBin), &
+      Beta, &
+      Cap, &
+      MaxIterations, &
+      Incoming%Primitive(:,iBin), &
+      Incoming%Recovery(iBin))
+      IF(Incoming%Recovery(iBin)%Error/=0)THEN
+        Error=Incoming%Recovery(iBin)%Error
+        FailureBin=iBin
+        RETURN
+      END IF
+      ! A successful Anderson inverse may be outside the occupation cap.
+      ! Select a bounded reference with the existing projection; Native stays
+      ! unchanged. Preserve the pre-projection exchange through ExchangeDefect.
+      Recovered=Incoming%Primitive(:,iBin)
+      CALL ProjectRadiationCone_Scalar(Recovered(1),Recovered(2:4),Cap,Projected(1),Projected(2:4),ProjectionDerivative)
+      Incoming%Primitive(:,iBin)=Projected
+      CALL ComputeMovingIncrement(Recovered(1),Recovered(2:4),Beta, &
+        Projected(1)-Recovered(1),Projected(2:4)-Recovered(2:4),[0.0_DP,0.0_DP,0.0_DP], &
+        ProjectionNative,Incoming%ExchangeDefect(:,iBin),ProjectionFrame,Error)
+      IF(Error /= 0)THEN
+        FailureBin=iBin
+        RETURN
+      END IF
+      Incoming%LimitingNativeIncrement(:,iBin)=ProjectionNative
+      ! Freeze the defect of the actual shared forward map. The selected
+      ! recovery's internal scaled assessment is diagnostic, not replacement
+      ! native data. ExchangeDefect keeps the original Anderson energy/momentum
+      ! reference; family delta_M=J_family*delta_T uses supplied native numbers.
+      CALL ComputeMovingMoments(Incoming%Primitive(1,iBin),Incoming%Primitive(2:4,iBin),Beta, &
+        Forward,Exchange,Error)
+      IF(Error /= 0)THEN
+        FailureBin=iBin
+        RETURN
+      END IF
+      DO iField=1,4
+        Incoming%NativeDefect(iField,iBin) = SUM([Forward(iField),-Incoming%Native(iField,iBin)])
+
+        Error = 0
+        IF(Error /= 0)THEN
+          FailureBin=iBin
+          RETURN
+        END IF
+      END DO
+      Incoming%Recovery(iBin)%NativeDefect=Incoming%NativeDefect(:,iBin)
+      CALL VectorNorm2(4,Incoming%NativeDefect(:,iBin),1,Incoming%Recovery(iBin)%ForwardResidualNorm)
+    END DO
+    Incoming%ExchangeFromRecovery=.TRUE.
+    Incoming%Ready=.TRUE.
+    Error=0
+  END SUBROUTINE InitializeIncomingRadiation
+
+  SUBROUTINE FinalizeIncomingRadiation(Incoming)
+    ! sec:v2recoverycomparison: release/reset the private incoming cache.
+    ! Native/Primitive/NativeDefect have (4,nBins) occupation-moment units and
+    ! orthonormal vectors; Recovery has nBins diagnostics. Safe when unallocated.
+    ! No supplied caller array is modified. Used by the incoming initializer and
+    ! component cleanup; no numerical status or recovery is evaluated.
+    TYPE(IncomingRadiationType),INTENT(inout)::Incoming
+    Incoming%Ready=.FALSE.
+    Incoming%Bypass=.FALSE.
+    Incoming%ExchangeFromRecovery=.FALSE.
+    IF(ALLOCATED(Incoming%LimitingNativeIncrement))DEALLOCATE(Incoming%LimitingNativeIncrement)
+    IF(ALLOCATED(Incoming%ExchangeDefect))DEALLOCATE(Incoming%ExchangeDefect)
+    IF(ALLOCATED(Incoming%NativeDefect))DEALLOCATE(Incoming%NativeDefect)
+    IF(ALLOCATED(Incoming%Native))DEALLOCATE(Incoming%Native)
+    IF(ALLOCATED(Incoming%Primitive))DEALLOCATE(Incoming%Primitive)
+    IF(ALLOCATED(Incoming%Recovery))DEALLOCATE(Incoming%Recovery)
+  END SUBROUTINE FinalizeIncomingRadiation
+
+  SUBROUTINE RecoverIncoming_TwoMoment (Native, &
+      Beta, &
+      Cap, &
+      MaxIterations, &
+      Primitive, &
+      Recovery)
+    ! sec:v2recoverycomparison: use the existing scalar Anderson C2P only.
+    ! Native/Estimate/Primitive(4) are dimensionless orthonormal moments;
+    ! Beta(3) is velocity/c. Normalize by NativeScale to keep the existing
+    ! Anderson norm calculation away from population underflow. This scaling
+    ! changes neither its fixed point nor its established relative tolerance.
+    ! Cap is checked by the incoming-state owner, which also records the signed
+    ! forward-map defect without imposing another recovery accuracy budget.
+    ! Use the original conserved-moment initial guess. Scaling an
+    ! old estimate by a tiny candidate density can overflow without changing
+    ! the physical inverse; the original initial guess avoids that operation.
+    ! Error is the existing Anderson status; no Newton call or method switch.
+    REAL(DP),INTENT(in) :: Native(4), &
+      Beta(3), &
+      Cap
+    INTEGER,INTENT(in) :: MaxIterations
+    REAL(DP),INTENT(out)::Primitive(4)
+    TYPE(RadiationRecoveryInfoType),INTENT(out)::Recovery
+    REAL(DP)::NativeScale,ScaledNative(4),ScaledPrimitive(4),BetaNorm
+    INTEGER::nIterations,AndersonError
+    Recovery=RadiationRecoveryInfoType()
+    Recovery%Method=RadiationRecoveryAnderson
+    Primitive=Zero
+    IF(.NOT.(ALL(IsFiniteCollisionInput([Native,Beta,Cap]))))RETURN
+    IF((Cap<=Zero).OR.((Cap>One).OR.(MaxIterations<1)))RETURN
+    CALL VectorNorm2(3,Beta,1,BetaNorm)
+    IF(BetaNorm>=One)RETURN
+    IF((ANY(Native/=Zero)).AND.(Native(1)<=Zero))THEN
+      Recovery%Error=6
+      RETURN
+    END IF
+    IF((ALL(Native==Zero)).OR.(ALL(Beta==Zero)))THEN
+      Primitive=Native
+      Recovery%Error=0
+      RETURN
+    END IF
+    NativeScale=MAXVAL(ABS(Native))
+    ScaledNative=Native/NativeScale
+    CALL ComputePrimitive_TwoMoment_Scalar(ScaledNative(1),ScaledNative(2),ScaledNative(3),ScaledNative(4), &
+      ScaledPrimitive(1),ScaledPrimitive(2),ScaledPrimitive(3),ScaledPrimitive(4),Beta(1),Beta(2),Beta(3), &
+      One,One,One,nIterations, &
+      MaxIterations_Option=MaxIterations,Error_Option=AndersonError)
+    Recovery%Error=AndersonError
+    Recovery%AndersonIterations=nIterations
+    Recovery%Iterations=nIterations
+    IF(AndersonError/=0)RETURN
+    Primitive=ScaledPrimitive*NativeScale
+  END SUBROUTINE RecoverIncoming_TwoMoment
+
+
 
   SUBROUTINE InitializeComputePrimitive_TwoMoment
   END SUBROUTINE InitializeComputePrimitive_TwoMoment
@@ -223,7 +431,7 @@ CONTAINS
     !$OMP PRIVATE( iX, A_d_1, A_d_2, A_d_3, k_dd, DET, LMAT, SUM1 )
 #endif
       DO iZ = 1, nZ
-        IF ( ITERATE(iZ) ) THEN
+        IF (ITERATE(iZ)) THEN
 
           iX = PositionIndexZ(iZ)
 
@@ -296,7 +504,7 @@ CONTAINS
 
       CALL TimersStart( Timer_Streaming_NumericalFlux_LS )
 
-      IF ( Mk > 1 ) THEN
+      IF (Mk > 1) THEN
         CALL Alpha_LS_Vector &
                ( ITERATE, nZ, M, Mk, FVECm, FVEC, Alpha )
 
@@ -313,7 +521,7 @@ CONTAINS
 #endif
         DO iZ = 1, nZ
           DO i = 1, 4
-            IF ( ITERATE(iZ) ) THEN
+            IF (ITERATE(iZ)) THEN
               SUM1 = Zero
               DO iM = 1, Mk
                 SUM1 = SUM1 + GVEC(i,iM,iZ) * Alpha(iM,iZ)
@@ -343,7 +551,7 @@ CONTAINS
     !$OMP PRIVATE( iX, CONVERGED )
 #endif
       DO iZ = 1, nZ
-        IF ( ITERATE(iZ) ) THEN
+        IF (ITERATE(iZ)) THEN
 
           iX = PositionIndexZ(iZ)
 
@@ -356,9 +564,9 @@ CONTAINS
                         <= Rtol * SQRT( SUM( CVEC(:,iZ)**2 ) )
 
           nIterations(iZ) = k
-          IF ( CONVERGED ) THEN
+          IF (CONVERGED) THEN
             ITERATE(iZ) = .FALSE.
-          ELSE IF ( Mk == M ) THEN
+          ELSE IF (Mk == M) THEN
             DO j = 1, Mk - 1
               DO i = 1, 4
                 FVEC(i,j,iZ) = FVEC(i,j+1,iZ)
@@ -381,7 +589,7 @@ CONTAINS
 
     CALL TimersStart( Timer_Streaming_NumericalFlux_InOut )
 
-    IF( PRESENT( nIterations_Option ) ) THEN
+    IF(PRESENT( nIterations_Option )) THEN
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
 #elif defined(THORNADO_OACC)
@@ -533,7 +741,7 @@ CONTAINS
     !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33 )
 #endif
       DO iZ = 1, nZ
-        IF ( ITERATE(iZ) ) THEN
+        IF (ITERATE(iZ)) THEN
 
           iX = PositionIndexZ(iZ)
 
@@ -596,7 +804,7 @@ CONTAINS
 
       CALL TimersStart( Timer_Streaming_NumericalFlux_LS )
 
-      IF ( Mk > 1 ) THEN
+      IF (Mk > 1) THEN
 
         CALL Alpha_LS_Vector &
                ( ITERATE, nZ, M, Mk, FVECm, FVEC, Alpha )
@@ -614,7 +822,7 @@ CONTAINS
 #endif
         DO iZ = 1, nZ
           DO i = 1, 4
-            IF ( ITERATE(iZ) ) THEN
+            IF (ITERATE(iZ)) THEN
               SUM1 = Zero
               DO iM = 1, Mk
                 SUM1 = SUM1 + GVEC(i,iM,iZ) * Alpha(iM,iZ)
@@ -644,7 +852,7 @@ CONTAINS
     !$OMP PRIVATE( iX, CONVERGED )
 #endif
       DO iZ = 1, nZ
-        IF ( ITERATE(iZ) ) THEN
+        IF (ITERATE(iZ)) THEN
 
           iX = PositionIndexZ(iZ)
 
@@ -657,9 +865,9 @@ CONTAINS
                                  Rtol * SQRT( SUM( CVEC(:,iZ)**2 ) )
 
           nIterations(iZ) = k
-          IF ( CONVERGED ) THEN
+          IF (CONVERGED) THEN
             ITERATE(iZ) = .FALSE.
-          ELSE IF ( Mk == M ) THEN
+          ELSE IF (Mk == M) THEN
             DO j = 1, Mk - 1
               DO i = 1, 4
                 FVEC(i,j,iZ) = FVEC(i,j+1,iZ)
@@ -689,7 +897,7 @@ CONTAINS
         V_u_1, V_u_2, V_u_3, &
         Gm_dd_11, Gm_dd_22, Gm_dd_33, PositionIndexZ )
 
-    IF( PRESENT( nIterations_Option ) ) THEN
+    IF(PRESENT( nIterations_Option )) THEN
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
 #elif defined(THORNADO_OACC)
@@ -745,7 +953,7 @@ CONTAINS
 
     nZ = SIZE( Nnu, 1 )
 
-    IF ( ANY( MASK ) .and. k >= MaxIterations ) THEN
+    IF ((ANY( MASK )).AND.(k >= MaxIterations)) THEN
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE FROM &
     !$OMP ( V_u_1, V_u_2, V_u_3, &
@@ -760,7 +968,7 @@ CONTAINS
     !$ACC   Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 #endif
       DO iZ = 1, nZ
-        IF ( MASK(iZ) ) THEN
+        IF (MASK(iZ)) THEN
 
           iX = PositionIndexZ(iZ)
 
@@ -804,9 +1012,9 @@ CONTAINS
     REAL(DP) :: A1, A2, B
     INTEGER  :: iP
 
-    IF ( Mk > 1 ) THEN
+    IF (Mk > 1) THEN
 
-      IF ( Mk == 2 ) THEN
+      IF (mk == 2) THEN
 
         AA11 = Zero
         AB1 = Zero
@@ -821,7 +1029,7 @@ CONTAINS
 
         END DO
 
-        IF ( AA11 < SqrtTiny ) THEN
+        IF (AA11 < SqrtTiny) THEN
 
           Alpha(1) = Zero
           Alpha(2) = One
@@ -833,7 +1041,7 @@ CONTAINS
 
         END IF
 
-      ELSE IF ( Mk == 3 ) THEN
+      ELSE IF (Mk == 3) THEN
 
         AA11 = Zero
         AA12 = Zero
@@ -858,7 +1066,7 @@ CONTAINS
 
         DET_AA = AA11*AA22 - AA12*AA12
 
-        IF ( DET_AA < SqrtTiny ) THEN
+        IF (DET_AA < SqrtTiny) THEN
 
           Alpha(1) = Zero
           Alpha(2) = Zero
@@ -872,7 +1080,7 @@ CONTAINS
 
        END IF
 
-      ELSE IF ( Mk > 3 ) THEN
+      ELSE IF (Mk > 3) THEN
 
         ! --- Not Implemented ---
 
@@ -896,9 +1104,9 @@ CONTAINS
     REAL(DP) :: A1, A2, B
     INTEGER  :: iZ, iP
 
-    IF ( Mk > 1 ) THEN
+    IF (Mk > 1) THEN
 
-      IF ( Mk == 2 ) THEN
+      IF (mk == 2) THEN
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
@@ -912,7 +1120,7 @@ CONTAINS
     !$OMP PRIVATE( AA11, AB1, A1, B, iP )
 #endif
         DO iZ = 1, nZ
-          IF ( MASK(iZ) ) THEN
+          IF (MASK(iZ)) THEN
 
             AA11 = Zero
             AB1 = Zero
@@ -927,7 +1135,7 @@ CONTAINS
 
             END DO
 
-            IF ( AA11 < SqrtTiny ) THEN
+            IF (AA11 < SqrtTiny) THEN
 
               Alpha(1,iZ) = Zero
               Alpha(2,iZ) = One
@@ -942,7 +1150,7 @@ CONTAINS
           END IF
         END DO
 
-      ELSE IF ( Mk == 3 ) THEN
+      ELSE IF (Mk == 3) THEN
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
@@ -956,7 +1164,7 @@ CONTAINS
     !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA, A1, A2, B, iP )
 #endif
         DO iZ = 1, nZ
-          IF ( MASK(iZ) ) THEN
+          IF (MASK(iZ)) THEN
 
             AA11 = Zero
             AA12 = Zero
@@ -981,7 +1189,7 @@ CONTAINS
 
             DET_AA = AA11*AA22 - AA12*AA12
 
-            IF ( DET_AA < SqrtTiny ) THEN
+            IF (DET_AA < SqrtTiny) THEN
 
               Alpha(1,iZ) = Zero
               Alpha(2,iZ) = Zero
@@ -998,7 +1206,7 @@ CONTAINS
           END IF
         END DO
 
-      ELSE IF ( Mk > 3 ) THEN
+      ELSE IF (Mk > 3) THEN
 
         ! --- Not Implemented ---
 
@@ -1011,7 +1219,9 @@ CONTAINS
 
   SUBROUTINE ComputePrimitive_TwoMoment_Scalar &
     ( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, V_u_1, V_u_2, V_u_3, &
-      Gm_dd_11, Gm_dd_22, Gm_dd_33, nIterations_Option )
+      Gm_dd_11, Gm_dd_22, Gm_dd_33, nIterations_Option &
+      ,Estimate_Option,RelativeTolerance_Option,MaxIterations_Option,Error_Option &
+      )
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP DECLARE TARGET
@@ -1028,8 +1238,11 @@ CONTAINS
     ! --- Parameters ---
 
     INTEGER,  PARAMETER :: M = 2
-    INTEGER,  PARAMETER :: MaxIterations = 100
-    REAL(DP), PARAMETER :: Rtol = 1.0d-08
+    REAL(DP),INTENT(in),OPTIONAL::Estimate_Option(4),RelativeTolerance_Option
+    INTEGER,INTENT(in),OPTIONAL::MaxIterations_Option
+    INTEGER,INTENT(out),OPTIONAL::Error_Option
+    INTEGER::MaxIterations
+    REAL(DP)::Rtol,MetricRoot(3),ResidualNorm,NativeNorm,PrimitiveFluxNorm
 
     ! --- Local Variables ---
 
@@ -1041,6 +1254,21 @@ CONTAINS
     REAL(DP) :: FVEC(4,M), FVECm(4)
     REAL(DP) :: LMAT(4,4), DET, Alpha(M)
 
+    ! Same existing Anderson iteration, with explicit status/requests and
+    ! the common Minerbo law for this experimental  configuration.
+    IF(PRESENT(Error_Option))Error_Option=1
+    IF(PRESENT( nIterations_Option ))nIterations_Option=0
+    D=Zero
+    I_u_1=Zero
+    I_u_2=Zero
+    I_u_3=Zero
+    Rtol=1.0d-08
+    MaxIterations=100
+    IF(PRESENT(RelativeTolerance_Option))Rtol=RelativeTolerance_Option
+    IF(PRESENT(MaxIterations_Option))MaxIterations=MaxIterations_Option
+    IF(.NOT.(ALL(IsFiniteCollisionInput([N,G_d_1,G_d_2,G_d_3,V_u_1,V_u_2,V_u_3,Gm_dd_11,Gm_dd_22,Gm_dd_33,Rtol]))))RETURN
+    IF((Rtol<=Zero).OR.((MaxIterations<1).OR.(MIN(Gm_dd_11,Gm_dd_22,Gm_dd_33)<=Zero)))RETURN
+    MetricRoot=SQRT([Gm_dd_11,Gm_dd_22,Gm_dd_33])
     CVEC = [ N, G_d_1, G_d_2, G_d_3 ]
 
     ! --- Initial Guess ---
@@ -1050,12 +1278,20 @@ CONTAINS
     I_u_2 = G_d_2 / Gm_dd_22
     I_u_3 = G_d_3 / Gm_dd_33
 
+    IF(PRESENT(Estimate_Option))THEN
+      IF(.NOT.(ALL(IsFiniteCollisionInput(Estimate_Option))))RETURN
+      D=Estimate_Option(1)
+      I_u_1=Estimate_Option(2)
+      I_u_2=Estimate_Option(3)
+      I_u_3=Estimate_Option(4)
+    END IF
     I_d_1 = Gm_dd_11 * I_u_1
     I_d_2 = Gm_dd_22 * I_u_2
     I_d_3 = Gm_dd_33 * I_u_3
 
     k = 0
     CONVERGED = .FALSE.
+    CALL VectorNorm2(4,CVEC,1,NativeNorm)
     DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
 
       k  = k + 1
@@ -1063,6 +1299,10 @@ CONTAINS
 
       UVEC = [ D, I_d_1, I_d_2, I_d_3 ]
 
+      ! Keep Thornado's existing closure extension INSIDE its Anderson
+      ! recovery. Internal fixed-point iterates need not satisfy the final
+      ! primitive cone; rejecting them prevents valid native inputs from
+      ! reaching their physical inverse. Final convergence remains admissible.
       k_dd = EddingtonTensorComponents_dd &
                ( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
@@ -1107,8 +1347,15 @@ CONTAINS
       END DO
 
       FVEC(:,mk) = GVEC(:,mk) - UVEC
-
-      IF( mk == 1 )THEN
+      ! The existing M=2 least-squares normal products have at most four
+      ! squared differences bounded by 16*max(abs(FVEC))**2. Return an
+      ! explicit range limit before those existing operations can overflow.
+      IF(MAXVAL(ABS(FVEC(:,1:mk)))>SQRT(HUGE(One))/4.0_DP)THEN
+        IF(PRESENT(Error_Option))Error_Option=4
+        IF(PRESENT( nIterations_Option ))nIterations_Option=k
+        RETURN
+      END IF
+      IF(mk == 1)THEN
 
         ! --- Picard Iteration ---
 
@@ -1131,7 +1378,12 @@ CONTAINS
 
       FVECm = GVECm - UVEC
 
-      IF( SQRT( SUM( FVECm**2 ) ) <= Rtol * SQRT( SUM( CVEC**2 ) ) )THEN
+      CALL VectorNorm2(4,FVECm,1,ResidualNorm)
+      ! Finish the existing recovery at an admissible primitive state. An
+      ! internal closure extension is not permission to return an invalid
+      ! distribution. This adds no accuracy budget or occupation cap.
+      CALL VectorNorm2(3,GVECm(2:4)/MetricRoot,1,PrimitiveFluxNorm)
+      IF((ResidualNorm <= Rtol*NativeNorm).AND.(GVECm(1) >= PrimitiveFluxNorm))THEN
 
         CONVERGED = .TRUE.
 
@@ -1139,7 +1391,7 @@ CONTAINS
 
       UVEC = GVECm
 
-      IF( mk == M .AND. .NOT. CONVERGED )THEN
+      IF((mk == M).AND.(.NOT.(CONVERGED)))THEN
 
         FVEC = ShiftVec( M, mk, FVEC )
         GVEC = ShiftVec( M, mk, GVEC )
@@ -1147,13 +1399,20 @@ CONTAINS
       END IF
 
       D     = UVEC(1)
-      I_d_1 = UVEC(2); I_u_1 = I_d_1 / Gm_dd_11
-      I_d_2 = UVEC(3); I_u_2 = I_d_2 / Gm_dd_22
-      I_d_3 = UVEC(4); I_u_3 = I_d_3 / Gm_dd_33
+      I_d_1 = UVEC(2)
+      I_u_1 = I_d_1 / Gm_dd_11
+      I_d_2 = UVEC(3)
+      I_u_2 = I_d_2 / Gm_dd_22
+      I_d_3 = UVEC(4)
+      I_u_3 = I_d_3 / Gm_dd_33
 
     END DO
 
-    IF( PRESENT( nIterations_Option ) )THEN
+    IF(PRESENT(Error_Option))THEN
+      Error_Option=7
+      IF(CONVERGED)Error_Option=0
+    END IF
+    IF(PRESENT( nIterations_Option ))THEN
 
       nIterations_Option = k
 
@@ -1195,6 +1454,29 @@ CONTAINS
   SUBROUTINE ComputePrimitive_TwoMoment_Scalar_Richardson &
     ( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, V_u_1, V_u_2, V_u_3, &
       Gm_dd_11, Gm_dd_22, Gm_dd_33, nIterations_Option )
+#if defined( THORNADO_OMP_OL )
+    !$OMP DECLARE TARGET
+#elif defined( THORNADO_OACC )
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(in) :: N, G_d_1, G_d_2, G_d_3, V_u_1, V_u_2, V_u_3
+    REAL(DP), INTENT(in) :: Gm_dd_11, Gm_dd_22, Gm_dd_33
+    REAL(DP), INTENT(out) :: D, I_u_1, I_u_2, I_u_3
+    INTEGER, INTENT(out), OPTIONAL :: nIterations_Option
+
+    ! Existing Richardson inverse used by the generic transport interface.
+    ! Balanced collision candidates select ComputePrimitive_TwoMoment_Scalar
+    ! explicitly, which is the original Anderson recovery.
+    CALL ComputePrimitive_Richardson_Core &
+      (N,G_d_1,G_d_2,G_d_3,D,I_u_1,I_u_2,I_u_3,V_u_1,V_u_2,V_u_3,Gm_dd_11,Gm_dd_22,Gm_dd_33,nIterations_Option)
+
+  END SUBROUTINE ComputePrimitive_TwoMoment_Scalar_Richardson
+
+
+  SUBROUTINE ComputePrimitive_Richardson_Core &
+    ( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, V_u_1, V_u_2, V_u_3, &
+      Gm_dd_11, Gm_dd_22, Gm_dd_33, nIterations_Option, Converged_Option )
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP DECLARE TARGET
@@ -1207,6 +1489,7 @@ CONTAINS
     REAL(DP), INTENT(in)  :: V_u_1, V_u_2, V_u_3
     REAL(DP), INTENT(in)  :: Gm_dd_11, Gm_dd_22, Gm_dd_33
     INTEGER,  INTENT(out), OPTIONAL :: nIterations_Option
+    LOGICAL, INTENT(out), OPTIONAL :: Converged_Option
 
     ! --- Parameters ---
 
@@ -1286,7 +1569,7 @@ CONTAINS
       END DO
 
 
-      IF ( Mk > 1 ) THEN
+      IF (Mk > 1) THEN
 
         CALL Alpha_LS_Scalar( M, Mk, FVECm, FVEC, Alpha )
 
@@ -1302,14 +1585,17 @@ CONTAINS
       END IF
 
       D     = GVECm(1)
-      I_d_1 = GVECm(2); I_u_1 = I_d_1 / Gm_dd_11
-      I_d_2 = GVECm(3); I_u_2 = I_d_2 / Gm_dd_22
-      I_d_3 = GVECm(4); I_u_3 = I_d_3 / Gm_dd_33
+      I_d_1 = GVECm(2)
+      I_u_1 = I_d_1 / Gm_dd_11
+      I_d_2 = GVECm(3)
+      I_u_2 = I_d_2 / Gm_dd_22
+      I_d_3 = GVECm(4)
+      I_u_3 = I_d_3 / Gm_dd_33
 
       CONVERGED = SQRT( SUM( FVECm**2 ) ) <= &
                              Rtol * SQRT( SUM( CVEC**2 ) )
 
-      IF ( Mk == M .AND. .NOT. CONVERGED ) THEN
+      IF ((mk == M).AND.(.NOT.(CONVERGED))) THEN
 
         FVEC = ShiftVec( M, mk, FVEC )
         GVEC = ShiftVec( M, mk, GVEC )
@@ -1318,13 +1604,15 @@ CONTAINS
 
     END DO
 
-    IF( PRESENT( nIterations_Option ) ) THEN
+    IF(PRESENT( nIterations_Option )) THEN
 
       nIterations_Option = k
 
     END IF
 
-  END SUBROUTINE ComputePrimitive_TwoMoment_Scalar_Richardson
+    IF(PRESENT(Converged_Option)) Converged_Option = CONVERGED
+
+  END SUBROUTINE ComputePrimitive_Richardson_Core
 
 
   FUNCTION Alpha_LS( M, mk, FVEC )
@@ -1351,7 +1639,7 @@ CONTAINS
 
     END DO
 
-    IF( mk == 2 )THEN
+    IF(mk == 2)THEN
 
       AA11 = Zero
       AB1  = Zero
@@ -1363,7 +1651,7 @@ CONTAINS
 
       END DO
 
-      IF ( AA11 < SqrtTiny ) THEN
+      IF (AA11 < SqrtTiny) THEN
 
         BVEC(1) = Zero
 
@@ -1373,7 +1661,7 @@ CONTAINS
 
       END IF
 
-    ELSEIF( mk == 3 )THEN
+    ELSEIF(Mk == 3)THEN
 
       AA11 = Zero
       AA12 = Zero
@@ -1393,7 +1681,7 @@ CONTAINS
 
       DET_AA = AA11 * AA22 - AA12 * AA12
 
-      IF ( DET_AA < SqrtTiny ) THEN
+      IF (DET_AA < SqrtTiny) THEN
 
         BVEC(1) = Zero
         BVEC(2) = Zero
@@ -1405,7 +1693,7 @@ CONTAINS
 
       END IF
 
-    ELSEIF( mk > 3 )THEN
+    ELSEIF(Mk > 3)THEN
 
       ! --- Not Implemented ---
 
@@ -1544,7 +1832,7 @@ CONTAINS
     REAL(DP), ALLOCATABLE, TARGET :: PF_Storage(:,:,:,:,:)
     REAL(DP), POINTER :: PF(:,:,:,:,:)
 
-    IF ( PRESENT( PF_Option ) ) THEN
+    IF (PRESENT( PF_Option )) THEN
       PF => PF_Option
     ELSE
       ALLOCATE( PF_Storage &
@@ -1636,7 +1924,7 @@ CONTAINS
     !$ACC UPDATE DEVICE( PR, AR, GR )
 #endif
 
-    IF ( PRESENT( PF_Option ) ) THEN
+    IF (PRESENT( PF_Option )) THEN
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE TO( PF_Option )
 #elif defined(THORNADO_OACC)
@@ -1740,7 +2028,7 @@ CONTAINS
     REAL(DP) :: P_d_1, P_d_2, P_d_3
     REAL(DP) :: S_uu_11, S_uu_12, S_uu_13, S_uu_22, S_uu_23, S_uu_33
 
-    IF( UnitsActive )THEN
+    IF(UnitsActive)THEN
 
       hc3 = ( PlanckConstant * SpeedOfLight )**3
 
@@ -1988,13 +2276,13 @@ CONTAINS
 
       dt(1) = dX1(iX1) * MINVAL( GX(:,iX1,iX2,iX3,iGF_h_1) )
 
-      IF( iX_E0(2) .GT. iX_B0(2) )THEN
+      IF(iX_E0(2) .GT. iX_B0(2))THEN
 
         dt(2) = dX2(iX2) * MINVAL( GX(:,iX1,iX2,iX3,iGF_h_2) )
 
       END IF
 
-      IF( iX_E0(3) .GT. iX_B0(3) )THEN
+      IF(iX_E0(3) .GT. iX_B0(3))THEN
 
         dt(3) = dX3(iX3) * MINVAL( GX(:,iX1,iX2,iX3,iGF_h_3) )
 
@@ -2067,7 +2355,7 @@ CONTAINS
     ALLOCATE(   dV_d_dX3(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
     ALLOCATE( dGm_dd_dX3(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
 
-    IF( PRESENT( Verbose_Option ) )THEN
+    IF(PRESENT( Verbose_Option ))THEN
       Verbose = Verbose_Option
     ELSE
       Verbose = .FALSE.
@@ -2080,8 +2368,10 @@ CONTAINS
         dE  => MeshE    % Width, &
         E_C => MeshE    % Center )
 
-    iX_B0 = iZ_B0(2:4); iX_E0 = iZ_E0(2:4)
-    iX_B1 = iZ_B1(2:4); iX_E1 = iZ_E1(2:4)
+    iX_B0 = iZ_B0(2:4)
+    iX_E0 = iZ_E0(2:4)
+    iX_B1 = iZ_B1(2:4)
+    iX_E1 = iZ_E1(2:4)
 
     TimeStep_X = HUGE( One )
     TimeStep_E = HUGE( One )
@@ -2240,7 +2530,7 @@ CONTAINS
 
     TimeStep = MAX( CFL * MIN( TimeStep_X, TimeStep_E ), SqrtTiny )
 
-    IF( Verbose )THEN
+    IF(Verbose)THEN
       WRITE(*,'(A8,A7,ES12.6E2,A8,ES12.6E2)') &
         '', 'dt_X = ', TimeStep_X, ' dt_E = ', TimeStep_E
     END IF
@@ -2403,7 +2693,7 @@ CONTAINS
 
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       EF = Third
       a = Third
       b = Zero
@@ -2428,6 +2718,7 @@ CONTAINS
     K_ud_11 = ( a + b * h_u_1 * h_d_1 ) * D
     K_ud_12 = (     b * h_u_1 * h_d_2 ) * D
     K_ud_13 = (     b * h_u_1 * h_d_3 ) * D
+
 
     Flux_X1(1) = I_u_1   + V_u_1 * D
 
@@ -2462,7 +2753,7 @@ CONTAINS
 
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       EF = Third
       a = Third
       b = Zero
@@ -2487,6 +2778,7 @@ CONTAINS
     K_ud_21 = (     b * h_u_2 * h_d_1 ) * D
     K_ud_22 = ( a + b * h_u_2 * h_d_2 ) * D
     K_ud_23 = (     b * h_u_2 * h_d_3 ) * D
+
 
     Flux_X2(1) = I_u_2   + V_u_2 * D
 
@@ -2521,7 +2813,7 @@ CONTAINS
 
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       EF = Third
       a = Third
       b = Zero
@@ -2546,6 +2838,7 @@ CONTAINS
     K_ud_31 = (     b * h_u_3 * h_d_1 ) * D
     K_ud_32 = (     b * h_u_3 * h_d_2 ) * D
     K_ud_33 = ( a + b * h_u_3 * h_d_3 ) * D
+
 
     Flux_X3(1) = I_u_3   + V_u_3 * D
 
@@ -2577,9 +2870,10 @@ CONTAINS
     REAL(DP) :: FF, EF, a, b
     REAL(DP) :: h_u(3), Gm_uu(3,3)
 
+
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       EF = Third
       a = Third
       b = Zero
@@ -2606,6 +2900,7 @@ CONTAINS
     END DO
     END DO
 
+
   END SUBROUTINE ComputeEddingtonTensorComponents_uu
 
 
@@ -2627,9 +2922,10 @@ CONTAINS
     REAL(DP) :: FF, EF, a, b
     REAL(DP) :: h_d_1, h_d_2, h_d_3
 
+
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       EF = Third
       a = Third
       b = Zero
@@ -2659,6 +2955,7 @@ CONTAINS
     k_dd_13 = b * h_d_1 * h_d_3
     k_dd_23 = b * h_d_2 * h_d_3
 
+
   END SUBROUTINE ComputeEddingtonTensorComponents_dd
 
 
@@ -2680,9 +2977,10 @@ CONTAINS
     REAL(DP) :: FF, EF, a, b
     REAL(DP) :: h_d(3), Gm_dd(3,3)
 
+
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       EF = Third
       a = Third
       b = Zero
@@ -2713,6 +3011,7 @@ CONTAINS
     END DO
 
     RETURN
+
   END FUNCTION EddingtonTensorComponents_dd
 
 
@@ -2729,9 +3028,10 @@ CONTAINS
     REAL(DP) :: h_u_1, h_u_2, h_u_3
     REAL(DP) :: h_d_1, h_d_2, h_d_3
 
+
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       EF = Third
       a = Third
       b = Zero
@@ -2765,6 +3065,7 @@ CONTAINS
     k_ud_13 = b * h_u_1 * h_d_3
     k_ud_23 = b * h_u_2 * h_d_3
 
+
   END SUBROUTINE ComputeEddingtonTensorComponents_ud
 
 
@@ -2788,7 +3089,7 @@ CONTAINS
 
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       HF = Zero
       a = Zero
       b = Zero
@@ -2844,7 +3145,7 @@ CONTAINS
 
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       HF = Zero
       a = Zero
       b = Zero
@@ -2915,7 +3216,7 @@ CONTAINS
 
     FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       HF = Zero
       a = Zero
       b = Zero
@@ -3053,7 +3354,7 @@ CONTAINS
     ALLOCATE( dV_u_dX1(nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
     ALLOCATE( dV_d_dX1(nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
 
-    IF( iX_E0(1) .EQ. iX_B0(1) )THEN
+    IF(iX_E0(1) .EQ. iX_B0(1))THEN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
@@ -3574,7 +3875,7 @@ CONTAINS
     ALLOCATE( dV_u_dX2(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
     ALLOCATE( dV_d_dX2(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
 
-    IF( iX_E0(2) .EQ. iX_B0(2) )THEN
+    IF(iX_E0(2) .EQ. iX_B0(2))THEN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
@@ -4096,7 +4397,7 @@ CONTAINS
     ALLOCATE( dV_u_dX3(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
     ALLOCATE( dV_d_dX3(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
 
-    IF( iX_E0(3) .EQ. iX_B0(3) )THEN
+    IF(iX_E0(3) .EQ. iX_B0(3))THEN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
@@ -4643,7 +4944,7 @@ CONTAINS
     REAL(DP) :: K_dd_11, K_dd_12, K_dd_13, K_dd_22, K_dd_23, K_dd_33
     REAL(DP) :: K_uu_11, K_uu_12, K_uu_13, K_uu_22, K_uu_23, K_uu_33
 
-    IF ( FF <= SqrtTiny ) THEN
+    IF (FF <= SqrtTiny) THEN
       EF = Third
       a = Third
       b = Zero
@@ -4682,6 +4983,7 @@ CONTAINS
     K_uu_22 = ( a / Gm_dd_22 + b * h_u_2 * h_u_2 ) * D
     K_uu_23 = (                b * h_u_2 * h_u_3 ) * D
     K_uu_33 = ( a / Gm_dd_33 + b * h_u_3 * h_u_3 ) * D
+
 
     ! These will need an extra factor of the energy
     

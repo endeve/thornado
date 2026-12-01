@@ -2,12 +2,16 @@ MODULE TwoMoment_ClosureModule
 
   USE KindModule, ONLY: &
     DP, SqrtTiny, &
-    Zero, One, Two, Three, Four, &
+    Zero, One, Two, Three, Four, Five, &
     Fifth, Third
+
+  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_CLASS, IEEE_CLASS_TYPE, &
+    IEEE_QUIET_NAN, IEEE_SIGNALING_NAN, IEEE_POSITIVE_INF, IEEE_NEGATIVE_INF, OPERATOR(/=)
 
   IMPLICIT NONE
   PRIVATE
 
+  PUBLIC :: ComputeFluxNorm_Scalar,ProjectRadiationCone_Scalar
   PUBLIC :: InitializeClosure_TwoMoment
   PUBLIC :: FluxFactor
   PUBLIC :: FluxFactor_Relativistic
@@ -65,7 +69,89 @@ MODULE TwoMoment_ClosureModule
     MODULE PROCEDURE ClosurePolynomialDerivative_KE_BL_Vector
   END INTERFACE ClosurePolynomialDerivative_KE_BL
 
+  PUBLIC :: ComputeMinerboTensor_Scalar, ComputeMinerboPressure_Scalar
+  PUBLIC :: ComputeMinerboPressureIncrement_Real
+
+  INTERFACE ComputeMinerboTensor_Scalar
+    MODULE PROCEDURE ComputeMinerboTensor_Real
+  END INTERFACE ComputeMinerboTensor_Scalar
+
+
+
+  INTERFACE ComputeMinerboPressure_Scalar
+    MODULE PROCEDURE ComputeMinerboPressure_Real
+  END INTERFACE ComputeMinerboPressure_Scalar
+
 CONTAINS
+
+  PURE REAL(DP) FUNCTION ComputeFluxNorm_Scalar(X) RESULT(Norm)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(in) :: X(3)
+    REAL(DP) :: MagnitudeScale
+    MagnitudeScale=MAXVAL(ABS(X))
+    Norm=0.0_DP
+    IF(MagnitudeScale>0.0_DP)Norm=MagnitudeScale*SQRT(SUM((X/MagnitudeScale)**2))
+  END FUNCTION ComputeFluxNorm_Scalar
+
+  PURE SUBROUTINE ProjectRadiationCone_Scalar(D,I,Cap,PD,PI,Jac)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Ordinary Euclidean projection onto 0<=D<=Cap, |I|<=D. I is
+    ! orthonormal. Shared with existing conservative recovery; design
+    ! sec:closurebinding/incoming inverse and the linear-slope projection.
+    ! Caller checks finite/range data before use; Jac is the selected
+    ! ordinary branch derivative, not a generalized derivative at ties.
+    REAL(DP), INTENT(in) :: D,I(3),Cap
+    REAL(DP), INTENT(out) :: PD,PI(3),Jac(4,4)
+    REAL(DP) :: R,T,Unit(3),Radial,Tangent
+    INTEGER :: J,L
+    R=ComputeFluxNorm_Scalar(I)
+    Jac=0.0_DP
+    IF((D>=0.0_DP).AND.((D<=Cap).AND.(R<=D)))THEN
+      PD=D
+      PI=I
+      DO J=1,4
+        Jac(J,J)=1.0_DP
+      END DO
+      RETURN
+    END IF
+    IF((R<=Cap).AND.(D>=Cap))THEN
+      PD=Cap
+      PI=I
+      DO J=2,4
+        Jac(J,J)=1.0_DP
+      END DO
+      RETURN
+    END IF
+    T=MAX(0.0_DP,MIN(Cap,0.5_DP*(D+R)))
+    PD=T
+    PI=0.0_DP
+    IF(R==0.0_DP)RETURN
+    Unit=I/R
+    PI=T*Unit
+    Radial=0.0_DP
+    IF((T>0.0_DP).AND.(T<Cap))THEN
+      Jac(1,1)=0.5_DP
+      Jac(1,2:4)=0.5_DP*Unit
+      Jac(2:4,1)=0.5_DP*Unit
+      Radial=0.5_DP
+    END IF
+    Tangent=T/R
+    DO J=1,3
+      DO L=1,3
+        Jac(J+1,L+1)=(Radial-Tangent)*Unit(J)*Unit(L)
+      END DO
+      Jac(J+1,J+1)=Jac(J+1,J+1)+Tangent
+    END DO
+  END SUBROUTINE ProjectRadiationCone_Scalar
+
 
 
   SUBROUTINE InitializeClosure_TwoMoment( Verbose_Option )
@@ -74,7 +160,7 @@ CONTAINS
 
     LOGICAL :: Verbose
 
-    IF( PRESENT( Verbose_Option ) )THEN
+    IF(PRESENT( Verbose_Option ))THEN
       Verbose = Verbose_Option
     ELSE
       Verbose = .TRUE.
@@ -84,7 +170,7 @@ CONTAINS
 
     ! --- Maximum Entropy (ME) Minerbo Closure ---
 
-    IF( Verbose )THEN
+    IF(Verbose)THEN
 
       WRITE(*,*)
       WRITE(*,'(A6,A)') &
@@ -96,7 +182,7 @@ CONTAINS
 
     ! --- Cernohorsky-Bludman ME Closure ---
 
-    IF( Verbose )THEN
+    IF(Verbose)THEN
 
       WRITE(*,*)
       WRITE(*,'(A6,A)') &
@@ -108,7 +194,7 @@ CONTAINS
 
     ! --- Banach-Larecki ME Closure ---
 
-    IF( Verbose )THEN
+    IF(Verbose)THEN
 
       WRITE(*,*)
       WRITE(*,'(A6,A)') &
@@ -120,7 +206,7 @@ CONTAINS
 
     ! --- Classical Kershaw Closure ---
 
-    IF( Verbose )THEN
+    IF(Verbose)THEN
 
       WRITE(*,*)
       WRITE(*,'(A6,A)') &
@@ -132,7 +218,7 @@ CONTAINS
 
     ! --- Banach-Larecki Kershaw Closure ---
 
-    IF( Verbose )THEN
+    IF(Verbose)THEN
 
       WRITE(*,*)
       WRITE(*,'(A6,A)') &
@@ -144,7 +230,7 @@ CONTAINS
 
      ! --- Levermore Closure ---
 
-     IF( Verbose )THEN
+     IF(Verbose)THEN
 
        WRITE(*,*)
        WRITE(*,'(A6,A)') &
@@ -158,7 +244,11 @@ CONTAINS
     WRITE(*,'(A6,A)') &
       '', 'Two-Moment Closure: Unknown'
     WRITE(*,*)
-    STOP
+    BLOCK
+      USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+      INTEGER :: AbortStatus
+      CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+    END BLOCK
 
 #endif
 
@@ -501,11 +591,11 @@ CONTAINS
     ! --- q(FF) for 0.2 < FF < 1-1e-12, and q=1 above.            ---
 
 
-    IF( FF <= 0.2d0 ) THEN
+    IF(FF <= 0.2d0)THEN
 
       HeatFluxFactor = 3.0d0*FF*(63.0d0*FF**4 + 144.0d0*FF**2 + 448.0d0)/2240.0d0
 
-    ELSE IF ( FF > 0.2d0 .and. FF < 1.0d0-1.0d-12) THEN
+    ELSE IF((FF > 0.2d0).AND.(FF < 1.0d0-1.0d-12))THEN
 
       a = SQRT(4.0d0 - 3.0d0 * FF**2)
       num = 4.0d0 * FF**3 * (286.0d0 - 89.0d0 * a)                              &
@@ -521,7 +611,7 @@ CONTAINS
 
       HeatFluxFactor = 1.0_DP
 
-    END If
+    END IF
 
 #else
 
@@ -911,6 +1001,202 @@ CONTAINS
       = Two * X
 
   END FUNCTION ClosurePolynomialDerivative_KE_BL_Vector
+
+
+
+  ELEMENTAL LOGICAL FUNCTION IsFiniteClosureInput( Value )
+    ! Classify exceptional inputs without floating comparisons, including
+    ! when invalid-operation traps are enabled in optimized builds.
+    REAL(DP), INTENT(in) :: Value
+    TYPE(IEEE_CLASS_TYPE) :: Classification
+    Classification=IEEE_CLASS(Value)
+    IsFiniteClosureInput=Classification/=IEEE_QUIET_NAN.AND.Classification/=IEEE_SIGNALING_NAN &
+      .AND.Classification/=IEEE_POSITIVE_INF.AND.Classification/=IEEE_NEGATIVE_INF
+  END FUNCTION IsFiniteClosureInput
+
+  SUBROUTINE ComputeMinerboRatio_Real( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
+
+    REAL(DP), INTENT(in) :: Dnu, Inu_Ortho(:)
+    REAL(DP), INTENT(out) :: FluxRatio(3), FluxRatioNorm
+    INTEGER, INTENT(out) :: Error
+    REAL(DP) :: LargestRatio
+    INTEGER :: iDim
+    FluxRatio = Zero
+    FluxRatioNorm = Zero
+    Error = 1
+    IF(SIZE(Inu_Ortho) /= 3)RETURN
+    IF((.NOT.(IsFiniteClosureInput(Dnu))).OR.(.NOT.(ALL(IsFiniteClosureInput(Inu_Ortho)))))RETURN
+    Error = 2
+    IF(Dnu < Zero)RETURN
+    IF(Dnu == Zero)THEN
+      IF(ANY(Inu_Ortho /= Zero))RETURN
+      Error = 0
+      RETURN
+    END IF
+    IF(ANY(ABS(Inu_Ortho) > Dnu))RETURN
+    FluxRatio = Inu_Ortho/Dnu
+    LargestRatio = MAXVAL(ABS(FluxRatio))
+    IF(LargestRatio > Zero)FluxRatioNorm = LargestRatio*SQRT(DOT_PRODUCT(FluxRatio/LargestRatio,FluxRatio/LargestRatio))
+    IF(FluxRatioNorm > One)RETURN
+    Error = 0
+
+  END SUBROUTINE ComputeMinerboRatio_Real
+
+  SUBROUTINE ComputeMinerboTensor_Real &
+    ( Dnu, Inu_Ortho, Knu_Ortho, Error )
+
+    ! --- Homogeneous polynomial Minerbo tensor; design sec. 12.4.1. ---
+    ! Dnu and Inu_Ortho are dimensionless angular moments. Knu_Ortho
+    ! is normalized pressure P/Dnu in an orthonormal frame, shape (3,3).
+    ! Error=1: nonfinite input; Error=2: outside the classical flux cone.
+    ! Exact vacuum returns Id/3. No population floor or clipping is used.
+    ! Output is zero on failure; the caller must check Error before use.
+
+    REAL(DP), INTENT(in)  :: Dnu, Inu_Ortho(:)
+    REAL(DP), INTENT(out) :: Knu_Ortho(3,3)
+    INTEGER, INTENT(out) :: Error
+
+    REAL(DP) :: FluxRatio(3), FluxRatioNorm
+
+    Knu_Ortho = Zero
+    CALL ComputeMinerboRatio_Real(Dnu,Inu_Ortho,FluxRatio,FluxRatioNorm,Error)
+    IF(Error /= 0)RETURN
+    CALL ComputeMinerboTensorFromRatio_Real(FluxRatio,FluxRatioNorm,Knu_Ortho)
+
+  END SUBROUTINE ComputeMinerboTensor_Real
+
+  SUBROUTINE ComputeMinerboTensorFromRatio_Real(FluxRatio,FluxRatioNorm,Knu_Ortho)
+    ! Private formula shared by ComputeMinerboTensor_Real and the finite
+    ! ComputeMinerboPressureIncrement_Real identity (design closurebinding).
+    ! FluxRatio(3)=Inu_Ortho/Dnu and scalar FluxRatioNorm are dimensionless,
+    ! orthonormal and already validated by ComputeMinerboRatio_Real. Reuse
+    ! them rather than repeating divisions, norms and domain checks.
+    ! Knu_Ortho(3,3), INTENT(out), is normalized pressure, not full pressure.
+    ! Inputs are read-only and do not alias output. No optional arguments,
+    ! state mutation, allocation or failure branch: callers own validation.
+    REAL(DP), INTENT(in) :: FluxRatio(3),FluxRatioNorm
+    REAL(DP), INTENT(out) :: Knu_Ortho(3,3)
+    REAL(DP) :: FluxRatioSquared,ClosureCoefficient,TensorComponent
+    INTEGER :: iDim,jDim
+    FluxRatioSquared=FluxRatioNorm*FluxRatioNorm
+    ClosureCoefficient=(Three-FluxRatioNorm+Three*FluxRatioSquared)/Five
+    DO jDim=1,3
+    DO iDim=1,3
+      TensorComponent=FluxRatio(iDim)*FluxRatio(jDim)
+      IF(iDim == jDim)TensorComponent=TensorComponent-FluxRatioSquared/Three
+      Knu_Ortho(iDim,jDim)=ClosureCoefficient*TensorComponent
+      IF(iDim == jDim)Knu_Ortho(iDim,jDim)=Knu_Ortho(iDim,jDim)+One/Three
+    END DO
+    END DO
+  END SUBROUTINE ComputeMinerboTensorFromRatio_Real
+
+  SUBROUTINE ComputeMinerboPressure_Real &
+    ( Dnu, Inu_Ortho, Knu_Ortho, Error )
+
+    ! --- Pressure P, not P/Dnu; same frame/units and status as tensor. ---
+
+    REAL(DP), INTENT(in)  :: Dnu, Inu_Ortho(:)
+    REAL(DP), INTENT(out) :: Knu_Ortho(3,3)
+    INTEGER, INTENT(out) :: Error
+    INTEGER :: iDim, jDim
+
+    CALL ComputeMinerboTensor_Real( Dnu, Inu_Ortho, Knu_Ortho, Error )
+    IF(Error /= 0)RETURN
+    DO jDim = 1, 3
+    DO iDim = 1, 3
+      Knu_Ortho(iDim,jDim) = Dnu * Knu_Ortho(iDim,jDim)
+    END DO
+    END DO
+
+  END SUBROUTINE ComputeMinerboPressure_Real
+
+
+  SUBROUTINE ComputeMinerboPressureIncrement_Real &
+    ( DnuOld, InuOld_Ortho, dDnu, dInu_Ortho, PressureIncrement, Error &
+      , DnuNew_Option, InuNew_Ortho_Option &
+    )
+
+    ! Finite pressure identity, design pressureremainder/closurebinding.
+    ! Preserve dDnu and dInu_Ortho separately from absolute states.
+    ! RatioChange uses dInu_Ortho/dDnu and the larger of DnuOld/DnuNew.
+    ! The matching homogeneous pressure identity avoids dividing by a
+    ! depleted population and then multiplying by the larger population.
+    REAL(DP), INTENT(in) :: DnuOld, InuOld_Ortho(3), dDnu, dInu_Ortho(3)
+    REAL(DP), INTENT(out) :: PressureIncrement(3,3)
+    INTEGER, INTENT(out) :: Error
+    REAL(DP) :: RatioOld(3), RatioNew(3), RatioChange(3), NormOld, NormNew, NormChange, InuNew_Ortho(3)
+    REAL(DP) :: DnuNew, CoefficientNew, CoefficientChange, SquareChange, TensorOld, TensorChange
+    REAL(DP) :: TensorNew(3,3), UnitPressureOld(3,3), OldPressure(3,3)
+    INTEGER :: iDim, jDim
+    ! DnuNew_Option/InuNew_Ortho_Option are the already constructed
+    ! candidate number and orthonormal flux, dimensionless. Supply both or
+    ! neither; Error=1 reports an incomplete pair. When absent, compute them
+    ! as DnuOld+dDnu and InuOld_Ortho+dInu_Ortho. The independent dDnu and
+    ! dInu_Ortho are never reconstructed by subtracting absolute states.
+    REAL(DP), INTENT(in), OPTIONAL :: DnuNew_Option, InuNew_Ortho_Option(3)
+
+    PressureIncrement=Zero
+    Error=1
+    IF((PRESENT(DnuNew_Option)).NEQV.(PRESENT(InuNew_Ortho_Option)))RETURN
+    CALL ComputeMinerboRatio_Real(DnuOld,InuOld_Ortho,RatioOld,NormOld,Error)
+    IF(Error /= 0)RETURN
+    IF(PRESENT(DnuNew_Option))THEN
+      DnuNew=DnuNew_Option
+      InuNew_Ortho=InuNew_Ortho_Option
+    ELSE
+      DnuNew=DnuOld+dDnu
+      InuNew_Ortho=InuOld_Ortho+dInu_Ortho
+    END IF
+    CALL ComputeMinerboRatio_Real(DnuNew,InuNew_Ortho,RatioNew,NormNew,Error)
+    IF(Error /= 0)RETURN
+    IF(DnuOld==Zero)THEN
+      CALL ComputeMinerboPressure_Real(DnuNew,InuNew_Ortho,PressureIncrement,Error)
+      RETURN
+    END IF
+    IF(DnuNew==Zero)THEN
+      CALL ComputeMinerboPressure_Real(DnuOld,InuOld_Ortho,OldPressure,Error)
+      PressureIncrement=-OldPressure
+      RETURN
+    END IF
+    ! RatioNew/NormNew were validated above for this identical absolute state.
+    CALL ComputeMinerboTensorFromRatio_Real(RatioNew,NormNew,TensorNew)
+    IF(DnuNew>=DnuOld)THEN
+      RatioChange=(dInu_Ortho-RatioOld*dDnu)/DnuNew
+    ELSE
+      ! The equivalent ratio identity divides by DnuOld on depletion.
+      ! DnuOld/DnuNew can be enormous in an emptied spectral tail; using
+      ! DnuNew here would amplify numerator roundoff by that same ratio.
+      RatioChange=(dInu_Ortho-RatioNew*dDnu)/DnuOld
+      CALL ComputeMinerboTensorFromRatio_Real(RatioOld,NormOld,UnitPressureOld)
+    END IF
+    SquareChange=DOT_PRODUCT(RatioChange,RatioNew+RatioOld)
+    NormChange=Zero
+    IF(NormOld+NormNew>Zero)NormChange=SquareChange/(NormOld+NormNew)
+    CoefficientNew=(Three-NormNew+Three*NormNew*NormNew)/Five
+    CoefficientChange=NormChange*(-One+Three*(NormOld+NormNew))/Five
+    DO jDim=1,3
+    DO iDim=1,3
+      TensorOld=RatioOld(iDim)*RatioOld(jDim)
+      TensorChange=RatioChange(iDim)*RatioNew(jDim)+RatioOld(iDim)*RatioChange(jDim)
+      IF(iDim == jDim)THEN
+        TensorOld=TensorOld-NormOld*NormOld/Three
+        TensorChange=TensorChange-SquareChange/Three
+      END IF
+      IF(DnuNew>=DnuOld)THEN
+        PressureIncrement(iDim,jDim)=dDnu*TensorNew(iDim,jDim) &
+          +DnuOld*(CoefficientNew*TensorChange+CoefficientChange*TensorOld)
+      ELSE
+        ! UnitPressureOld is the existing Minerbo tensor at RatioOld.
+        ! The same unit-tensor change is multiplied by the smaller DnuNew;
+        ! dDnu remains the supplied independent finite density increment.
+        PressureIncrement(iDim,jDim)=dDnu*UnitPressureOld(iDim,jDim) &
+          +DnuNew*(CoefficientNew*TensorChange+CoefficientChange*TensorOld)
+      END IF
+    END DO
+    END DO
+    IF(.NOT.(ALL(IsFiniteClosureInput(PressureIncrement))))Error=4
+    IF(Error /= 0)RETURN
+  END SUBROUTINE ComputeMinerboPressureIncrement_Real
 
 
 END MODULE TwoMoment_ClosureModule

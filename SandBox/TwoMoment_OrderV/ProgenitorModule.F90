@@ -121,14 +121,14 @@ CONTAINS
     INTEGER(HID_T) :: &
       DatasetID
     INTEGER(HSIZE_T), DIMENSION(1) :: &
-      Size
+      DatasetExtent
 
-    Size = SHAPE( Values )
+    DatasetExtent = SHAPE( Values )
 
     CALL H5Dopen_f &
            ( FileID, Name, DatasetID, hdferr )
     CALL H5Dread_f &
-           ( DatasetID, H5T_NATIVE_INTEGER, Values, Size, hdferr )
+           ( DatasetID, H5T_NATIVE_INTEGER, Values, DatasetExtent, hdferr )
     CALL H5Dclose_f &
            ( DatasetID, hdferr )
 
@@ -144,14 +144,14 @@ CONTAINS
     INTEGER(HID_T) :: &
       DatasetID
     INTEGER(HSIZE_T), DIMENSION(1) :: &
-      Size
+      DatasetExtent
 
-    Size = SHAPE( Values )
+    DatasetExtent = SHAPE( Values )
 
     CALL H5Dopen_f &
            ( FileID, Name, DatasetID, hdferr )
     call H5Dread_f &
-           ( DatasetID, H5T_NATIVE_DOUBLE, Values, Size, hdferr )
+           ( DatasetID, H5T_NATIVE_DOUBLE, Values, DatasetExtent, hdferr )
     CALL H5Dclose_f &
            ( DatasetID, hdferr )
 
@@ -168,18 +168,18 @@ CONTAINS
     INTEGER(HID_T) :: &
       DatasetID
     INTEGER(HSIZE_T), DIMENSION(3) :: &
-      Size
+      DatasetExtent
     REAL(DP), DIMENSION(:,:,:), ALLOCATABLE :: &
       Dataset3D
 
-    Size = Dims
+    DatasetExtent = Dims
 
     ALLOCATE( Dataset3D(1:Dims(1),1:Dims(2),1:Dims(3)) )
 
     CALL H5Dopen_f &
            ( FileID, Name, DatasetID, hdferr )
     call H5Dread_f &
-           ( DatasetID, H5T_NATIVE_DOUBLE, Dataset3D, Size, hdferr )
+           ( DatasetID, H5T_NATIVE_DOUBLE, Dataset3D, DatasetExtent, hdferr )
     CALL H5Dclose_f &
            ( DatasetID, hdferr )
 

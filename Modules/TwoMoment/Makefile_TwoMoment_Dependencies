@@ -35,7 +35,6 @@ TwoMoment_BoundaryConditionsModule.o: \
   TwoMoment_BoundaryConditionsModule.F90
 
 TwoMoment_NeutrinoMatterSolverModule.o: \
-  TwoMoment_RetainedArithmeticModule.o \
   KindModule.o \
   UnitsModule.o \
   ProgramHeaderModule.o \
@@ -53,21 +52,7 @@ TwoMoment_NeutrinoMatterSolverModule.o: \
   TwoMoment_ClosureModule.o \
   TwoMoment_NeutrinoMatterSolverModule.F90
 
-ifeq ($(TWOMOMENT_ORDER),ORDER_V)
-TwoMoment_NeutrinoMatterSolverModule.o: ReferenceElementModuleE_Lagrange.o
-TwoMoment_NeutrinoMatterSolverModule.o: TwoMoment_NewtonSolverModule_OrderV.o
-
-TwoMoment_RadiationStateRecoveryModule_OrderV.o: KindModule.o TwoMoment_RetainedArithmeticModule.o \
-  TwoMoment_CollisionOperatorModule_OrderV.o TwoMoment_RadiationStateRecoveryModule_OrderV.F90
-
-TwoMoment_NewtonSolverModule_OrderV.o: KindModule.o LinearAlgebraModule.o TwoMoment_TimersModule.o \
-  TwoMoment_RetainedArithmeticModule.o TwoMoment_CollisionOperatorModule_OrderV.o TwoMoment_RadiationStateRecoveryModule_OrderV.o \
-  TwoMoment_NewtonSolverModule_OrderV.F90
-endif
-
-TwoMoment_RetainedArithmeticModule.o: KindModule.o TwoMoment_RetainedArithmeticModule.F90
-
-TwoMoment_CollisionOperatorModule_OrderV.o: KindModule.o TwoMoment_RetainedArithmeticModule.o TwoMoment_CollisionOperatorModule_OrderV.F90
+TwoMoment_NeutrinoMatterSolverModule.o: ReferenceElementModuleE_Lagrange.o TwoMoment_CoupledAndersonSolverModule_OrderV.o TwoMoment_CollisionCoefficientsModule.o
 
 TwoMoment_DiscretizationModule_Collisions_Neutrinos.o: \
   KindModule.o \
@@ -85,3 +70,35 @@ TwoMoment_DiscretizationModule_Collisions_Neutrinos.o: \
   TwoMoment_DiscretizationModule_Streaming.o \
   TwoMoment_UtilitiesModule.o \
   TwoMoment_DiscretizationModule_Collisions_Neutrinos.F90
+
+ifndef LIBNAME
+# FLASH supplies WeakLib modules through its separately built library.
+TwoMoment_CollisionCoefficientsModule.o: wlOpacityFieldsModule.o wlNeutralCurrentCorrectionsModule.o \
+  wlSemiLeptonicOpacityModule2D.o wlChargedLeptonScatteringTableModule.o wlLeptonicOpacityTableModule.o \
+  wlGeneralLeptonScatteringModuleThornadoInterface.o
+endif
+TwoMoment_CappedLossModule_OrderV.o: KindModule.o LinearAlgebraModule.o
+TwoMoment_CoupledNativeStateModule_OrderV.o: KindModule.o LinearAlgebraModule.o \
+  TwoMoment_UtilitiesModule.o TwoMoment_ClosureModule.o EquationOfStateModule_TABLE.o \
+  TwoMoment_CollisionTypesModule.o
+TwoMoment_CoupledLeptonExchangeModule_OrderV.o: KindModule.o \
+  TwoMoment_CollisionTypesModule.o TwoMoment_CappedLossModule_OrderV.o \
+  TwoMoment_DiscreteCollisionModule_OrderV.o
+TwoMoment_CoupledAndersonSolverModule_OrderV.o: TwoMoment_CappedLossModule_OrderV.o \
+  TwoMoment_CoupledNativeStateModule_OrderV.o TwoMoment_CoupledLeptonExchangeModule_OrderV.o \
+  KindModule.o LinearAlgebraModule.o EquationOfStateModule_TABLE.o \
+  TwoMoment_ClosureModule.o TwoMoment_UtilitiesModule.o TwoMoment_CollisionTypesModule.o \
+  TwoMoment_DiscreteCollisionModule_OrderV.o
+TwoMoment_CollisionTypesModule.o: KindModule.o
+TwoMoment_CollisionLinearAlgebraModule_OrderV.o: KindModule.o LinearAlgebraModule.o \
+  TwoMoment_CollisionTypesModule.o
+TwoMoment_DiscreteCollisionModule_OrderV.o: KindModule.o TwoMoment_CollisionTypesModule.o \
+  TwoMoment_ClosureModule.o LinearAlgebraModule.o TwoMoment_CollisionLinearAlgebraModule_OrderV.o
+TwoMoment_CollisionCoefficientsModule.o: KindModule.o UnitsModule.o PhysicalConstantsModule.o RadiationFieldsModule.o \
+  EquationOfStateModule_TABLE.o OpacityModule_TABLE.o NeutrinoOpacitiesComputationModule.o \
+  TwoMoment_DiscreteCollisionModule_OrderV.o TwoMoment_CollisionTypesModule.o \
+  DiscreteEquilibriumModule.o
+
+TwoMoment_UtilitiesModule.o: TwoMoment_DiscreteCollisionModule_OrderV.o TwoMoment_CollisionTypesModule.o
+
+TwoMoment_CollisionCoefficientsModule.o: NeutrinoLeptonInteractionsModule.o

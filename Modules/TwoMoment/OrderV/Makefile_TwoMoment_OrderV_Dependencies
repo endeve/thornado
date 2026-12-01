@@ -1,5 +1,7 @@
 TwoMoment_UtilitiesModule.o: \
   KindModule.o \
+  UnitsModule.o \
+  ReferenceElementModuleE.o \
   QuadratureModule.o \
   ProgramHeaderModule.o \
   ReferenceElementModuleX.o \
@@ -133,3 +135,5 @@ TwoMoment_TimeSteppingModule.o: \
   TwoMoment_TallyModule.o \
   TwoMoment_NeutrinoMatterSolverModule.o \
   TwoMoment_TimeSteppingModule.F90
+
+TwoMoment_UtilitiesModule.o: TwoMoment_CollisionTypesModule.o TwoMoment_DiscreteCollisionModule_OrderV.o

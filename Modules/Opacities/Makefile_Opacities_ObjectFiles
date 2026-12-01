@@ -6,3 +6,5 @@ OPACITIES = \
   NeutrinoOpacitiesComputationModule.o \
   NeutrinoLeptonInteractionsModule.o \
   NeutrinoElectronScatteringModule.o
+
+OPACITIES += DiscreteEquilibriumModule.o

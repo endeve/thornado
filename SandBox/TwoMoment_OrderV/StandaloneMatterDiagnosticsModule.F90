@@ -47,7 +47,6 @@ MODULE StandaloneMatterDiagnosticsModule
     ComputeMatterRHS_Collisions_OrderV, &
     ComputeMeanInverseMeanFreePaths_OrderV, &
     ComputeTransportOpacityFromConserved_OrderV, &
-    ComputeIncrement_TwoMoment_Explicit_AP, &
     GetNeutrinoMatterSolverConvergenceDiagnostics, &
     nQ, nC, nConservationHandoffCheck, &
     iCHC_InputConversion_L, iCHC_PrimitivePair_L, &
@@ -61,8 +60,7 @@ MODULE StandaloneMatterDiagnosticsModule
     iLFC_MapProjection, iLFC_FixedPointResidual, &
     iLFC_EquationResidual
   USE TwoMoment_DiscretizationModule_Streaming, ONLY: &
-    ComputeIncrement_TwoMoment_Explicit, &
-    UseSourceAwareLLF
+    ComputeIncrement_TwoMoment_Explicit
   USE TwoMoment_ClosureModule, ONLY: &
     FluxFactor
   USE TwoMoment_NeutrinoMatterSolverModule, ONLY: &
@@ -2503,7 +2501,7 @@ CONTAINS
       CF_Work = CF_BeforeStep
       CR_Work = CR_BeforeStep
       IF( iRaw == iRaw_Total )THEN
-        CALL ComputeIncrement_TwoMoment_Explicit_AP &
+        CALL ComputeIncrement_TwoMoment_Explicit &
                ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, CF_Work, CR_Work, &
                  StreamingRHS(:,:,:,:,:,:,:,iRaw), &
                  LLFPenaltyFactor_Option = LLFFactor(iRaw), &
@@ -2537,8 +2535,6 @@ CONTAINS
     WRITE(Unit,'(A,1X,ES24.16E3)') '# second_code', Second
     WRITE(Unit,'(A,1X,I0)') '# n_spatial_nodes', nDOFX
     WRITE(Unit,'(A,1X,I0)') '# n_energy_nodes', nDOFE
-    WRITE(Unit,'(A,1X,I0)') '# source_aware_llf', &
-      MERGE( 1, 0, UseSourceAwareLLF )
     WRITE(Unit,'(A)') &
       '# element spatial_node energy_element energy_node species' // &
       ' flat_spatial flat_energy r_code dr_code E_code dE_code' // &

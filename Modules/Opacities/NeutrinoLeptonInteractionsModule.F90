@@ -12,17 +12,17 @@ MODULE NeutrinoLeptonInteractionsModule
     DiscreteScatteringBalance, DiscretePairBalance, BalanceDiscreteScattering, BalanceDiscretePair
   USE RadiationFieldsModule, ONLY: &
     nSpecies, iNuE, iNuE_Bar, iNuM, iNuM_Bar, iNuT, iNuT_Bar
-  USE TwoMoment_RetainedArithmeticModule, ONLY: &
-    RetainedReal, Retain, RetainedValue, &
-    OPERATOR(+), OPERATOR(-), OPERATOR(*), ASSIGNMENT(=)
 #ifdef MICROPHYSICS_WEAKLIB
   USE wlLeptonicTableSourceModule, ONLY: LeptonicTablesReady
+  USE wlLeptonicOpacityTableIOModule, ONLY: GetLoadedLeptonicTables, nLeptonicTableProcesses, &
+    iLeptonicTable_NMS, iLeptonicTable_LFE, iLeptonicTable_LFC, iLeptonicTable_IMD
   USE wlLeptonicOpacityTableModule, ONLY: LookupMixedLeptonKernels
   USE wlChargedLeptonScatteringTableModule, ONLY: MuonScatteringTableReady,InterpolateMuonScatteringTable
   USE wlGeneralLeptonScatteringModuleThornadoInterface, ONLY: &
     InitGeneralScatteringKernels, FinalizeGeneralScatteringKernels, &
     CalculateAllPhout
 #endif
+
 
   IMPLICIT NONE
   PRIVATE
@@ -33,8 +33,19 @@ MODULE NeutrinoLeptonInteractionsModule
   INTEGER, PARAMETER, PUBLIC :: iGL_IMD  = 4 ! Both muon charges, resolved by neutrino species.
   INTEGER, PARAMETER, PUBLIC :: nGL      = 4
 
-  INTEGER, PARAMETER :: iProcessMin = 1
-  INTEGER, PARAMETER :: iProcessMax = 34
+  ! WeakLib CalculateAllPhout physical process mapping. Each NMS entry
+  ! follows the established neutrino species order nu_e,nubar_e,nu_mu,
+  ! nubar_mu,nu_tau,nubar_tau; the two arrays scatter on mu- and mu+.
+  INTEGER,PARAMETER,PUBLIC :: iNES_NuE_ElectronMinus=1
+  INTEGER,PARAMETER,PUBLIC :: iNMS_MuonMinus(6)=[13,15,17,19,21,23]
+  INTEGER,PARAMETER,PUBLIC :: iNMS_MuonPlus(6)=[14,16,18,20,22,24]
+  INTEGER,PARAMETER,PUBLIC :: iLFE_Nu_Forward=25,iLFE_Nu_Reverse=26
+  INTEGER,PARAMETER,PUBLIC :: iLFE_Nub_Forward=27,iLFE_Nub_Reverse=28
+  INTEGER,PARAMETER,PUBLIC :: iLFC_Nu_Forward=29,iLFC_Nu_Reverse=30
+  INTEGER,PARAMETER,PUBLIC :: iLFC_Nub_Forward=31,iLFC_Nub_Reverse=32
+  INTEGER,PARAMETER,PUBLIC :: iIMD_Nu_Forward=33,iIMD_Nub_Forward=34
+  INTEGER, PARAMETER :: iProcessMin = iNES_NuE_ElectronMinus
+  INTEGER, PARAMETER :: iProcessMax = iIMD_Nub_Forward
   INTEGER, PARAMETER :: nProcesses  = iProcessMax - iProcessMin + 1
   INTEGER, PARAMETER :: iChannelNu  = 1
   INTEGER, PARAMETER :: iChannelNub = 2
@@ -92,7 +103,10 @@ MODULE NeutrinoLeptonInteractionsModule
   PUBLIC :: GetGeneralLeptonCoefficient
   PUBLIC :: EnsureGeneralKernelWorkspace, CheckLeptonKernelLookup
 
+
 CONTAINS
+
+
 
   SUBROUTINE CheckLeptonKernelLookup(Code,NE,D,T,Ye,Ym)
     INTEGER(INT64), INTENT(IN) :: Code
@@ -103,13 +117,20 @@ CONTAINS
     LOGICAL :: HaveMPI
     IF(Code==0_INT64)RETURN
     Cell=Code-1
-    E3=INT(MOD(Cell,INT(NE,INT64)))+1;Cell=Cell/NE
-    E1=INT(MOD(Cell,INT(NE,INT64)))+1;X=INT(Cell/NE)+1
+    E3=INT(MOD(Cell,INT(NE,INT64)))+1
+    Cell=Cell/NE
+    E1=INT(MOD(Cell,INT(NE,INT64)))+1
+    X=INT(Cell/NE)+1
     WRITE(*,*) 'Leptonic opacity table lookup failed: point, energy indices ',X,E1,E3
     WRITE(*,*) 'D,T,Ye,Ym (code units): ',D(X),T(X),Ye(X),Ym(X)
     CALL MPI_INITIALIZED(HaveMPI,Ierr)
     IF(HaveMPI)CALL MPI_ABORT(MPI_COMM_WORLD,1,Ierr)
-    ERROR STOP 'Leptonic opacity table lookup failed.'
+    BLOCK
+      USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+      INTEGER :: AbortStatus
+      WRITE(*,'(A)')'Leptonic opacity table lookup failed.'
+      CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+    END BLOCK
   END SUBROUTINE CheckLeptonKernelLookup
 
 
@@ -140,15 +161,21 @@ CONTAINS
   END SUBROUTINE GetGeneralLeptonCoefficient
 
   SUBROUTINE InitializeNeutrinoLeptonInteractions &
-    ( E, nX, nTheta_Option, EnableGeneralInteractions_Option )
+    ( E, nX, nTheta_Option, EnableGeneralInteractions_Option, IncludeProcesses_Option )
 
     REAL(DP), INTENT(in) :: E(:)
     INTEGER,  INTENT(in) :: nX
     INTEGER,  INTENT(in), OPTIONAL :: nTheta_Option
     LOGICAL,  INTENT(in), OPTIONAL :: EnableGeneralInteractions_Option
+    ! IncludeProcesses_Option follows iGL_NMS/iGL_LFE/iGL_LFC/iGL_IMD.
+    ! It selects actual physical processes, independently of loaded tables.
+    LOGICAL,  INTENT(in), OPTIONAL :: IncludeProcesses_Option(nGL)
 
     INTEGER :: iX, nTheta
     LOGICAL :: EnableGeneralInteractions
+#ifdef MICROPHYSICS_WEAKLIB
+    LOGICAL :: RequestedTables(nLeptonicTableProcesses), IncludedProcesses(nGL)
+#endif
 
     IF( Initialized ) RETURN
 
@@ -170,7 +197,8 @@ CONTAINS
     ALLOCATE( R_GL  (nE_Global,nSpecies_Global,nX_Global,nGL) )
     ALLOCATE( Source_GL(3,nGL,nX_Global) )
 
-    Chi_GL    = Zero; R_GL      = Zero
+    Chi_GL    = Zero
+    R_GL      = Zero
     Source_GL = Zero
 
     IF( EnableGeneralInteractions )THEN
@@ -187,11 +215,21 @@ CONTAINS
       KernelMuElectron  = Zero
       KernelMuMuon      = Zero
       Phi_NMS   = Zero
-      Phi_LFE_F = Zero; Phi_LFE_R = Zero
-      Phi_LFC_F = Zero; Phi_LFC_R = Zero
-      Phi_IMD_F = Zero; Phi_IMD_R = Zero
+      Phi_LFE_F = Zero
+      Phi_LFE_R = Zero
+      Phi_LFC_F = Zero
+      Phi_LFC_R = Zero
+      Phi_IMD_F = Zero
+      Phi_IMD_R = Zero
 #ifdef MICROPHYSICS_WEAKLIB
-      CALL EnsureGeneralKernelWorkspace( EnergyGrid, nTheta )
+      IncludedProcesses = .TRUE.
+      IF( PRESENT(IncludeProcesses_Option) ) IncludedProcesses = IncludeProcesses_Option
+      RequestedTables = .FALSE.
+      RequestedTables(iLeptonicTable_NMS) = IncludedProcesses(iGL_NMS)
+      RequestedTables(iLeptonicTable_LFE) = IncludedProcesses(iGL_LFE)
+      RequestedTables(iLeptonicTable_LFC) = IncludedProcesses(iGL_LFC)
+      RequestedTables(iLeptonicTable_IMD) = IncludedProcesses(iGL_IMD)
+      CALL EnsureGeneralKernelWorkspace( EnergyGrid, nTheta, RequestedTables )
 #endif
     END IF
 
@@ -237,21 +275,32 @@ CONTAINS
       DEALLOCATE( Phi_LFC_F, Phi_LFC_R, Phi_IMD_F, Phi_IMD_R )
     END IF
     Initialized = .FALSE.
-    nE_Global = 0; nX_Global = 0; nSpecies_Global = 0
+    nE_Global = 0
+    nX_Global = 0
+    nSpecies_Global = 0
 
   END SUBROUTINE FinalizeNeutrinoLeptonInteractions
 
 
-  SUBROUTINE EnsureGeneralKernelWorkspace( E, nTheta )
+  SUBROUTINE EnsureGeneralKernelWorkspace( E, nTheta, RequestedProcesses_Option )
 
     REAL(DP), INTENT(in) :: E(:)
     INTEGER,  INTENT(in) :: nTheta
+    ! E is the native-energy node sequence; the original WeakLib initializer
+    ! receives MeV. RequestedProcesses_Option follows GetLoadedLeptonicTables.
+    ! Initialize direct kernels iff a requested process lacks a loaded table.
+    ! Loading NES/NMS tables must not suppress direct LFE/LFC/IMD setup.
+    LOGICAL, INTENT(in), OPTIONAL :: RequestedProcesses_Option(:)
 
 #ifdef MICROPHYSICS_WEAKLIB
     LOGICAL :: ConfigurationChanged, MPIInitialized
-    INTEGER :: iRank, iErr
+    LOGICAL :: Loaded(nLeptonicTableProcesses), Requested(nLeptonicTableProcesses)
+    INTEGER :: iRank, iErr, TableEnergyCount
 
-    IF(LeptonicTablesReady)RETURN
+    Requested = .TRUE.
+    IF( PRESENT(RequestedProcesses_Option) ) Requested = RequestedProcesses_Option
+    CALL GetLoadedLeptonicTables(Loaded,TableEnergyCount)
+    IF( .NOT.ANY(Requested.AND..NOT.Loaded) ) RETURN
     ConfigurationChanged = GeneralKernelWorkspaceInitialized
     IF( GeneralKernelWorkspaceInitialized )THEN
       ConfigurationChanged &
@@ -359,20 +408,19 @@ CONTAINS
 
     INTEGER(INT64) :: LookupError
     INTEGER  :: iActive, iE1, iE3, iS, iX
-    INTEGER  :: iP13, iP25, iP27, iP29, iP31, iP33, iP34
     REAL(DP) :: E1, E3, kT, MuE, MuM, MagnitudeScale
     REAL(DP) :: Phout(nProcesses,1),TablePhi(nProcesses,2)
     LOGICAL :: NeededProcesses(nProcesses),Used(nProcesses),UsePreparedNMS
 
     LookupError=0_INT64
     UsePreparedNMS=.FALSE.
-    iP13 = 13 - iProcessMin + 1
-    iP25 = 25 - iProcessMin + 1
-    iP27 = 27 - iProcessMin + 1
-    iP29 = 29 - iProcessMin + 1
-    iP31 = 31 - iProcessMin + 1
-    iP33 = 33 - iProcessMin + 1
-    iP34 = 34 - iProcessMin + 1
+
+
+
+
+
+
+
     MagnitudeScale = UnitKernel
 
     ! Kernel construction is deliberately fused across all requested
@@ -405,9 +453,12 @@ CONTAINS
                   (IncludeLFC .AND. ActiveLFC(iX)) .OR. &
                   (IncludeIMD .AND. ActiveIMD(iX)) ) )THEN
         Phi_NMS(:,:,:,iX)   = Zero
-        Phi_LFE_F(:,:,:,iX) = Zero; Phi_LFE_R(:,:,:,iX) = Zero
-        Phi_LFC_F(:,:,:,iX) = Zero; Phi_LFC_R(:,:,:,iX) = Zero
-        Phi_IMD_F(:,:,:,iX) = Zero; Phi_IMD_R(:,:,:,iX) = Zero
+        Phi_LFE_F(:,:,:,iX) = Zero
+        Phi_LFE_R(:,:,:,iX) = Zero
+        Phi_LFC_F(:,:,:,iX) = Zero
+        Phi_LFC_R(:,:,:,iX) = Zero
+        Phi_IMD_F(:,:,:,iX) = Zero
+        Phi_IMD_R(:,:,:,iX) = Zero
         KernelTemperature(iX) = Zero
         KernelMuElectron (iX) = Zero
         KernelMuMuon     (iX) = Zero
@@ -509,8 +560,8 @@ CONTAINS
           DO iS = 1, nSpecies_Global
             IF( iE1 >= iE3 ) &
               Phi_NMS(iE3,iE1,iS,iX) = MagnitudeScale &
-                * ( Phout(iP13 + 2 * (iS-1),1) &
-                    + Phout(iP13 + 2 * (iS-1) + 1,1) )
+                * ( Phout(iNMS_MuonMinus(iS),1) &
+                    + Phout(iNMS_MuonPlus(iS),1) )
           END DO
         ELSE IF( iE1 <= iE3 )THEN
           Phi_NMS(iE1,iE3,:,iX) = Zero
@@ -519,34 +570,34 @@ CONTAINS
         END IF
 
         IF( IncludeLFE .AND. ActiveLFE(iX) )THEN
-          Phi_LFE_F(iE1,iE3,iChannelNu, iX) = MagnitudeScale * Phout(iP25,1)
-          Phi_LFE_F(iE1,iE3,iChannelNub,iX) = MagnitudeScale * Phout(iP27,1)
-          Phi_LFE_R(iE3,iE1,iChannelNu,iX) = MagnitudeScale * Phout(iP25+1,1)
-          Phi_LFE_R(iE3,iE1,iChannelNub,iX) = MagnitudeScale * Phout(iP27+1,1)
+          Phi_LFE_F(iE1,iE3,iChannelNu, iX) = MagnitudeScale * Phout(iLFE_Nu_Forward,1)
+          Phi_LFE_F(iE1,iE3,iChannelNub,iX) = MagnitudeScale * Phout(iLFE_Nub_Forward,1)
+          Phi_LFE_R(iE3,iE1,iChannelNu,iX) = MagnitudeScale * Phout(iLFE_Nu_Reverse,1)
+          Phi_LFE_R(iE3,iE1,iChannelNub,iX) = MagnitudeScale * Phout(iLFE_Nub_Reverse,1)
         ELSE
           Phi_LFE_F(iE1,iE3,:,iX) = Zero
           Phi_LFE_R(iE1,iE3,:,iX) = Zero
         END IF
 
         IF( IncludeLFC .AND. ActiveLFC(iX) )THEN
-          Phi_LFC_F(iE1,iE3,iChannelNu, iX) = MagnitudeScale * Phout(iP29,1)
-          Phi_LFC_F(iE1,iE3,iChannelNub,iX) = MagnitudeScale * Phout(iP31,1)
-          Phi_LFC_R(iE3,iE1,iChannelNu,iX) = MagnitudeScale * Phout(iP29+1,1)
-          Phi_LFC_R(iE3,iE1,iChannelNub,iX) = MagnitudeScale * Phout(iP31+1,1)
+          Phi_LFC_F(iE1,iE3,iChannelNu, iX) = MagnitudeScale * Phout(iLFC_Nu_Forward,1)
+          Phi_LFC_F(iE1,iE3,iChannelNub,iX) = MagnitudeScale * Phout(iLFC_Nub_Forward,1)
+          Phi_LFC_R(iE3,iE1,iChannelNu,iX) = MagnitudeScale * Phout(iLFC_Nu_Reverse,1)
+          Phi_LFC_R(iE3,iE1,iChannelNub,iX) = MagnitudeScale * Phout(iLFC_Nub_Reverse,1)
         ELSE
           Phi_LFC_F(iE1,iE3,:,iX) = Zero
           Phi_LFC_R(iE1,iE3,:,iX) = Zero
         END IF
 
         IF( IncludeIMD .AND. ActiveIMD(iX) )THEN
-          Phi_IMD_F(iE1,iE3,iChannelNu, iX) = MagnitudeScale * Phout(iP33,1)
-          Phi_IMD_F(iE1,iE3,iChannelNub,iX) = MagnitudeScale * Phout(iP34,1)
+          Phi_IMD_F(iE1,iE3,iChannelNu, iX) = MagnitudeScale * Phout(iIMD_Nu_Forward,1)
+          Phi_IMD_F(iE1,iE3,iChannelNub,iX) = MagnitudeScale * Phout(iIMD_Nub_Forward,1)
           Phi_IMD_R(iE1,iE3,iChannelNu, iX) = MagnitudeScale &
             * ScaleByExponential &
-                ( Phout(iP33,1), ( MuM - MuE - E1 - E3 ) / kT )
+                ( Phout(iIMD_Nu_Forward,1), ( MuM - MuE - E1 - E3 ) / kT )
           Phi_IMD_R(iE1,iE3,iChannelNub,iX) = MagnitudeScale &
             * ScaleByExponential &
-                ( Phout(iP34,1), ( MuE - MuM - E1 - E3 ) / kT )
+                ( Phout(iIMD_Nub_Forward,1), ( MuE - MuM - E1 - E3 ) / kT )
         ELSE
           Phi_IMD_F(iE1,iE3,:,iX) = Zero
           Phi_IMD_R(iE1,iE3,:,iX) = Zero
@@ -718,7 +769,8 @@ CONTAINS
     EnergyCorrection = Zero
     DO iS = 1, nSpecies_Global
     DO iE2 = 1, nE_Global
-      SumChi = Zero; SumR = Zero
+      SumChi = Zero
+      SumR = Zero
       DO iE1 = 1, nE_Global
         DetBal = DiscreteScatteringBalance &
           (F0(MIN(iE1,iE2),iS,iX),F0(MAX(iE1,iE2),iS,iX), &
@@ -765,14 +817,18 @@ CONTAINS
     REAL(DP) :: Event, Kf, Kr, Fa, Fb, NumberEvent, EventSign
     REAL(DP) :: NumberSource, NumberCorrection, EnergySource, EnergyCorrection
 
-    NumberSource = Zero; NumberCorrection = Zero
-    EnergySource = Zero; EnergyCorrection = Zero
+    NumberSource = Zero
+    NumberCorrection = Zero
+    EnergySource = Zero
+    EnergyCorrection = Zero
     DO iChannel = 1, 2
       EventSign = REAL(3-2*iChannel,DP)
       IF( iChannel == iChannelNu )THEN
-        iSa = iNuM;     iSb = iNuE
+        iSa = iNuM
+        iSb = iNuE
       ELSE
-        iSa = iNuM_Bar; iSb = iNuE_Bar
+        iSa = iNuM_Bar
+        iSb = iNuE_Bar
       END IF
       IF( iSa > nSpecies_Global .OR. iSb > nSpecies_Global ) CYCLE
 
@@ -813,177 +869,75 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-
-    INTEGER,  INTENT(in) :: iX
-    REAL(DP), INTENT(in) :: W2(:), Dnu(:,:,:)
-    INTEGER :: iChannel, iE1, iE3, iS1, iS3
-    REAL(DP) :: EventSign
-    REAL(DP) :: Kf, Kr, F1, F3
-    TYPE(RetainedReal) :: Event, NumberEvent
-    TYPE(RetainedReal) :: NumberSource, EnergySource, Rate1, EnergyRow, RowWeight
-    ! Damping is a sum of nonnegative terms; signed events retain both words.
-    REAL(DP) :: Chi1
-    TYPE(RetainedReal) :: Rate3(nE_Global)
-    REAL(DP) :: Chi3(nE_Global)
-
-    NumberSource = Zero
-    EnergySource = Zero
-    DO iChannel = 1, 2
-      EventSign = REAL(3-2*iChannel,DP)
-      IF( iChannel == iChannelNu )THEN
-        iS1 = iNuE_Bar; iS3 = iNuM
+    ! Existing legacy nested-AA IMD rates, using ordinary DP arithmetic.
+    ! Phi_IMD_F is pair removal; Phi_IMD_R is pair production. One signed
+    ! Current supplies both radiation species and the opposite electron/muon
+    ! matter-lepton sources. W2(nE_Global) is the existing energy measure;
+    ! EnergyGrid is native energy, Dnu(energy,species,point) is occupation.
+    ! iX identifies one independent spatial node. Output R_GL/Chi_GL and
+    ! Source_GL are module-owned; callers must not alias Dnu with them.
+    ! AddInteractionSource is the existing compensated scalar-sum owner.
+    ! The two IMD charge channels have the unchanged physical mapping.
+    INTEGER,INTENT(in) :: iX
+    REAL(DP),INTENT(in) :: W2(:),Dnu(:,:,:)
+    INTEGER :: iChannel,iE1,iE3,iS1,iS3
+    REAL(DP) :: ChargeSign,Kf,Kr,F1,F3,Current,NumberCurrent,RowWeight
+    REAL(DP) :: NumberSource,NumberCorrection,EnergySource,EnergyCorrection
+    REAL(DP) :: Rate1,Rate1Correction,EnergyRow,EnergyRowCorrection,Chi1
+    REAL(DP) :: Rate3(nE_Global),Rate3Correction(nE_Global),Chi3(nE_Global)
+    NumberSource=Zero
+    NumberCorrection=Zero
+    EnergySource=Zero
+    EnergyCorrection=Zero
+    DO iChannel=1,2
+      ChargeSign=REAL(3-2*iChannel,DP)
+      IF(iChannel==iChannelNu)THEN
+        iS1=iNuE_Bar
+        iS3=iNuM
       ELSE
-        iS1 = iNuE;     iS3 = iNuM_Bar
+        iS1=iNuE
+        iS3=iNuM_Bar
       END IF
-      IF( iS1 > nSpecies_Global .OR. iS3 > nSpecies_Global ) CYCLE
-      Rate3 = Zero
-      Chi3 = Zero
-      DO iE1 = 1, nE_Global
-        F1 = Dnu(iE1,iS1,iX)
-        Rate1 = Zero
-        EnergyRow = Zero
-        RowWeight = Retain(W2(iE1))*PhaseNormalization
-        Chi1 = Zero
-        DO iE3 = 1, nE_Global
-          F3 = Dnu(iE3,iS3,iX)
-          Kf = Phi_IMD_F(iE1,iE3,iChannel,iX)
-          Kr = Phi_IMD_R(iE1,iE3,iChannel,iX)
-          Event = ComputeIMDEvent(Kf,Kr,F1,F3)
-          NumberEvent = MultiplyIMDEvent(W2(iE3),Event)
-          CALL AccumulateIMDEvent(EnergyRow,MultiplyIMDEvent(EnergyGrid(iE3),NumberEvent))
-          ! One retained event supplies both species and their fluid source.
-          CALL AccumulateIMDEvent(Rate1,NumberEvent,-One)
-          CALL AccumulateIMDEvent(Rate3(iE3),MultiplyIMDEvent(W2(iE1),Event),-One)
-          Chi1 = Chi1 + W2(iE3)*( Kf*F3 + Kr*(One-F3) )
-          Chi3(iE3) = Chi3(iE3) + W2(iE1)*( Kf*F1 + Kr*(One-F1) )
+      IF(iS1>nSpecies_Global.OR.iS3>nSpecies_Global)CYCLE
+      Rate3=Zero
+      Rate3Correction=Zero
+      Chi3=Zero
+      DO iE1=1,nE_Global
+        F1=Dnu(iE1,iS1,iX)
+        Rate1=Zero
+        Rate1Correction=Zero
+        EnergyRow=Zero
+        EnergyRowCorrection=Zero
+        RowWeight=W2(iE1)*PhaseNormalization
+        Chi1=Zero
+        DO iE3=1,nE_Global
+          F3=Dnu(iE3,iS3,iX)
+          Kf=Phi_IMD_F(iE1,iE3,iChannel,iX)
+          Kr=Phi_IMD_R(iE1,iE3,iChannel,iX)
+          Current=((Kf*F1)*F3)-(Kr*(One-F1))*(One-F3)
+          NumberCurrent=W2(iE3)*Current
+          CALL AddInteractionSource(EnergyGrid(iE3)*NumberCurrent,EnergyRow,EnergyRowCorrection)
+          CALL AddInteractionSource(-NumberCurrent,Rate1,Rate1Correction)
+          CALL AddInteractionSource(-W2(iE1)*Current,Rate3(iE3),Rate3Correction(iE3))
+          Chi1=Chi1+W2(iE3)*(Kf*F3+Kr*(One-F3))
+          Chi3(iE3)=Chi3(iE3)+W2(iE1)*(Kf*F1+Kr*(One-F1))
         END DO
-        NumberSource = NumberSource - EventSign*(RowWeight*Rate1)
-        EnergySource = EnergySource + RowWeight*(EnergyRow-EnergyGrid(iE1)*Rate1)
-        R_GL(iE1,iS1,iX,iGL_IMD) = RetainedValue(Rate1)
-        Chi_GL(iE1,iS1,iX,iGL_IMD) = Chi1
+        Rate1=Rate1+Rate1Correction
+        EnergyRow=EnergyRow+EnergyRowCorrection
+        CALL AddInteractionSource(-ChargeSign*(RowWeight*Rate1),NumberSource,NumberCorrection)
+        CALL AddInteractionSource(RowWeight*(EnergyRow-EnergyGrid(iE1)*Rate1),EnergySource,EnergyCorrection)
+        R_GL(iE1,iS1,iX,iGL_IMD)=Rate1
+        Chi_GL(iE1,iS1,iX,iGL_IMD)=Chi1
       END DO
-      DO iE3 = 1, nE_Global
-        R_GL(iE3,iS3,iX,iGL_IMD) = RetainedValue(Rate3(iE3))
-        Chi_GL(iE3,iS3,iX,iGL_IMD) = Chi3(iE3)
+      DO iE3=1,nE_Global
+        R_GL(iE3,iS3,iX,iGL_IMD)=Rate3(iE3)+Rate3Correction(iE3)
+        Chi_GL(iE3,iS3,iX,iGL_IMD)=Chi3(iE3)
       END DO
     END DO
-    Source_GL(2,iGL_IMD,iX) = RetainedValue(NumberSource)
-    Source_GL(1,iGL_IMD,iX) = -Source_GL(2,iGL_IMD,iX)
-    Source_GL(3,iGL_IMD,iX) = RetainedValue(EnergySource)
-
+    Source_GL(2,iGL_IMD,iX)=NumberSource+NumberCorrection
+    Source_GL(1,iGL_IMD,iX)=-Source_GL(2,iGL_IMD,iX)
+    Source_GL(3,iGL_IMD,iX)=EnergySource+EnergyCorrection
   END SUBROUTINE ComputeIMDPoint
-
-
-  PURE FUNCTION ComputeIMDEvent( Kf, Kr, F1, F3 ) RESULT(Event)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    REAL(DP), INTENT(in) :: Kf, Kr, F1, F3
-    TYPE(RetainedReal) :: Event
-    REAL(DP) :: H1, H3, L1, L3, P, EP, Q, EQ, R, ER, V, S, E
-    REAL(DP) :: SA, SB, AH, BH, AL, BL
-
-    H1 = One-F1
-    H3 = One-F3
-    L1 = (One-H1)-F1
-    L3 = (One-H3)-F3
-    P = Kf*F1
-    SA = 134217729.0_DP*Kf
-    SB = 134217729.0_DP*F1
-    AH = SA-(SA-Kf)
-    BH = SB-(SB-F1)
-    AL = Kf-AH
-    BL = F1-BH
-    EP = ((AH*BH-P)+AH*BL+AL*BH)+AL*BL
-    Q = P*F3
-    SA = 134217729.0_DP*P
-    SB = 134217729.0_DP*F3
-    AH = SA-(SA-P)
-    BH = SB-(SB-F3)
-    AL = P-AH
-    BL = F3-BH
-    EQ = ((AH*BH-Q)+AH*BL+AL*BH)+AL*BL
-    EQ = EQ+EP*F3
-    P = Kr*H1
-    SA = 134217729.0_DP*Kr
-    SB = 134217729.0_DP*H1
-    AH = SA-(SA-Kr)
-    BH = SB-(SB-H1)
-    AL = Kr-AH
-    BL = H1-BH
-    EP = ((AH*BH-P)+AH*BL+AL*BH)+AL*BL
-    EP = EP+Kr*L1
-    R = P*H3
-    SA = 134217729.0_DP*P
-    SB = 134217729.0_DP*H3
-    AH = SA-(SA-P)
-    BH = SB-(SB-H3)
-    AL = P-AH
-    BL = H3-BH
-    ER = ((AH*BH-R)+AH*BL+AL*BH)+AL*BL
-    ER = (ER+EP*H3)+P*L3
-    S = Q-R
-    V = S-Q
-    E = ((Q-(S-V))-(R+V))+(EQ-ER)
-    Event%High = S+E
-    V = Event%High-S
-    Event%Low = (S-(Event%High-V))+(E-V)
-  END FUNCTION ComputeIMDEvent
-
-
-  PURE FUNCTION MultiplyIMDEvent( Weight, Event ) RESULT(Term)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    REAL(DP), INTENT(in) :: Weight
-    TYPE(RetainedReal), INTENT(in) :: Event
-    TYPE(RetainedReal) :: Term
-    REAL(DP) :: SA, SB, AH, BH, AL, BL, P, E, V
-    P = Weight*Event%High
-    SA = 134217729.0_DP*Weight
-    SB = 134217729.0_DP*Event%High
-    AH = SA-(SA-Weight)
-    BH = SB-(SB-Event%High)
-    AL = Weight-AH
-    BL = Event%High-BH
-    E = ((AH*BH-P)+AH*BL+AL*BH)+AL*BL
-    E = E+Weight*Event%Low
-    Term%High = P+E
-    V = Term%High-P
-    Term%Low = (P-(Term%High-V))+(E-V)
-  END FUNCTION MultiplyIMDEvent
-
-
-  PURE SUBROUTINE AccumulateIMDEvent( Accumulator, Term, Sign_Option )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    TYPE(RetainedReal), INTENT(inout) :: Accumulator
-    TYPE(RetainedReal), INTENT(in) :: Term
-    REAL(DP), INTENT(in), OPTIONAL :: Sign_Option
-    REAL(DP) :: B, BL, S, V, E, H, L
-
-    B = Term%High
-    BL = Term%Low
-    IF( PRESENT(Sign_Option) )THEN
-      B = Sign_Option*B
-      BL = Sign_Option*BL
-    END IF
-    S = Accumulator%High+B
-    V = S-Accumulator%High
-    E = ((Accumulator%High-(S-V))+(B-V))+(Accumulator%Low+BL)
-    H = S+E
-    V = H-S
-    L = (S-(H-V))+(E-V)
-    Accumulator%High = H
-    Accumulator%Low = L
-  END SUBROUTINE AccumulateIMDEvent
 
 
   PURE SUBROUTINE AddInteractionSource( Value, Total, Correction )
@@ -1018,12 +972,14 @@ CONTAINS
 
     nX_Output = SIZE( Residual, 2 )
 
-    IF( SIZE(W2)         /= nE_Global .OR. &
-        SIZE(Residual,1) /= nGL .OR. &
-        SIZE(MagnitudeScale,1)    /= nGL .OR. &
-        SIZE(MagnitudeScale,2)    /= nX_Output .OR. &
-        nX_Output > nX_Global ) &
-      ERROR STOP 'Invalid general-lepton pairing diagnostic shape.'
+    IF( SIZE(W2)         /= nE_Global .OR. SIZE(Residual,1) /= nGL .OR. SIZE(MagnitudeScale,1)    /= nGL .OR. SIZE(MagnitudeScale,2)    /= nX_Output .OR. nX_Output > nX_Global )THEN
+    BLOCK
+      USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+      INTEGER :: AbortStatus
+      WRITE(*,'(A)')'Invalid general-lepton pairing diagnostic shape.'
+      CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+    END BLOCK
+    END IF
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
@@ -1043,7 +999,8 @@ CONTAINS
 
       ! NMS must conserve the number of every neutrino species.
       DO iS = 1, nSpecies_Global
-        A = Zero; B = Zero
+        A = Zero
+        B = Zero
         DO iE = 1, nE_Global
           A = A + W2(iE) * R_GL(iE,iS,iX,iGL_NMS)
           B = B + ABS( W2(iE) * R_GL(iE,iS,iX,iGL_NMS) )
@@ -1060,7 +1017,8 @@ CONTAINS
         ! cancellation between charge-conjugate reactions cannot hide an
         ! error.
         DO iProcess = iGL_LFE, iGL_LFC
-          A = Zero; B = Zero
+          A = Zero
+          B = Zero
           DO iE = 1, nE_Global
             A = A + W2(iE) &
                   * ( R_GL(iE,iNuE,iX,iProcess) &
@@ -1071,7 +1029,8 @@ CONTAINS
           Residual(iProcess,iX) = A
           MagnitudeScale   (iProcess,iX) = B
 
-          A = Zero; B = Zero
+          A = Zero
+          B = Zero
           DO iE = 1, nE_Global
             A = A + W2(iE) &
                   * ( R_GL(iE,iNuE_Bar,iX,iProcess) &
@@ -1087,7 +1046,8 @@ CONTAINS
 
         ! Each IMD charge channel preserves L_e+L_mu.  Again check the two
         ! channels separately.
-        A = Zero; B = Zero
+        A = Zero
+        B = Zero
         DO iE = 1, nE_Global
           A = A + W2(iE) &
                 * ( -R_GL(iE,iNuE_Bar,iX,iGL_IMD) &
@@ -1098,7 +1058,8 @@ CONTAINS
         Residual(iGL_IMD,iX) = A
         MagnitudeScale   (iGL_IMD,iX) = B
 
-        A = Zero; B = Zero
+        A = Zero
+        B = Zero
         DO iE = 1, nE_Global
           A = A + W2(iE) &
                 * ( R_GL(iE,iNuE,    iX,iGL_IMD) &

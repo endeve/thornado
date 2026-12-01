@@ -105,7 +105,11 @@ CONTAINS
         WRITE(*,*)
         WRITE(*,'(A4,A17,A5)') &
           '', 'Invalid Opacity: ', TRIM( Opacity )
-        STOP
+        BLOCK
+          USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+          INTEGER :: AbortStatus
+          CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+        END BLOCK
 
     END SELECT
 

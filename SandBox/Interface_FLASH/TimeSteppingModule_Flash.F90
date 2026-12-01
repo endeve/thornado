@@ -31,11 +31,8 @@ MODULE TimeSteppingModule_Flash
   USE TwoMoment_DiscretizationModule_Collisions_Neutrinos, ONLY: &
     ComputeIncrement_TwoMoment_Implicit
 #ifdef TWOMOMENT_ORDER_V
-  USE TwoMoment_DiscretizationModule_Streaming, ONLY: &
-    SourceAwareImplicitOpacityAvailable
-  USE TwoMoment_DiscretizationModule_Collisions_Neutrinos, ONLY: &
-    ComputeIncrement_TwoMoment_Explicit => ComputeIncrement_TwoMoment_Explicit_AP, &
-    nQ, nC
+  USE TwoMoment_DiscretizationModule_Streaming, ONLY: ComputeIncrement_TwoMoment_Explicit
+  USE TwoMoment_DiscretizationModule_Collisions_Neutrinos, ONLY: nQ,nC
 #endif
   USE TwoMoment_PositivityLimiterModule, ONLY: &
     ApplyPositivityLimiter_TwoMoment
@@ -239,7 +236,6 @@ CONTAINS
     uDR = Zero
 
 #ifdef TWOMOMENT_ORDER_V
-    SourceAwareImplicitOpacityAvailable = .FALSE.
 #endif
 
 #if defined(THORNADO_OMP_OL)
@@ -477,12 +473,12 @@ CONTAINS
     ELSE
 
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-      !$ACC PRESENT( T0_R, iZ_B1, iZ_E1 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
+    !$ACC PRESENT( T0_R, iZ_B1, iZ_E1 )
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
       DO iS = 1, nSpecies
         DO iCR = 1, nCR
@@ -569,7 +565,7 @@ CONTAINS
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
     !$ACC PRESENT( Q1_R, iZ_B1, iZ_E1 )
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
       DO iS = 1, nSpecies
         DO iCR = 1, nCR
@@ -588,12 +584,12 @@ CONTAINS
       END DO
 
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-      !$ACC PRESENT( Q1_F, iZ_B1, iZ_E1 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( Q1_F, iZ_B1, iZ_E1 )
 #elif defined(THORNADO_OMP)
-      !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
       DO iCF = 1, nCF
         DO iZ4 = iZ_B1(4), iZ_E1(4)
@@ -702,11 +698,11 @@ CONTAINS
       iZ_E0_SW = iZ_E0 + iZ_SW
 
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE &
-      !$OMP TO( iX_B0_SW, iX_E0_SW, iZ_B0_SW, iZ_E0_SW, iZ_SW_P )
+    !$OMP TARGET UPDATE &
+    !$OMP TO( iX_B0_SW, iX_E0_SW, iZ_B0_SW, iZ_E0_SW, iZ_SW_P )
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE &
-      !$ACC DEVICE( iX_B0_SW, iX_E0_SW, iZ_B0_SW, iZ_E0_SW, iZ_SW_P )
+    !$ACC UPDATE &
+    !$ACC DEVICE( iX_B0_SW, iX_E0_SW, iZ_B0_SW, iZ_E0_SW, iZ_SW_P )
 #endif
 
       ! --- Explicit Step (Radiation Only) ---
@@ -736,12 +732,12 @@ CONTAINS
       ELSE
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-        !$ACC PRESENT( T1_R, iZ_B1, iZ_E1 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
+    !$ACC PRESENT( T1_R, iZ_B1, iZ_E1 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -856,12 +852,12 @@ CONTAINS
         END DO
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( Q1_F, iZ_B1, iZ_E1 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( Q1_F, iZ_B1, iZ_E1 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
           DO iZ4 = iZ_B1(4), iZ_E1(4)
@@ -1336,12 +1332,12 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = iX_B0(3), iX_E0(3)
@@ -1372,12 +1368,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = iX_B0(3), iX_E0(3)
@@ -1410,15 +1406,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX1 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX1 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX1 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX1 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX1 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX1 )
 #endif
         DO iX3 = iX_B0(3), iX_E0(3)
         DO iX2 = iX_B0(2), iX_E0(2)
@@ -1455,15 +1451,15 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX1 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX1 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX1 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX1 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX1 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX1 )
 #endif
         DO iX3 = iX_B0(3), iX_E0(3)
         DO iX2 = iX_B0(2), iX_E0(2)
@@ -1502,15 +1498,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX1 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX1 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX1 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX1 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX1 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX1 )
 #endif
         DO iX3 = iX_B0(3), iX_E0(3)
         DO iX2 = iX_B0(2), iX_E0(2)
@@ -1547,12 +1543,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = iX_B0(3), iX_E0(3)
@@ -1608,12 +1604,12 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = iX_B0(3), iX_E0(3)
@@ -1644,12 +1640,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = iX_B0(3), iX_E0(3)
@@ -1682,15 +1678,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX2 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX2 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX2 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX2 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX2 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX2 )
 #endif
         DO iX3 = iX_B0(3), iX_E0(3)
         DO iX2 = 1, swX2
@@ -1727,15 +1723,15 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX2 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX2 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX2 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX2 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX2 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX2 )
 #endif
         DO iX3 = iX_B0(3), iX_E0(3)
         DO iX2 = 1, swX2
@@ -1774,15 +1770,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX2 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX2 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX2 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX2 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX2 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX2 )
 #endif
         DO iX3 = iX_B0(3), iX_E0(3)
         DO iX2 = 1, swX2
@@ -1819,12 +1815,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = iX_B0(3), iX_E0(3)
@@ -1880,12 +1876,12 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = 1, swX3
@@ -1916,12 +1912,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = 1, swX3
@@ -1954,15 +1950,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX3 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX3 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX3 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX3 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX3 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX3 )
 #endif
         DO iX3 = 1, swX3
         DO iX2 = iX_B0(2), iX_E0(2)
@@ -1999,15 +1995,15 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX3 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX3 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX3 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX3 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX3 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX3 )
 #endif
         DO iX3 = 1, swX3
         DO iX2 = iX_B0(2), iX_E0(2)
@@ -2046,15 +2042,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX3 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX3 )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-        !$ACC PRIVATE( iNX, jNX, jNX3 ) &
-        !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNX, jNX, jNX3 ) &
+    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(6) &
-        !$OMP PRIVATE( iNX, jNX, jNX3 )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNX, jNX, jNX3 )
 #endif
         DO iX3 = 1, swX3
         DO iX2 = iX_B0(2), iX_E0(2)
@@ -2091,12 +2087,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-        !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PRESENT( U, iX_B0, iX_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = 1, swX3
@@ -2155,12 +2151,12 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2197,12 +2193,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2241,15 +2237,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2301,15 +2297,15 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2363,15 +2359,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2423,12 +2419,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2495,12 +2491,12 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2537,12 +2533,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2581,15 +2577,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2641,15 +2637,15 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2704,15 +2700,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2764,12 +2760,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2836,12 +2832,12 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2878,12 +2874,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2922,15 +2918,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -2982,15 +2978,15 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -3045,15 +3041,15 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
-        !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
+    !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(10) &
-        !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
+    !$OMP PARALLEL DO COLLAPSE(10) &
+    !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
@@ -3105,12 +3101,12 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-        !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
+    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
 #elif defined(THORNADO_OMP)
-        !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR

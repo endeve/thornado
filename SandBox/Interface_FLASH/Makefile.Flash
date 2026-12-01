@@ -128,7 +128,6 @@ OBJS = \
        NeutrinoOpacitiesComputationModule.o \
        NeutrinoLeptonInteractionsModule.o \
        NeutrinoElectronScatteringModule.o \
-       TwoMoment_RetainedArithmeticModule.o \
        ThornadoInitializationModule.o \
        TimeSteppingModule_Flash.o
 
@@ -136,10 +135,19 @@ ifeq ($(TWOMOMENT_ORDER),ORDER_V)
 OBJS += \
        TwoMoment_TroubledCellIndicatorModule.o \
        TwoMoment_OpacityModule.o \
-       TwoMoment_DiscretizationModule_Collisions.o \
-       TwoMoment_CollisionOperatorModule_OrderV.o \
-       TwoMoment_RadiationStateRecoveryModule_OrderV.o \
-       TwoMoment_NewtonSolverModule_OrderV.o
+       TwoMoment_DiscretizationModule_Collisions.o
+# CPU experimental balanced-AA values-only objects. No Newton/retained backend.
+OBJS += \
+       DiscreteEquilibriumModule.o \
+       TwoMoment_CollisionTypesModule.o \
+       TwoMoment_CollisionLinearAlgebraModule_OrderV.o \
+       TwoMoment_DiscreteCollisionModule_OrderV.o \
+       TwoMoment_CollisionCoefficientsModule.o \
+       TwoMoment_CappedLossModule_OrderV.o \
+       TwoMoment_CoupledNativeStateModule_OrderV.o \
+       TwoMoment_CoupledLeptonExchangeModule_OrderV.o \
+       TwoMoment_CoupledAndersonSolverModule_OrderV.o
+
 endif
 
 ifeq ($(USE_CUDA),TRUE)
@@ -178,44 +186,42 @@ $(LIBNAME): $(OBJS)
 
 .SUFFIXES: .f90 .F90
 %.o %.mod : %.f90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS)) $(DEFINES) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS)) $(FLAGS) $(DEFINES) $< -o $@
 %.o %.mod : %.F90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(DEFINES) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $< -o $@
 
 # The FLASH bridge does not include Makefile_TwoMoment_ObjectFiles, which
 # carries these rules in standalone builds. Preserve the same IEEE
 # arithmetic here, even when the host OPT flags enable reassociation/FMA.
-# A site Makefile.h can supply RETAINED_FP_FLAGS for another compiler.
-ifndef RETAINED_FP_FLAGS
-RETAINED_COMPILER_VERSION := $(shell $(FCOMP) --version 2>/dev/null)
-ifneq ($(findstring GNU,$(RETAINED_COMPILER_VERSION)),)
-RETAINED_FP_FLAGS = -fno-fast-math -fprotect-parens -ffp-contract=off
+# A site Makefile.h can supply COLLISION_FP_FLAGS for another compiler.
+ifndef COLLISION_FP_FLAGS
+COLLISION_COMPILER_VERSION := $(shell $(FCOMP) --version 2>/dev/null)
+ifneq ($(findstring GNU,$(COLLISION_COMPILER_VERSION)),)
+COLLISION_FP_FLAGS = -fno-fast-math -fprotect-parens -ffp-contract=off
 else ifneq ($(filter %nvfortran %pgfortran,$(firstword $(FCOMP))),)
-RETAINED_FP_FLAGS = -Kieee -Mnofma
-else ifneq ($(findstring nvfortran,$(RETAINED_COMPILER_VERSION)),)
-RETAINED_FP_FLAGS = -Kieee -Mnofma
-else ifneq ($(findstring pgfortran,$(RETAINED_COMPILER_VERSION)),)
-RETAINED_FP_FLAGS = -Kieee -Mnofma
-else ifneq ($(findstring Intel,$(RETAINED_COMPILER_VERSION)),)
-RETAINED_FP_FLAGS = -fp-model strict -no-fma
-else ifneq ($(findstring Cray,$(RETAINED_COMPILER_VERSION)),)
+COLLISION_FP_FLAGS = -Kieee -Mnofma
+else ifneq ($(findstring nvfortran,$(COLLISION_COMPILER_VERSION)),)
+COLLISION_FP_FLAGS = -Kieee -Mnofma
+else ifneq ($(findstring pgfortran,$(COLLISION_COMPILER_VERSION)),)
+COLLISION_FP_FLAGS = -Kieee -Mnofma
+else ifneq ($(findstring Intel,$(COLLISION_COMPILER_VERSION)),)
+COLLISION_FP_FLAGS = -fp-model strict -no-fma
+else ifneq ($(findstring Cray,$(COLLISION_COMPILER_VERSION)),)
 # HPE crayftn documents fp0 as disabling expression factoring/tree
 # balancing and FMA; nofma makes the contraction requirement explicit.
-RETAINED_FP_FLAGS = -hfp0 -hnofma
-else ifneq ($(findstring Flang,$(RETAINED_COMPILER_VERSION)),)
-RETAINED_FP_FLAGS = -fno-fast-math -ffp-contract=off
-else ifneq ($(findstring flang,$(RETAINED_COMPILER_VERSION)),)
-RETAINED_FP_FLAGS = -fno-fast-math -ffp-contract=off
+COLLISION_FP_FLAGS = -hfp0 -hnofma
+else ifneq ($(findstring Flang,$(COLLISION_COMPILER_VERSION)),)
+COLLISION_FP_FLAGS = -fno-fast-math -ffp-contract=off
+else ifneq ($(findstring flang,$(COLLISION_COMPILER_VERSION)),)
+COLLISION_FP_FLAGS = -fno-fast-math -ffp-contract=off
 else
-$(error Set RETAINED_FP_FLAGS in Makefile.h to strict IEEE/no-reassociation/no-FMA flags for $(FCOMP))
+$(error Set COLLISION_FP_FLAGS in Makefile.h to strict IEEE/no-reassociation/no-FMA flags for $(FCOMP))
 endif
 endif
 
-TwoMoment_RetainedArithmeticModule.o TwoMoment_CollisionOperatorModule_OrderV.o \
-TwoMoment_RadiationStateRecoveryModule_OrderV.o TwoMoment_NewtonSolverModule_OrderV.o \
 TwoMoment_NeutrinoMatterSolverModule.o NeutrinoLeptonInteractionsModule.o NeutrinoOpacitiesComputationModule.o \
 TimeSteppingModule_Flash.o: %.o: %.F90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(DEFINES) $(RETAINED_FP_FLAGS) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $(COLLISION_FP_FLAGS) $< -o $@
 
 .PHONY: clean
 clean:

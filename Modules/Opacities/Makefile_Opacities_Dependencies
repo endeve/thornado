@@ -29,6 +29,8 @@ OpacityModule_TABLE.o: \
   wlGridModule.o \
   wlInterpolationUtilitiesModule.o \
   wlSemiLeptonicOpacityModule2D.o \
+  wlNeutralCurrentCorrectionsModule.o \
+  wlEosConstantsModule.o \
   wlLeptonicOpacityTableIOModule.o \
   EquationOfStateModule_TABLE.o \
   KindModule.o \
@@ -52,7 +54,9 @@ NeutrinoOpacitiesModule.o: \
   NeutrinoOpacitiesModule.f90
 
 NeutrinoOpacitiesComputationModule.o: \
-  TwoMoment_RetainedArithmeticModule.o \
+  MeshModule.o \
+  ReferenceElementModule.o \
+  ReferenceElementModule_Lagrange.o \
   KindModule.o \
   PhysicalConstantsModule.o \
   UnitsModule.o \
@@ -68,7 +72,6 @@ NeutrinoOpacitiesComputationModule.o: \
 ifeq ($(MICROPHYSICS),WEAKLIB)
 ifndef LIBNAME
 NeutrinoOpacitiesComputationModule.o: \
-  TwoMoment_RetainedArithmeticModule.o \
   wlSemiLeptonicOpacityIntegrationModule2D.o
 endif
 endif
@@ -76,7 +79,6 @@ endif
 NeutrinoLeptonInteractionsModule.o: \
   NeutrinoOpacitiesComputationModule.o \
   KindModule.o \
-  TwoMoment_RetainedArithmeticModule.o \
   UnitsModule.o \
   EquationOfStateModule_TABLE.o \
   RadiationFieldsModule.o \
@@ -104,3 +106,28 @@ NeutrinoLeptonInteractionsModule.o: \
 NeutrinoElectronScatteringModule.o: wlLeptonicTableSourceModule.o wlChargedLeptonScatteringTableModule.o
 endif
 endif
+
+# Direct WeakLib module imports are prerequisites even for isolated builds.
+ifeq ($(MICROPHYSICS),WEAKLIB)
+ifndef LIBNAME
+NeutrinoOpacitiesComputationModule.o: wlOpacityTableModule.o \
+  wlInterpolationModule.o \
+  wlInterpolationUtilitiesModule.o \
+  wlOpacityFieldsModule.o \
+  wlNeutralCurrentCorrectionsModule.o \
+  wlCalculateAbEmOpacityModule.o \
+  wlEosConstantsModule.o \
+  wlSemiLeptonicOpacityIntegrationModule2D.o
+endif
+endif
+
+ifeq ($(MICROPHYSICS),WEAKLIB)
+ifndef LIBNAME
+NeutrinoOpacitiesComputationModule.o: wlSemiLeptonicOpacityModule2D.o
+NeutrinoLeptonInteractionsModule.o: wlLeptonicOpacityTableModule.o wlChargedLeptonScatteringTableModule.o wlLeptonicOpacityTableIOModule.o
+endif
+OpacityModule_TABLE.o: TwoMoment_DiscreteCollisionModule_OrderV.o PhysicalConstantsModule.o
+endif
+DiscreteEquilibriumModule.o: KindModule.o DiscreteEquilibriumModule.F90
+
+NeutrinoOpacitiesComputationModule.o: DiscreteEquilibriumModule.o

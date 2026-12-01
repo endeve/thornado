@@ -7,11 +7,9 @@ MODULE NeutrinoOpacitiesComputationModule
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: ERROR_UNIT
   USE mpi, ONLY: MPI_COMM_WORLD, MPI_ABORT
 
+  USE DiscreteEquilibriumModule, ONLY: LimitEquilibriumValues
   USE KindModule, ONLY: &
     DP, Zero, One, SqrtTiny, Pi, TwoPi, FourPi
-  USE TwoMoment_RetainedArithmeticModule, ONLY: &
-    RetainedReal, Retain, RetainedValue, RetainedAbs, &
-    ASSIGNMENT(=), OPERATOR(+), OPERATOR(-), OPERATOR(*), OPERATOR(/)
   USE PhysicalConstantsModule, ONLY: &
     AvogadroConstantMKS, &
     SpeedOfLightCGS, &
@@ -57,7 +55,9 @@ MODULE NeutrinoOpacitiesComputationModule
     ComputeProtonEffectiveMass_TABLE, &
     ComputeNeutronSelfEnergy_TABLE, &
     ComputeProtonSelfEnergy_TABLE
-  USE OpacityModule_TABLE, ONLY: &
+  USE OpacityModule_TABLE, ONLY: GetCollisionKernelScale,UnitNNS,UnitNES,UnitPair,Brem_const, &
+    FermiDirac_Scalar, &
+    DivideByFermiDirac, &
 #ifdef MICROPHYSICS_WEAKLIB
     OS_EmAb, OS_Iso, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
     EmAb_T, Iso_T, NNS_T, NES_T, Pair_T, Brem_T, &
@@ -207,18 +207,6 @@ MODULE NeutrinoOpacitiesComputationModule
   REAL(DP), PARAMETER :: UnitEC   = One / Centimeter
   REAL(DP), PARAMETER :: UnitEC2  = One / Kilometer
   REAL(DP), PARAMETER :: UnitES   = One / ( Centimeter * MeV**2 )
-  REAL(DP), PARAMETER :: UnitNNS  = One / ( Centimeter * MeV**3 ) !Check this! TODO
-  REAL(DP), PARAMETER :: UnitNES  = One / ( Centimeter * MeV**3 )
-  REAL(DP), PARAMETER :: UnitPair = One / ( Centimeter * MeV**3 )
-  REAL(DP), PARAMETER :: UnitBrem = One / ( Centimeter * MeV**3 )
-
-  REAL(DP), PARAMETER :: C_A      = -1.26d0/2.0d0 ! C_A from HR98
-  REAL(DP), PARAMETER :: G_F      = 1.166d-11 ! G_F from HR98 in [MeV**-2]
-  REAL(DP), PARAMETER :: nb_14    = AvogadroConstantMKS * 1d14
-  REAL(DP), PARAMETER :: Brem_const = C_A**2 * G_F**2 * nb_14 &
-                                    * hbarMeVs**2 * SpeedOfLightCGS**2 &
-                                    / TwoPi**3 * UnitBrem
-
   REAL(dp), PARAMETER :: Alpha_Brem(3) = [ 1.0d0, 1.0d0, 28.d0/3.d0 ]
   REAL(dp), PARAMETER :: coeff = 2.0d0 &
                                * (Pi*SpeedOfLightCGS)**2 &
@@ -267,21 +255,9 @@ MODULE NeutrinoOpacitiesComputationModule
 CONTAINS
 
 
-  PURE FUNCTION GetCollisionKernelScale( Process ) RESULT(MagnitudeScale)
-    INTEGER, INTENT(in) :: Process
-    REAL(DP) :: MagnitudeScale
-    MagnitudeScale = One
-    SELECT CASE(Process)
-      CASE(1)
-        MagnitudeScale = UnitNNS
-      CASE(2)
-        MagnitudeScale = UnitNES
-      CASE(3,4)
-        MagnitudeScale = UnitPair
-      CASE(5)
-        MagnitudeScale = 3.0_DP*Brem_const
-    END SELECT
-  END FUNCTION GetCollisionKernelScale
+
+
+
 
 
   PURE FUNCTION DiscreteScatteringBalance( Low, High, LowEnergy, HighEnergy, Temperature ) RESULT( Factor )
@@ -347,6 +323,7 @@ CONTAINS
       Reverse = Forward*DiscreteScatteringBalance(B,A)
     END IF
   END SUBROUTINE BalanceDiscreteScattering
+
 
   PURE SUBROUTINE BalanceDiscretePair( Production, Annihilation, A, B )
 #if defined(THORNADO_OMP_OL)
@@ -436,7 +413,8 @@ CONTAINS
   SUBROUTINE ComputeEquilibriumDistributions &
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, D, T, Ye, Ym, f0, &
       OpacityMask_Option, ElectronChargedCurrentMask_Option, &
-      MuonChargedCurrentMask_Option, Retained_Option )
+      MuonChargedCurrentMask_Option &
+      )
 
     ! --- Equilibrium Neutrino Distributions (Multiple D,T,Y) ---
 
@@ -449,7 +427,6 @@ CONTAINS
     REAL(DP), INTENT(in)  :: Ye(iX_B:iX_E)
     REAL(DP), INTENT(in)  :: Ym(iX_B:iX_E)
     REAL(DP), INTENT(out) :: f0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
-    TYPE(RetainedReal), INTENT(out), OPTIONAL :: Retained_Option(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     LOGICAL, INTENT(in), OPTIONAL :: OpacityMask_Option(:,iX_B:)
     LOGICAL, INTENT(in), OPTIONAL :: &
       ElectronChargedCurrentMask_Option(iX_B:iX_E)
@@ -473,13 +450,6 @@ CONTAINS
     !$ACC COPYIN( E, D, T, Ye, Ym )
 #endif
 
-    IF( PRESENT(Retained_Option) )THEN
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA MAP(alloc: Retained_Option)
-#elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA CREATE(Retained_Option)
-#endif
-    END IF
 
     ! --- Compute Chemical Potentials ---
 
@@ -530,17 +500,7 @@ CONTAINS
         M = Zero
       END IF
 
-      IF( PRESENT(Retained_Option) )THEN
-        CALL FermiDiracPair(E(iE),M,kT,f0(iE,iS,iX),Vacancy,Susceptibility)
-        IF( E(iE)>=M )THEN
-          Retained_Option(iE,iS,iX)=Retain(f0(iE,iS,iX))
-        ELSE
-          Retained_Option(iE,iS,iX)=One-Retain(Vacancy)
-        END IF
-        f0(iE,iS,iX)=RetainedValue(Retained_Option(iE,iS,iX))
-      ELSE
-        f0(iE,iS,iX)=FermiDirac_Scalar(E(iE),M,kT)
-      END IF
+      f0(iE,iS,iX)=FermiDirac_Scalar(E(iE),M,kT)
 
     END DO
     END DO
@@ -560,19 +520,13 @@ CONTAINS
     !$ACC COPYOUT( f0 )
 #endif
 
-    IF( PRESENT(Retained_Option) )THEN
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP(from: Retained_Option)
-#elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA COPYOUT(Retained_Option)
-#endif
-    END IF
 
   END SUBROUTINE ComputeEquilibriumDistributions
 
 
   SUBROUTINE LimitEquilibriumDistributions_DG &
-    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, f0, f0_Max_Option, Retained_Option )
+    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, f0, f0_Max_Option, &
+      Error_Option )
 
     ! --- Equilibrium Neutrino Distributions (Multiple D,T,Y) ---
 
@@ -582,17 +536,19 @@ CONTAINS
     REAL(DP), INTENT(in)   , TARGET :: E(iE_B:iE_E)
     REAL(DP), INTENT(inout), TARGET :: f0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(in),  OPTIONAL :: f0_Max_Option
-    TYPE(RetainedReal), INTENT(inout), OPTIONAL, TARGET :: Retained_Option(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
+
+    INTEGER, INTENT(out), OPTIONAL :: Error_Option
+    INTEGER :: LimiterError, AbortError
 
     REAL(DP), POINTER :: E_Q(:,:), f0_Q(:,:,:,:)
 
     REAL(DP), ALLOCATABLE :: f0_K(:,:,:)
-    TYPE(RetainedReal), POINTER :: Retained_Q(:,:,:,:)
-    TYPE(RetainedReal), ALLOCATABLE :: Retained_K(:,:,:)
-    TYPE(RetainedReal) :: SumWeight,SumTarget,Minimum,Maximum,PopulationFloor,Face,ThetaRetained,Ratio
 
     REAL(DP) :: EnergyScale, EnergyWeight, N_K, V_K, f0_Min, f0_Max, f0_P, Min_K, Max_K, Theta
     INTEGER  :: iE, iS, iX, iNodeE, iP_E, nE, nS, nX
+
+    LimiterError = 0
+    IF( PRESENT(Error_Option) ) Error_Option = 0
 
     IF ( PRESENT( f0_Max_Option ) ) THEN
       f0_Max = MIN( f0_Max_Option, One - EPSILON( One ) )
@@ -604,236 +560,46 @@ CONTAINS
     nS = ( iS_E - iS_B + 1 )
     nX = ( iX_E - iX_B + 1 )
 
-    IF( PRESENT(Retained_Option) )THEN
       E_Q(1:nDOFE,1:nE)=>E(:)
       f0_Q(1:nDOFE,1:nE,1:nS,1:nX)=>f0(:,:,:)
-      Retained_Q(1:nDOFE,1:nE,1:nS,1:nX)=>Retained_Option(:,:,:)
-      ALLOCATE(Retained_K(nE,nS,nX))
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA MAP(to:E,Retained_Option) MAP(alloc:f0,Retained_K)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE(SumWeight,SumTarget,EnergyScale,EnergyWeight,iNodeE)
-#elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA COPYIN(E,Retained_Option) CREATE(f0,Retained_K)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE(SumWeight,SumTarget,EnergyScale,EnergyWeight,iNodeE) &
-    !$ACC PRESENT(WeightsE)
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE(SumWeight,SumTarget,EnergyScale,EnergyWeight,iNodeE)
-#endif
+      ALLOCATE(f0_K(nE,nS,nX))
       DO iX=1,nX
       DO iS=1,nS
-      DO iE=1,nE
-        EnergyScale=MAXVAL(ABS(E_Q(:,iE)))
-        SumWeight=Zero
-        SumTarget=Zero
-        DO iNodeE=1,nDOFE
-          EnergyWeight=WeightsE(iNodeE)*(E_Q(iNodeE,iE)/EnergyScale)**2
-          SumWeight=SumWeight+EnergyWeight
-          SumTarget=SumTarget+EnergyWeight*Retained_Q(iNodeE,iE,iS,iX)
-        END DO
-        Retained_K(iE,iS,iX)=SumTarget/SumWeight
-        IF( RetainedValue(Retained_K(iE,iS,iX)-f0_Max)>Zero )THEN
-          Retained_K(iE,iS,iX)=f0_Max
-          DO iNodeE=1,nDOFE
-            Retained_Q(iNodeE,iE,iS,iX)=f0_Max
-          END DO
+        CALL LimitEquilibriumValues(E_Q,WeightsE,InterpMat_E, &
+          f0_Q(:,:,iS,iX),f0_Max,f0_K(:,iS,iX),LimiterError)
+        IF( LimiterError/=0 )THEN
+          CALL CheckLimiterStatus
+          RETURN
         END IF
       END DO
       END DO
-      END DO
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE(PopulationFloor,Minimum,Maximum,Face,ThetaRetained,Ratio,iNodeE,iP_E)
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE(PopulationFloor,Minimum,Maximum,Face,ThetaRetained,Ratio,iNodeE,iP_E) &
-    !$ACC PRESENT(InterpMat_E)
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE(PopulationFloor,Minimum,Maximum,Face,ThetaRetained,Ratio,iNodeE,iP_E)
-#endif
-      DO iX=1,nX
-      DO iS=1,nS
-      DO iE=1,nE
-        PopulationFloor=Zero
-        IF( iE<nE )THEN
-          PopulationFloor=Retained_K(iE+1,iS,iX)
-        ELSE IF( nE>1 )THEN
-          IF( RetainedValue(Retained_K(nE-1,iS,iX))>Zero ) &
-            PopulationFloor=Retained_K(nE,iS,iX)*(Retained_K(nE,iS,iX)/Retained_K(nE-1,iS,iX))
-        END IF
-        Minimum=PopulationFloor
-        Maximum=f0_Max
-        DO iP_E=1,nDOFE+2
-          ! Difference form preserves the polynomial's partition of unity.
-          Face=Retained_Q(1,iE,iS,iX)
-          DO iNodeE=2,nDOFE
-            Face=Face+InterpMat_E(iP_E,iNodeE) &
-              *(Retained_Q(iNodeE,iE,iS,iX)-Retained_Q(1,iE,iS,iX))
-          END DO
-          IF( RetainedValue(Face-Minimum)<Zero ) Minimum=Face
-          IF( RetainedValue(Face-Maximum)>Zero ) Maximum=Face
-        END DO
-        IF( RetainedValue(Minimum-PopulationFloor)<Zero .OR. RetainedValue(Maximum-f0_Max)>Zero )THEN
-          ThetaRetained=One
-          Ratio=RetainedAbs((PopulationFloor-Retained_K(iE,iS,iX))/(Minimum-Retained_K(iE,iS,iX)+SqrtTiny))
-          IF( RetainedValue(Ratio-ThetaRetained)<Zero ) ThetaRetained=Ratio
-          Ratio=RetainedAbs((Retain(f0_Max)-Retained_K(iE,iS,iX))/(Maximum-Retained_K(iE,iS,iX)+SqrtTiny))
-          IF( RetainedValue(Ratio-ThetaRetained)<Zero ) ThetaRetained=Ratio
-          DO iNodeE=1,nDOFE
-            Retained_Q(iNodeE,iE,iS,iX)=(One-ThetaRetained)*Retained_K(iE,iS,iX) &
-              +ThetaRetained*Retained_Q(iNodeE,iE,iS,iX)
-          END DO
-        END IF
-        DO iNodeE=1,nDOFE
-          f0_Q(iNodeE,iE,iS,iX)=RetainedValue(Retained_Q(iNodeE,iE,iS,iX))
-        END DO
-      END DO
-      END DO
-      END DO
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP(from:f0,Retained_Option) MAP(release:E,Retained_K)
-#elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA COPYOUT(f0,Retained_Option) DELETE(E,Retained_K)
-#endif
-      DEALLOCATE(Retained_K)
+      CALL CheckLimiterStatus
       RETURN
-    END IF
 
-    ALLOCATE( f0_K(nE,nS,nX) )
+  CONTAINS
 
-    ! --- Permute Data ---
+    SUBROUTINE CheckLimiterStatus
 
-    E_Q (1:nDOFE,1:nE)           => E (:)
-    f0_Q(1:nDOFE,1:nE,1:nS,1:nX) => f0(:,:,:)
+      ! A mean outside its bounds cannot be repaired by mean-preserving
+      ! contraction. Return it to an evaluator that requested status.
 
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: f0_K ) &
-    !$OMP MAP( to: E, f0 )
-#elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA &
-    !$ACC CREATE( f0_K ) &
-    !$ACC COPYIN( E, f0 )
-#endif
-
-    ! --- Cell Average of Equilibrium Distributions ---
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
-    !$OMP PRIVATE( V_K, N_K, EnergyScale, EnergyWeight )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( V_K, N_K, EnergyScale, EnergyWeight ) &
-    !$ACC PRESENT( WeightsE )
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( V_K, N_K, EnergyScale, EnergyWeight )
-#endif
-    DO iX = 1, nX
-    DO iS = 1, nS
-    DO iE = 1, nE
-
-      V_K = Zero
-      N_K = Zero
-
-      ! The common energy scale cancels from the weighted average.
-      EnergyScale = MAXVAL( ABS(E_Q(:,iE)) )
-      DO iNodeE = 1, nDOFE
-        EnergyWeight = WeightsE(iNodeE) * ( E_Q(iNodeE,iE) / EnergyScale )**2
-        V_K = V_K + EnergyWeight
-        N_K = N_K + EnergyWeight * f0_Q(iNodeE,iE,iS,iX)
-      END DO
-
-      f0_K(iE,iS,iX) = N_K / V_K
-
-      IF( f0_K(iE,iS,iX) > f0_Max )THEN
-        f0_K(iE,iS,iX) = f0_Max
-        DO iNodeE = 1, nDOFE
-          f0_Q(iNodeE,iE,iS,iX) = f0_Max
+      IF( PRESENT(Error_Option) )THEN
+        Error_Option = LimiterError
+      ELSE IF( LimiterError /= 0 )THEN
+        WRITE(ERROR_UNIT,'(A,I6)') 'Equilibrium limiter failure, code: ',LimiterError
+        WRITE(ERROR_UNIT,*)'source spatial row,species: ',iX+iX_B-1,iS+iS_B-1
+        WRITE(ERROR_UNIT,*)'equilibrium cap: ',f0_Max
+        DO iE=1,nE
+          WRITE(ERROR_UNIT,'(A,I5,*(ES25.16E3,1X))')'cell,mean,nodal values: ',iE,f0_K(iE,iS,iX),f0_Q(:,iE,iS,iX)
         END DO
+        CALL MPI_ABORT(MPI_COMM_WORLD,LimiterError,AbortError)
       END IF
 
-    END DO
-    END DO
-    END DO
-
-    ! --- Limit Equilibrium Distributions ---
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
-    !$OMP PRIVATE( f0_Min, Min_K, Max_K, Theta, f0_P )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( f0_Min, Min_K, Max_K, Theta, f0_P )
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( f0_Min, Min_K, Max_K, Theta, f0_P )
-#endif
-    DO iX = 1, nX
-    DO iS = 1, nS
-    DO iE = 1, nE
-
-      IF( iE < nE ) THEN
-        f0_Min = f0_K(iE+1,iS,iX)
-      ELSE IF( nE > 1 )THEN
-        ! --- Estimate Cell Average in Outer Ghost Element ---
-        ! Ratio first avoids underflow of the square; a vanished tail is zero.
-        f0_Min = Zero
-        IF( f0_K(nE-1,iS,iX) > Zero ) &
-          f0_Min = f0_K(nE,iS,iX) &
-                     * ( f0_K(nE,iS,iX) / f0_K(nE-1,iS,iX) )
-      ELSE
-        f0_Min = Zero
-      END IF
-
-      Max_K = f0_Max
-      Min_K = f0_Min
-      DO iP_E = 1, nDOFE+2
-        f0_P = Zero
-        DO iNodeE = 1, nDOFE
-          f0_P = f0_P + InterpMat_E(iP_E,iNodeE) * f0_Q(iNodeE,iE,iS,iX)
-        END DO
-        Max_K = MAX( Max_K, f0_P )
-        Min_K = MIN( Min_K, f0_P )
-      END DO
-
-      IF( Min_K < f0_Min .OR. Max_K > f0_Max )THEN
-
-        Theta &
-          = MIN( One, &
-                 ABS((f0_Min-f0_K(iE,iS,iX))/(Min_K-f0_K(iE,iS,iX)+SqrtTiny)), &
-                 ABS((f0_Max-f0_K(iE,iS,iX))/(Max_K-f0_K(iE,iS,iX)+SqrtTiny)) )
-
-        DO iNodeE = 1, nDOFE
-          f0_Q(iNodeE,iE,iS,iX) &
-            = ( One - Theta ) * f0_K(iE,iS,iX) &
-              +       Theta   * f0_Q(iNodeE,iE,iS,iX)
-        END DO
-
-      END IF
-
-    END DO
-    END DO
-    END DO
-    !DO iS = iS_B, iS_E
-    !  DO iE = iE_B, iE_E
-    !    WRITE(*,*)  'LIMIT', iS, iE, E(iE) / UnitE, f0(iE,iS,1)
-    !  END DO
-    !END DO
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: f0_K, E ) &
-    !$OMP MAP( from: f0 )
-#elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA &
-    !$ACC DELETE( f0_K, E ) &
-    !$ACC COPYOUT( f0 )
-#endif
+    END SUBROUTINE CheckLimiterStatus
 
   END SUBROUTINE LimitEquilibriumDistributions_DG
+
+
 
 
   SUBROUTINE ComputeEquilibriumDistributions_DG_E &
@@ -4402,24 +4168,7 @@ CONTAINS
   END SUBROUTINE ComputeNeutrinoOpacityRates_LinearCorrections_Brem
 
   
-  FUNCTION FermiDirac_Scalar( E, Mu, kT ) RESULT( FermiDirac )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
-    REAL(DP), INTENT(in) :: E, Mu, kT
-    REAL(DP) :: FermiDirac
-
-    REAL(DP) :: X, Z
-
-    X = ( E - Mu ) / kT
-    Z = EXP( - ABS(X) )
-    FermiDirac = MERGE( Z, One, X >= Zero ) / ( One + Z )
-
-    RETURN
-  END FUNCTION FermiDirac_Scalar
 
 
   FUNCTION FermiDirac_Vector( E, Mu, kT ) RESULT( FermiDirac )
@@ -4553,31 +4302,7 @@ CONTAINS
   END SUBROUTINE FermiDiracPair
 
 
-  FUNCTION DivideByFermiDirac( Value, X ) RESULT( Quotient )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
 
-    REAL(DP), INTENT(in) :: Value, X
-    REAL(DP) :: Quotient, Z
-
-    ! Value / f(X). Preserve a representable quotient even if f underflows.
-    ! Value is a nonnegative emissivity/absorption coefficient. If that input
-    ! has already underflowed, its missing information cannot be recovered.
-    IF( Value == Zero )THEN
-      Quotient = Zero
-    ELSE IF( X <= Zero )THEN
-      Quotient = Value * ( One + EXP(X) )
-    ELSE IF( X < - LOG(TINY(One)) )THEN
-      Z = EXP( - X )
-      Quotient = ( Value / Z ) * ( One + Z )
-    ELSE
-      Quotient = Value + EXP( LOG(Value) + X )
-    END IF
-
-  END FUNCTION DivideByFermiDirac
 
   SUBROUTINE SetChargedCurrentMasks &
     ( nX, nDOF_X, D, T, Ye, Ym, &

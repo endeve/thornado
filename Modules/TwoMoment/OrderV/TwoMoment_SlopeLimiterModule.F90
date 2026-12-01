@@ -60,15 +60,15 @@ MODULE TwoMoment_SlopeLimiterModule
   REAL(DP), ALLOCATABLE :: M2N_Vec_3(:)
 
 #if defined(THORNADO_OMP_OL)
-  !$OMP DECLARE &
-  !$OMP TARGET( N2M_Vec_0, N2M_Vec_1, N2M_Vec_2, N2M_Vec_3, &
-  !$OMP         M2N_Vec_0, M2N_Vec_1, M2N_Vec_2, M2N_Vec_3, &
-  !$OMP         BetaTVD, BetaTVB, SlopeTolerance )
+    !$OMP DECLARE &
+    !$OMP TARGET( N2M_Vec_0, N2M_Vec_1, N2M_Vec_2, N2M_Vec_3, &
+    !$OMP         M2N_Vec_0, M2N_Vec_1, M2N_Vec_2, M2N_Vec_3, &
+    !$OMP         BetaTVD, BetaTVB, SlopeTolerance )
 #elif defined(THORNADO_OACC)
-  !$ACC DECLARE &
-  !$ACC CREATE( N2M_Vec_0, N2M_Vec_1, N2M_Vec_2, N2M_Vec_3, &
-  !$ACC         M2N_Vec_0, M2N_Vec_1, M2N_Vec_2, M2N_Vec_3, &
-  !$ACC         BetaTVD, BetaTVB, SlopeTolerance )
+    !$ACC DECLARE &
+    !$ACC CREATE( N2M_Vec_0, N2M_Vec_1, N2M_Vec_2, N2M_Vec_3, &
+    !$ACC         M2N_Vec_0, M2N_Vec_1, M2N_Vec_2, M2N_Vec_3, &
+    !$ACC         BetaTVD, BetaTVB, SlopeTolerance )
 #endif
 
 CONTAINS
@@ -573,7 +573,11 @@ CONTAINS
 
     PRINT*, "      ApplySlopeLimiter_WENO"
 
-    STOP
+    BLOCK
+      USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+      INTEGER :: AbortStatus
+      CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+    END BLOCK
 
   END SUBROUTINE ApplySLopeLimiter_WENO
 

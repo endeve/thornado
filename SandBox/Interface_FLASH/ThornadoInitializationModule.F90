@@ -125,8 +125,6 @@ module ThornadoInitializationModule
     InitializeNeutrinoMatterSolverParameters, &
     FinalizeNeutrinoMatterSolverParameters
 #ifdef TWOMOMENT_ORDER_V
-  use TwoMoment_DiscretizationModule_Streaming, only: &
-    InitializeSourceAwareLLF
 #endif
   use TwoMoment_TimersModule, only: &
     TwoMoment_InitializeTimers => InitializeTimers, &
@@ -182,7 +180,7 @@ contains
       LFC_MinD_Option, LFC_MaxD_Option, IMD_MinD_Option, IMD_MaxD_Option, &
       Include_NMS_Option, Include_LFE_Option, Include_LFC_Option, Include_IMD_Option, &
       GeneralLeptonQuadratureOrder_Option, Atol_inner_Option, SolverMethod_Option, &
-      UseMuonLeptonSource_Option, NewtonFluidSourceTolerance_Option, UseSourceAwareLLF_Option, &
+      UseMuonLeptonSource_Option, CollisionFluidSourceTolerance_Option, MuonCollisionNormalization_Option, &
       EmAb_Muon_2D_WeakMagnetism_Option, EmAb_Muon_2D_Pseudoscalar_Option, &
       EmAb_Muon_2D_FormFactors_Option, &
       OpacityTableName_NLS_Option, OpacityTableName_LF_Option, OpacityTableName_IMD_Option, UseGeneralNES_Option )
@@ -277,9 +275,9 @@ contains
     logical,          intent(in), optional :: Include_NMS_Option, Include_LFE_Option
     logical,          intent(in), optional :: Include_LFC_Option, Include_IMD_Option
     integer,          intent(in), optional :: GeneralLeptonQuadratureOrder_Option
-    real(dp),         intent(in), optional :: Atol_inner_Option, NewtonFluidSourceTolerance_Option
-    character(len=*), intent(in), optional :: SolverMethod_Option
-    logical,          intent(in), optional :: UseMuonLeptonSource_Option, UseSourceAwareLLF_Option
+    real(dp),         intent(in), optional :: Atol_inner_Option, CollisionFluidSourceTolerance_Option
+    character(len=*), intent(in), optional :: SolverMethod_Option, MuonCollisionNormalization_Option
+    logical,          intent(in), optional :: UseMuonLeptonSource_Option
 
     logical  :: TroubledCellIndicator
     logical  :: PositivityLimiter, SlopeLimiter, EnergyLimiter, UseChemicalPotentialShift, Verbose
@@ -641,8 +639,6 @@ contains
              Verbose_Option = Verbose )
 
 #ifdef TWOMOMENT_ORDER_V
-    call InitializeSourceAwareLLF &
-           ( Use_Option = UseSourceAwareLLF_Option, Verbose_Option = Verbose )
 #endif
 
     ! --- For refinement and coarsening of DG data
@@ -725,8 +721,9 @@ contains
              DnuMax_Option = DnuMax_Option, &
              FreezeOpacities_Option = FreezeOpacities_Option, &
              SolverMethod_Option = SolverMethod_Option, &
+             MuonCollisionNormalization_Option = MuonCollisionNormalization_Option, &
              UseMuonLeptonSource_Option = UseMuonLeptonSource_Option, &
-             NewtonFluidSourceTolerance_Option = NewtonFluidSourceTolerance_Option, &
+             CollisionFluidSourceTolerance_Option = CollisionFluidSourceTolerance_Option, &
              Verbose_Option = Verbose )
 
   end subroutine InitThornado

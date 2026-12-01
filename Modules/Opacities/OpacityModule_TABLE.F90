@@ -37,7 +37,8 @@ MODULE OpacityModule_TABLE
 #endif
 
   USE KindModule, ONLY: &
-    DP, Zero
+    DP, Zero,One,TwoPi
+  USE PhysicalConstantsModule, ONLY: AvogadroConstantMKS,hbarMeVs,SpeedOfLightCGS
   USE UnitsModule, ONLY: &
     Gram, &
     Centimeter, &
@@ -54,17 +55,45 @@ MODULE OpacityModule_TABLE
   USE RadiationFieldsModule, ONLY: &
     iNuM, iNuM_Bar
 
+#if defined(MICROPHYSICS_WEAKLIB)
+  USE TwoMoment_DiscreteCollisionModule_OrderV,ONLY:IsFiniteCollisionInput
+  USE wlInterpolationUtilitiesModule, ONLY: Index1D,LinearInterp4D_4DArray_Point,LinearInterpDeriv4D_4DArray_Point, &
+    LinearInterp2D_4DArray_2DAligned_Point,LinearInterpDeriv2D_4DArray_2DAligned_Point, &
+    LinearInterp3D_3DArray_Point,LinearInterpDeriv3D_3DArray_Point
+#endif
+
   IMPLICIT NONE
   PRIVATE
 
+  ! Shared, unchanged native collision-kernel normalizations. The ordinary
+  ! opacity owner imports these as well; no second physical formula/backend.
+  PUBLIC :: GetCollisionKernelScale,UnitNNS,UnitNES,UnitPair,Brem_const
+  REAL(DP), PARAMETER :: UnitNNS  = One / ( Centimeter * MeV**3 )
+  REAL(DP), PARAMETER :: UnitNES  = One / ( Centimeter * MeV**3 )
+  REAL(DP), PARAMETER :: UnitPair = One / ( Centimeter * MeV**3 )
+  REAL(DP), PARAMETER :: UnitBrem = One / ( Centimeter * MeV**3 )
+
+  REAL(DP), PARAMETER :: C_A      = -1.26d0/2.0d0 ! C_A from HR98
+  REAL(DP), PARAMETER :: G_F      = 1.166d-11 ! G_F from HR98 in [MeV**-2]
+  REAL(DP), PARAMETER :: nb_14    = AvogadroConstantMKS * 1d14
+  REAL(DP), PARAMETER :: Brem_const = C_A**2 * G_F**2 * nb_14 &
+                                    * hbarMeVs**2 * SpeedOfLightCGS**2 &
+                                    / TwoPi**3 * UnitBrem
+
+
+  PUBLIC :: FermiDirac_Scalar
+  PUBLIC :: DivideByFermiDirac
+
   LOGICAL, PARAMETER :: InterpTest = .TRUE.
-  CHARACTER(256) :: &
+  ! Read-only startup provenance; no extra table or query-time work.
+  CHARACTER(256), PUBLIC, PROTECTED :: &
     OpacityTableName_EmAb, &
     OpacityTableName_Iso,  &
     OpacityTableName_NNS,  &
     OpacityTableName_NES,  &
     OpacityTableName_Pair, &
     OpacityTableName_Brem
+  CHARACTER(256), PUBLIC, PROTECTED :: LeptonicTableFiles(3)=''
   INTEGER :: &
     nOpacities_NNS, nMoments_NNS, nPointsT_NNS, nPointsMuB_NNS
   LOGICAL, PUBLIC :: IsoIncludesNucleonScattering = .FALSE.
@@ -166,6 +195,26 @@ MODULE OpacityModule_TABLE
   REAL(DP), PARAMETER :: C1_NuT     = ( cv + ca - 2.0d0 )**2, C2_NuT     = ( cv - ca         )**2
   REAL(DP), PARAMETER :: C1_NuT_Bar = ( cv - ca         )**2, C2_NuT_Bar = ( cv + ca - 2.0d0 )**2
 
+#if defined(MICROPHYSICS_WEAKLIB)
+  PUBLIC :: ComputeEmAbIsoTables,ComputeAlignedOpacityTable,FermiScalingInRange
+  PUBLIC :: InitializeNuclearCaptureWorkspace,FinalizeNuclearCaptureWorkspace
+  PUBLIC :: ComputeNuclearCaptureSpectrum
+
+
+  TYPE, PUBLIC :: NuclearCaptureWorkspaceType
+    ! Caller-owned EC spectral work. All values/actions use the same table
+    ! corners and fixed native-energy projection. Allocation is stage setup.
+    REAL(DP), ALLOCATABLE :: FineValues(:)
+    REAL(DP), ALLOCATABLE :: NodeValues(:)
+    REAL(DP), ALLOCATABLE :: ElementValues(:)
+    REAL(DP), ALLOCATABLE :: LogDensityGrid(:),LogTemperatureGrid(:)
+    ! The stage adapter supplies the incoming native T and Ye for the same
+    ! fixed-cell extrapolation as ComputeNeutrinoOpacities_EC_NuE_Nuclei.
+    ! Standalone queries leave UseIncomingReference false and use current T/Ye.
+    LOGICAL :: UseIncomingReference=.FALSE.
+    REAL(DP) :: ReferenceTemperature=0.0_DP,ReferenceElectronFraction=0.0_DP
+  END TYPE NuclearCaptureWorkspaceType
+#endif
   PUBLIC :: InitializeOpacities_TABLE
   PUBLIC :: FinalizeOpacities_TABLE
   PUBLIC :: ComputeAbsorptionOpacity_TABLE
@@ -254,6 +303,699 @@ MODULE OpacityModule_TABLE
 
 CONTAINS
 
+  PURE FUNCTION GetCollisionKernelScale( Process ) RESULT(MagnitudeScale)
+    INTEGER, INTENT(in) :: Process
+    REAL(DP) :: MagnitudeScale
+    MagnitudeScale = One
+    SELECT CASE(Process)
+      CASE(1)
+        MagnitudeScale = UnitNNS
+      CASE(2)
+        MagnitudeScale = UnitNES
+      CASE(3,4)
+        MagnitudeScale = UnitPair
+      CASE(5)
+        MagnitudeScale = 3.0_DP*Brem_const
+    END SELECT
+  END FUNCTION GetCollisionKernelScale
+
+
+  FUNCTION FermiDirac_Scalar( E, Mu, kT ) RESULT( FermiDirac )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    ! Occupation at scalar energy E and total chemical potential Mu, with
+    ! positive thermal energy kT in the same units. No argument is modified.
+    ! Used by the equilibrium and opacity owners; no limiter is applied here.
+    ! For a dilute occupation, forming E-Mu can erase a representable Mu
+    ! response. Evaluate exp(-E/kT)*exp(Mu/kT) separately where both factors
+    ! and their product have normal range. Outside that domain retain the
+    ! bounded logistic evaluation; neither branch forms an overflowing exp(X).
+    REAL(DP), INTENT(in) :: E, Mu, kT
+    REAL(DP) :: FermiDirac
+
+    ! Each separate exponent is bounded by -log(sqrt(tiny)). Their product
+    ! then lies between tiny and one on this dilute branch. This is an
+    ! arithmetic range boundary, not a physical cutoff or tuning parameter.
+    REAL(DP), PARAMETER :: LogNormalFactorLimit = -LOG(SQRT(TINY(One)))
+    REAL(DP) :: X, Z, EnergyFactor, ChemicalPotentialFactor
+
+    ! The factor one-half is the exact Sterbenz subtraction boundary:
+    ! positive Mu in [E/2,E] already gives an exact E-Mu subtraction.
+    ! Divide by LogNormalFactorLimit in the guards so the checks themselves
+    ! cannot overflow by multiplying a large kT by this range boundary.
+    IF((E > Zero).AND.((Mu < 0.5_DP * E).AND.((E / LogNormalFactorLimit <= kT).AND.(ABS(Mu) / LogNormalFactorLimit <= kT))))THEN
+      EnergyFactor = EXP( - E / kT )
+      ChemicalPotentialFactor = EXP( Mu / kT )
+      Z = EnergyFactor * ChemicalPotentialFactor
+      FermiDirac = Z / ( One + Z )
+      RETURN
+    END IF
+
+    X = ( E - Mu ) / kT
+    Z = EXP( - ABS(X) )
+    FermiDirac = MERGE( Z, One, X >= Zero ) / ( One + Z )
+
+    RETURN
+  END FUNCTION FermiDirac_Scalar
+
+
+  FUNCTION DivideByFermiDirac( Value, X ) RESULT( Quotient )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Shared existing charged-current coefficient normalization, moved from
+    ! NeutrinoOpacitiesComputationModule without changing its arithmetic.
+    ! Value*(1+exp(X)), including representable results when exp(X) overflows.
+    REAL(DP),INTENT(in)::Value,X
+    REAL(DP)::Quotient,Z
+    IF(Value==Zero)THEN
+      Quotient=Zero
+    ELSE IF(X<=Zero)THEN
+      Quotient=Value*(One+EXP(X))
+    ELSE IF(X<-LOG(TINY(One)))THEN
+      Z=EXP(-X)
+      Quotient=(Value/Z)*(One+Z)
+    ELSE
+      Quotient=Value+EXP(LOG(Value)+X)
+    END IF
+  END FUNCTION DivideByFermiDirac
+
+#if defined(MICROPHYSICS_WEAKLIB)
+
+
+  LOGICAL FUNCTION FermiScalingInRange(Value,X) RESULT(InRange)
+    REAL(DP),INTENT(in)::Value,X
+    REAL(DP)::Z,MaximumValue,LogarithmicValue,ExponentialPart
+    InRange=.TRUE.
+    IF(Value==0.0_DP)RETURN
+    IF(X<=0.0_DP)THEN
+      MaximumValue=HUGE(1.0_DP)/(1.0_DP+EXP(X))
+      InRange=Value<=MaximumValue
+    ELSE IF(X<-LOG(TINY(1.0_DP)))THEN
+      Z=EXP(-X)
+      MaximumValue=(HUGE(1.0_DP)/(1.0_DP+Z))*Z
+      InRange=Value<=MaximumValue
+    ELSE
+      LogarithmicValue=LOG(Value)
+      InRange=.FALSE.
+      IF(X>LOG(HUGE(1.0_DP))-LogarithmicValue)RETURN
+      ExponentialPart=EXP(LogarithmicValue+X)
+      InRange=Value<=HUGE(1.0_DP)-ExponentialPart
+    END IF
+  END FUNCTION FermiScalingInRange
+
+#endif
+
+#if defined(MICROPHYSICS_WEAKLIB)
+
+
+  SUBROUTINE ComputeAlignedOpacityTable (Process, &
+      Component, &
+      Enabled, &
+      Coordinate, &
+      Kernel, &
+      Error)
+
+    ! Raw zeroth-moment conventional tables in their existing aligned owner.
+    ! Process IDs: 1=NNS, 2=legacy NES, 3=Pair, 4=NuPair, 5=Brem.
+    ! Coordinates are the ACTUAL stored axes, with their complete actions:
+    ! NNS=(log10(T/K),mu_b/MeV), NES/Pair/NuPair=(log10(T/K),log10(eta)),
+    ! Brem uses log10 of each pp/nn/np density in g/cm^3 and log10(T/K).
+    ! The caller supplies the existing composition, weak-magnetism and response factors.
+    ! Component selects n/p for NNS, I/II for NES/Pair, and 1 for Brem.
+    ! Only iE1<=iE2 is defined by the existing aligned-kernel contract.
+    ! The complementary energy orientation is formed by the rate/event
+    ! adapter using the original I/II swap and balance rules, not by
+    ! interpolating the unused lower triangle. It is returned as zero here.
+    ! No species coupling, normalization or discrete balance is applied twice.
+    INTEGER,INTENT(in)::Process,Component
+    LOGICAL,INTENT(in)::Enabled
+    REAL(DP),INTENT(in)::Coordinate(2)
+    REAL(DP),INTENT(out)::Kernel(:,:)
+    INTEGER,INTENT(out)::Error
+    INTEGER :: Primary(2)
+    REAL(DP) :: Fractions(2)
+    Kernel=0.0_DP
+    Error=1
+    IF(.NOT.(Enabled))THEN
+      Error=0
+      RETURN
+    END IF
+    IF((Process<1).OR.((Process>5).OR.((Component<1).OR.(Component>2))))RETURN
+    IF(SIZE(Kernel,1)/=SIZE(Kernel,2))RETURN
+    IF((Process==5).AND.(Component/=1))RETURN
+    ! Values reuse the existing locator and WeakLib interpolant, with no
+    ! incident-cell actions or derivative cache on the coupled solver path.
+      IF(.NOT.(ALLOCATED(LogTs_T)))RETURN
+      IF(Process==5)THEN
+        IF(.NOT.(ALLOCATED(LogDs_T)))RETURN
+        CALL LocateOpacityCoordinate(Coordinate(1),Grid=LogDs_T,Primary=Primary(1), &
+                                            FractionValue=Fractions(1),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
+      ELSE
+        CALL LocateOpacityCoordinate(Coordinate(1),Grid=LogTs_T,Primary=Primary(1), &
+                                            FractionValue=Fractions(1),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
+      END IF
+      IF(Error/=0)RETURN
+      SELECT CASE(Process)
+      CASE(1)
+        IF((.NOT.(ALLOCATED(MuBs_T))).OR.((.NOT.(ALLOCATED(NNS_AT))).OR.(.NOT.(ALLOCATED(OS_NNS)))))RETURN
+        CALL LocateOpacityCoordinate(Coordinate(2),Grid=MuBs_T,Primary=Primary(2), &
+                                            FractionValue=Fractions(2),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
+      CASE(2:4)
+        IF(.NOT.(ALLOCATED(LogEtas_T)))RETURN
+        CALL LocateOpacityCoordinate(Coordinate(2),Grid=LogEtas_T,Primary=Primary(2), &
+                                            FractionValue=Fractions(2),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
+      CASE(5)
+        CALL LocateOpacityCoordinate(Coordinate(2),Grid=LogTs_T,Primary=Primary(2), &
+                                            FractionValue=Fractions(2),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
+      END SELECT
+      IF(Error/=0)RETURN
+      SELECT CASE(Process)
+      CASE(1)
+        IF((.NOT.(ALLOCATED(NNS_AT))).OR.(.NOT.(ALLOCATED(OS_NNS))))RETURN
+        CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_NNS(Component,1), &
+                                              Table=NNS_AT(:,:,:,:,1,Component),Kernel=Kernel,Error=Error)
+        IF(Error/=0)RETURN
+        CALL EnforceNNSKernelBounds()
+      CASE(2)
+        IF((.NOT.(ALLOCATED(NES_AT))).OR.(.NOT.(ALLOCATED(OS_NES))))RETURN
+        CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_NES(1,Component), &
+                                              Table=NES_AT(:,:,:,:,Component,1),Kernel=Kernel,Error=Error)
+      CASE(3,4)
+        IF((.NOT.(ALLOCATED(Pair_AT))).OR.(.NOT.(ALLOCATED(OS_Pair))))RETURN
+        CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_Pair(1,Component), &
+                                              Table=Pair_AT(:,:,:,:,Component,1),Kernel=Kernel,Error=Error)
+      CASE(5)
+        IF((.NOT.(ALLOCATED(Brem_AT))).OR.(.NOT.(ALLOCATED(OS_Brem))))RETURN
+        CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_Brem(1,1), &
+                                              Table=Brem_AT(:,:,:,:,1,1),Kernel=Kernel,Error=Error)
+      END SELECT
+      RETURN
+  CONTAINS
+    SUBROUTINE EnforceNNSKernelBounds()
+      ! Process=1 selects the NONNEGATIVE NNS zeroth moment, unlike signed
+      ! higher Legendre moments supported by the shared WeakLib interpolator.
+      ! Its table stores log10(Kernel+OS_NNS(Component,1)). A cell whose four
+      ! logarithms are at/below log10(OS_NNS(Component,1)) encodes zero.
+      ! Exponentiating that level then subtracting the offset can create a
+      ! signed roundoff remainder. Return the encoded zero before using it
+      ! as a physical scattering coefficient; no positive floor is imposed.
+      ! Negative reconstructed values likewise lie outside this kernel's
+      ! physical domain. Preserve positive values in all other cells.
+      ! Kernel/KernelAction are caller-owned outputs from the existing
+      ! interpolation. Primary indexes T and baryon chemical potential.
+      ! The action is zero inside a zero table cell. At a cell boundary,
+      ! Incident selects the directional cell; retain its nonnegative
+      ! one-sided action when entering a nonzero cell from the zero bound.
+      ! No opacity query, new locator, persistent cache or acceptance change.
+      INTEGER :: iE1,iE2
+      REAL(DP) :: LogOffset
+      LOGICAL :: ZeroCell
+
+      LogOffset=-HUGE(1.0_DP)
+      IF(OS_NNS(Component,1)>0.0_DP)LogOffset=LOG10(OS_NNS(Component,1))
+      DO iE2=1,SIZE(Kernel,2)
+      DO iE1=1,iE2
+        ZeroCell=MAXVAL(NNS_AT(iE1,iE2,Primary(1):Primary(1)+1, &
+                              Primary(2):Primary(2)+1,1,Component))<=LogOffset
+        IF(ZeroCell)THEN
+          Kernel(iE1,iE2)=0.0_DP
+        ELSE IF(Kernel(iE1,iE2)<0.0_DP)THEN
+          Kernel(iE1,iE2)=0.0_DP
+        END IF
+      END DO
+      END DO
+    END SUBROUTINE EnforceNNSKernelBounds
+  END SUBROUTINE ComputeAlignedOpacityTable
+
+  SUBROUTINE AlignedTableInterpolation (Primary, &
+      Fractions, &
+      OffsetValue, &
+      Table, &
+      Kernel, &
+      Error)
+    INTEGER,INTENT(in)::Primary(2)
+    REAL(DP),INTENT(in)::Fractions(2),OffsetValue,Table(:,:,:,:)
+    REAL(DP),INTENT(out)::Kernel(:,:)
+    INTEGER,INTENT(out)::Error
+    INTEGER::iE1,iE2
+    Kernel=0.0_DP
+    Error=1
+    IF((SIZE(Kernel,1)/=SIZE(Table,1)).OR.(SIZE(Kernel,2)/=SIZE(Table,2)))RETURN
+    IF((ANY(Primary<1)).OR.((Primary(1)>=SIZE(Table,3)).OR.(Primary(2)>=SIZE(Table,4))))RETURN
+      DO iE2=1,SIZE(Kernel,2)
+      DO iE1=1,iE2
+        CALL LinearInterp2D_4DArray_2DAligned_Point(iE1,iE2,Primary(1),Primary(2), &
+                                                    Fractions(1),Fractions(2),OffsetValue,Table,Kernel(iE1,iE2))
+      END DO
+      END DO
+      Error=0
+      RETURN
+  END SUBROUTINE AlignedTableInterpolation
+#endif
+
+#if defined(MICROPHYSICS_WEAKLIB)
+  SUBROUTINE ComputeEmAbIsoTables (D, &
+      T, &
+      Ye, &
+      Ym, &
+      EnergyCell, &
+      EnergyFraction, &
+      IncludeElectron, &
+      IncludeIso, &
+      ChiElectron, &
+      PhiIso, &
+      Error)
+
+    ! Design v2/processmap: existing electron EmAb relaxation and both Iso
+    ! moments, using the SAME initialized log tables and WeakLib interpolants.
+    ! Physical inputs/actions use Thornado units. Energy cells/fractions are
+    ! immutable stage data prepared once on LogEs_T. Output Chi is 1/length;
+    ! PhiIso is 1/(length*energy^2), chiral then angular-moment indexing.
+    ! Values use the ordinary primary cells; actions use incident cells.
+    ! Returned branch indices identify local one-sided cells, not complete
+    ! reverse-branch contributions for the constrained search.
+    REAL(DP),INTENT(in)::D,T,Ye,Ym,EnergyFraction(:)
+    INTEGER,INTENT(in)::EnergyCell(:)
+    LOGICAL,INTENT(in)::IncludeElectron,IncludeIso
+    REAL(DP),INTENT(out)::ChiElectron(:,:)
+    REAL(DP),INTENT(out)::PhiIso(:,:,:)
+    INTEGER,INTENT(out)::Error
+    INTEGER :: nEnergy, &
+      Primary(4,2), &
+      iE, &
+      iChiral, &
+      iMoment
+    REAL(DP) :: Fractions(4,2)
+    REAL(DP) :: Value, &
+      UnitsFactor
+    LOGICAL::Wanted(2)
+    ChiElectron=0.0_DP
+    PhiIso=0.0_DP
+    Error=1
+    nEnergy=SIZE(EnergyCell)
+    IF((SIZE(EnergyFraction)/=nEnergy).OR.(ANY(SHAPE(ChiElectron)/=[nEnergy,2])))RETURN
+    IF(ANY(SHAPE(PhiIso)/=[nEnergy,2,2]))RETURN
+    Wanted=[IncludeElectron,IncludeIso]
+    IF(.NOT.(ANY(Wanted)))THEN
+      Error=0
+      RETURN
+    END IF
+    IF((.NOT.(ALLOCATED(LogEs_T))).OR.((.NOT.(ALLOCATED(LogDs_T))).OR.((.NOT.(ALLOCATED(LogTs_T))).OR.(.NOT.(ALLOCATED(Ys_T))))))RETURN
+    IF((D<=0.0_DP).OR.(T<=0.0_DP))RETURN
+    IF((ANY(EnergyCell<1)).OR.(ANY(EnergyCell>=SIZE(LogEs_T))))RETURN
+    IF((ANY(EnergyFraction<0.0_DP)).OR.(ANY(EnergyFraction>1.0_DP)))RETURN
+    IF(IncludeElectron)THEN
+      IF((.NOT.(ALLOCATED(EmAb_T))).OR.(.NOT.(ALLOCATED(OS_EmAb))))RETURN
+    END IF
+    IF(IncludeIso)THEN
+      IF((.NOT.(ALLOCATED(Iso_T))).OR.(.NOT.(ALLOCATED(OS_Iso))))RETURN
+    END IF
+    ! The coupled fixed-point caller supplies no directional arguments.
+    ! Reuse the same locator, interpolants, axes and native unit conversion.
+      Primary=1
+      Fractions=0.0_DP
+      CALL LocateOpacityCoordinate(LOG10(D/(Gram/Centimeter**3)),Grid=LogDs_T, &
+                                          Primary=Primary(2,1),FractionValue=Fractions(2,1),Error=Error)
+      IF(Error/=0)RETURN
+      CALL LocateOpacityCoordinate(LOG10(T/Kelvin),Grid=LogTs_T, &
+                                          Primary=Primary(3,1),FractionValue=Fractions(3,1),Error=Error)
+      IF(Error/=0)RETURN
+      Primary(:,2)=Primary(:,1)
+      Fractions(:,2)=Fractions(:,1)
+      IF(IncludeElectron)THEN
+        CALL LocateOpacityCoordinate(Ye,Grid=Ys_T,Primary=Primary(4,1), &
+                                            FractionValue=Fractions(4,1),Error=Error)
+        IF(Error/=0)RETURN
+      END IF
+      IF(IncludeIso)THEN
+        CALL LocateOpacityCoordinate(Ye+Ym,Grid=Ys_T,Primary=Primary(4,2), &
+                                            FractionValue=Fractions(4,2),Error=Error)
+        IF(Error/=0)RETURN
+      END IF
+      DO iE=1,nEnergy
+        Primary(1,:)=EnergyCell(iE)
+        Fractions(1,:)=EnergyFraction(iE)
+        IF(IncludeElectron)THEN
+          UnitsFactor=1.0_DP/Centimeter
+          DO iChiral=1,2
+            CALL InterpolateEmAbIsoTable(Primary(:,1),Fractions(:,1), &
+                                                OffsetValue=OS_EmAb(iChiral),Table=EmAb_T(:,:,:,:,iChiral),Value=Value)
+            ChiElectron(iE,iChiral)=UnitsFactor*Value
+          END DO
+        END IF
+        IF(IncludeIso)THEN
+          UnitsFactor=1.0_DP/(Centimeter*MeV**2)
+          DO iMoment=1,2
+          DO iChiral=1,2
+            CALL InterpolateEmAbIsoTable(Primary(:,2),Fractions(:,2), &
+                                                OffsetValue=OS_Iso(iChiral,iMoment),Table=Iso_T(:,:,:,:,iMoment,iChiral),Value=Value)
+            PhiIso(iE,iChiral,iMoment)=UnitsFactor*Value
+          END DO
+          END DO
+        END IF
+      END DO
+      Error=0
+      RETURN
+  END SUBROUTINE ComputeEmAbIsoTables
+
+  SUBROUTINE LocateOpacityCoordinate (Coordinate, &
+      Grid, &
+      Primary, &
+      FractionValue, &
+      Error, &
+      AllowBoundaryExtrapolation_Option)
+    REAL(DP),INTENT(in)::Coordinate,Grid(:)
+    INTEGER,INTENT(out)::Primary,Error
+    REAL(DP),INTENT(out)::FractionValue
+    LOGICAL,INTENT(in),OPTIONAL::AllowBoundaryExtrapolation_Option
+    LOGICAL::AllowBoundaryExtrapolation
+    Primary=1
+    FractionValue=0.0_DP
+    Error=2
+    IF(SIZE(Grid)<2)RETURN
+    AllowBoundaryExtrapolation=.FALSE.
+    IF(PRESENT(AllowBoundaryExtrapolation_Option))AllowBoundaryExtrapolation=AllowBoundaryExtrapolation_Option
+    IF(.NOT.(AllowBoundaryExtrapolation))THEN
+      IF((Coordinate<Grid(1)).OR.(Coordinate>Grid(SIZE(Grid))))RETURN
+    END IF
+    ! The original aligned WeakLib routines clamp the CELL, not the
+    ! coordinate. Preserve their boundary-cell extrapolation. Use the same
+    ! existing binary locator; fractions may lie outside [0,1]. Other callers
+    ! retain their explicit domain policy unless this option is requested.
+    Primary=MAX(1,MIN(SIZE(Grid)-1,Index1D(Coordinate,Grid,SIZE(Grid))))
+    FractionValue=(Coordinate-Grid(Primary))/(Grid(Primary+1)-Grid(Primary))
+      Error=0
+      RETURN
+  END SUBROUTINE LocateOpacityCoordinate
+
+  SUBROUTINE InterpolateEmAbIsoTable(Primary, &
+      Fractions, &
+      OffsetValue, &
+      Table, &
+      Value)
+    ! Wrap existing WeakLib value/derivative procedures; no new interpolant.
+    INTEGER,INTENT(in)::Primary(4)
+    REAL(DP),INTENT(in)::Fractions(4),OffsetValue,Table(:,:,:,:)
+    REAL(DP),INTENT(out)::Value
+      CALL LinearInterp4D_4DArray_Point(Primary(1),Primary(2),Primary(3),Primary(4), &
+                                        Fractions(1),Fractions(2),Fractions(3),Fractions(4),OffsetValue,Table,Value)
+      RETURN
+  END SUBROUTINE InterpolateEmAbIsoTable
+#endif
+
+
+#if defined(MICROPHYSICS_WEAKLIB)
+  SUBROUTINE InitializeNuclearCaptureWorkspace( nEnergy, nElements, Work, Error )
+    INTEGER, INTENT(in) :: nEnergy,nElements
+    TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
+    INTEGER, INTENT(out) :: Error
+    INTEGER :: AllocationStatus
+
+    Error=1
+    IF((nEnergy<1).OR.((nElements<1).OR.(EC_nE<2)))RETURN
+    IF((.NOT.(ALLOCATED(Ds_EC_T))).OR.(.NOT.(ALLOCATED(Ts_EC_T))))RETURN
+    CALL FinalizeNuclearCaptureWorkspace(Work)
+    ALLOCATE(Work%FineValues(EC_nE), &
+             Work%NodeValues(nEnergy), &
+             Work%ElementValues(nElements), &
+             Work%LogDensityGrid(SIZE(Ds_EC_T)),Work%LogTemperatureGrid(SIZE(Ts_EC_T)),STAT=AllocationStatus)
+    IF(AllocationStatus/=0)THEN
+      CALL FinalizeNuclearCaptureWorkspace(Work)
+      RETURN
+    END IF
+    Work%LogDensityGrid=LOG10(Ds_EC_T)
+    Work%LogTemperatureGrid=LOG10(Ts_EC_T)
+    Error=0
+  END SUBROUTINE InitializeNuclearCaptureWorkspace
+
+  SUBROUTINE FinalizeNuclearCaptureWorkspace( Work )
+    TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
+    IF(ALLOCATED(Work%FineValues))DEALLOCATE(Work%FineValues)
+    IF(ALLOCATED(Work%NodeValues))DEALLOCATE(Work%NodeValues)
+    IF(ALLOCATED(Work%ElementValues))DEALLOCATE(Work%ElementValues)
+    IF(ALLOCATED(Work%LogDensityGrid))DEALLOCATE(Work%LogDensityGrid)
+    IF(ALLOCATED(Work%LogTemperatureGrid))DEALLOCATE(Work%LogTemperatureGrid)
+    Work%UseIncomingReference=.FALSE.
+    Work%ReferenceTemperature=0.0_DP
+    Work%ReferenceElectronFraction=0.0_DP
+  END SUBROUTINE FinalizeNuclearCaptureWorkspace
+
+  SUBROUTINE ComputeNuclearCaptureSpectrum (D, &
+      T, &
+      Ye, &
+      Enabled, &
+      NodeEnergies, &
+      ElementWidths, &
+      NodeWeights, &
+      Work, &
+      CaptureRate, &
+      Error)
+    ! Existing EC table and native-DG spectrum projection. D,T use Thornado
+    ! units; NodeEnergies/ElementWidths use MeV and NodeWeights sum to one.
+    ! Work%NodeValues is the normalized spectral density divided by E**2,
+    ! with the existing elementwise integral correction; actions differentiate
+    ! BOTH normalizations. All mesh/boundary maps are immutable stage data.
+    ! Nuclear abundance and canonical limited-target coefficient pairing belong
+    ! to the material adapter. This procedure never substitutes a thermal F0.
+    REAL(DP), INTENT(in) :: D,T,Ye,NodeEnergies(:),ElementWidths(:),NodeWeights(:)
+    LOGICAL, INTENT(in) :: Enabled
+    TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
+    REAL(DP), INTENT(out) :: CaptureRate
+    INTEGER, INTENT(out) :: Error
+    INTEGER :: Primary(3), &
+      iFine, &
+      iElement, &
+      iNode, &
+      iE, &
+      nEnergy, &
+      nNodes
+    REAL(DP) :: Fractions(3), &
+      LogTen
+    REAL(DP) :: ReferenceTemperature,ReferenceElectronFraction,TemperatureInterval,CompositionInterval
+    REAL(DP) :: SpectrumIntegral
+    REAL(DP) :: NodeIntegral
+    REAL(DP) :: WeightValue, &
+      Value
+
+    CaptureRate=0.0_DP
+    Error=1
+    IF(.NOT.(ALLOCATED(Work%NodeValues)))RETURN
+    Work%NodeValues=0.0_DP
+    IF(.NOT.(Enabled))THEN
+      Error=0
+      RETURN
+    END IF
+    IF((.NOT.(ALLOCATED(Ds_EC_T))).OR.((.NOT.(ALLOCATED(Ts_EC_T))).OR.(.NOT.(ALLOCATED(Ys_EC_T)))))RETURN
+    IF((.NOT.(ALLOCATED(EmAb_EC_rate_T))).OR.(.NOT.(ALLOCATED(EmAb_EC_spec_T))))RETURN
+    IF((.NOT.(ALLOCATED(OS_EmAb_EC_rate))).OR.((.NOT.(ALLOCATED(OS_EmAb_EC_spec))).OR.(.NOT.(ALLOCATED(Es_EC_T)))))RETURN
+    IF((.NOT.(ALLOCATED(EC_kfmin))).OR.(.NOT.(ALLOCATED(EC_kfmax))))RETURN
+    IF((.NOT.(ALLOCATED(EC_a))).OR.((.NOT.(ALLOCATED(EC_b))).OR.((.NOT.(ALLOCATED(EC_ak))).OR.(.NOT.(ALLOCATED(EC_bk))))))RETURN
+    nEnergy=SIZE(NodeEnergies)
+    nNodes=SIZE(NodeWeights)
+    IF((nNodes<2).OR.(nEnergy/=nNodes*SIZE(ElementWidths)))RETURN
+    IF((SIZE(Work%NodeValues)/=nEnergy).OR.((SIZE(Work%FineValues)/=EC_nE).OR.(SIZE(Work%ElementValues)/=SIZE(ElementWidths))))RETURN
+    IF((EC_iNodeE_max<1).OR.((EC_iNodeE_max>nEnergy).OR.((EC_iE_max<1).OR.(EC_iE_max>SIZE(ElementWidths)))))RETURN
+    IF((ANY(NodeEnergies<=0.0_DP)).OR.((ANY(ElementWidths<=0.0_DP)).OR.(ANY(NodeWeights<=0.0_DP))))RETURN
+    IF((D<=0.0_DP).OR.((T<=0.0_DP).OR.(EC_dE<=0.0_DP)))RETURN
+    LogTen=LOG(10.0_DP)
+
+    ! Existing logarithmic D/T axes and linear composition axis. No table
+    ! resampling and no finite difference of interpolated quantities.
+      CALL LocateOpacityCoordinate( &
+        Coordinate=LOG10(D/(Gram/Centimeter**3)), &
+        Grid=Work%LogDensityGrid, &
+        Primary=Primary(1), &
+        FractionValue=Fractions(1), &
+        Error=Error)
+    IF(Error/=0)RETURN
+    ReferenceTemperature=T
+    ReferenceElectronFraction=Ye
+    IF(Work%UseIncomingReference)THEN
+      ReferenceTemperature=Work%ReferenceTemperature
+      ReferenceElectronFraction=Work%ReferenceElectronFraction
+    END IF
+    IF(ReferenceTemperature<=0.0_DP)RETURN
+      CALL LocateOpacityCoordinate( &
+        Coordinate=LOG10(ReferenceTemperature/Kelvin), &
+        Grid=Work%LogTemperatureGrid, &
+        Primary=Primary(2), &
+        FractionValue=Fractions(2), &
+        Error=Error)
+    IF(Error/=0)RETURN
+      CALL LocateOpacityCoordinate( &
+        Coordinate=ReferenceElectronFraction, &
+        Grid=Ys_EC_T, &
+        Primary=Primary(3), &
+        FractionValue=Fractions(3), &
+        Error=Error)
+    IF(Error/=0)RETURN
+    ! Reuse the incoming reference cells, including at reference-grid ties.
+    ! The current trial weights may extrapolate, exactly as the original EC
+    ! owner does. Only current T/Ye vary in their analytic actions.
+    TemperatureInterval=LOG10(Ts_EC_T(Primary(2)+1)/Ts_EC_T(Primary(2)))
+    CompositionInterval=Ys_EC_T(Primary(3)+1)-Ys_EC_T(Primary(3))
+    Fractions(2)=LOG10((T/Kelvin)/Ts_EC_T(Primary(2)))/TemperatureInterval
+    Fractions(3)=(Ye-Ys_EC_T(Primary(3)))/CompositionInterval
+      CALL CaptureTableInterpolation( &
+        Primary=Primary, &
+        Fractions=Fractions, &
+        OffsetValue=OS_EmAb_EC_rate(1), &
+        Table=EmAb_EC_rate_T, &
+        Value=CaptureRate)
+    IF(CaptureRate<0.0_DP)THEN
+      Error=4
+      RETURN
+    END IF
+    DO iFine=1,EC_nE
+        CALL CaptureTableInterpolation( &
+          Primary=Primary, &
+          Fractions=Fractions, &
+          OffsetValue=OS_EmAb_EC_spec(1), &
+          Table=EmAb_EC_spec_T(:,:,:,iFine), &
+          Value=Work%FineValues(iFine))
+    END DO
+    SpectrumIntegral=EC_dE*SUM(Work%FineValues)
+    IF(SpectrumIntegral<=0.0_DP)THEN
+      Error=4
+      RETURN
+    END IF
+    DO iFine=1,EC_nE
+      Value=Work%FineValues(iFine)/SpectrumIntegral
+      Work%FineValues(iFine)=Value
+    END DO
+    DO iElement=1,EC_iE_max
+      NodeIntegral=0.0_DP
+      DO iNode=1,nNodes
+        iE=(iElement-1)*nNodes+iNode
+        IF(iE>EC_iNodeE_max)CYCLE
+        iFine=FLOOR(NodeEnergies(iE)/EC_dE)+1
+        IF((iFine<1).OR.(iFine>=EC_nE))THEN
+          Error=1
+          RETURN
+        END IF
+          CALL CaptureFineBoundary( &
+            Energy=NodeEnergies(iE), &
+            Cell=[iFine,iFine+1], &
+            Work=Work, &
+            Value=Value)
+        WeightValue=ElementWidths(iElement)*NodeWeights(iNode)
+        NodeIntegral=NodeIntegral+WeightValue*Value
+        Work%NodeValues(iE)=Value/NodeEnergies(iE)**2
+      END DO
+        CALL CaptureElementIntegral( &
+          iElement=iElement, &
+          Work=Work, &
+          Value=Value, &
+          Error=Error)
+      IF(Error/=0)RETURN
+      Work%ElementValues(iElement)=Value
+      IF(NodeIntegral<=0.0_DP)THEN
+        Error=4
+        RETURN
+      END IF
+      DO iNode=1,nNodes
+        iE=(iElement-1)*nNodes+iNode
+        IF(iE>EC_iNodeE_max)CYCLE
+        Value=Work%NodeValues(iE)
+        ! Preserve the original multiply-then-divide value order.
+        Work%NodeValues(iE)=Value*Work%ElementValues(iElement)/NodeIntegral
+      END DO
+    END DO
+    Error=0
+  END SUBROUTINE ComputeNuclearCaptureSpectrum
+
+  SUBROUTINE CaptureTableInterpolation (Primary, &
+      Fractions, &
+      OffsetValue, &
+      Table, &
+      Value)
+    INTEGER,INTENT(in)::Primary(3)
+    REAL(DP),INTENT(in)::Fractions(3),OffsetValue,Table(:,:,:)
+    REAL(DP),INTENT(out)::Value
+      CALL LinearInterp3D_3DArray_Point(Primary(1),Primary(2),Primary(3), &
+                                        Fractions(1),Fractions(2),Fractions(3),OffsetValue,Table,Value)
+      RETURN
+  END SUBROUTINE CaptureTableInterpolation
+
+  SUBROUTINE CaptureFineBoundary(Energy, &
+      Cell, &
+      Work, &
+      Value)
+    REAL(DP),INTENT(in)::Energy
+    INTEGER,INTENT(in)::Cell(2)
+    TYPE(NuclearCaptureWorkspaceType),INTENT(in)::Work
+    REAL(DP),INTENT(out)::Value
+    REAL(DP) :: FractionValue
+    FractionValue=(Energy-Es_EC_T(Cell(1)))/(Es_EC_T(Cell(2))-Es_EC_T(Cell(1)))
+    Value=Work%FineValues(Cell(1))+FractionValue*(Work%FineValues(Cell(2))-Work%FineValues(Cell(1)))
+
+  END SUBROUTINE CaptureFineBoundary
+
+  SUBROUTINE CaptureElementIntegral(iElement, &
+      Work, &
+      Value, &
+      Error)
+    INTEGER,INTENT(in)::iElement
+    TYPE(NuclearCaptureWorkspaceType),INTENT(in)::Work
+    REAL(DP),INTENT(out)::Value
+    INTEGER,INTENT(out)::Error
+    INTEGER::iFine
+    REAL(DP) :: LowerValue, &
+      UpperValue
+    Value=0.0_DP
+    Error=1
+    IF((ANY(EC_ak(iElement,:)<1)).OR.(ANY(EC_ak(iElement,:)>EC_nE)))RETURN
+    IF((ANY(EC_bk(iElement,:)<1)).OR.(ANY(EC_bk(iElement,:)>EC_nE)))RETURN
+    IF((EC_ak(iElement,1)==EC_ak(iElement,2)).OR.(EC_bk(iElement,1)==EC_bk(iElement,2)))RETURN
+
+      CALL CaptureFineBoundary( &
+        Energy=EC_a(iElement,1), &
+        Cell=EC_ak(iElement,:), &
+        Work=Work, &
+        Value=LowerValue)
+    IF(EC_kfmin(iElement)>=EC_kfmax(iElement))THEN
+        CALL CaptureFineBoundary( &
+          Energy=EC_b(iElement,2), &
+          Cell=EC_bk(iElement,:), &
+          Work=Work, &
+          Value=UpperValue)
+      CALL AddTrapezoid(0.5_DP*(EC_b(iElement,2)-EC_a(iElement,1)))
+    ELSE
+      iFine=EC_kfmin(iElement)+1
+      IF((iFine<1).OR.(iFine>EC_nE))RETURN
+      UpperValue=Work%FineValues(iFine)
+      CALL AddTrapezoid(0.5_DP*(EC_b(iElement,1)-EC_a(iElement,1)))
+      DO iFine=EC_kfmin(iElement)+1,EC_kfmax(iElement)-1
+        IF((iFine<1).OR.(iFine>=EC_nE))RETURN
+        LowerValue=Work%FineValues(iFine)
+        UpperValue=Work%FineValues(iFine+1)
+        CALL AddTrapezoid(0.5_DP*EC_dE)
+      END DO
+      iFine=EC_kfmax(iElement)
+      IF((iFine<1).OR.(iFine>EC_nE))RETURN
+      LowerValue=Work%FineValues(iFine)
+        CALL CaptureFineBoundary( &
+          Energy=EC_b(iElement,2), &
+          Cell=EC_bk(iElement,:), &
+          Work=Work, &
+          Value=UpperValue)
+      CALL AddTrapezoid(0.5_DP*(EC_b(iElement,2)-EC_a(iElement,2)))
+    END IF
+    Error=0
+  CONTAINS
+    SUBROUTINE AddTrapezoid(HalfWidth)
+      REAL(DP),INTENT(in)::HalfWidth
+      Value=Value+HalfWidth*(LowerValue+UpperValue)
+    END SUBROUTINE AddTrapezoid
+  END SUBROUTINE CaptureElementIntegral
+#endif
 
   SUBROUTINE InitializeOpacities_TABLE &
     ( OpacityTableName_EmAb_Option, OpacityTableName_Iso_Option,  &
@@ -316,7 +1058,6 @@ CONTAINS
     INTEGER :: iS, iM, iEta, iMuB, iD, iT, iN_E1, iN_E2, iE1, iE2, iNodeE1, iNodeE2
     INTEGER :: ierr
     INTEGER :: LeptonicStatus
-    CHARACTER(256) :: LeptonicTableFiles(3)
     LOGICAL :: RequestedLeptonic(5),LoadedLeptonic(5)
     INTEGER :: LeptonicEnergyCount
     INTEGER :: nOpacities, nMoments, nPointsEta, nPointsMuB
@@ -350,8 +1091,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE(UseGeneralNES)
 #endif
-    IF( PRESENT( OpacityTableName_EmAb_Option ) &
-        .AND. ( LEN_TRIM( OpacityTableName_EmAb_Option ) > 1 ) )THEN
+    IF((PRESENT( OpacityTableName_EmAb_Option )).AND.(LEN_TRIM( OpacityTableName_EmAb_Option ) > 1))THEN
       OpacityTableName_EmAb = TRIM( OpacityTableName_EmAb_Option )
       Include_EmAb = .TRUE.
     ELSE
@@ -359,8 +1099,7 @@ CONTAINS
       Include_EmAb = .FALSE.
     END IF
 
-    IF( PRESENT( OpacityTableName_Iso_Option ) &
-        .AND. ( LEN_TRIM( OpacityTableName_Iso_Option ) > 1 ) )THEN
+    IF((PRESENT( OpacityTableName_Iso_Option )).AND.(LEN_TRIM( OpacityTableName_Iso_Option ) > 1))THEN
       OpacityTableName_Iso = TRIM( OpacityTableName_Iso_Option )
       Include_Iso = .TRUE.
     ELSE
@@ -368,8 +1107,7 @@ CONTAINS
       Include_Iso = .FALSE.
     END IF
 
-    IF( PRESENT( OpacityTableName_NNS_Option ) &
-        .AND. ( LEN_TRIM( OpacityTableName_NNS_Option ) > 1 ) )THEN
+    IF((PRESENT( OpacityTableName_NNS_Option )).AND.(LEN_TRIM( OpacityTableName_NNS_Option ) > 1))THEN
       OpacityTableName_NNS = TRIM( OpacityTableName_NNS_Option )
       Include_NNS = .TRUE.
     ELSE
@@ -377,8 +1115,7 @@ CONTAINS
       Include_NNS = .FALSE.
     END IF
 
-    IF( PRESENT( OpacityTableName_NES_Option ) &
-        .AND. ( LEN_TRIM( OpacityTableName_NES_Option ) > 1 ) )THEN
+    IF((PRESENT( OpacityTableName_NES_Option )).AND.(LEN_TRIM( OpacityTableName_NES_Option ) > 1))THEN
       OpacityTableName_NES = TRIM( OpacityTableName_NES_Option )
       Include_NES = .TRUE.
     ELSE
@@ -391,8 +1128,7 @@ CONTAINS
       OpacityTableName_NES=''
     END IF
 
-    IF( PRESENT( OpacityTableName_Pair_Option ) &
-        .AND. ( LEN_TRIM( OpacityTableName_Pair_Option ) > 1 ) )THEN
+    IF((PRESENT( OpacityTableName_Pair_Option )).AND.(LEN_TRIM( OpacityTableName_Pair_Option ) > 1))THEN
       OpacityTableName_Pair = TRIM( OpacityTableName_Pair_Option )
       Include_Pair = .TRUE.
     ELSE
@@ -400,8 +1136,7 @@ CONTAINS
       Include_Pair = .FALSE.
     END IF
 
-    IF( PRESENT( OpacityTableName_Brem_Option ) &
-        .AND. ( LEN_TRIM( OpacityTableName_Brem_Option ) > 1 ) )THEN
+    IF((PRESENT( OpacityTableName_Brem_Option )).AND.(LEN_TRIM( OpacityTableName_Brem_Option ) > 1))THEN
       OpacityTableName_Brem = TRIM( OpacityTableName_Brem_Option )
       Include_Brem = .TRUE.
     ELSE
@@ -409,38 +1144,37 @@ CONTAINS
       Include_Brem = .FALSE.
     END IF
 
-    IF( PRESENT( EquationOfStateTableName_Option ) &
-        .AND. ( LEN_TRIM( EquationOfStateTableName_Option ) > 1 ) )THEN
+    IF((PRESENT( EquationOfStateTableName_Option )).AND.(LEN_TRIM( EquationOfStateTableName_Option ) > 1))THEN
        EquationOfStateTableName = TRIM( EquationOfStateTableName_Option )
     ELSE
        EquationOfStateTableName = 'EquationOfStateTable.h5'
     END IF
 
-    IF( PRESENT( Verbose_Option ) )THEN
+    IF(PRESENT( Verbose_Option ))THEN
       Verbose = Verbose_Option
     ELSE
       Verbose = .FALSE.
     END IF
 
-    IF( Verbose )THEN
+    IF(Verbose)THEN
       WRITE(*,*)
       WRITE(*,'(A7,A20,A)') &
         '', 'Table Name (EmAb): ', TRIM( OpacityTableName_EmAb )
       WRITE(*,'(A7,A20,A)') &
         '', 'Table Name (Iso):  ', TRIM( OpacityTableName_Iso )
-      IF( Include_NNS )THEN
+      IF(Include_NNS)THEN
         WRITE(*,'(A7,A20,A)') &
           '', 'Table Name (NNS):  ', TRIM( OpacityTableName_NNS )
       END IF
-      IF( Include_NES )THEN
+      IF(Include_NES)THEN
         WRITE(*,'(A7,A20,A)') &
           '', 'Table Name (NES):  ', TRIM( OpacityTableName_NES )
       END IF
-      IF( Include_Pair )THEN
+      IF(Include_Pair)THEN
         WRITE(*,'(A7,A20,A)') &
           '', 'Table Name (Pair): ', TRIM( OpacityTableName_Pair )
       END IF
-      IF( Include_Brem )THEN
+      IF(Include_Brem)THEN
         WRITE(*,'(A7,A20,A)') &
           '', 'Table Name (Brem): ', TRIM( OpacityTableName_Brem )
       END IF
@@ -450,12 +1184,7 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-    IF (   Include_EmAb &
-      .OR. Include_Iso  &
-      .OR. Include_NNS  &
-      .OR. Include_NES  &
-      .OR. Include_Pair &
-      .OR. Include_Brem ) THEN
+    IF((Include_EmAb).OR.((Include_Iso).OR.((Include_NNS).OR.((Include_NES).OR.((Include_Pair).OR.(Include_Brem))))))THEN
       Use_OpacityTables = .TRUE.
     ELSE
       Use_OpacityTables = .FALSE.
@@ -491,61 +1220,61 @@ CONTAINS
 
     ! --- EmAb ---
 
-    IF( PRESENT( EmAb_Nucleon_MinD_Option ) )THEN
+    IF(PRESENT( EmAb_Nucleon_MinD_Option ))THEN
       EmAb_Nucleon_MinD = MAX( EmAb_Nucleon_MinD_Option, EOSTable_MinD )
     ELSE
       EmAb_Nucleon_MinD = EOSTable_MinD
     END IF
 
-    IF( PRESENT( EmAb_Nucleon_MaxD_Option ) )THEN
+    IF(PRESENT( EmAb_Nucleon_MaxD_Option ))THEN
       EmAb_Nucleon_MaxD = MIN( EmAb_Nucleon_MaxD_Option, EOSTable_MaxD )
     ELSE
       EmAb_Nucleon_MaxD = EOSTable_MaxD 
     END IF
 
-    IF( PRESENT( EmAb_Nuclei_MinD_Option ) )THEN
+    IF(PRESENT( EmAb_Nuclei_MinD_Option ))THEN
       EmAb_Nuclei_MinD = MAX( EmAb_Nuclei_MinD_Option, EOSTable_MinD )
     ELSE
       EmAb_Nuclei_MinD = EOSTable_MinD 
     END IF
 
-    IF( PRESENT( EmAb_Nuclei_MaxD_Option ) )THEN
+    IF(PRESENT( EmAb_Nuclei_MaxD_Option ))THEN
       EmAb_Nuclei_MaxD = MIN( EmAb_Nuclei_MaxD_Option, EOSTable_MaxD )
     ELSE
       EmAb_Nuclei_MaxD = EOSTable_MaxD 
     END IF
 
-    IF( PRESENT( EmAb_MinD_Option ) )THEN
+    IF(PRESENT( EmAb_MinD_Option ))THEN
       EmAb_MinD = MAX( EmAb_MinD_Option, EOSTable_MinD )
     ELSE
       EmAb_MinD = MIN( EmAb_Nucleon_MinD, EmAb_Nuclei_MinD )
     END IF
 
-    IF( PRESENT( EmAb_MaxD_Option ) )THEN
+    IF(PRESENT( EmAb_MaxD_Option ))THEN
       EmAb_MaxD = MIN( EmAb_MaxD_Option, EOSTable_MaxD )
     ELSE
       EmAb_MaxD = MAX( EmAb_Nucleon_MaxD, EmAb_Nuclei_MaxD )
     END IF
 
-    IF( PRESENT( EmAb_Muon_MinD_Option ) )THEN
+    IF(PRESENT( EmAb_Muon_MinD_Option ))THEN
       EmAb_Muon_MinD = MAX( EmAb_Muon_MinD_Option, EOSTable_MinD )
     ELSE
       EmAb_Muon_MinD = EOSTable_MinD
     END IF
 
-    IF( PRESENT( EmAb_Muon_MaxD_Option ) )THEN
+    IF(PRESENT( EmAb_Muon_MaxD_Option ))THEN
       EmAb_Muon_MaxD = MIN( EmAb_Muon_MaxD_Option, EOSTable_MaxD )
     ELSE
       EmAb_Muon_MaxD = EOSTable_MaxD
     END IF
 
-    IF( PRESENT( EmAb_Muon_Method_Option)  )THEN
+    IF(PRESENT( EmAb_Muon_Method_Option))THEN
       EmAb_Muon_Method = EmAb_Muon_Method_Option
     ELSE
       EmAb_Muon_Method = 1 ! Elastic is default
     END IF
 
-    IF( EmAb_Muon_Method < 1 .OR. EmAb_Muon_Method > 2 )THEN
+    IF((EmAb_Muon_Method < 1).OR.(EmAb_Muon_Method > 2))THEN
       WRITE(*,'(A,I0)') &
         '[InitializeOpacities_TABLE] Unsupported EmAb_Muon_Method: ', &
         EmAb_Muon_Method
@@ -555,12 +1284,9 @@ CONTAINS
     END IF
 
     MuonCCCorrections = [ 1, 1, 0 ]
-    IF( PRESENT(EmAb_Muon_2D_WeakMagnetism_Option) ) &
-      MuonCCCorrections(1) = MERGE(1,0,EmAb_Muon_2D_WeakMagnetism_Option)
-    IF( PRESENT(EmAb_Muon_2D_Pseudoscalar_Option) ) &
-      MuonCCCorrections(2) = MERGE(1,0,EmAb_Muon_2D_Pseudoscalar_Option)
-    IF( PRESENT(EmAb_Muon_2D_FormFactors_Option) ) &
-      MuonCCCorrections(3) = MERGE(1,0,EmAb_Muon_2D_FormFactors_Option)
+    IF(PRESENT(EmAb_Muon_2D_WeakMagnetism_Option))MuonCCCorrections(1) = MERGE(1,0,EmAb_Muon_2D_WeakMagnetism_Option)
+    IF(PRESENT(EmAb_Muon_2D_Pseudoscalar_Option))MuonCCCorrections(2) = MERGE(1,0,EmAb_Muon_2D_Pseudoscalar_Option)
+    IF(PRESENT(EmAb_Muon_2D_FormFactors_Option))MuonCCCorrections(3) = MERGE(1,0,EmAb_Muon_2D_FormFactors_Option)
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA MAP( always, to: MuonCCCorrections )
@@ -568,19 +1294,19 @@ CONTAINS
     !$ACC UPDATE DEVICE( MuonCCCorrections )
 #endif
 
-    IF( PRESENT( nE_Muon_2D_Option)  )THEN
+    IF(PRESENT( nE_Muon_2D_Option))THEN
       nE_Muon_2D = nE_Muon_2D_Option
     ELSE
       nE_Muon_2D = 32
     END IF
 
-    IF( nE_Muon_2D < 1 .OR. nE_Muon_2D > 256 )THEN
+    IF((nE_Muon_2D < 1).OR.(nE_Muon_2D > 256))THEN
       WRITE(*,'(A,I0)') &
         '[InitializeOpacities_TABLE] Invalid nE_Muon_2D: ', nE_Muon_2D
       CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
     END IF
 
-    IF( EmAb_Muon_Method == 2 )THEN
+    IF(EmAb_Muon_Method == 2)THEN
       ALLOCATE( MuonCC_QuadratureNodes  (nE_Muon_2D) )
       ALLOCATE( MuonCC_QuadratureWeights(nE_Muon_2D) )
       CALL gauleg &
@@ -588,8 +1314,8 @@ CONTAINS
                MuonCC_QuadratureWeights, nE_Muon_2D )
     END IF
 
-    IF( Verbose )THEN
-      IF( EmAb_Muon_Method == 1 )THEN
+    IF(Verbose)THEN
+      IF(EmAb_Muon_Method == 1)THEN
         WRITE(*,'(A7,A32,A)') '', 'Muon charged-current method: ', &
                               'elastic'
       ELSE
@@ -602,13 +1328,13 @@ CONTAINS
 
     ! --- Iso ---
 
-    IF( PRESENT( Iso_MinD_Option ) )THEN
+    IF(PRESENT( Iso_MinD_Option ))THEN
       Iso_MinD = MAX( Iso_MinD_Option, EOSTable_MinD )
     ELSE
       Iso_MinD = EOSTable_MinD 
     END IF
 
-    IF( PRESENT( Iso_MaxD_Option ) )THEN
+    IF(PRESENT( Iso_MaxD_Option ))THEN
       Iso_MaxD = MIN( Iso_MaxD_Option, EOSTable_MaxD )
     ELSE
       Iso_MaxD = EOSTable_MaxD 
@@ -616,19 +1342,19 @@ CONTAINS
 
     ! --- NNS ---
 
-    IF ( Include_Iso ) THEN
+    IF(Include_Iso)THEN
 
       IsoIncludesNucleonScattering = OPACITIES % Scat_Iso % np_isoenergetic > 0
 
     END IF
 
-    IF( PRESENT( NNS_MinD_Option ) )THEN
+    IF(PRESENT( NNS_MinD_Option ))THEN
       NNS_MinD = MAX( NNS_MinD_Option, EOSTable_MinD )
     ELSE
       NNS_MinD = EOSTable_MinD 
     END IF
 
-    IF( PRESENT( NNS_MaxD_Option ) )THEN
+    IF(PRESENT( NNS_MaxD_Option ))THEN
       NNS_MaxD = MIN( NNS_MaxD_Option, EOSTable_MaxD )
     ELSE
       NNS_MaxD = EOSTable_MaxD 
@@ -636,13 +1362,13 @@ CONTAINS
 
     ! --- NES ---
 
-    IF( PRESENT( NES_MinD_Option ) )THEN
+    IF(PRESENT( NES_MinD_Option ))THEN
       NES_MinD = MAX( NES_MinD_Option, EOSTable_MinD )
     ELSE
       NES_MinD = EOSTable_MinD 
     END IF
 
-    IF( PRESENT( NES_MaxD_Option ) )THEN
+    IF(PRESENT( NES_MaxD_Option ))THEN
       NES_MaxD = MIN( NES_MaxD_Option, EOSTable_MaxD )
     ELSE
       NES_MaxD = EOSTable_MaxD 
@@ -650,13 +1376,13 @@ CONTAINS
 
     ! --- Pair ---
 
-    IF( PRESENT( Pair_MinD_Option ) )THEN
+    IF(PRESENT( Pair_MinD_Option ))THEN
       Pair_MinD = MAX( Pair_MinD_Option, EOSTable_MinD )
     ELSE
       Pair_MinD = EOSTable_MinD
     END IF
 
-    IF( PRESENT( Pair_MaxD_Option ) )THEN
+    IF(PRESENT( Pair_MaxD_Option ))THEN
       Pair_MaxD = MIN( Pair_MaxD_Option, EOSTable_MaxD )
     ELSE
       Pair_MaxD = EOSTable_MaxD 
@@ -664,13 +1390,13 @@ CONTAINS
 
     ! --- Brem ---
 
-    IF( PRESENT( Brem_MinD_Option ) )THEN
+    IF(PRESENT( Brem_MinD_Option ))THEN
       Brem_MinD = MAX( Brem_MinD_Option, EOSTable_MinD )
     ELSE
       Brem_MinD = EOSTable_MinD 
     END IF
 
-    IF( PRESENT( Brem_MaxD_Option ) )THEN
+    IF(PRESENT( Brem_MaxD_Option ))THEN
       Brem_MaxD = MIN( Brem_MaxD_Option, EOSTable_MaxD )
     ELSE
       Brem_MaxD = EOSTable_MaxD 
@@ -678,13 +1404,13 @@ CONTAINS
 
     ! --- NuPair ---
 
-    IF( PRESENT( NuPair_MinD_Option ) )THEN
+    IF(PRESENT( NuPair_MinD_Option ))THEN
       NuPair_MinD = MAX( NuPair_MinD_Option, 1.0d12 )
     ELSE
       NuPair_MinD = 1.0d12
     END IF
 
-    IF( PRESENT( NuPair_MaxD_Option ) )THEN
+    IF(PRESENT( NuPair_MaxD_Option ))THEN
       NuPair_MaxD = MIN( NuPair_MaxD_Option, EOSTable_MaxD )
     ELSE
       NuPair_MaxD = EOSTable_MaxD 
@@ -692,45 +1418,45 @@ CONTAINS
 
     ! --- On-the-fly charged-lepton interactions ---
 
-    IF( PRESENT( NMS_MinD_Option ) )THEN
+    IF(PRESENT( NMS_MinD_Option ))THEN
       NMS_MinD = MAX( NMS_MinD_Option, EOSTable_MinD )
     ELSE
       NMS_MinD = EOSTable_MinD
     END IF
-    IF( PRESENT( NMS_MaxD_Option ) )THEN
+    IF(PRESENT( NMS_MaxD_Option ))THEN
       NMS_MaxD = MIN( NMS_MaxD_Option, EOSTable_MaxD )
     ELSE
       NMS_MaxD = EOSTable_MaxD
     END IF
 
-    IF( PRESENT( LFE_MinD_Option ) )THEN
+    IF(PRESENT( LFE_MinD_Option ))THEN
       LFE_MinD = MAX( LFE_MinD_Option, EOSTable_MinD )
     ELSE
       LFE_MinD = EOSTable_MinD
     END IF
-    IF( PRESENT( LFE_MaxD_Option ) )THEN
+    IF(PRESENT( LFE_MaxD_Option ))THEN
       LFE_MaxD = MIN( LFE_MaxD_Option, EOSTable_MaxD )
     ELSE
       LFE_MaxD = EOSTable_MaxD
     END IF
 
-    IF( PRESENT( LFC_MinD_Option ) )THEN
+    IF(PRESENT( LFC_MinD_Option ))THEN
       LFC_MinD = MAX( LFC_MinD_Option, EOSTable_MinD )
     ELSE
       LFC_MinD = EOSTable_MinD
     END IF
-    IF( PRESENT( LFC_MaxD_Option ) )THEN
+    IF(PRESENT( LFC_MaxD_Option ))THEN
       LFC_MaxD = MIN( LFC_MaxD_Option, EOSTable_MaxD )
     ELSE
       LFC_MaxD = EOSTable_MaxD
     END IF
 
-    IF( PRESENT( IMD_MinD_Option ) )THEN
+    IF(PRESENT( IMD_MinD_Option ))THEN
       IMD_MinD = MAX( IMD_MinD_Option, EOSTable_MinD )
     ELSE
       IMD_MinD = EOSTable_MinD
     END IF
-    IF( PRESENT( IMD_MaxD_Option ) )THEN
+    IF(PRESENT( IMD_MaxD_Option ))THEN
       IMD_MaxD = MIN( IMD_MaxD_Option, EOSTable_MaxD )
     ELSE
       IMD_MaxD = EOSTable_MaxD
@@ -738,7 +1464,7 @@ CONTAINS
 
     ! --- Cutoff For All Opacities ---
 
-    IF( PRESENT( Op_MinD_Option ) )THEN
+    IF(PRESENT( Op_MinD_Option ))THEN
       Op_MinD = MAX( Op_MinD_Option, EOSTable_MinD )
     ELSE
       Op_MinD = MIN &
@@ -747,7 +1473,7 @@ CONTAINS
           LFC_MinD, IMD_MinD )
     END IF
 
-    IF( PRESENT( Op_MaxD_Option ) )THEN
+    IF(PRESENT( Op_MaxD_Option ))THEN
       Op_MaxD = MIN( Op_MaxD_Option, EOSTable_MaxD )
     ELSE
       Op_MaxD = MAX &
@@ -1004,7 +1730,7 @@ CONTAINS
       EmAb_EC_rate_T(:,:,:)  = OPACITIES % EmAb &
                               % EC_table_rate(1) % Values(:,:,:)
 
-    ENDIF
+    END IF
 
     ALLOCATE( NNS_AT(1:nPointsE, &
                      1:nPointsE, &
@@ -1115,7 +1841,7 @@ CONTAINS
     !$ACC   NNS_Xi_NuBar_N, NNS_Xi_NuBar_P )
 #endif
 
-    IF( ALLOCATED( MuonCC_QuadratureNodes ) )THEN
+    IF(ALLOCATED( MuonCC_QuadratureNodes ))THEN
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: MuonCC_QuadratureNodes, MuonCC_QuadratureWeights )
@@ -1127,7 +1853,7 @@ CONTAINS
 
     use_EC_table = OPACITIES % EmAb % nuclei_EC_table
 
-    IF( use_EC_table .gt. 0 ) THEN
+    IF(use_EC_table .gt. 0)THEN
 
     ASSOCIATE ( CenterE => MeshE % Center(1:nE), &
                 WidthE  => MeshE % Width(1:nE),  &
@@ -1165,14 +1891,14 @@ CONTAINS
             EC_kfmin(k) = kk
           ELSE
             EXIT
-          ENDIF
+          END IF
         ENDDO
         DO kk = EC_nE, 1, -1
           IF(E_faces(k+1) .le. Es_EC_T(kk)) THEN
             EC_kfmax(k) = kk-1
           ELSE
             EXIT
-          ENDIF
+          END IF
         ENDDO
         IF (EC_kfmax(k).gt.EC_nE) EC_kfmax(k)=EC_nE
         IF (EC_kfmin(k).gt.EC_nE) EC_kfmin(k)=EC_nE
@@ -1236,7 +1962,7 @@ CONTAINS
             EC_bk(k,1) = EC_bk(k,2) - 1
           END IF
 
-        ENDIF
+        END IF
       
       ENDDO
 
@@ -1260,7 +1986,7 @@ CONTAINS
 #endif
 
     END ASSOCIATE
-    ENDIF
+    END IF
 
 
     ASSOCIATE ( CenterE => MeshE % Center, &
@@ -1507,7 +2233,7 @@ CONTAINS
     !$OMP TARGET EXIT DATA MAP( release: MuonCCCorrections )
 #endif
 
-  IF ( Use_OpacityTables ) THEN
+  IF(Use_OpacityTables)THEN
 
     use_EC_table = OPACITIES % EmAb % nuclei_EC_table
 
@@ -1534,7 +2260,7 @@ CONTAINS
     !$OMP               NNS_Xi_Nu_N, NNS_Xi_Nu_P, &
     !$OMP               NNS_Xi_NuBar_N, NNS_Xi_NuBar_P )
 
-    IF ( use_EC_table > 0 ) THEN
+    IF(use_EC_table > 0)THEN
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,     &
     !$OMP               OS_EmAb_EC_rate, OS_EmAb_EC_spec,       &
@@ -1542,7 +2268,7 @@ CONTAINS
     !$OMP               EC_nE, EC_dE, EC_iE_max, EC_iNodeE_max, &
     !$OMP               EC_kfmin, EC_kfmax, use_EC_table,       &
     !$OMP               EC_a, EC_b, EC_ak, EC_bk )
-    ENDIF
+    END IF
 #endif
 
     DEALLOCATE( Es_T, Ds_T, Ts_T, Ys_T, Etas_T, MuBs_T )
@@ -1555,14 +2281,14 @@ CONTAINS
     DEALLOCATE( NNS_Xi_Nu_N, NNS_Xi_Nu_P )
     DEALLOCATE( NNS_Xi_NuBar_N, NNS_Xi_NuBar_P )
 
-    IF ( use_EC_table > 0 ) THEN
+    IF(use_EC_table > 0)THEN
       DEALLOCATE( OS_EmAb_EC_spec, OS_EmAb_EC_rate )
       DEALLOCATE( EmAb_EC_rate_T, EmAb_EC_spec_T )
       DEALLOCATE( Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T )
       DEALLOCATE( EC_kfmin, EC_kfmax, EC_a, EC_b, EC_ak, EC_bk )
-    ENDIF
+    END IF
 
-    IF( ALLOCATED( MuonCC_QuadratureNodes ) )THEN
+    IF(ALLOCATED( MuonCC_QuadratureNodes ))THEN
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: MuonCC_QuadratureNodes, MuonCC_QuadratureWeights )
@@ -1674,7 +2400,11 @@ CONTAINS
     REAL(DP), DIMENSION(SIZE(E)) :: LogE
 
     PRINT*, "ComputeScatteringOpacity_NES_TABLE Disabled"
-    STOP
+    BLOCK
+      USE mpi, ONLY: MPI_COMM_WORLD,MPI_ABORT
+      INTEGER :: AbortStatus
+      CALL MPI_ABORT(MPI_COMM_WORLD,-1,AbortStatus)
+    END BLOCK
 
 #ifdef MICROPHYSICS_WEAKLIB
 
@@ -1727,7 +2457,7 @@ CONTAINS
 
     REAL(DP), INTENT(in) :: D, T, Y, Ah
 
-    IF( use_EC_table .gt. 0 ) THEN
+    IF(use_EC_table .gt. 0)THEN
 
       QueryOpacity_ECTable &
           = D  >  Ds_EC_T(1) .AND. D  <  Ds_EC_T(SIZE(Ds_EC_T)) &
@@ -1739,7 +2469,7 @@ CONTAINS
 
       QueryOpacity_ECTable = .FALSE.
 
-    ENDIF
+    END IF
 
   END FUNCTION QueryOpacity_ECTable
 

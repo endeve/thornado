@@ -99,32 +99,11 @@ MODULE TwoMoment_DiscretizationModule_Streaming
   PRIVATE
 
   PUBLIC :: ComputeIncrement_TwoMoment_Explicit
-  PUBLIC :: InitializeSourceAwareLLF
-  PUBLIC :: AllocateSourceAwareTransportOpacity
-  PUBLIC :: StoreSourceAwareTransportOpacity
-  PUBLIC :: SetSourceAwareTransportOpacity_Flattened
-  PUBLIC :: CacheSourceAwareTransportOpacity_Flattened
-  PUBLIC :: RestoreSourceAwareTransportOpacity
-  PUBLIC :: SetSourceAwareLLFActive
-  PUBLIC :: ClearSourceAwareTransportOpacity
   PUBLIC :: MarkStreamingBoundaryConditionsApplied
-  PUBLIC :: UseSourceAwareLLF
   PUBLIC :: SetStreamingCheckSurfaceTermFactors
   PUBLIC :: ClearStreamingCheckSurfaceTermFactors
 
-  LOGICAL, SAVE :: UseSourceAwareLLF = .FALSE.
-  LOGICAL, SAVE :: SourceAwareLLFActive = .FALSE.
   LOGICAL, SAVE :: StreamingBoundaryConditionsApplied = .FALSE.
-  INTEGER, SAVE :: SourceAwareOpacity_Begin(4) = 0
-  INTEGER, SAVE :: SourceAwareOpacity_End  (4) = -1
-  REAL(DP), DIMENSION(:,:,:,:,:,:), ALLOCATABLE, SAVE :: &
-    SourceAwareTransportOpacity
-  LOGICAL, SAVE, PUBLIC :: SourceAwareImplicitOpacityAvailable = .FALSE.
-  INTEGER, SAVE :: SourceAwareImplicitOpacity_Begin(4) = 0
-  INTEGER, SAVE :: SourceAwareImplicitOpacity_End  (4) = -1
-  INTEGER, SAVE :: SourceAwareImplicitOpacity_nX   (3) = 0
-  REAL(DP), DIMENSION(:,:,:), ALLOCATABLE, SAVE :: &
-    SourceAwareImplicitTransportOpacity
 
   LOGICAL,  SAVE :: UseStreamingCheckSurfaceTermFactors = .FALSE.
   REAL(DP), SAVE :: StreamingCheckSurfaceTermFactor_X1_Dn = One
@@ -217,352 +196,13 @@ MODULE TwoMoment_DiscretizationModule_Streaming
 
 CONTAINS
 
-  PURE FUNCTION SourceAwareDensityPenalty(Penalty,Velocity,NormalScale,OpticalDepth) RESULT(Alpha)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    REAL(DP),INTENT(in) :: Penalty,Velocity,NormalScale,OpticalDepth
-    REAL(DP) :: Alpha,AdvectivePenalty
-    AdvectivePenalty=MIN(Penalty,ABS(Velocity))
-    Alpha=AdvectivePenalty+(Penalty-AdvectivePenalty) &
-      /(One+(Three/Two)*Penalty*NormalScale*OpticalDepth)
-  END FUNCTION SourceAwareDensityPenalty
 
 
-  SUBROUTINE InitializeSourceAwareLLF( Use_Option, Verbose_Option )
 
-    LOGICAL, INTENT(in), OPTIONAL :: Use_Option
-    LOGICAL, INTENT(in), OPTIONAL :: Verbose_Option
 
-    LOGICAL :: Verbose
 
-    UseSourceAwareLLF = .FALSE.
-    IF( PRESENT( Use_Option ) ) UseSourceAwareLLF = Use_Option
-    SourceAwareLLFActive = .FALSE.
 
-    Verbose = .FALSE.
-    IF( PRESENT( Verbose_Option ) ) Verbose = Verbose_Option
 
-    IF( Verbose )THEN
-      WRITE(*,*)
-      WRITE(*,'(A)') '  Source-aware AP LLF flux:'
-      WRITE(*,'(A,L1)') '    enabled : ', UseSourceAwareLLF
-      WRITE(*,*)
-    END IF
-
-  END SUBROUTINE InitializeSourceAwareLLF
-
-
-  SUBROUTINE AllocateSourceAwareTransportOpacity( iZ_B1, iZ_E1 )
-
-    INTEGER, INTENT(in) :: iZ_B1(4), iZ_E1(4)
-
-    IF( .NOT. UseSourceAwareLLF ) RETURN
-
-    IF( ALLOCATED( SourceAwareTransportOpacity ) )THEN
-
-      IF(      ALL( SourceAwareOpacity_Begin == iZ_B1 ) &
-          .AND. ALL( SourceAwareOpacity_End   == iZ_E1 ) ) RETURN
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA MAP( release: SourceAwareTransportOpacity )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA DELETE( SourceAwareTransportOpacity )
-#endif
-
-      DEALLOCATE( SourceAwareTransportOpacity )
-      SourceAwareLLFActive = .FALSE.
-
-    END IF
-
-    ALLOCATE &
-      ( SourceAwareTransportOpacity &
-          (1:nDOFZ, &
-           iZ_B1(1):iZ_E1(1), &
-           iZ_B1(2):iZ_E1(2), &
-           iZ_B1(3):iZ_E1(3), &
-           iZ_B1(4):iZ_E1(4), &
-           1:nSpecies) )
-
-    SourceAwareOpacity_Begin = iZ_B1
-    SourceAwareOpacity_End   = iZ_E1
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA MAP( alloc: SourceAwareTransportOpacity )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA CREATE( SourceAwareTransportOpacity )
-#endif
-
-  END SUBROUTINE AllocateSourceAwareTransportOpacity
-
-
-  SUBROUTINE StoreSourceAwareTransportOpacity &
-    ( iZ_B0, iZ_E0, nX, TransportOpacity )
-
-    INTEGER, INTENT(in) :: iZ_B0(4), iZ_E0(4), nX(3)
-    REAL(DP), INTENT(in) :: TransportOpacity(:,:,:)
-
-    INTEGER :: iE, iN_E, iN_X, iNodeE, iNodeX, iNodeZ
-    INTEGER :: iS, iX1, iX2, iX3
-    INTEGER :: iE_B, iX1_B, iX2_B, iX3_B
-    INTEGER :: nE, nE_G_Local, nX_G_Local, nX1, nX2, nX3
-
-    IF( .NOT. UseSourceAwareLLF ) RETURN
-
-    nE = iZ_E0(1) - iZ_B0(1) + 1
-    nX1 = nX(1)
-    nX2 = nX(2)
-    nX3 = nX(3)
-    iE_B  = iZ_B0(1)
-    iX1_B = iZ_B0(2)
-    iX2_B = iZ_B0(3)
-    iX3_B = iZ_B0(4)
-    nE_G_Local = SIZE( TransportOpacity, 1 )
-    nX_G_Local = SIZE( TransportOpacity, 3 )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
-    !$OMP PRIVATE( iE, iNodeE, iNodeX, iNodeZ, iX1, iX2, iX3 )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( iE, iNodeE, iNodeX, iNodeZ, iX1, iX2, iX3 ) &
-    !$ACC FIRSTPRIVATE( nE, nE_G_Local, nX_G_Local, nX1, nX2, nX3, &
-    !$ACC               iE_B, iX1_B, iX2_B, iX3_B ) &
-    !$ACC PRESENT( SourceAwareTransportOpacity, TransportOpacity )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( iE, iNodeE, iNodeX, iNodeZ, iX1, iX2, iX3 )
-#endif
-    DO iS   = 1, nSpecies
-    DO iN_X = 1, nX_G_Local
-    DO iN_E = 1, nE_G_Local
-
-      iE     = MOD( (iN_E-1) / nDOFE, nE ) + iE_B
-      iNodeE = MOD(  iN_E-1,          nDOFE ) + 1
-      iX3    = MOD( (iN_X-1) / (nDOFX*nX1*nX2), nX3 ) + iX3_B
-      iX2    = MOD( (iN_X-1) / (nDOFX*nX1    ), nX2 ) + iX2_B
-      iX1    = MOD( (iN_X-1) /  nDOFX,          nX1 ) + iX1_B
-      iNodeX = MOD(  iN_X-1,                         nDOFX ) + 1
-      iNodeZ = ( iNodeX - 1 ) * nDOFE + iNodeE
-
-      SourceAwareTransportOpacity(iNodeZ,iE,iX1,iX2,iX3,iS) &
-        = TransportOpacity(iN_E,iS,iN_X)
-
-    END DO
-    END DO
-    END DO
-
-  END SUBROUTINE StoreSourceAwareTransportOpacity
-
-
-  SUBROUTINE CacheSourceAwareTransportOpacity_Flattened &
-    ( iZ_B0, iZ_E0, nX, TransportOpacity )
-
-    INTEGER, INTENT(in) :: iZ_B0(4), iZ_E0(4), nX(3)
-    REAL(DP), INTENT(in) :: TransportOpacity(:,:,:)
-
-    INTEGER :: iN_E, iN_X, iS
-    LOGICAL :: ReallocateCache
-
-    IF( .NOT. UseSourceAwareLLF ) RETURN
-
-    ReallocateCache = .NOT. ALLOCATED( SourceAwareImplicitTransportOpacity )
-
-    IF( .NOT. ReallocateCache )THEN
-      ReallocateCache &
-        =     SIZE( SourceAwareImplicitTransportOpacity, 1 ) &
-                /= SIZE( TransportOpacity, 1 ) &
-          .OR. SIZE( SourceAwareImplicitTransportOpacity, 2 ) &
-                /= SIZE( TransportOpacity, 2 ) &
-          .OR. SIZE( SourceAwareImplicitTransportOpacity, 3 ) &
-                /= SIZE( TransportOpacity, 3 )
-    END IF
-
-    IF( ReallocateCache )THEN
-
-      IF( ALLOCATED( SourceAwareImplicitTransportOpacity ) )THEN
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA MAP( release: SourceAwareImplicitTransportOpacity )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA DELETE( SourceAwareImplicitTransportOpacity )
-#endif
-        DEALLOCATE( SourceAwareImplicitTransportOpacity )
-      END IF
-
-      ALLOCATE &
-        ( SourceAwareImplicitTransportOpacity &
-            (SIZE(TransportOpacity,1), &
-             SIZE(TransportOpacity,2), &
-             SIZE(TransportOpacity,3)) )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA MAP( alloc: SourceAwareImplicitTransportOpacity )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA CREATE( SourceAwareImplicitTransportOpacity )
-#endif
-
-    END IF
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRESENT( SourceAwareImplicitTransportOpacity, TransportOpacity )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(3)
-#endif
-    DO iN_X = 1, SIZE( TransportOpacity, 3 )
-    DO iS   = 1, SIZE( TransportOpacity, 2 )
-    DO iN_E = 1, SIZE( TransportOpacity, 1 )
-
-      SourceAwareImplicitTransportOpacity(iN_E,iS,iN_X) &
-        = TransportOpacity(iN_E,iS,iN_X)
-
-    END DO
-    END DO
-    END DO
-
-    SourceAwareImplicitOpacity_Begin = iZ_B0
-    SourceAwareImplicitOpacity_End   = iZ_E0
-    SourceAwareImplicitOpacity_nX    = nX
-    SourceAwareImplicitOpacityAvailable = .TRUE.
-
-  END SUBROUTINE CacheSourceAwareTransportOpacity_Flattened
-
-
-  SUBROUTINE RestoreSourceAwareTransportOpacity
-
-    INTEGER :: iE, iN_E, iN_X, iNodeE, iNodeX, iNodeZ
-    INTEGER :: iS, iX1, iX2, iX3
-    INTEGER :: iE_B, iX1_B, iX2_B, iX3_B
-    INTEGER :: nE, nE_G_Local, nX_G_Local, nX1, nX2, nX3
-
-    IF( .NOT. UseSourceAwareLLF ) RETURN
-    IF( .NOT. SourceAwareImplicitOpacityAvailable ) RETURN
-
-    nE  = SourceAwareImplicitOpacity_End(1) &
-          - SourceAwareImplicitOpacity_Begin(1) + 1
-    nX1 = SourceAwareImplicitOpacity_nX(1)
-    nX2 = SourceAwareImplicitOpacity_nX(2)
-    nX3 = SourceAwareImplicitOpacity_nX(3)
-
-    iE_B  = SourceAwareImplicitOpacity_Begin(1)
-    iX1_B = SourceAwareImplicitOpacity_Begin(2)
-    iX2_B = SourceAwareImplicitOpacity_Begin(3)
-    iX3_B = SourceAwareImplicitOpacity_Begin(4)
-
-    nE_G_Local = SIZE( SourceAwareImplicitTransportOpacity, 1 )
-    nX_G_Local = SIZE( SourceAwareImplicitTransportOpacity, 3 )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
-    !$OMP PRIVATE( iE, iNodeE, iNodeX, iNodeZ, iX1, iX2, iX3 )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( iE, iNodeE, iNodeX, iNodeZ, iX1, iX2, iX3 ) &
-    !$ACC FIRSTPRIVATE( nE, nE_G_Local, nX_G_Local, nX1, nX2, nX3, &
-    !$ACC               iE_B, iX1_B, iX2_B, iX3_B ) &
-    !$ACC PRESENT( SourceAwareTransportOpacity, &
-    !$ACC          SourceAwareImplicitTransportOpacity )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( iE, iNodeE, iNodeX, iNodeZ, iX1, iX2, iX3 )
-#endif
-    DO iS   = 1, nSpecies
-    DO iN_X = 1, nX_G_Local
-    DO iN_E = 1, nE_G_Local
-
-      iE     = MOD( (iN_E-1) / nDOFE, nE ) + iE_B
-      iNodeE = MOD(  iN_E-1,          nDOFE ) + 1
-      iX3    = MOD( (iN_X-1) / (nDOFX*nX1*nX2), nX3 ) + iX3_B
-      iX2    = MOD( (iN_X-1) / (nDOFX*nX1    ), nX2 ) + iX2_B
-      iX1    = MOD( (iN_X-1) /  nDOFX,          nX1 ) + iX1_B
-      iNodeX = MOD(  iN_X-1,                         nDOFX ) + 1
-      iNodeZ = ( iNodeX - 1 ) * nDOFE + iNodeE
-
-      SourceAwareTransportOpacity(iNodeZ,iE,iX1,iX2,iX3,iS) &
-        = SourceAwareImplicitTransportOpacity(iN_E,iS,iN_X)
-
-    END DO
-    END DO
-    END DO
-
-    SourceAwareLLFActive = .TRUE.
-
-  END SUBROUTINE RestoreSourceAwareTransportOpacity
-
-
-  SUBROUTINE SetSourceAwareTransportOpacity_Flattened &
-    ( iZ_B0, iZ_E0, nX, TransportOpacity )
-
-    INTEGER, INTENT(in) :: iZ_B0(4), iZ_E0(4), nX(3)
-    REAL(DP), INTENT(in) :: TransportOpacity(:,:,:)
-
-    IF( .NOT. UseSourceAwareLLF ) RETURN
-
-    CALL AllocateSourceAwareTransportOpacity( iZ_B0, iZ_E0 )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA MAP( to: TransportOpacity )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA COPYIN( TransportOpacity )
-#endif
-
-    CALL StoreSourceAwareTransportOpacity &
-           ( iZ_B0, iZ_E0, nX, TransportOpacity )
-
-    SourceAwareLLFActive = .TRUE.
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA MAP( release: TransportOpacity )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA DELETE( TransportOpacity )
-#endif
-
-  END SUBROUTINE SetSourceAwareTransportOpacity_Flattened
-
-
-  SUBROUTINE SetSourceAwareLLFActive( Active )
-
-    LOGICAL, INTENT(in) :: Active
-
-    SourceAwareLLFActive = Active
-
-  END SUBROUTINE SetSourceAwareLLFActive
-
-
-  SUBROUTINE ClearSourceAwareTransportOpacity
-
-    IF( ALLOCATED( SourceAwareTransportOpacity ) )THEN
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA MAP( release: SourceAwareTransportOpacity )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA DELETE( SourceAwareTransportOpacity )
-#endif
-
-      DEALLOCATE( SourceAwareTransportOpacity )
-
-    END IF
-
-    IF( ALLOCATED( SourceAwareImplicitTransportOpacity ) )THEN
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA MAP( release: SourceAwareImplicitTransportOpacity )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA DELETE( SourceAwareImplicitTransportOpacity )
-#endif
-
-      DEALLOCATE( SourceAwareImplicitTransportOpacity )
-
-    END IF
-
-    SourceAwareLLFActive = .FALSE.
-    SourceAwareImplicitOpacityAvailable = .FALSE.
-
-  END SUBROUTINE ClearSourceAwareTransportOpacity
 
 
   SUBROUTINE MarkStreamingBoundaryConditionsApplied
@@ -650,8 +290,10 @@ CONTAINS
     ASSOCIATE ( dZ1 => MeshE    % Width, dZ2 => MeshX(1) % Width, &
                 dZ3 => MeshX(2) % Width, dZ4 => MeshX(3) % Width )
 
-    iX_B0 = iZ_B0(2:4); iX_E0 = iZ_E0(2:4)
-    iX_B1 = iZ_B1(2:4); iX_E1 = iZ_E1(2:4)
+    iX_B0 = iZ_B0(2:4)
+    iX_E0 = iZ_E0(2:4)
+    iX_B1 = iZ_B1(2:4)
+    iX_E1 = iZ_E1(2:4)
 
     LLFPenaltyFactor = One
     IF( PRESENT( LLFPenaltyFactor_Option ) ) &
@@ -680,13 +322,13 @@ CONTAINS
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
     !$OMP          iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, U_F, U_R, &
-    !$OMP          UseSourceAwareLLF, SourceAwareLLFActive ) &
+    !$OMP           ) &
     !$OMP MAP( alloc: dU_R )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
     !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
     !$ACC         iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, U_F, U_R, &
-    !$ACC         UseSourceAwareLLF, SourceAwareLLFActive ) &
+    !$ACC          ) &
     !$ACC CREATE( dU_R )
 #endif
 
@@ -809,13 +451,13 @@ CONTAINS
     !$OMP MAP( from: dU_R, U_R, U_F ) &
     !$OMP MAP( release: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
     !$OMP               iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, &
-    !$OMP               UseSourceAwareLLF, SourceAwareLLFActive )
+    !$OMP                )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
     !$ACC COPYOUT( dU_R, U_R, U_F ) &
     !$ACC DELETE( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
     !$ACC         iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, &
-    !$ACC         UseSourceAwareLLF, SourceAwareLLFActive )
+    !$ACC          )
     !$ACC WAIT
 #endif
 
@@ -892,10 +534,14 @@ CONTAINS
 
     ! --- Permuted Phase Space Limits ---
 
-    iZP_B0(1) = iZ_B0(1) ; iZP_E0(1) = iZ_E0(1)
-    iZP_B0(2) = iZ_B0(3) ; iZP_E0(2) = iZ_E0(3)
-    iZP_B0(3) = iZ_B0(4) ; iZP_E0(3) = iZ_E0(4)
-    iZP_B0(4) = iZ_B0(2) ; iZP_E0(4) = iZ_E0(2)
+    iZP_B0(1) = iZ_B0(1)
+    iZP_E0(1) = iZ_E0(1)
+    iZP_B0(2) = iZ_B0(3)
+    iZP_E0(2) = iZ_E0(3)
+    iZP_B0(3) = iZ_B0(4)
+    iZP_E0(3) = iZ_E0(4)
+    iZP_B0(4) = iZ_B0(2)
+    iZP_E0(4) = iZ_E0(2)
 
     ASSOCIATE &
       ( dZ1 => MeshE    % Width, &
@@ -914,86 +560,6 @@ CONTAINS
     CALL InitializeIncrement_Divergence_X &
            ( iZP_B0, iZP_E0, nDOFX_X1, nDOF_X1 )
 
-    IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-      ALLOCATE &
-        ( TransportOpacity_K &
-            (1:nDOFZ, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4)-1:iZP_E0(4)+1), &
-          TransportOpacity_L &
-            (1:nDOF_X1, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4):iZP_E0(4)+1), &
-          TransportOpacity_R &
-            (1:nDOF_X1, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4):iZP_E0(4)+1) )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC CREATE( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#endif
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6)
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-    !$ACC PRESENT( TransportOpacity_K, SourceAwareTransportOpacity )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(6)
-#endif
-      DO iZ2 = iZ_B0(2)-1, iZ_E0(2)+1
-      DO iS  = 1, nSpecies
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ1 = iZ_B0(1), iZ_E0(1)
-      DO iNodeZ = 1, nDOFZ
-
-        TransportOpacity_K(iNodeZ,iZ1,iZ3,iZ4,iS,iZ2) &
-          = SourceAwareTransportOpacity &
-              (iNodeZ,iZ1,iZ2,iZ3,iZ4,iS)
-
-      END DO
-      END DO
-      END DO
-      END DO
-      END DO
-      END DO
-
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, &
-               One, L_X1_Up, nDOF_X1, &
-               TransportOpacity_K &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)-1), &
-               nDOFZ, Zero, &
-               TransportOpacity_L &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOF_X1 )
-
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, &
-               One, L_X1_Dn, nDOF_X1, &
-               TransportOpacity_K &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOFZ, Zero, &
-               TransportOpacity_R &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOF_X1 )
-
-    END IF
 
     ! --- Permute Geometry Fields ---
 
@@ -1325,46 +891,17 @@ CONTAINS
 
       DensityLLFPenaltyFactor = LLFPenaltyFactor
 
-      IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-        ! Match the density-jump dissipation to the optically thick
-        ! mixed-DG limit.  Momentum-jump dissipation is unchanged.
-        FaceWidth = Half * ( dZ2(iZ2-1) + dZ2(iZ2) )
-        TransportOpacity_F &
-          = ( dZ2(iZ2-1) * MAX( Zero, TransportOpacity_L &
-                                  (iNodeZ_X1,iZ1,iZ3,iZ4,iS,iZ2) ) &
-              + dZ2(iZ2) * MAX( Zero, TransportOpacity_R &
-                                  (iNodeZ_X1,iZ1,iZ3,iZ4,iS,iZ2) ) ) &
-              / ( Two * FaceWidth )
-        NormalScaleFactor = SQRT( Gm_dd_11_F(iX_F) )
-        FaceOpticalDepth &
-          = TransportOpacity_F * NormalScaleFactor * FaceWidth
-
-        DensityLLFPenaltyFactor = SourceAwareDensityPenalty &
-          (LLFPenaltyFactor,uV1_F(iX_F),NormalScaleFactor,FaceOpticalDepth)
-
-      END IF
 
       ! --- Numerical Flux ---
 
       DO iCR = 1, nCR
 
-        IF(      UseSourceAwareLLF .AND. SourceAwareLLFActive &
-            .AND. iCR == iCR_N )THEN
-
-          NumericalFlux(iNodeZ_X1,iCR,iZ1,iZ3,iZ4,iS,iZ2) &
-            = NumericalFlux_LLF &
-                ( uCR_X1_L(iCR), uCR_X1_R(iCR), &
-                  Flux_L(iCR), Flux_R(iCR), DensityLLFPenaltyFactor )
-
-        ELSE
 
           NumericalFlux(iNodeZ_X1,iCR,iZ1,iZ3,iZ4,iS,iZ2) &
             = NumericalFlux_LLF &
                 ( uCR_X1_L(iCR), uCR_X1_R(iCR), &
                   Flux_L(iCR), Flux_R(iCR), LLFPenaltyFactor )
 
-        END IF
 
         NumericalFlux(iNodeZ_X1,iCR,iZ1,iZ3,iZ4,iS,iZ2) &
           = dZ1(iZ1) * dZ3(iZ3) * dZ4(iZ4) &
@@ -1568,20 +1105,6 @@ CONTAINS
     END DO
     END DO
 
-    IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA &
-    !$ACC DELETE( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#endif
-
-      DEALLOCATE &
-        ( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-
-    END IF
 
     CALL FinalizeIncrement_Divergence_X
 
@@ -1663,10 +1186,14 @@ CONTAINS
 
     ! --- Permuted Phase Space Limits ---
 
-    iZP_B0(1) = iZ_B0(1) ; iZP_E0(1) = iZ_E0(1)
-    iZP_B0(2) = iZ_B0(2) ; iZP_E0(2) = iZ_E0(2)
-    iZP_B0(3) = iZ_B0(4) ; iZP_E0(3) = iZ_E0(4)
-    iZP_B0(4) = iZ_B0(3) ; iZP_E0(4) = iZ_E0(3)
+    iZP_B0(1) = iZ_B0(1)
+    iZP_E0(1) = iZ_E0(1)
+    iZP_B0(2) = iZ_B0(2)
+    iZP_E0(2) = iZ_E0(2)
+    iZP_B0(3) = iZ_B0(4)
+    iZP_E0(3) = iZ_E0(4)
+    iZP_B0(4) = iZ_B0(3)
+    iZP_E0(4) = iZ_E0(3)
 
     ASSOCIATE &
       ( dZ1 => MeshE    % Width, &
@@ -1685,86 +1212,6 @@ CONTAINS
     CALL InitializeIncrement_Divergence_X &
            ( iZP_B0, iZP_E0, nDOFX_X2, nDOF_X2 )
 
-    IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-      ALLOCATE &
-        ( TransportOpacity_K &
-            (1:nDOFZ, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4)-1:iZP_E0(4)+1), &
-          TransportOpacity_L &
-            (1:nDOF_X2, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4):iZP_E0(4)+1), &
-          TransportOpacity_R &
-            (1:nDOF_X2, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4):iZP_E0(4)+1) )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC CREATE( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#endif
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6)
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-    !$ACC PRESENT( TransportOpacity_K, SourceAwareTransportOpacity )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(6)
-#endif
-      DO iZ3 = iZ_B0(3)-1, iZ_E0(3)+1
-      DO iS  = 1, nSpecies
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
-      DO iZ1 = iZ_B0(1), iZ_E0(1)
-      DO iNodeZ = 1, nDOFZ
-
-        TransportOpacity_K(iNodeZ,iZ1,iZ2,iZ4,iS,iZ3) &
-          = SourceAwareTransportOpacity &
-              (iNodeZ,iZ1,iZ2,iZ3,iZ4,iS)
-
-      END DO
-      END DO
-      END DO
-      END DO
-      END DO
-      END DO
-
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, &
-               One, L_X2_Up, nDOF_X2, &
-               TransportOpacity_K &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)-1), &
-               nDOFZ, Zero, &
-               TransportOpacity_L &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOF_X2 )
-
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, &
-               One, L_X2_Dn, nDOF_X2, &
-               TransportOpacity_K &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOFZ, Zero, &
-               TransportOpacity_R &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOF_X2 )
-
-    END IF
 
     ! --- Permute Geometry Fields ---
 
@@ -2094,46 +1541,17 @@ CONTAINS
 
       DensityLLFPenaltyFactor = LLFPenaltyFactor
 
-      IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-        ! Match the density-jump dissipation to the optically thick
-        ! mixed-DG limit.  Momentum-jump dissipation is unchanged.
-        FaceWidth = Half * ( dZ3(iZ3-1) + dZ3(iZ3) )
-        TransportOpacity_F &
-          = ( dZ3(iZ3-1) * MAX( Zero, TransportOpacity_L &
-                                  (iNodeZ_X2,iZ1,iZ2,iZ4,iS,iZ3) ) &
-              + dZ3(iZ3) * MAX( Zero, TransportOpacity_R &
-                                  (iNodeZ_X2,iZ1,iZ2,iZ4,iS,iZ3) ) ) &
-              / ( Two * FaceWidth )
-        NormalScaleFactor = SQRT( Gm_dd_22_F(iX_F) )
-        FaceOpticalDepth &
-          = TransportOpacity_F * NormalScaleFactor * FaceWidth
-
-        DensityLLFPenaltyFactor = SourceAwareDensityPenalty &
-          (LLFPenaltyFactor,uV2_F(iX_F),NormalScaleFactor,FaceOpticalDepth)
-
-      END IF
 
       ! --- Numerical Flux ---
 
       DO iCR = 1, nCR
 
-        IF(      UseSourceAwareLLF .AND. SourceAwareLLFActive &
-            .AND. iCR == iCR_N )THEN
-
-          NumericalFlux(iNodeZ_X2,iCR,iZ1,iZ2,iZ4,iS,iZ3) &
-            = NumericalFlux_LLF &
-                ( uCR_X2_L(iCR), uCR_X2_R(iCR), &
-                  Flux_L(iCR), Flux_R(iCR), DensityLLFPenaltyFactor )
-
-        ELSE
 
           NumericalFlux(iNodeZ_X2,iCR,iZ1,iZ2,iZ4,iS,iZ3) &
             = NumericalFlux_LLF &
                 ( uCR_X2_L(iCR), uCR_X2_R(iCR), &
                   Flux_L(iCR), Flux_R(iCR), LLFPenaltyFactor )
 
-        END IF
 
         NumericalFlux(iNodeZ_X2,iCR,iZ1,iZ2,iZ4,iS,iZ3) &
           = dZ1(iZ1) * dZ2(iZ2) * dZ4(iZ4) &
@@ -2337,20 +1755,6 @@ CONTAINS
     END DO
     END DO
 
-    IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA &
-    !$ACC DELETE( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#endif
-
-      DEALLOCATE &
-        ( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-
-    END IF
 
     CALL FinalizeIncrement_Divergence_X
 
@@ -2432,10 +1836,14 @@ CONTAINS
 
     ! --- Permuted Phase Space Limits ---
 
-    iZP_B0(1) = iZ_B0(1) ; iZP_E0(1) = iZ_E0(1)
-    iZP_B0(2) = iZ_B0(2) ; iZP_E0(2) = iZ_E0(2)
-    iZP_B0(3) = iZ_B0(3) ; iZP_E0(3) = iZ_E0(3)
-    iZP_B0(4) = iZ_B0(4) ; iZP_E0(4) = iZ_E0(4)
+    iZP_B0(1) = iZ_B0(1)
+    iZP_E0(1) = iZ_E0(1)
+    iZP_B0(2) = iZ_B0(2)
+    iZP_E0(2) = iZ_E0(2)
+    iZP_B0(3) = iZ_B0(3)
+    iZP_E0(3) = iZ_E0(3)
+    iZP_B0(4) = iZ_B0(4)
+    iZP_E0(4) = iZ_E0(4)
 
     ASSOCIATE &
       ( dZ1 => MeshE    % Width, &
@@ -2454,86 +1862,6 @@ CONTAINS
     CALL InitializeIncrement_Divergence_X &
            ( iZP_B0, iZP_E0, nDOFX_X3, nDOF_X3 )
 
-    IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-      ALLOCATE &
-        ( TransportOpacity_K &
-            (1:nDOFZ, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4)-1:iZP_E0(4)+1), &
-          TransportOpacity_L &
-            (1:nDOF_X3, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4):iZP_E0(4)+1), &
-          TransportOpacity_R &
-            (1:nDOF_X3, &
-             iZP_B0(1):iZP_E0(1), &
-             iZP_B0(2):iZP_E0(2), &
-             iZP_B0(3):iZP_E0(3), &
-             1:nSpecies, &
-             iZP_B0(4):iZP_E0(4)+1) )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC CREATE( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#endif
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6)
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-    !$ACC PRESENT( TransportOpacity_K, SourceAwareTransportOpacity )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(6)
-#endif
-      DO iZ4 = iZ_B0(4)-1, iZ_E0(4)+1
-      DO iS  = 1, nSpecies
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
-      DO iZ1 = iZ_B0(1), iZ_E0(1)
-      DO iNodeZ = 1, nDOFZ
-
-        TransportOpacity_K(iNodeZ,iZ1,iZ2,iZ3,iS,iZ4) &
-          = SourceAwareTransportOpacity &
-              (iNodeZ,iZ1,iZ2,iZ3,iZ4,iS)
-
-      END DO
-      END DO
-      END DO
-      END DO
-      END DO
-      END DO
-
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, &
-               One, L_X3_Up, nDOF_X3, &
-               TransportOpacity_K &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)-1), &
-               nDOFZ, Zero, &
-               TransportOpacity_L &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOF_X3 )
-
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, &
-               One, L_X3_Dn, nDOF_X3, &
-               TransportOpacity_K &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOFZ, Zero, &
-               TransportOpacity_R &
-                 (1,iZP_B0(1),iZP_B0(2),iZP_B0(3),1,iZP_B0(4)), &
-               nDOF_X3 )
-
-    END IF
 
     ! --- Permute Geometry Fields ---
 
@@ -2863,46 +2191,17 @@ CONTAINS
 
       DensityLLFPenaltyFactor = LLFPenaltyFactor
 
-      IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-        ! Match the density-jump dissipation to the optically thick
-        ! mixed-DG limit.  Momentum-jump dissipation is unchanged.
-        FaceWidth = Half * ( dZ4(iZ4-1) + dZ4(iZ4) )
-        TransportOpacity_F &
-          = ( dZ4(iZ4-1) * MAX( Zero, TransportOpacity_L &
-                                  (iNodeZ_X3,iZ1,iZ2,iZ3,iS,iZ4) ) &
-              + dZ4(iZ4) * MAX( Zero, TransportOpacity_R &
-                                  (iNodeZ_X3,iZ1,iZ2,iZ3,iS,iZ4) ) ) &
-              / ( Two * FaceWidth )
-        NormalScaleFactor = SQRT( Gm_dd_33_F(iX_F) )
-        FaceOpticalDepth &
-          = TransportOpacity_F * NormalScaleFactor * FaceWidth
-
-        DensityLLFPenaltyFactor = SourceAwareDensityPenalty &
-          (LLFPenaltyFactor,uV3_F(iX_F),NormalScaleFactor,FaceOpticalDepth)
-
-      END IF
 
       ! --- Numerical Flux ---
 
       DO iCR = 1, nCR
 
-        IF(      UseSourceAwareLLF .AND. SourceAwareLLFActive &
-            .AND. iCR == iCR_N )THEN
-
-          NumericalFlux(iNodeZ_X3,iCR,iZ1,iZ2,iZ3,iS,iZ4) &
-            = NumericalFlux_LLF &
-                ( uCR_X3_L(iCR), uCR_X3_R(iCR), &
-                  Flux_L(iCR), Flux_R(iCR), DensityLLFPenaltyFactor )
-
-        ELSE
 
           NumericalFlux(iNodeZ_X3,iCR,iZ1,iZ2,iZ3,iS,iZ4) &
             = NumericalFlux_LLF &
                 ( uCR_X3_L(iCR), uCR_X3_R(iCR), &
                   Flux_L(iCR), Flux_R(iCR), LLFPenaltyFactor )
 
-        END IF
 
         NumericalFlux(iNodeZ_X3,iCR,iZ1,iZ2,iZ3,iS,iZ4) &
           = dZ1(iZ1) * dZ2(iZ2) * dZ3(iZ3) &
@@ -3106,20 +2405,6 @@ CONTAINS
     END DO
     END DO
 
-    IF( UseSourceAwareLLF .AND. SourceAwareLLFActive )THEN
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA &
-    !$ACC DELETE( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-#endif
-
-      DEALLOCATE &
-        ( TransportOpacity_K, TransportOpacity_L, TransportOpacity_R )
-
-    END IF
 
     CALL FinalizeIncrement_Divergence_X
 
@@ -3191,10 +2476,14 @@ CONTAINS
 
     ! --- Permuted Phase Space Limits ---
 
-    iZP_B0(1) = iZ_B0(2) ; iZP_E0(1) = iZ_E0(2)
-    iZP_B0(2) = iZ_B0(3) ; iZP_E0(2) = iZ_E0(3)
-    iZP_B0(3) = iZ_B0(4) ; iZP_E0(3) = iZ_E0(4)
-    iZP_B0(4) = iZ_B0(1) ; iZP_E0(4) = iZ_E0(1)
+    iZP_B0(1) = iZ_B0(2)
+    iZP_E0(1) = iZ_E0(2)
+    iZP_B0(2) = iZ_B0(3)
+    iZP_E0(2) = iZ_E0(3)
+    iZP_B0(3) = iZ_B0(4)
+    iZP_E0(3) = iZ_E0(4)
+    iZP_B0(4) = iZ_B0(1)
+    iZP_E0(4) = iZ_E0(1)
 
     ASSOCIATE &
       ( xZ1 => MeshE    % Center, &

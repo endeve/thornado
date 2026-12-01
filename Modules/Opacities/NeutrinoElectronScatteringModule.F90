@@ -8,6 +8,7 @@ MODULE NeutrinoElectronScatteringModule
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
 #ifdef MICROPHYSICS_WEAKLIB
   USE wlLeptonicTableSourceModule, ONLY: LeptonicTablesReady
+  USE wlLeptonicOpacityTableIOModule, ONLY: nLeptonicTableProcesses, iLeptonicTable_NES
   USE wlChargedLeptonScatteringTableModule, ONLY: ElectronScatteringTableReady,InterpolateElectronScatteringTable
   USE wlGeneralLeptonScatteringModuleThornadoInterface, ONLY: CalculateAllPhout
 #endif
@@ -31,13 +32,22 @@ CONTAINS
     REAL(DP), INTENT(IN) :: E(:)
     INTEGER, INTENT(IN) :: NPoints,NTheta
     LOGICAL, INTENT(IN), OPTIONAL :: FirstMoment_Option
+#ifdef MICROPHYSICS_WEAKLIB
+    LOGICAL :: RequestedTables(nLeptonicTableProcesses)
+#endif
     IF(ALLOCATED(Energies))CALL FinalizeGeneralNES
     NE=SIZE(E);NX=NPoints;NCurrents=MIN(nSpecies,4)
     NL=2
     IF(PRESENT(FirstMoment_Option))NL=MERGE(2,1,FirstMoment_Option)
     ALLOCATE(Energies(NE),Thermal(NX),MuElectron(NX),PhiElectron(NE,NE,NCurrents,NX,NL))
     Energies=E;Thermal=Zero;MuElectron=Zero;PhiElectron=Zero
-    CALL EnsureGeneralKernelWorkspace(E,NTheta)
+    ! Only NES is requested by this owner; other direct processes initialize
+    ! through InitializeNeutrinoLeptonInteractions with their own selection.
+#ifdef MICROPHYSICS_WEAKLIB
+    RequestedTables = .FALSE.
+    RequestedTables(iLeptonicTable_NES) = .TRUE.
+    CALL EnsureGeneralKernelWorkspace(E,NTheta,RequestedTables)
+#endif
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA MAP(to:Energies,Thermal,MuElectron,PhiElectron)
     !$OMP TARGET UPDATE TO(NE,NX,NL,NCurrents)

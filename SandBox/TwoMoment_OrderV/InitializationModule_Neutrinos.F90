@@ -564,6 +564,9 @@ CONTAINS
     REAL(DP) :: MuonInitialOccupation
     LOGICAL  :: UseMuonInitialOccupation
     CHARACTER(128) :: MuonInitialOccupationString
+    REAL(DP) :: InitialOccupation
+    LOGICAL  :: UseInitialOccupation
+    CHARACTER(128) :: InitialOccupationString
     REAL(DP), ALLOCATABLE :: R_P(:), D_P(:), T_P(:), Ye_P(:), Ym_P(:), V_P(:)
     REAL(DP), ALLOCATABLE :: E_Nu(:), R_Nu(:,:), Chi(:,:,:), fEQ(:,:,:)
     REAL(DP), ALLOCATABLE :: D_Nu_P(:,:,:), I1_Nu_P(:,:,:)
@@ -606,6 +609,46 @@ CONTAINS
       WRITE(*,'(A6,A,ES24.15E3)') '', &
         'Initial nu_mu and antinu_mu occupation: ', MuonInitialOccupation
       WRITE(*,'(A6,A)') '', 'Initial muon-neutrino comoving fluxes: zero'
+    END IF
+
+    ! Optional Delep test input, dimensionless and applied to every species
+    ! and energy node before ComputeConserved_TwoMoment. The fluid profile
+    ! and its velocity are unchanged. UseInitialOccupation skips the sphere
+    ! calculation and sets all comoving flux components to zero; the existing
+    ! conserved conversion supplies the corresponding moving-frame moments.
+    ! The all-species and muon-only overrides are mutually exclusive.
+    UseInitialOccupation = .FALSE.
+    InitialOccupation = Zero
+    CALL GET_ENVIRONMENT_VARIABLE &
+           ( 'THORNADO_PROFILE_INITIAL_OCCUPATION', &
+             InitialOccupationString, LENGTH = SeedLength, &
+             STATUS = SeedStatus )
+    IF( SeedStatus /= 1 )THEN
+      SeedError = SeedStatus
+      IF( SeedStatus == 0 .AND. SeedLength > 0 )THEN
+        READ( InitialOccupationString, *, IOSTAT = SeedError ) &
+          InitialOccupation
+      ELSE
+        SeedError = 1
+      END IF
+      IF( SeedError == 0 )THEN
+        IF( .NOT. IEEE_IS_FINITE( InitialOccupation ) ) SeedError = 1
+      END IF
+      IF( SeedError == 0 )THEN
+        IF( InitialOccupation <= Zero .OR. InitialOccupation > One &
+              .OR. UseMuonInitialOccupation ) SeedError = 1
+      END IF
+      IF( SeedError /= 0 )THEN
+        WRITE(ERROR_UNIT,'(A)') &
+          'Invalid THORNADO_PROFILE_INITIAL_OCCUPATION: '// &
+          'requires a finite value in (0,1] and no muon-only override.'
+        CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
+        RETURN
+      END IF
+      UseInitialOccupation = .TRUE.
+      WRITE(*,'(A6,A,ES24.15E3)') '', &
+        'Initial occupation of every neutrino species: ', InitialOccupation
+      WRITE(*,'(A6,A)') '', 'Initial comoving fluxes of every species: zero'
     END IF
 
     CALL ReadFluidProfile( ProfileName, R_P, D_P, T_P, Ye_P, Ym_P, V_P )
@@ -726,72 +769,77 @@ CONTAINS
 
     ! --- Neutrino Absorption Opacities and Equilibrium Distributions ---
 
-    CALL ComputeEquilibriumDistributions_DG &
-           ( 1, nE, 1, nSpecies, 1, nR, E_Nu, D_P, T_P, Ye_P, Ym_P, fEQ )
+    IF( UseInitialOccupation )THEN
+      D_Nu_P = InitialOccupation
+      I1_Nu_P = Zero
+    ELSE
+      CALL ComputeEquilibriumDistributions_DG &
+             ( 1, nE, 1, nSpecies, 1, nR, E_Nu, D_P, T_P, Ye_P, Ym_P, fEQ )
 
-    CALL ComputeNeutrinoOpacities_EC &
-           ( 1, nE, 1, nSpecies, 1, nR, E_Nu, D_P, T_P, Ye_P, Ym_P, &
-             fEQ, Chi, Opacity_Mask )
+      CALL ComputeNeutrinoOpacities_EC &
+             ( 1, nE, 1, nSpecies, 1, nR, E_Nu, D_P, T_P, Ye_P, Ym_P, &
+               fEQ, Chi, Opacity_Mask )
 
-    DO iR = 1, nR
+      DO iR = 1, nR
 
-      ! --- Prevent too large drop-off of the opacity -------
-      ! --- This is mainly to prevent opacity for Nue_Bar ---
-      ! --- be close to zero for low neutrino energies ------
+        ! --- Prevent too large drop-off of the opacity -------
+        ! --- This is mainly to prevent opacity for Nue_Bar ---
+        ! --- be close to zero for low neutrino energies ------
+
+        DO iS = 1, nSpecies
+        DO iE = 1, nE-1
+
+          IF( Chi(iE,iS,iR) < 1.d-16 * Chi(iE+1,iS,iR) )THEN
+
+            Chi(1:iE,iS,iR) = Chi(iE+1,iS,iR) * ( E_Nu(1:iE) / E_Nu(iE+1) )**2
+
+          END IF
+
+        END DO
+        END DO
+
+      END DO
+
+      ! --- Approximate Neutrino Sphere Radii ---
 
       DO iS = 1, nSpecies
-      DO iE = 1, nE-1
+      DO iE = 1, nE
 
-        IF( Chi(iE,iS,iR) < 1.d-16 * Chi(iE+1,iS,iR) )THEN
+        Tau = Zero
+        DO iR = nR-1, 1, -1
 
-          Chi(1:iE,iS,iR) = Chi(iE+1,iS,iR) * ( E_Nu(1:iE) / E_Nu(iE+1) )**2
+          IF( Tau > 2.0_DP / 3.0_DP ) CYCLE
 
-        END IF
+          Tau = Tau + Half * ( R_P(iR+1) - R_P(iR) ) &
+                           * ( Chi(iE,iS,iR+1) + Chi(iE,iS,iR) )
+
+          R_Nu(iE,iS) = MAX( R_P(iR), 1.0d1 * Kilometer )
+
+        END DO
+
+      END DO
+      END DO
+
+      ! --- Homogeneous Sphere Solution ---
+
+      DO iR = 1, nR
+      DO iS = 1, nSpecies
+      DO iE = 1, nE
+
+        ! --- Use Chi and fEQ at MIN( local radius, neutrino sphere radius ) ---
+
+        i = MIN( iR, Locate( R_Nu(iE,iS), R_P, SIZE( R_P ) ) )
+
+        CALL ComputeSphereSolution &
+               ( R_Nu(iE,iS), Chi(iE,iS,i), fEQ(iE,iS,i), &
+                 R_P(iR), D_Nu_P(iE,iS,iR), I1_Nu_P(iE,iS,iR) )
+
+        D_Nu_P(iE,iS,iR) = MAX( D_Nu_P(iE,iS,iR), SqrtTiny )
 
       END DO
       END DO
-
-    END DO
-
-    ! --- Approximate Neutrino Sphere Radii ---
-
-    DO iS = 1, nSpecies
-    DO iE = 1, nE
-
-      Tau = Zero
-      DO iR = nR-1, 1, -1
-
-        IF( Tau > 2.0_DP / 3.0_DP ) CYCLE
-
-        Tau = Tau + Half * ( R_P(iR+1) - R_P(iR) ) &
-                         * ( Chi(iE,iS,iR+1) + Chi(iE,iS,iR) )
-
-        R_Nu(iE,iS) = MAX( R_P(iR), 1.0d1 * Kilometer )
-
       END DO
-
-    END DO
-    END DO
-
-    ! --- Homogeneous Sphere Solution ---
-
-    DO iR = 1, nR
-    DO iS = 1, nSpecies
-    DO iE = 1, nE
-
-      ! --- Use Chi and fEQ at MIN( local radius, neutrino sphere radius ) ---
-
-      i = MIN( iR, Locate( R_Nu(iE,iS), R_P, SIZE( R_P ) ) )
-
-      CALL ComputeSphereSolution &
-             ( R_Nu(iE,iS), Chi(iE,iS,i), fEQ(iE,iS,i), &
-               R_P(iR), D_Nu_P(iE,iS,iR), I1_Nu_P(iE,iS,iR) )
-
-      D_Nu_P(iE,iS,iR) = MAX( D_Nu_P(iE,iS,iR), SqrtTiny )
-
-    END DO
-    END DO
-    END DO
+    END IF
 
     DO iS  = 1       , nSpecies
     DO iX3 = iX_B0(3), iX_E0(3)
@@ -825,7 +873,10 @@ CONTAINS
         uPR(iNodeZ,iE,iX1,iX2,iX3,iPR_I2,iS) = Zero
         uPR(iNodeZ,iE,iX1,iX2,iX3,iPR_I3,iS) = Zero
 
-        IF( UseMuonInitialOccupation .AND. &
+        IF( UseInitialOccupation )THEN
+          uPR(iNodeZ,iE,iX1,iX2,iX3,iPR_D ,iS) = InitialOccupation
+          uPR(iNodeZ,iE,iX1,iX2,iX3,iPR_I1,iS) = Zero
+        ELSE IF( UseMuonInitialOccupation .AND. &
               ( iS == iNuM .OR. iS == iNuM_Bar ) )THEN
           uPR(iNodeZ,iE,iX1,iX2,iX3,iPR_D ,iS) = MuonInitialOccupation
           uPR(iNodeZ,iE,iX1,iX2,iX3,iPR_I1,iS) = Zero
