@@ -3192,14 +3192,14 @@ CONTAINS
     Options%MaxCorrections=5
     Options%MaxRecoveryIterations=100
     Options%MaxWallTime=HUGE(One)
-    IF(ProcessRank==0)THEN
-        WRITE(*,'(A)')'Collision backend: balanced-aa; conserved quantities, no fallbacks'
-        WRITE(*,'(A,L1)')'Experimental bounded muon EmAb/IMD coefficients: ',BoundMuonCoefficients
-      WRITE(*,'(A)')'Incoming radiation C2P: existing Thornado Anderson; no additional accuracy-budget gate'
-      WRITE(*,*)'spatial nodes,energy nodes,species: ',nX_G,nE_G,nSpecies
-      WRITE(*,*)'muon EmAb active anywhere: ',ANY(Opacity_Mask(iOp_EmAb_Muon,:))
-      WRITE(*,*)'NMS,LFE,LFC,IMD enabled: ',Include_NMS,Include_LFE,Include_LFC,Include_IMD
-    END IF
+    !IF(ProcessRank==0)THEN
+      !WRITE(*,'(A)')'Collision backend: balanced-aa; conserved quantities, no fallbacks'
+      !WRITE(*,'(A,L1)')'Experimental bounded muon EmAb/IMD coefficients: ',BoundMuonCoefficients
+      !WRITE(*,'(A)')'Incoming radiation C2P: existing Thornado Anderson; no additional accuracy-budget gate'
+      !WRITE(*,*)'spatial nodes,energy nodes,species: ',nX_G,nE_G,nSpecies
+      !WRITE(*,*)'muon EmAb active anywhere: ',ANY(Opacity_Mask(iOp_EmAb_Muon,:))
+      !WRITE(*,*)'NMS,LFE,LFC,IMD enabled: ',Include_NMS,Include_LFE,Include_LFC,Include_IMD
+    !END IF
     HaveWorkspace=.FALSE.
     DO iPoint=1,nX_G
       IF(.NOT.(MatterSource_Mask(iEf,iPoint)))CYCLE
@@ -3377,16 +3377,16 @@ CONTAINS
     ! Publish only after every active point has accepted and populated its
     ! requested source groups. Inactive points retain the initialized zeros.
     AcceptedCollisionSourcesAvailable=ComputeCollisionChecks
-      WRITE(*,'(A,3I10)')'Coupled Anderson completed: rank,points,max updates ',ProcessRank,nX_G,MaximumAndersonUpdates
-      WRITE(*,'(A,4I12)')'Coupled Anderson totals: updates,sources,opacities,number blocks ', &
-        TotalAndersonUpdates,TotalAndersonSources,TotalAndersonOpacities,TotalAndersonBlocks
-      WRITE(*,'(A,2I12)')'Coupled Anderson primary probes,rejections ',TotalAndersonProbes,TotalAndersonRejections
-      WRITE(*,'(A,3ES22.13E3)')'Coupled Anderson seconds: source,number/angular block,primary probes ', &
-        AndersonSourceSeconds,AndersonBlockSeconds,AndersonProbeSeconds
-      WRITE(*,'(A,24ES22.13E3)')'Coupled Anderson maximum radiation residual norms ',MaximumAndersonRadiation
-      WRITE(*,'(A,7ES22.13E3)')'Coupled Anderson maximum absolute conservation defects ',MaximumAndersonConservation
-      WRITE(*,'(A,7ES22.13E3)')'Coupled Anderson maximum absolute source defects ',MaximumAndersonSource
-      FLUSH(OUTPUT_UNIT)
+      !WRITE(*,'(A,3I10)')'Coupled Anderson completed: rank,points,max updates ',ProcessRank,nX_G,MaximumAndersonUpdates
+      !WRITE(*,'(A,4I12)')'Coupled Anderson totals: updates,sources,opacities,number blocks ', &
+      !  TotalAndersonUpdates,TotalAndersonSources,TotalAndersonOpacities,TotalAndersonBlocks
+      !WRITE(*,'(A,2I12)')'Coupled Anderson primary probes,rejections ',TotalAndersonProbes,TotalAndersonRejections
+      !WRITE(*,'(A,3ES22.13E3)')'Coupled Anderson seconds: source,number/angular block,primary probes ', &
+      !  AndersonSourceSeconds,AndersonBlockSeconds,AndersonProbeSeconds
+      !WRITE(*,'(A,24ES22.13E3)')'Coupled Anderson maximum radiation residual norms ',MaximumAndersonRadiation
+      !WRITE(*,'(A,7ES22.13E3)')'Coupled Anderson maximum absolute conservation defects ',MaximumAndersonConservation
+      !WRITE(*,'(A,7ES22.13E3)')'Coupled Anderson maximum absolute source defects ',MaximumAndersonSource
+      !FLUSH(OUTPUT_UNIT)
     CALL FinalizeCoupledAnderson(AndersonWork)
     CALL FinalizeCollisionRateWorkspace(RateWork)
     CALL FinalizeCollisionReactions(Stage%Reactions)
