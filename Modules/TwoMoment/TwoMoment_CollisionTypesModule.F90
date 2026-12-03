@@ -108,7 +108,7 @@ MODULE TwoMoment_CollisionTypesModule
     LOGICAL :: Ready=.FALSE.
     INTEGER :: nEnergy=0,nSpecies=0,MaxCorrections=0
     REAL(DP) :: Cap=1.0_DP
-    TYPE(CollisionMomentLiftType) :: MomentLift
+    TYPE(CollisionMomentLiftType) :: MomentLift = CollisionMomentLiftType()
     REAL(DP), ALLOCATABLE :: InitialRadiationNorm(:),NumberWeights(:),EnergyWeights(:),Incoming(:,:)
   END TYPE CollisionAcceptanceType
 

@@ -1207,7 +1207,7 @@ CONTAINS
     INTEGER , INTENT(in), OPTIONAL :: MaxIter_inner_Option
     REAL(DP), INTENT(in), OPTIONAL :: Rtol_outer_Option
     REAL(DP), INTENT(in), OPTIONAL :: Rtol_inner_Option
-    REAL(DP), INTENT(in), OPTIONAL :: Atol_inner_option
+    REAL(DP), INTENT(in), OPTIONAL :: Atol_inner_Option
     LOGICAL , INTENT(in), OPTIONAL :: Include_NNS_Option
     LOGICAL , INTENT(in), OPTIONAL :: NNS_ApplyManyBodyCorrection_Option
     LOGICAL , INTENT(in), OPTIONAL :: NNS_ApplyWeakMagnetism_Option

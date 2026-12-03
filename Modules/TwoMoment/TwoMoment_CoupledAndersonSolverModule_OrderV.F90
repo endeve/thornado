@@ -195,8 +195,9 @@ CONTAINS
     ! Work may be uninitialized or partially allocated after a failed setup;
     ! default assignment releases every allocatable component. Called by the
     ! initializer and the application adapter after the spatial-node loop.
-    TYPE(CoupledAndersonWorkspaceType), INTENT(inout) :: Work
-    Work = CoupledAndersonWorkspaceType()
+    TYPE(CoupledAndersonWorkspaceType), INTENT(out) :: Work
+    !TYPE(CoupledAndersonWorkspaceType), INTENT(inout) :: Work
+    !Work = CoupledAndersonWorkspaceType()
   END SUBROUTINE FinalizeCoupledAnderson
 
   SUBROUTINE SolveNeutrinoMatterCoupling_Anderson(Stage, Options, ComputeCoefficients, Work, Result, Status)

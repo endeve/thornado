@@ -288,17 +288,7 @@ contains
     integer  :: i
     real(dp) :: C_TCI
     real(dp) :: eL, eR, UpperBry1
-    real(dp), allocatable :: Atol_inner
     character(24) :: CoordinateSystem
-
-    ! A negative FLASH sentinel leaves the native absolute tolerance at its
-    ! existing default. An unallocated actual is absent at the optional
-    ! nonallocatable dummy of InitializeNeutrinoMatterSolverParameters.
-    IF( PRESENT(Atol_inner_Option) )THEN
-      IF( .NOT.IEEE_IS_FINITE(Atol_inner_Option) ) &
-        call AbortInitialization('InitThornado: absolute inner tolerance must be finite.')
-      IF( Atol_inner_Option >= Zero ) Atol_inner = Atol_inner_Option
-    END IF
 
     IF( PRESENT(PositivityLimiter_Option) )THEN
       PositivityLimiter = PositivityLimiter_Option
@@ -701,7 +691,7 @@ contains
              MaxIter_inner_Option = MaxIter_inner_Option, &
              Rtol_inner_Option = Rtol_inner_Option, &
              Rtol_outer_Option = Rtol_outer_Option, &
-             Atol_inner_Option = Atol_inner, &
+             Atol_inner_Option = Atol_inner_Option, &
              Include_NNS_Option = Include_NNS_Option, &
              NNS_ApplyManyBodyCorrection_Option &
                = NNS_ApplyManyBodyCorrection_Option, &
