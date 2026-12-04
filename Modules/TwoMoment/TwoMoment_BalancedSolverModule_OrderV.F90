@@ -32,8 +32,8 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
     InitializeIncomingRadiation, FinalizeIncomingRadiation, RecoverIncoming_TwoMoment
   USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
     nC, nMaxStackBins, iProc_NNS, iProc_NES, iProc_Pair, iProc_NuPair, iProc_Brem, iProc_NMS, &
-    iProc_LFE, iProc_LFC, iProc_IMD, nPairProcesses, PairProcessID, &
-    nFlavProcesses, FlavorProcessID, iFlav_IMD, &
+    iProc_LFE, iProc_LFC, iProc_IMD, nPairProcesses, PairProcessIDOf, &
+    nFlavProcesses, FlavorProcessIDOf, iFlav_IMD, &
     CollisionStageType, CollisionOptionsType, CollisionStageResultType, &
     CollisionStatusType, CollisionRequestType, CollisionEvaluationType, &
     CollisionStateType, CollisionPointType, CollisionRatesType, &
@@ -2163,7 +2163,7 @@ CONTAINS
               END IF
             ELSE
               DO iPair = 1, nPairProcesses
-                IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
+                IF ( .NOT. Stage%Enabled(PairProcessIDOf(iPair)) ) CYCLE
                 HasFamPair = .TRUE.
                 DO iE2 = 1, nE
                   iB = (iS2 - 1) * nE + iE2
@@ -2264,7 +2264,7 @@ CONTAINS
               END IF
             ELSE
               DO iFlav = 1, 2
-                IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
+                IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
                 DO iCh = 1, 2
                   iS1 = iCh
                   iS2 = iCh + 2
@@ -2415,7 +2415,7 @@ CONTAINS
           END DO
         ELSE
           DO iPair = 1, nPairProcesses
-            IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
+            IF ( .NOT. Stage%Enabled(PairProcessIDOf(iPair)) ) CYCLE
             DO iE2 = 1, nE
               iB = (iS2 - 1) * nE + iE2
               PopB = Work%CappedPopulation(iB)
@@ -2490,7 +2490,7 @@ CONTAINS
           END DO
         ELSE
           DO iPair = 1, nPairProcesses
-            IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
+            IF ( .NOT. Stage%Enabled(PairProcessIDOf(iPair)) ) CYCLE
             DO iE2 = 1, nE
               iB = (iS2 - 1) * nE + iE2
               PopB = Work%CappedPopulation(iB)
@@ -2698,7 +2698,7 @@ CONTAINS
       FlavOvfl = .FALSE.
       IF ( HasFlav ) THEN
         DO iFlav = 1, nFlavProcesses
-          IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) .OR. FlavOvfl ) CYCLE
+          IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) .OR. FlavOvfl ) CYCLE
           DO iCh = 1, 2
             IF ( Work%SpeciesGroup(iCh) /= iGrp .OR. FlavOvfl ) CYCLE
             DO iE2 = 1, nE
@@ -3269,7 +3269,7 @@ CONTAINS
         END IF
       ELSE
         DO iFlav = 1, nFlavProcesses
-          IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
+          IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
           IsPair = ( iFlav == iFlav_IMD )
           DO iCh = 1, 2
             iS1 = iCh
@@ -3500,7 +3500,7 @@ CONTAINS
       END IF
     ELSE
       DO iFlav = 1, nFlavProcesses
-        IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
+        IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
         IsPair = ( iFlav == iFlav_IMD )
         DO iCh = 1, 2
           iS1 = iCh
@@ -3613,7 +3613,7 @@ CONTAINS
       END IF
     ELSE
       DO iFlav = 1, nFlavProcesses
-        IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
+        IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
         IsPair = ( iFlav == iFlav_IMD )
         DO iCh = 1, 2
           iS1 = iCh

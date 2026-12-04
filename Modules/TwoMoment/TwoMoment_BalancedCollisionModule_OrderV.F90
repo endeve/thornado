@@ -194,6 +194,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
     TYPE(CollisionAcceptanceResultType) :: Metrics
   END TYPE CollisionStageResultType
 
+  PUBLIC :: CollisionProcessIndexOf, ScatProcessIDOf, PairProcessIDOf, FlavorProcessIDOf
   PUBLIC :: InitializeCollisionRates, FinalizeCollisionRates
   PUBLIC :: CollisionRatesArenaSize, BindCollisionRates, CombineCollisionRates
   PUBLIC :: InitializeCollisionStageResult, FinalizeCollisionStageResult
@@ -209,6 +210,107 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   PUBLIC :: CheckAcceptance_TwoMoment_OrderV, CheckConservation
 
 CONTAINS
+
+
+  PURE INTEGER FUNCTION CollisionProcessIndexOf( iProc ) RESULT( iDiag )
+    ! Map physical binary collision process ID (1..9) to diagnostic column iC_*
+    ! without referencing a module PARAMETER array inside DECLARE TARGET code.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER, INTENT(in) :: iProc
+
+    SELECT CASE ( iProc )
+    CASE ( iProc_NNS )
+      iDiag = iC_NNS
+    CASE ( iProc_NES )
+      iDiag = iC_NES
+    CASE ( iProc_Pair )
+      iDiag = iC_Pair
+    CASE ( iProc_NuPair )
+      iDiag = iC_NuPair
+    CASE ( iProc_Brem )
+      iDiag = iC_Brem
+    CASE ( iProc_NMS )
+      iDiag = iC_NMS
+    CASE ( iProc_LFE )
+      iDiag = iC_LFE
+    CASE ( iProc_LFC )
+      iDiag = iC_LFC
+    CASE ( iProc_IMD )
+      iDiag = iC_IMD
+    CASE DEFAULT
+      iDiag = 0
+    END SELECT
+  END FUNCTION CollisionProcessIndexOf
+
+
+  PURE INTEGER FUNCTION ScatProcessIDOf( iScat ) RESULT( iProc )
+    ! Map scattering slot (1..3) to physical process ID iProc_{NNS,NES,NMS}.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER, INTENT(in) :: iScat
+
+    SELECT CASE ( iScat )
+    CASE ( iScat_NNS )
+      iProc = iProc_NNS
+    CASE ( iScat_NES )
+      iProc = iProc_NES
+    CASE ( iScat_NMS )
+      iProc = iProc_NMS
+    CASE DEFAULT
+      iProc = 0
+    END SELECT
+  END FUNCTION ScatProcessIDOf
+
+
+  PURE INTEGER FUNCTION PairProcessIDOf( iPair ) RESULT( iProc )
+    ! Map pair-reaction slot (1..3) to physical process ID iProc_{Pair,NuPair,Brem}.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER, INTENT(in) :: iPair
+
+    SELECT CASE ( iPair )
+    CASE ( iPair_Pair )
+      iProc = iProc_Pair
+    CASE ( iPair_NuPair )
+      iProc = iProc_NuPair
+    CASE ( iPair_Brem )
+      iProc = iProc_Brem
+    CASE DEFAULT
+      iProc = 0
+    END SELECT
+  END FUNCTION PairProcessIDOf
+
+
+  PURE INTEGER FUNCTION FlavorProcessIDOf( iFlav ) RESULT( iProc )
+    ! Map flavor-exchange slot (1..3) to physical process ID iProc_{LFE,LFC,IMD}.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER, INTENT(in) :: iFlav
+
+    SELECT CASE ( iFlav )
+    CASE ( iFlav_LFE )
+      iProc = iProc_LFE
+    CASE ( iFlav_LFC )
+      iProc = iProc_LFC
+    CASE ( iFlav_IMD )
+      iProc = iProc_IMD
+    CASE DEFAULT
+      iProc = 0
+    END SELECT
+  END FUNCTION FlavorProcessIDOf
 
 
   SUBROUTINE InitializeCollisionRates( nEnergy, nSpecies, Rates, Error, AllocateDiagnostics_Option )
@@ -405,7 +507,7 @@ CONTAINS
     ! 1. Combined within-species scattering (upper triangle iE1 > iE2)
     FirstScat = .TRUE.
     DO iScat = 1, nScatProcesses
-      IF ( .NOT. Enabled(ScatProcessID(iScat)) ) CYCLE
+      IF ( .NOT. Enabled(ScatProcessIDOf(iScat)) ) CYCLE
       Rates%HasAnyScat = .TRUE.
       IF ( FirstScat ) THEN
         DO iS = 1, nSpecies
@@ -432,7 +534,7 @@ CONTAINS
     ! 2. Combined within-family pair reactions
     FirstPair = .TRUE.
     DO iPair = 1, nPairProcesses
-      IF ( .NOT. Enabled(PairProcessID(iPair)) ) CYCLE
+      IF ( .NOT. Enabled(PairProcessIDOf(iPair)) ) CYCLE
       Rates%HasAnyPair = .TRUE.
       IF ( FirstPair ) THEN
         DO iF = 1, nFamilies
@@ -1342,9 +1444,9 @@ CONTAINS
       END IF
     ELSE
       DO iScat = 1, nScatProcesses
-        iProc = ScatProcessID(iScat)
+        iProc = ScatProcessIDOf(iScat)
         IF ( .NOT. Enabled(iProc) ) CYCLE
-        iDiag = CollisionProcessIndex(iProc)
+        iDiag = CollisionProcessIndexOf(iProc)
         DO iS = 1, nSpecies
           DO iE2 = 1, nEnergy - 1
             iB       = ( iS - 1 ) * nEnergy + iE2
@@ -1486,9 +1588,9 @@ CONTAINS
       END IF
     ELSE
       DO iPair = 1, nPairProcesses
-        iProc = PairProcessID(iPair)
+        iProc = PairProcessIDOf(iPair)
         IF ( .NOT. Enabled(iProc) ) CYCLE
-        iDiag = CollisionProcessIndex(iProc)
+        iDiag = CollisionProcessIndexOf(iProc)
         DO iF = 1, nFamilies
           iS1 = 2 * iF - 1
           iS2 = 2 * iF
@@ -1733,9 +1835,9 @@ CONTAINS
       END IF
     ELSE
       DO iFlav = 1, nFlavProcesses
-        iProc = FlavorProcessID(iFlav)
+        iProc = FlavorProcessIDOf(iFlav)
         IF ( .NOT. Enabled(iProc) ) CYCLE
-        iDiag  = CollisionProcessIndex(iProc)
+        iDiag  = CollisionProcessIndexOf(iProc)
         IsPair = ( iFlav == iFlav_IMD )
         DO iCh = 1, 2
           iS1        = iCh

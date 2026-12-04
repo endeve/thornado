@@ -60,7 +60,7 @@ MODULE TwoMoment_CollisionCoefficientsModule
     nMaxStackBins, &
     CollisionPointType, CollisionRatesType, CollisionStageType, &
     CollisionRequestType, CollisionEvaluationType, CollisionStatusType, &
-    iC_Iso, iC_NES, iC_NMS, CollisionProcessIndex, &
+    iC_Iso, iC_NNS, iC_NES, iC_NMS, &
     iProc_NNS, iProc_NES, iProc_Pair, iProc_NuPair, iProc_Brem, iProc_NMS, &
     iProc_LFE, iProc_LFC, iProc_IMD, nCollisionProcesses, &
     iScat_NNS, iScat_NES, iScat_NMS, &
@@ -920,7 +920,7 @@ CONTAINS
       IF ( PRESENT(SigmaByProcess_Option) ) THEN
         CALL AddScatteringDiagonal( iProc_NNS, Workspace%Kernel, Workspace%Couplings, KernelScale, &
                                     Workspace%OpacityWeights, Rates%Sigma, &
-                                    SigmaByProcess_Option(:,CollisionProcessIndex(iProc_NNS)) )
+                                    SigmaByProcess_Option(:,iC_NNS) )
       ELSE
         CALL AddScatteringDiagonal( iProc_NNS, Workspace%Kernel, Workspace%Couplings, KernelScale, &
                                     Workspace%OpacityWeights, Rates%Sigma )
@@ -947,7 +947,7 @@ CONTAINS
         IF ( PRESENT(SigmaByProcess_Option) ) THEN
           CALL AddScatteringDiagonal( iProc_NES, Workspace%Kernel, Workspace%Couplings, KernelScale, &
                                       Workspace%OpacityWeights, Rates%Sigma, &
-                                      SigmaByProcess_Option(:,CollisionProcessIndex(iProc_NES)) )
+                                      SigmaByProcess_Option(:,iC_NES) )
         ELSE
           CALL AddScatteringDiagonal( iProc_NES, Workspace%Kernel, Workspace%Couplings, KernelScale, &
                                       Workspace%OpacityWeights, Rates%Sigma )
@@ -1568,8 +1568,8 @@ CONTAINS
     REAL(DP),           INTENT(out)   :: Kernel(:,:)
     INTEGER,            INTENT(out)   :: Error
 
-    REAL(DP), PARAMETER :: BremPairWeights(3) = [1.0_DP, 1.0_DP, 28.0_DP / 3.0_DP]
-    REAL(DP) :: Fractions(3), Coordinate(2)
+    REAL(DP), PARAMETER :: BremPairWeight_np = 28.0_DP / 3.0_DP
+    REAL(DP) :: Fractions(3), Coordinate(2), BremPairWeight
     INTEGER  :: iPair
 
     Kernel = 0.0_DP
@@ -1588,7 +1588,12 @@ CONTAINS
       CALL ComputeAlignedOpacityTable( Process=5, Component=1, Enabled=.TRUE., &
                                        Coordinate=Coordinate, Kernel=KernelWorkspace(:,:,1), Error=Error )
       IF ( Error /= 0 ) RETURN
-      Kernel = Kernel + BremPairWeights(iPair) * KernelWorkspace(:,:,1)
+      IF ( iPair == 3 ) THEN
+        BremPairWeight = BremPairWeight_np
+      ELSE
+        BremPairWeight = 1.0_DP
+      END IF
+      Kernel = Kernel + BremPairWeight * KernelWorkspace(:,:,1)
     END DO
     Error = 0
   END SUBROUTINE ComputeBremKernel
