@@ -145,6 +145,7 @@ MODULE LinearAlgebraModule
   PUBLIC :: LinearLeastSquares_LWORK
   PUBLIC :: LinearLeastSquares
   PUBLIC :: SolveLS_FP
+  PUBLIC :: SolveLS_FP_Point
   PUBLIC :: FactorLeastSquaresPivoted
   PUBLIC :: LinearSolveBatched
   PUBLIC :: LinearFactorBatched
@@ -1942,5 +1943,158 @@ CONTAINS
 
     IF ( PRESENT(Info_Option) ) Info_Option = LocalInfo
   END SUBROUTINE SolveLS_FP
+
+
+  SUBROUTINE SolveLS_FP_Point &
+    ( n_FP, M, Mk, Fm, Gm, F, G, A, B, Alpha, Info )
+
+    ! Single-point, thread-safe and GPU-device-callable Anderson fixed-point
+    ! least-squares update matching SolveLS_FP. Uses the exact same closed-form
+    ! formulas as SolveLS_FP for Mk = 1, 2, 3 and a device-native Householder QR
+    ! least-squares solve for Mk > 3 (no LAPACK/host calls or nested OpenMP).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)    :: n_FP, M, Mk
+    REAL(DP), INTENT(inout) :: Fm(:), Gm(:), B(:)
+    REAL(DP), INTENT(inout) :: F(:,:), G(:,:), A(:,:)
+    REAL(DP), INTENT(inout) :: Alpha(:)
+    INTEGER,  INTENT(out)   :: Info
+
+    INTEGER  :: iFP, iM, jM, kM, nCol
+    REAL(DP) :: AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1
+    REAL(DP) :: NormSq, NormCol, DiagVal, BetaVal, DotVal
+
+    Info = 0
+
+    DO iFP = 1, n_FP
+      F(iFP,Mk) = Fm(iFP)
+      G(iFP,Mk) = Gm(iFP)
+    END DO
+
+    IF ( Mk == 1 ) THEN
+      Alpha(1) = One
+      RETURN
+    END IF
+
+    nCol = Mk - 1
+    DO iFP = 1, n_FP
+      B(iFP) = -Fm(iFP)
+    END DO
+    DO iM = 1, nCol
+      DO iFP = 1, n_FP
+        A(iFP,iM) = F(iFP,iM) - Fm(iFP)
+      END DO
+    END DO
+
+    IF ( Mk == 2 ) THEN
+
+      AA11 = Zero
+      AB1  = Zero
+      DO iFP = 1, n_FP
+        AA11 = AA11 + A(iFP,1) * A(iFP,1)
+        AB1  = AB1  + A(iFP,1) * B(iFP)
+      END DO
+      IF ( ABS( AA11 ) < SqrtTiny ) THEN
+        B(1) = Zero
+      ELSE
+        B(1) = AB1 / AA11
+      END IF
+
+    ELSE IF ( Mk == 3 ) THEN
+
+      AA11 = Zero
+      AA12 = Zero
+      AA22 = Zero
+      AB1  = Zero
+      AB2  = Zero
+      DO iFP = 1, n_FP
+        AA11 = AA11 + A(iFP,1) * A(iFP,1)
+        AA12 = AA12 + A(iFP,1) * A(iFP,2)
+        AA22 = AA22 + A(iFP,2) * A(iFP,2)
+        AB1  = AB1  + A(iFP,1) * B(iFP)
+        AB2  = AB2  + A(iFP,2) * B(iFP)
+      END DO
+      DET_AA = AA11 * AA22 - AA12 * AA12
+      IF ( ABS( DET_AA ) < SqrtTiny ) THEN
+        B(1) = Zero
+        B(2) = Zero
+      ELSE
+        B(1) = ( +AA22 * AB1 - AA12 * AB2 ) / DET_AA
+        B(2) = ( -AA12 * AB1 + AA11 * AB2 ) / DET_AA
+      END IF
+
+    ELSE
+
+      ! Device-native Householder QR for Mk > 3 (min ||A*x - B||_2)
+      DO kM = 1, nCol
+        NormSq = Zero
+        DO iFP = kM, n_FP
+          NormSq = NormSq + A(iFP,kM) * A(iFP,kM)
+        END DO
+        NormCol = SQRT( NormSq )
+        IF ( NormCol < SqrtTiny ) THEN
+          Info = kM
+          RETURN
+        END IF
+        DiagVal = MERGE( -NormCol, NormCol, A(kM,kM) >= Zero )
+        A(kM,kM) = A(kM,kM) - DiagVal
+        BetaVal = -One / ( DiagVal * A(kM,kM) )
+
+        DO jM = kM + 1, nCol
+          DotVal = Zero
+          DO iFP = kM, n_FP
+            DotVal = DotVal + A(iFP,kM) * A(iFP,jM)
+          END DO
+          DotVal = BetaVal * DotVal
+          DO iFP = kM, n_FP
+            A(iFP,jM) = A(iFP,jM) - DotVal * A(iFP,kM)
+          END DO
+        END DO
+
+        DotVal = Zero
+        DO iFP = kM, n_FP
+          DotVal = DotVal + A(iFP,kM) * B(iFP)
+        END DO
+        DotVal = BetaVal * DotVal
+        DO iFP = kM, n_FP
+          B(iFP) = B(iFP) - DotVal * A(iFP,kM)
+        END DO
+
+        A(kM,kM) = DiagVal
+      END DO
+
+      DO kM = nCol, 1, -1
+        SUM1 = B(kM)
+        DO jM = kM + 1, nCol
+          SUM1 = SUM1 - A(kM,jM) * B(jM)
+        END DO
+        IF ( ABS( A(kM,kM) ) < SqrtTiny ) THEN
+          Info = kM
+          RETURN
+        END IF
+        B(kM) = SUM1 / A(kM,kM)
+      END DO
+
+    END IF
+
+    SUM1 = Zero
+    DO iM = 1, nCol
+      Alpha(iM) = B(iM)
+      SUM1      = SUM1 + B(iM)
+    END DO
+    Alpha(Mk) = One - SUM1
+
+    DO iFP = 1, n_FP
+      SUM1 = Zero
+      DO iM = 1, Mk
+        SUM1 = SUM1 + G(iFP,iM) * Alpha(iM)
+      END DO
+      Gm(iFP) = SUM1
+    END DO
+
+  END SUBROUTINE SolveLS_FP_Point
 
 END MODULE LinearAlgebraModule

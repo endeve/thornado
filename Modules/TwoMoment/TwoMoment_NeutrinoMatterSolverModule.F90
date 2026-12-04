@@ -126,7 +126,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
     EddingtonFactor
   USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
 #if defined(TWOMOMENT_ORDER_V)
-  USE TwoMoment_CollisionTypesModule, ONLY: nC,iC_EmAb,iC_Iso,iC_NNS,iC_NES,iC_Pair,iC_NuPair, &
+  USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: nC,iC_EmAb,iC_Iso,iC_NNS,iC_NES,iC_Pair,iC_NuPair, &
     iC_Brem,iC_NMS,iC_LFE,iC_LFC,iC_IMD
 #endif
   IMPLICIT NONE
@@ -3058,15 +3058,20 @@ CONTAINS
     USE wlGeneralLeptonScatteringModuleThornadoInterface, ONLY: nE2_Lepton,nThetaScattering
     USE wlInterpolationUtilitiesModule, ONLY: Index1D
     USE wlLeptonicOpacityTableIOModule, ONLY: GetLoadedLeptonicTables
-    USE TwoMoment_CollisionTypesModule, ONLY: CollisionStageType,CollisionOptionsType, &
-                                                             CollisionStageResultType,CollisionStatusType, &
-                                                             CollisionRequestType,CollisionEvaluationType,RadiationRecoveryAnderson
-    USE TwoMoment_CoupledAndersonSolverModule_OrderV, ONLY: CoupledAndersonWorkspaceType, &
-                                                            InitializeCoupledAnderson,FinalizeCoupledAnderson,SolveNeutrinoMatterCoupling_Anderson
-    USE TwoMoment_DiscreteCollisionModule_OrderV, ONLY: InitializeCollisionReactions,FinalizeCollisionReactions
+    USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: CollisionStageType, CollisionOptionsType, &
+                                                        CollisionStageResultType, CollisionStatusType, &
+                                                        CollisionAcceptanceResultType, RadiationRecoveryInfoType, &
+                                                        CollisionStageArenaSize, BindCollisionStage, &
+                                                        CollisionResultArenaSize, BindCollisionStageResult, &
+                                                        InitializeCollisionStageResult, FinalizeCollisionStageResult, &
+                                                        RadiationRecoveryAnderson
+    USE TwoMoment_BalancedSolverModule_OrderV, ONLY: BalancedSolverWorkspaceType, &
+                                                     BalancedSolverArenaSizes, BindBalancedSolverWorkspace, &
+                                                     InitializeBalancedSolver, FinalizeBalancedSolver, &
+                                                     SolveNeutrinoMatterCoupling_Balanced
     USE TwoMoment_CollisionCoefficientsModule, ONLY: CollisionRateWorkspaceType, &
-                                                           InitializeCollisionRateWorkspace,FinalizeCollisionRateWorkspace, &
-                                                           EvaluateCoefficients
+                                                     CollisionRateArenaSizes, BindCollisionRateWorkspace, &
+                                                     InitializeCollisionRateWorkspace, FinalizeCollisionRateWorkspace
     REAL(DP), INTENT(in) :: dt,G1(:),G2(:),G3(:)
     REAL(DP), INTENT(inout) :: Dnu(:,:,:),I1(:,:,:),I2(:,:,:),I3(:,:,:),V1(:),V2(:),V3(:)
     REAL(DP), INTENT(inout) :: D(:),T(:),Ye(:),Ym(:),E(:),Nnu(:,:,:),F1(:,:,:),F2(:,:,:),F3(:,:,:)
@@ -3075,23 +3080,42 @@ CONTAINS
     REAL(DP), INTENT(out) :: ProjectionResidual(:),ProjectionHeating(:),FlavorCheck(:,:,:)
     LOGICAL, INTENT(out), OPTIONAL :: CouplingMask(:)
     LOGICAL, INTENT(in) :: ComputeCollisionChecks
-    TYPE(CollisionStageType) :: Stage
+    TYPE(CollisionStageType) :: BaseStage, Stage
     TYPE(CollisionOptionsType) :: Options
-    TYPE(CoupledAndersonWorkspaceType) :: AndersonWork
+    TYPE(BalancedSolverWorkspaceType) :: AndersonWork
     TYPE(CollisionStageResultType) :: Result
     TYPE(CollisionStatusType) :: Status
     TYPE(CollisionRateWorkspaceType) :: RateWork
-    REAL(DP) :: Roots(3),Couplings(2,nSpecies),NuPairCouplings(2,nSpecies)
-    REAL(DP) :: EnergyFraction(nE_G),Widths(nE_G/nDOFE),Value,NormValue,Denominator
-    REAL(DP) :: NormTerms(nE_G)
-    INTEGER :: EnergyCell(nE_G),iPoint,iEnergy,iSpecies,iBin,iCell,iRow,Error,TableEnergyCount,MPIError,ProcessRank,iComponent
-    LOGICAL :: Enabled(9),EmAbECIso(4),UseTables(5)
-    LOGICAL :: HaveWorkspace,PreviousEnabled(9),PreviousEmAbECIso(4),PreviousActiveMatter(6),ReuseWorkspace
-    INTEGER :: iReaction
-    INTEGER :: TotalAndersonUpdates,TotalAndersonSources,TotalAndersonOpacities,TotalAndersonBlocks
-    INTEGER :: TotalAndersonProbes,TotalAndersonRejections,MaximumAndersonUpdates
-    REAL(DP) :: AndersonSourceSeconds,AndersonBlockSeconds,AndersonProbeSeconds
-    REAL(DP) :: MaximumAndersonRadiation(4,6),MaximumAndersonConservation(7),MaximumAndersonSource(7)
+    TYPE(CollisionAcceptanceResultType) :: FailedMetrics
+    REAL(DP), TARGET :: StageEnergy(nDOFE,nE_G/nDOFE), StageQuadW(nDOFE)
+    REAL(DP), TARGET :: StageRecon(SIZE(InterpMat_E,1),SIZE(InterpMat_E,2)), StageOpacityW(nE_G)
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    REAL(DP),                        ALLOCATABLE, TARGET :: RealArena(:,:)
+    INTEGER,                         ALLOCATABLE, TARGET :: IntArena(:,:)
+    LOGICAL,                         ALLOCATABLE, TARGET :: LogArena(:,:)
+    TYPE(RadiationRecoveryInfoType), ALLOCATABLE, TARGET :: RecoveryArena(:,:)
+    TYPE(CollisionStatusType),       ALLOCATABLE :: StatusBatch(:)
+    TYPE(CollisionAcceptanceResultType), ALLOCATABLE :: MetricsBatch(:)
+    LOGICAL,                         ALLOCATABLE :: AcceptedBatch(:), EnabledBatch(:,:), EmAbECIsoBatch(:,:)
+    REAL(DP),                        ALLOCATABLE :: RootsBatch(:,:), OutStateScalar(:,:), OutMatterTransfer(:,:)
+    REAL(DP),                        ALLOCATABLE :: OutLimitingMoments(:,:), OutInitRadNorm(:,:), OutFirstRadScale(:,:)
+    REAL(DP),                        ALLOCATABLE :: OutFamilySource(:,:), OutSourceByProcess(:,:,:)
+    REAL(DP), TARGET :: StageENodes(nE_G), StageWidthsMeV(nE_G/nDOFE)
+    INTEGER :: nRealStage, nRealRate, nIntRate, nRealSolver, nIntSolver, nLogSolver, nRealResult
+    INTEGER :: nRealTotal, nIntTotal, nLogTotal, RealPos, IntPos, LogPos, HistLen, nElem, nBinsLocal
+    INTEGER :: iSpG, iEnG, iBnG, iCompG
+#endif
+    REAL(DP), TARGET :: Couplings(2,nSpecies), NuPairCouplings(2,nSpecies), EnergyFraction(nE_G)
+    REAL(DP) :: Roots(3), Widths(nE_G/nDOFE), Value, Denominator
+    INTEGER,  TARGET :: EnergyCell(nE_G)
+    INTEGER  :: iPoint, iEnergy, iSpecies, iBin, iCell, iRow, Error, TableEnergyCount
+    INTEGER  :: MPIError, ProcessRank, iComponent, FailedPoint
+    LOGICAL  :: Enabled(9), EmAbECIso(4), UseTables(5)
+    LOGICAL  :: HaveWorkspace, PreviousEnabled(9), PreviousEmAbECIso(4), PreviousActiveMatter(6), ReuseWorkspace
+    INTEGER  :: TotalAndersonUpdates, TotalAndersonSources, TotalAndersonOpacities, TotalAndersonBlocks
+    INTEGER  :: TotalAndersonProbes, TotalAndersonRejections, MaximumAndersonUpdates
+    REAL(DP) :: AndersonSourceSeconds, AndersonBlockSeconds, AndersonProbeSeconds
+    REAL(DP) :: MaximumAndersonRadiation(4,6), MaximumAndersonConservation(7), MaximumAndersonSource(7)
 
     TotalAndersonUpdates=0
     TotalAndersonSources=0
@@ -3165,320 +3189,734 @@ CONTAINS
     DO iCell=1,SIZE(Widths)
       Widths(iCell)=MeshE%Width(iCell)
     END DO
-    Stage%nEnergy=nE_G
-    Stage%nSpecies=nSpecies
-    Stage%nDOFE=nDOFE
-    Stage%nDOFX=nDOFX
-    Stage%dt=dt
-    Stage%Cap=DnuMax
-    Stage%Rtol=Rtol_inner
-    Stage%BoundMuonCoefficients=BoundMuonCoefficients
-    Stage%CollectProcessSources=ComputeCollisionChecks
-    Stage%SourceTolerance=CollisionFluidSourceTolerance
-    Stage%Energy=RESHAPE(E_N,[nDOFE,nE_G/nDOFE])
-    Stage%QuadratureWeights=WeightsE
-    Stage%Reconstruction=InterpMat_E
-    Stage%MaterialLower=[Min_T,Zero,-One,-One,-One,-One]
-    Stage%MaterialUpper=[Max_T,One,One,One,One,One]
-    Stage%ProtonBounds=[Min_Y,Max_Y]
-    ! Strictly subluminal coordinate domain, dimensionless; no Lorentz factor.
-    Stage%VelocityBound=One-EPSILON(One)
-    ALLOCATE(Stage%Native(4,nE_G*nSpecies),Stage%PrimitiveEstimate(4,nE_G*nSpecies), &
-             Stage%NumberWeights(nE_G*nSpecies),Stage%EnergyWeights(nE_G*nSpecies))
-    Options%MaxUpdates=MaxIter_inner
+    StageEnergy   = RESHAPE( E_N, [ nDOFE, nE_G / nDOFE ] )
+    StageQuadW    = WeightsE
+    StageRecon    = InterpMat_E
+    StageOpacityW = W2_N
+
+    BaseStage%nEnergy               = nE_G
+    BaseStage%nSpecies              = nSpecies
+    BaseStage%nDOFE                 = nDOFE
+    BaseStage%nDOFX                 = nDOFX
+    BaseStage%dt                    = dt
+    BaseStage%Cap                   = DnuMax
+    BaseStage%Rtol                  = Rtol_inner
+    BaseStage%BoundMuonCoefficients = BoundMuonCoefficients
+    BaseStage%CollectProcessSources = ComputeCollisionChecks
+    BaseStage%SourceTolerance       = CollisionFluidSourceTolerance
+    BaseStage%Energy                => StageEnergy
+    BaseStage%QuadratureWeights     => StageQuadW
+    BaseStage%Reconstruction        => StageRecon
+    BaseStage%OpacityWeights        => StageOpacityW
+    BaseStage%T_Min                 = Min_T
+    BaseStage%T_Max                 = Max_T
+    BaseStage%Ye_Min                = Zero
+    BaseStage%Ye_Max                = One
+    BaseStage%Ym_Min                = -One
+    BaseStage%Ym_Max                = One
+    BaseStage%Yp_Min                = Min_Y
+    BaseStage%Yp_Max                = Max_Y
+    ! Strictly subluminal orthonormal fluid speed v/c; dimensionless.
+    BaseStage%V_Max                 = One - EPSILON( One )
+
+    Options%MaxUpdates                = MaxIter_inner
     ! One opacity calculation at each accepted map iterate, including its
     ! initial evaluation. Recovery uses the existing Anderson work ceiling.
-    Options%MaxCoefficientEvaluations=MaxIter_inner+1
-    Options%MaxCorrections=5
-    Options%MaxRecoveryIterations=100
-    Options%MaxWallTime=HUGE(One)
-    !IF(ProcessRank==0)THEN
-      !WRITE(*,'(A)')'Collision backend: balanced-aa; conserved quantities, no fallbacks'
-      !WRITE(*,'(A,L1)')'Experimental bounded muon EmAb/IMD coefficients: ',BoundMuonCoefficients
-      !WRITE(*,'(A)')'Incoming radiation C2P: existing Thornado Anderson; no additional accuracy-budget gate'
-      !WRITE(*,*)'spatial nodes,energy nodes,species: ',nX_G,nE_G,nSpecies
-      !WRITE(*,*)'muon EmAb active anywhere: ',ANY(Opacity_Mask(iOp_EmAb_Muon,:))
-      !WRITE(*,*)'NMS,LFE,LFC,IMD enabled: ',Include_NMS,Include_LFE,Include_LFC,Include_IMD
-    !END IF
-    HaveWorkspace=.FALSE.
-    DO iPoint=1,nX_G
-      IF(.NOT.(MatterSource_Mask(iEf,iPoint)))CYCLE
-      Stage%PointIndex=iPoint
-      Stage%ActiveMatter=[MatterSource_Mask(iYe,iPoint),MatterSource_Mask(iYm,iPoint), &
-                          MatterSource_Mask(iEf,iPoint),MatterSource_Mask(iV1,iPoint), &
-                          MatterSource_Mask(iV2,iPoint),MatterSource_Mask(iV3,iPoint)]
-      Enabled=[Include_NNS.AND.Opacity_Mask(iOp_NNS,iPoint),Include_NES.AND.Opacity_Mask(iOp_NES,iPoint), &
-               Include_Pair.AND.Opacity_Mask(iOp_Pair,iPoint),Include_NuPair.AND.Opacity_Mask(iOp_NuPair,iPoint), &
-               Include_Brem.AND.Opacity_Mask(iOp_Brem,iPoint),Include_NMS.AND.Opacity_Mask(iOp_NMS,iPoint), &
-               Include_LFE.AND.Opacity_Mask(iOp_LFE,iPoint),Include_LFC.AND.Opacity_Mask(iOp_LFC,iPoint), &
-               Include_IMD.AND.Opacity_Mask(iOp_IMD,iPoint)]
-      EmAbECIso=[Opacity_Mask(iOp_EmAb_Electron,iPoint),Opacity_Mask(iOp_EmAb_Muon,iPoint), &
-                 use_EC_table>0.AND.Opacity_Mask(iOp_ECTable,iPoint),Opacity_Mask(iOp_Iso,iPoint)]
-      IF((EmAbECIso(2)).AND.(EmAb_Muon_Method/=2))THEN
-        Status%Operation=' method-2 muon EmAb'
-        Status%Reason='The configured muon EmAb method is unsupported by this backend.'
-        CALL AbortStage()
+    Options%MaxCoefficientEvaluations = MaxIter_inner + 1
+    Options%MaxCorrections            = 5
+    Options%MaxRecoveryIterations     = 100
+    Options%MaxWallTime               = HUGE( One )
+
+    IF ( ProcessRank == 0 ) THEN
+      WRITE(*,'(A)') 'Collision backend: balanced-aa; conserved quantities, no fallbacks'
+      WRITE(*,'(A,L1)') 'Experimental bounded muon EmAb/IMD coefficients: ', BoundMuonCoefficients
+      WRITE(*,'(A)') 'Incoming radiation C2P: existing Thornado Anderson; no additional accuracy-budget gate'
+      WRITE(*,*) 'spatial nodes,energy nodes,species: ', nX_G, nE_G, nSpecies
+      WRITE(*,*) 'muon EmAb active anywhere: ', ANY( Opacity_Mask(iOp_EmAb_Muon,:) )
+      WRITE(*,*) 'NMS,LFE,LFC,IMD enabled: ', Include_NMS, Include_LFE, Include_LFC, Include_IMD
+    END IF
+
+    FailedPoint   = 0
+    FailedMetrics = CollisionAcceptanceResultType()
+
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    ! --- GPU batched spatial-node offload via flat contiguous arenas ---
+    ! Every array component of Stage, RateWork, AndersonWork, and Result is a
+    ! CONTIGUOUS POINTER bound on device into the 4 flat arenas below, so zero
+    ! allocatable derived-type deep-copy is required under OpenMP Target / OpenACC.
+    HistLen    = MAX( 1, M_inner )
+    nElem      = nE_G / nDOFE
+    nBinsLocal = nE_G * nSpecies
+    StageENodes    = E_N
+    StageWidthsMeV = Widths / MeV
+
+    nRealStage = CollisionStageArenaSize( nE_G, nSpecies )
+    CALL CollisionRateArenaSizes( nE_G, nSpecies, nElem, nDOFE, nRealRate, nIntRate )
+    CALL BalancedSolverArenaSizes( nE_G, nSpecies, HistLen, ComputeCollisionChecks, &
+                                   BoundMuonCoefficients, nRealSolver, nIntSolver, nLogSolver )
+    nRealResult = CollisionResultArenaSize( nE_G, nSpecies, ComputeCollisionChecks )
+    nRealTotal  = nRealStage + nRealRate + nRealSolver + nRealResult
+    nIntTotal   = nIntRate + nIntSolver
+    nLogTotal   = nLogSolver
+
+    ALLOCATE( RealArena(nRealTotal, nX_G), IntArena(nIntTotal, nX_G), &
+              LogArena(nLogTotal, nX_G), RecoveryArena(nBinsLocal, nX_G), &
+              StatusBatch(nX_G), MetricsBatch(nX_G), AcceptedBatch(nX_G), &
+              RootsBatch(3,nX_G), EnabledBatch(9,nX_G), EmAbECIsoBatch(4,nX_G), &
+              OutStateScalar(7,nX_G), OutMatterTransfer(6,nX_G), &
+              OutLimitingMoments(7,nX_G), OutInitRadNorm(6,nX_G), &
+              OutFirstRadScale(6,nX_G), OutFamilySource(3,nX_G), &
+              OutSourceByProcess(7,nC,nX_G) )
+    RealArena     = Zero
+    IntArena      = 0
+    LogArena      = .FALSE.
+    AcceptedBatch = .FALSE.
+
+    DO iPoint = 1, nX_G
+      IF ( .NOT. MatterSource_Mask(iEf,iPoint) ) CYCLE
+      EnabledBatch(:,iPoint) = [ Include_NNS    .AND. Opacity_Mask(iOp_NNS,iPoint),    &
+                                 Include_NES    .AND. Opacity_Mask(iOp_NES,iPoint),    &
+                                 Include_Pair   .AND. Opacity_Mask(iOp_Pair,iPoint),   &
+                                 Include_NuPair .AND. Opacity_Mask(iOp_NuPair,iPoint), &
+                                 Include_Brem   .AND. Opacity_Mask(iOp_Brem,iPoint),   &
+                                 Include_NMS    .AND. Opacity_Mask(iOp_NMS,iPoint),    &
+                                 Include_LFE    .AND. Opacity_Mask(iOp_LFE,iPoint),    &
+                                 Include_LFC    .AND. Opacity_Mask(iOp_LFC,iPoint),    &
+                                 Include_IMD    .AND. Opacity_Mask(iOp_IMD,iPoint) ]
+      EmAbECIsoBatch(:,iPoint) = [ Opacity_Mask(iOp_EmAb_Electron,iPoint), &
+                                   Opacity_Mask(iOp_EmAb_Muon,iPoint), &
+                                   use_EC_table > 0 .AND. Opacity_Mask(iOp_ECTable,iPoint), &
+                                   Opacity_Mask(iOp_Iso,iPoint) ]
+      RootsBatch(:,iPoint) = SQRT( [ G1(iPoint), G2(iPoint), G3(iPoint) ] )
+      IF ( EmAbECIsoBatch(2,iPoint) .AND. EmAb_Muon_Method /= 2 ) THEN
+        Status%Code      = 1
+        Status%Operation = ' method-2 muon EmAb'
+        Status%Reason    = 'The configured muon EmAb method is unsupported by this backend.'
+        Enabled          = EnabledBatch(:,iPoint)
+        EmAbECIso        = EmAbECIsoBatch(:,iPoint)
+        FailedPoint      = iPoint
+        EXIT
       END IF
-      Roots=SQRT([G1(iPoint),G2(iPoint),G3(iPoint)])
-      Stage%IncomingMaterial=[D(iPoint),T(iPoint),Ye(iPoint),Ym(iPoint)]
-      Stage%IncomingEnergy=E(iPoint)
-      Stage%IncomingBeta=Roots*[V1(iPoint),V2(iPoint),V3(iPoint)]/SpeedOfLight
-      DO iSpecies=1,nSpecies
-        DO iEnergy=1,nE_G
-          iBin=(iSpecies-1)*nE_G+iEnergy
-          Stage%Native(:,iBin)=[Nnu(iEnergy,iSpecies,iPoint), &
-                                F1(iEnergy,iSpecies,iPoint)/Roots(1),F2(iEnergy,iSpecies,iPoint)/Roots(2),F3(iEnergy,iSpecies,iPoint)/Roots(3)]
-          Stage%PrimitiveEstimate(:,iBin)=[Dnu(iEnergy,iSpecies,iPoint), &
-                                           Roots*[I1(iEnergy,iSpecies,iPoint),I2(iEnergy,iSpecies,iPoint),I3(iEnergy,iSpecies,iPoint)]]
-          Stage%NumberWeights(iBin)=AtomicMassUnit*W2_S(iEnergy)/D(iPoint)
-          Stage%EnergyWeights(iBin)=W3_S(iEnergy)/D(iPoint)
-        END DO
-      END DO
-      ! Exact invariant subspace of the isotropic collision operator: if both
-      ! beta_j and every primitive/native flux component j enter as zero, no
-      ! collision term creates that component. Exclude only its redundant
-      ! material coordinate; preserve the physical source masks and equations.
-      DO iComponent=1,3
-        IF(Stage%IncomingBeta(iComponent)/=Zero)CYCLE
-        IF(ANY(Stage%Native(iComponent+1,:)/=Zero))CYCLE
-        IF(ANY(Stage%PrimitiveEstimate(iComponent+1,:)/=Zero))CYCLE
-        Stage%ActiveMatter(iComponent+3)=.FALSE.
-      END DO
-      ! Reuse storage only for the same selected processes and unknowns.
-      ! Energy grid, table selection and corrections are fixed for this call.
-      ! Density-dependent number/coefficient weights are refreshed below;
-      ! no state-dependent opacity or derivative is reused across points.
-      ReuseWorkspace=.FALSE.
-      IF(HaveWorkspace)ReuseWorkspace=ALL(PreviousEnabled.EQV.Enabled) &
-                                       .AND.ALL(PreviousEmAbECIso.EQV.EmAbECIso).AND.ALL(PreviousActiveMatter.EQV.Stage%ActiveMatter)
-      IF(.NOT.(ReuseWorkspace))THEN
-        CALL InitializeCollisionReactions(nE_G,nSpecies,Enabled,Stage%NumberWeights,W2_N,Stage%Reactions,Error)
-        IF(Error /= 0)THEN
-          Status%Operation=' event initialization'
-          Status%Code=Error
-          CALL AbortStage()
-        END IF
-        CALL InitializeCollisionRateWorkspace(Stage%Reactions,E_N,W2_N,Couplings,NuPairCouplings,Enabled, &
-                                                     UseGeneralNES,UseTables,NNS_ApplyWeakMagnetism,NNS_ApplyManyBodyCorrection, &
-                                                     EnergyCell,EnergyFraction,Widths/MeV,WeightsE,EmAbECIso,RateWork,Error)
-        IF(Error /= 0)THEN
-          Status%Operation=' opacity/EOS routine initialization'
-          Status%Code=Error
-          CALL AbortStage()
-        END IF
-          CALL InitializeCoupledAnderson(Stage,MAX(1,M_inner),AndersonWork,Status)
-        IF(Status % Code /= 0)CALL AbortStage()
-        PreviousEnabled=Enabled
-        PreviousEmAbECIso=EmAbECIso
-        PreviousActiveMatter=Stage%ActiveMatter
-        HaveWorkspace=.TRUE.
-      ELSE
-        Stage%Reactions%NumberWeights=Stage%NumberWeights
-        DO iReaction=1,SIZE(Stage%Reactions%Process)
-          Stage%Reactions%CoefficientWeight(iReaction)=Stage%NumberWeights(Stage%Reactions%Bins(1,iReaction)) &
-                                                  *W2_N(Stage%Reactions%EnergyPair(2,iReaction))
-        END DO
-      END IF
-        Stage%EmissionAbsorptionEnabled=[EmAbECIso(1).OR.EmAbECIso(3),EmAbECIso(2)]
-        CALL SolveNeutrinoMatterCoupling_Anderson(Stage,Options,ComputeCoefficients,AndersonWork,Result,Status)
-      IF((Status%Code/=0).OR.(.NOT.(Result%Accepted)))CALL AbortStage()
-        TotalAndersonUpdates=TotalAndersonUpdates+Status%Updates
-        TotalAndersonSources=TotalAndersonSources+Status%SourceEvaluations
-        TotalAndersonOpacities=TotalAndersonOpacities+Status%CoefficientEvaluations
-        TotalAndersonBlocks=TotalAndersonBlocks+Status%NumberBlockSolves
-        TotalAndersonProbes=TotalAndersonProbes+Status%AdmissibilityProbes
-        TotalAndersonRejections=TotalAndersonRejections+Status%AdmissibilityRejections
-        MaximumAndersonUpdates=MAX(MaximumAndersonUpdates,Status%Updates)
-        AndersonSourceSeconds=AndersonSourceSeconds+Status%SourceSeconds
-        AndersonBlockSeconds=AndersonBlockSeconds+Status%NumberBlockSeconds
-        AndersonProbeSeconds=AndersonProbeSeconds+Status%AdmissibilitySeconds
-        MaximumAndersonRadiation=MAX(MaximumAndersonRadiation,ABS(Result%Metrics%RadiationNorm))
-        MaximumAndersonConservation=MAX(MaximumAndersonConservation,ABS(Result%Metrics%ConservationResidual))
-        MaximumAndersonSource=MAX(MaximumAndersonSource,ABS(Result%Metrics%SourceResidual))
-        ! Entry and accepted final limiting change radiation, not matter. Reuse the existing
-        ! Qxxx signed limiter-rate and flavor-entry diagnostics. The existing
-        ! IMEX diagnostic owner supplies stage weights and spatial integration.
-        ClipRate(iQ_Le,iPoint)=D(iPoint)/AtomicMassUnit*Result%LimitingMoments(1)/dt
-        ClipRate(iQ_Lm,iPoint)=D(iPoint)/AtomicMassUnit*Result%LimitingMoments(2)/dt
-        ClipRate(iQ_E,iPoint)=D(iPoint)*Result%LimitingMoments(4)/dt
-        ClipRate(iQ_M1,iPoint)=D(iPoint)*Roots(1)*Result%LimitingMoments(5)/dt
-        ClipRate(iQ_M2,iPoint)=D(iPoint)*Roots(2)*Result%LimitingMoments(6)/dt
-        ClipRate(iQ_M3,iPoint)=D(iPoint)*Roots(3)*Result%LimitingMoments(7)/dt
-        ClipRate(iQ_H,iPoint)=ClipRate(iQ_E,iPoint)-V1(iPoint)*ClipRate(iQ_M1,iPoint) &
-                               -V2(iPoint)*ClipRate(iQ_M2,iPoint)-V3(iPoint)*ClipRate(iQ_M3,iPoint)
-        FlavorCheck(:,iLFC_EntryProjection,iPoint)=D(iPoint)/AtomicMassUnit*Result%LimitingMoments(1:3)/dt
-        Result%NativeIncrement=Result%NativeIncrement+Result%LimitingNativeIncrement
-      IF(ComputeCollisionChecks)CALL StoreAcceptedProcessSources()
-      T(iPoint)=Result%State%Material(1)
-      Ye(iPoint)=Result%State%Material(2)
-      Ym(iPoint)=Result%State%Material(3)
-      E(iPoint)=Result%State%SpecificEnergy
-      V1(iPoint)=SpeedOfLight*Result%State%Material(4)/Roots(1)
-      V2(iPoint)=SpeedOfLight*Result%State%Material(5)/Roots(2)
-      V3(iPoint)=SpeedOfLight*Result%State%Material(6)/Roots(3)
-      CollisionFluidIncrement(iPoint,iCF_Ne)=-D(iPoint)/AtomicMassUnit*Result%State%MatterTransfer(1)
-      CollisionFluidIncrement(iPoint,iCF_Nm)=-D(iPoint)/AtomicMassUnit*Result%State%MatterTransfer(2)
-      CollisionFluidIncrement(iPoint,iCF_E)=-D(iPoint)*Result%State%MatterTransfer(3)
-      CollisionFluidIncrement(iPoint,iCF_S1)=-D(iPoint)*Roots(1)*Result%State%MatterTransfer(4)
-      CollisionFluidIncrement(iPoint,iCF_S2)=-D(iPoint)*Roots(2)*Result%State%MatterTransfer(5)
-      CollisionFluidIncrement(iPoint,iCF_S3)=-D(iPoint)*Roots(3)*Result%State%MatterTransfer(6)
-      ! Report actual physical residuals, not a successful status placeholder.
-      DO iSpecies=1,nSpecies
-        Denominator=Result%FirstRadiationScale(iSpecies)
-        IF(Denominator > Zero)FirstResidual(iPoint)=MAX(FirstResidual(iPoint), Result%InitialRadiationNorm(iSpecies)/Denominator)
-        Denominator=Result%Metrics%SpeciesScale(iSpecies)
-        IF(Denominator > Zero)FinalResidual(iPoint)=MAX(FinalResidual(iPoint), MAXVAL(Result%Metrics%RadiationNorm(:,iSpecies))/Denominator)
-      END DO
-      IF(ComputeCollisionChecks)THEN
-        MatterResidual(iQ_Le,iPoint)=-D(iPoint)/AtomicMassUnit*Result%Metrics%SourceResidual(1)/dt
-        MatterResidual(iQ_Lm,iPoint)=-D(iPoint)/AtomicMassUnit*Result%Metrics%SourceResidual(2)/dt
-        MatterResidual(iQ_E,iPoint)=-D(iPoint)*Result%Metrics%SourceResidual(4)/dt
-        MatterResidual(iQ_M1,iPoint)=-D(iPoint)*Roots(1)*Result%Metrics%SourceResidual(5)/dt
-        MatterResidual(iQ_M2,iPoint)=-D(iPoint)*Roots(2)*Result%Metrics%SourceResidual(6)/dt
-        MatterResidual(iQ_M3,iPoint)=-D(iPoint)*Roots(3)*Result%Metrics%SourceResidual(7)/dt
-        MatterResidual(iQ_H,iPoint)=MatterResidual(iQ_E,iPoint)-V1(iPoint)*MatterResidual(iQ_M1,iPoint) &
-                                     -V2(iPoint)*MatterResidual(iQ_M2,iPoint)-V3(iPoint)*MatterResidual(iQ_M3,iPoint)
-        DO iRow=1,nSpecies/2
-          FlavorCheck(iRow,iLFC_CollisionSource,iPoint)=D(iPoint)/AtomicMassUnit*Result%FamilySource(iRow)
-          IF(iRow>2)CYCLE
-          FlavorCheck(iRow,iLFC_RawMap,iPoint)=D(iPoint)/AtomicMassUnit &
-                                                *(Result%State%MatterTransfer(iRow)-Result%Metrics%SourceResidual(iRow))/dt
-          FlavorCheck(iRow,iLFC_EquationResidual,iPoint)=D(iPoint)/AtomicMassUnit &
-                                                          *(Result%Metrics%ConservationResidual(iRow)+Result%Metrics%SourceResidual(iRow))/dt
-          FlavorCheck(iRow,iLFC_FixedPointResidual,iPoint)=-FlavorCheck(iRow,iLFC_EquationResidual,iPoint)
-        END DO
-      END IF
-      IterInner(iPoint)=Status%Updates
-      IterOuter(iPoint)=1
-      FinalInner(iPoint)=Status%Updates
-      FinalOuter(iPoint)=1
-      DO iSpecies=1,nSpecies
-        DO iEnergy=1,nE_G
-          iBin=(iSpecies-1)*nE_G+iEnergy
-          Value=Zero
-          IF((iSpecies<=2).AND.(EmAbECIso(1)))Value=RateWork%EmAbECIso%ElectronChi(iEnergy,iSpecies)
-          IF((iSpecies>=3).AND.((iSpecies<=4).AND.(EmAbECIso(2))))Value=RateWork%EmAbECIso%MuonChi(iEnergy,iSpecies-2)
-            ! Use the same finite departure as the accepted collision source.
-            ! Rounded absolute occupations can hide a tiny EmAb exchange.
-            AcceptedEmAbRate(iEnergy,iSpecies,iPoint)=-Value*Result%Radiation%Departures(iBin)
-          Dnu(iEnergy,iSpecies,iPoint)=Result%Radiation%Occupations(iBin)
-          I1(iEnergy,iSpecies,iPoint)=Result%Radiation%Flux(1,iBin)/Roots(1)
-          I2(iEnergy,iSpecies,iPoint)=Result%Radiation%Flux(2,iBin)/Roots(2)
-          I3(iEnergy,iSpecies,iPoint)=Result%Radiation%Flux(3,iBin)/Roots(3)
-          CollisionRadiationIncrement(iEnergy,iSpecies,iPoint,1)=Result%NativeIncrement(1,iBin)
-          CollisionRadiationIncrement(iEnergy,iSpecies,iPoint,2:4)=Roots*Result%NativeIncrement(2:4,iBin)
-          Nnu(iEnergy,iSpecies,iPoint)=Stage%Native(1,iBin)+Result%NativeIncrement(1,iBin)
-          F1(iEnergy,iSpecies,iPoint)=Roots(1)*(Stage%Native(2,iBin)+Result%NativeIncrement(2,iBin))
-          F2(iEnergy,iSpecies,iPoint)=Roots(2)*(Stage%Native(3,iBin)+Result%NativeIncrement(3,iBin))
-          F3(iEnergy,iSpecies,iPoint)=Roots(3)*(Stage%Native(4,iBin)+Result%NativeIncrement(4,iBin))
-        END DO
-      END DO
     END DO
+    IF ( FailedPoint > 0 ) CALL AbortStage()
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET DATA &
+    !$OMP MAP( to: MatterSource_Mask, Options, StageEnergy, StageQuadW, StageRecon, &
+    !$OMP          StageOpacityW, StageENodes, StageWidthsMeV, Couplings, NuPairCouplings, &
+    !$OMP          EnergyCell, EnergyFraction, UseTables, W2_S, W3_S, &
+    !$OMP          D, T, Ye, Ym, E, V1, V2, V3, Dnu, I1, I2, I3, Nnu, F1, F2, F3, &
+    !$OMP          RootsBatch, EnabledBatch, EmAbECIsoBatch ) &
+    !$OMP MAP( tofrom: RealArena, IntArena, LogArena, RecoveryArena, StatusBatch, &
+    !$OMP              MetricsBatch, AcceptedBatch, OutStateScalar, OutMatterTransfer, &
+    !$OMP              OutLimitingMoments, OutInitRadNorm, OutFirstRadScale, &
+    !$OMP              OutFamilySource, OutSourceByProcess )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( Stage, RateWork, AndersonWork, Result, RealPos, IntPos, LogPos, &
+    !$OMP          iSpG, iEnG, iBnG, iCompG )
+#elif defined(THORNADO_OACC)
+    !$ACC DATA &
+    !$ACC COPYIN( MatterSource_Mask, Options, StageEnergy, StageQuadW, StageRecon, &
+    !$ACC         StageOpacityW, StageENodes, StageWidthsMeV, Couplings, NuPairCouplings, &
+    !$ACC         EnergyCell, EnergyFraction, UseTables, W2_S, W3_S, &
+    !$ACC         D, T, Ye, Ym, E, V1, V2, V3, Dnu, I1, I2, I3, Nnu, F1, F2, F3, &
+    !$ACC         RootsBatch, EnabledBatch, EmAbECIsoBatch ) &
+    !$ACC COPY( RealArena, IntArena, LogArena, RecoveryArena, StatusBatch, &
+    !$ACC       MetricsBatch, AcceptedBatch, OutStateScalar, OutMatterTransfer, &
+    !$ACC       OutLimitingMoments, OutInitRadNorm, OutFirstRadScale, &
+    !$ACC       OutFamilySource, OutSourceByProcess )
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( Stage, RateWork, AndersonWork, Result, RealPos, IntPos, LogPos, &
+    !$ACC          iSpG, iEnG, iBnG, iCompG )
+#endif
+    DO iPoint = 1, nX_G
+      IF ( .NOT. MatterSource_Mask(iEf,iPoint) ) CYCLE
+      RealPos = 1
+      IntPos  = 1
+      LogPos  = 1
+
+      Stage%nEnergy               = nE_G
+      Stage%nSpecies              = nSpecies
+      Stage%nDOFE                 = nDOFE
+      Stage%nDOFX                 = nDOFX
+      Stage%PointIndex            = iPoint
+      Stage%dt                    = dt
+      Stage%Cap                   = DnuMax
+      Stage%Rtol                  = Rtol_inner
+      Stage%BoundMuonCoefficients = BoundMuonCoefficients
+      Stage%CollectProcessSources = ComputeCollisionChecks
+      Stage%SourceTolerance       = CollisionFluidSourceTolerance
+      Stage%T_Min                 = Min_T
+      Stage%T_Max                 = Max_T
+      Stage%Ye_Min                = Zero
+      Stage%Ye_Max                = One
+      Stage%Ym_Min                = -One
+      Stage%Ym_Max                = One
+      Stage%Yp_Min                = Min_Y
+      Stage%Yp_Max                = Max_Y
+      Stage%V_Max                 = One - EPSILON( One )
+      Stage%InteractionsEnabled   = .TRUE.
+      Stage%Energy                => StageEnergy
+      Stage%QuadratureWeights     => StageQuadW
+      Stage%Reconstruction        => StageRecon
+      Stage%OpacityWeights        => StageOpacityW
+      CALL BindCollisionStage( nE_G, nSpecies, RealArena(:,iPoint), RealPos, Stage )
+
+      Stage%D_In  = D(iPoint)
+      Stage%T_In  = T(iPoint)
+      Stage%Ye_In = Ye(iPoint)
+      Stage%Ym_In = Ym(iPoint)
+      Stage%E_In  = E(iPoint)
+      Stage%V_In(1) = RootsBatch(1,iPoint) * V1(iPoint) / SpeedOfLight
+      Stage%V_In(2) = RootsBatch(2,iPoint) * V2(iPoint) / SpeedOfLight
+      Stage%V_In(3) = RootsBatch(3,iPoint) * V3(iPoint) / SpeedOfLight
+      Stage%ActiveMatter = [ MatterSource_Mask(iYe,iPoint), MatterSource_Mask(iYm,iPoint), &
+                             MatterSource_Mask(iEf,iPoint), MatterSource_Mask(iV1,iPoint), &
+                             MatterSource_Mask(iV2,iPoint), MatterSource_Mask(iV3,iPoint) ]
+      Stage%Enabled = EnabledBatch(:,iPoint)
+      Stage%EmissionAbsorptionEnabled = [ EmAbECIsoBatch(1,iPoint) .OR. EmAbECIsoBatch(3,iPoint), &
+                                          EmAbECIsoBatch(2,iPoint) ]
+
+      DO iSpG = 1, nSpecies
+        DO iEnG = 1, nE_G
+          iBnG = ( iSpG - 1 ) * nE_G + iEnG
+          Stage%Native(1,iBnG) = Nnu(iEnG,iSpG,iPoint)
+          Stage%Native(2,iBnG) = F1(iEnG,iSpG,iPoint) / RootsBatch(1,iPoint)
+          Stage%Native(3,iBnG) = F2(iEnG,iSpG,iPoint) / RootsBatch(2,iPoint)
+          Stage%Native(4,iBnG) = F3(iEnG,iSpG,iPoint) / RootsBatch(3,iPoint)
+          Stage%PrimitiveEstimate(1,iBnG) = Dnu(iEnG,iSpG,iPoint)
+          Stage%PrimitiveEstimate(2,iBnG) = RootsBatch(1,iPoint) * I1(iEnG,iSpG,iPoint)
+          Stage%PrimitiveEstimate(3,iBnG) = RootsBatch(2,iPoint) * I2(iEnG,iSpG,iPoint)
+          Stage%PrimitiveEstimate(4,iBnG) = RootsBatch(3,iPoint) * I3(iEnG,iSpG,iPoint)
+          Stage%NumberWeights(iBnG) = AtomicMassUnit * W2_S(iEnG) / D(iPoint)
+          Stage%EnergyWeights(iBnG) = W3_S(iEnG) / D(iPoint)
+        END DO
+      END DO
+
+      DO iCompG = 1, 3
+        IF ( Stage%V_In(iCompG) /= Zero ) CYCLE
+        IF ( ANY( Stage%Native(iCompG+1,:) /= Zero ) ) CYCLE
+        IF ( ANY( Stage%PrimitiveEstimate(iCompG+1,:) /= Zero ) ) CYCLE
+        Stage%ActiveMatter(iCompG+3) = .FALSE.
+      END DO
+
+      CALL BindCollisionRateWorkspace &
+        ( nE_G, nSpecies, nElem, nDOFE, StageENodes, StageOpacityW, Couplings, NuPairCouplings, &
+          EnabledBatch(:,iPoint), UseGeneralNES, UseTables, NNS_ApplyWeakMagnetism, NNS_ApplyManyBodyCorrection, &
+          EnergyCell, EnergyFraction, StageWidthsMeV, StageQuadW, EmAbECIsoBatch(:,iPoint), &
+          RealArena(:,iPoint), RealPos, IntArena(:,iPoint), IntPos, RateWork )
+      CALL BindBalancedSolverWorkspace &
+        ( Stage, HistLen, RealArena(:,iPoint), RealPos, IntArena(:,iPoint), IntPos, &
+          LogArena(:,iPoint), LogPos, RecoveryArena(:,iPoint), AndersonWork )
+      CALL BindCollisionStageResult &
+        ( nE_G, nSpecies, ComputeCollisionChecks, RealArena(:,iPoint), RealPos, Result )
+
+      CALL SolveNeutrinoMatterCoupling_Balanced( Stage, Options, RateWork, AndersonWork, Result, StatusBatch(iPoint) )
+
+      AcceptedBatch(iPoint)        = Result%Accepted
+      MetricsBatch(iPoint)         = AndersonWork%Metrics
+      OutStateScalar(1,iPoint)     = Result%State%T
+      OutStateScalar(2,iPoint)     = Result%State%Ye
+      OutStateScalar(3,iPoint)     = Result%State%Ym
+      OutStateScalar(4,iPoint)     = Result%State%E
+      OutStateScalar(5:7,iPoint)   = Result%State%V
+      OutMatterTransfer(:,iPoint)  = Result%State%MatterTransfer
+      OutLimitingMoments(:,iPoint) = Result%LimitingMoments
+      OutInitRadNorm(:,iPoint)     = Result%InitialRadiationNorm
+      OutFirstRadScale(:,iPoint)   = Result%FirstRadiationScale
+      OutFamilySource(:,iPoint)    = Result%FamilySource
+      OutSourceByProcess(:,:,iPoint) = Result%SourceByProcess
+    END DO
+#if defined(THORNADO_OMP_OL)
+    !$OMP END TARGET DATA
+#elif defined(THORNADO_OACC)
+    !$ACC END DATA
+#endif
+
+    DO iPoint = 1, nX_G
+      IF ( .NOT. MatterSource_Mask(iEf,iPoint) ) CYCLE
+      RealPos = 1
+      IntPos  = 1
+      LogPos  = 1
+      Stage = BaseStage
+      CALL BindCollisionStage( nE_G, nSpecies, RealArena(:,iPoint), RealPos, Stage )
+      CALL BindCollisionRateWorkspace &
+        ( nE_G, nSpecies, nElem, nDOFE, StageENodes, StageOpacityW, Couplings, NuPairCouplings, &
+          EnabledBatch(:,iPoint), UseGeneralNES, UseTables, NNS_ApplyWeakMagnetism, NNS_ApplyManyBodyCorrection, &
+          EnergyCell, EnergyFraction, StageWidthsMeV, StageQuadW, EmAbECIsoBatch(:,iPoint), &
+          RealArena(:,iPoint), RealPos, IntArena(:,iPoint), IntPos, RateWork )
+      CALL BindBalancedSolverWorkspace &
+        ( Stage, HistLen, RealArena(:,iPoint), RealPos, IntArena(:,iPoint), IntPos, &
+          LogArena(:,iPoint), LogPos, RecoveryArena(:,iPoint), AndersonWork )
+      CALL BindCollisionStageResult &
+        ( nE_G, nSpecies, ComputeCollisionChecks, RealArena(:,iPoint), RealPos, Result )
+
+      Result%Accepted              = AcceptedBatch(iPoint)
+      Result%Metrics               = MetricsBatch(iPoint)
+      Result%State%T               = OutStateScalar(1,iPoint)
+      Result%State%Ye              = OutStateScalar(2,iPoint)
+      Result%State%Ym              = OutStateScalar(3,iPoint)
+      Result%State%E               = OutStateScalar(4,iPoint)
+      Result%State%V               = OutStateScalar(5:7,iPoint)
+      Result%State%MatterTransfer  = OutMatterTransfer(:,iPoint)
+      Result%LimitingMoments       = OutLimitingMoments(:,iPoint)
+      Result%InitialRadiationNorm  = OutInitRadNorm(:,iPoint)
+      Result%FirstRadiationScale   = OutFirstRadScale(:,iPoint)
+      Result%FamilySource          = OutFamilySource(:,iPoint)
+      Result%SourceByProcess       = OutSourceByProcess(:,:,iPoint)
+
+      IF ( StatusBatch(iPoint)%Code /= 0 .OR. .NOT. Result%Accepted ) THEN
+        Stage%PointIndex = iPoint
+        Stage%D_In       = D(iPoint)
+        Stage%T_In       = T(iPoint)
+        Stage%Ye_In      = Ye(iPoint)
+        Stage%Ym_In      = Ym(iPoint)
+        Stage%E_In       = E(iPoint)
+        Stage%V_In       = RootsBatch(:,iPoint) * [ V1(iPoint), V2(iPoint), V3(iPoint) ] / SpeedOfLight
+        Status           = StatusBatch(iPoint)
+        Enabled          = EnabledBatch(:,iPoint)
+        EmAbECIso        = EmAbECIsoBatch(:,iPoint)
+        FailedMetrics    = MetricsBatch(iPoint)
+        FailedPoint      = iPoint
+        EXIT
+      END IF
+
+      CALL CommitAcceptedPoint &
+        ( iPoint, RootsBatch(:,iPoint), EmAbECIsoBatch(:,iPoint), RateWork, &
+          Stage, Result, StatusBatch(iPoint), &
+          TotalAndersonUpdates, TotalAndersonSources, TotalAndersonOpacities, TotalAndersonBlocks, &
+          TotalAndersonProbes, TotalAndersonRejections, MaximumAndersonUpdates, &
+          AndersonSourceSeconds, AndersonBlockSeconds, AndersonProbeSeconds, &
+          MaximumAndersonRadiation, MaximumAndersonConservation, MaximumAndersonSource )
+    END DO
+
+    IF ( FailedPoint > 0 ) CALL AbortStage()
+
+    DEALLOCATE( RealArena, IntArena, LogArena, RecoveryArena, StatusBatch, MetricsBatch, &
+                AcceptedBatch, RootsBatch, EnabledBatch, EmAbECIsoBatch, OutStateScalar, &
+                OutMatterTransfer, OutLimitingMoments, OutInitRadNorm, OutFirstRadScale, &
+                OutFamilySource, OutSourceByProcess )
+#else
+    ! --- CPU execution (multi-threaded OpenMP when THORNADO_OMP is enabled) ---
+#if defined(THORNADO_OMP)
+    !$OMP PARALLEL &
+    !$OMP DEFAULT( SHARED ) &
+    !$OMP PRIVATE( iPoint, Error, Stage, RateWork, AndersonWork, Result, Status, &
+    !$OMP          Roots, Enabled, EmAbECIso, HaveWorkspace, PreviousEnabled, &
+    !$OMP          PreviousEmAbECIso, PreviousActiveMatter, ReuseWorkspace ) &
+    !$OMP REDUCTION( +: TotalAndersonUpdates, TotalAndersonSources, &
+    !$OMP               TotalAndersonOpacities, TotalAndersonBlocks, &
+    !$OMP               TotalAndersonProbes, TotalAndersonRejections, &
+    !$OMP               AndersonSourceSeconds, AndersonBlockSeconds, &
+    !$OMP               AndersonProbeSeconds ) &
+    !$OMP REDUCTION( MAX: MaximumAndersonUpdates, MaximumAndersonRadiation, &
+    !$OMP                 MaximumAndersonConservation, MaximumAndersonSource )
+#endif
+    Stage        = BaseStage
+    RateWork     = CollisionRateWorkspaceType()
+    AndersonWork = BalancedSolverWorkspaceType()
+    Result       = CollisionStageResultType()
+    Status       = CollisionStatusType()
+    ALLOCATE( Stage%Native(4,nE_G*nSpecies), Stage%PrimitiveEstimate(4,nE_G*nSpecies), &
+              Stage%NumberWeights(nE_G*nSpecies), Stage%EnergyWeights(nE_G*nSpecies) )
+    CALL InitializeCollisionStageResult( nE_G, nSpecies, ComputeCollisionChecks, Result, Error )
+    HaveWorkspace = .FALSE.
+
+#if defined(THORNADO_OMP)
+    !$OMP DO SCHEDULE( DYNAMIC, 4 )
+#endif
+    DO iPoint = 1, nX_G
+      IF ( .NOT. MatterSource_Mask(iEf,iPoint) ) CYCLE
+      IF ( FailedPoint > 0 ) CYCLE
+
+      CALL PreparePointStage( iPoint, Stage, Roots, Enabled, EmAbECIso, Status )
+      IF ( Status%Code /= 0 ) THEN
+        CALL RecordPointFailure( iPoint, Stage, Status, Enabled, EmAbECIso, CollisionAcceptanceResultType() )
+        CYCLE
+      END IF
+
+      ReuseWorkspace = .FALSE.
+      IF ( HaveWorkspace ) THEN
+        ReuseWorkspace = ALL( PreviousEnabled .EQV. Enabled ) &
+                         .AND. ALL( PreviousEmAbECIso .EQV. EmAbECIso ) &
+                         .AND. ALL( PreviousActiveMatter .EQV. Stage%ActiveMatter )
+      END IF
+
+      IF ( .NOT. ReuseWorkspace ) THEN
+        CALL InitializeCollisionRateWorkspace &
+          ( nSpecies, E_N, W2_N, Couplings, NuPairCouplings, Enabled, &
+            UseGeneralNES, UseTables, NNS_ApplyWeakMagnetism, NNS_ApplyManyBodyCorrection, &
+            EnergyCell, EnergyFraction, Widths / MeV, WeightsE, EmAbECIso, RateWork, Error )
+        IF ( Error /= 0 ) THEN
+          Status%Operation = ' opacity/EOS routine initialization'
+          Status%Code      = Error
+          CALL RecordPointFailure( iPoint, Stage, Status, Enabled, EmAbECIso, CollisionAcceptanceResultType() )
+          CYCLE
+        END IF
+        CALL InitializeBalancedSolver( Stage, MAX( 1, M_inner ), AndersonWork, Status )
+        IF ( Status%Code /= 0 ) THEN
+          CALL RecordPointFailure( iPoint, Stage, Status, Enabled, EmAbECIso, CollisionAcceptanceResultType() )
+          CYCLE
+        END IF
+        PreviousEnabled      = Enabled
+        PreviousEmAbECIso    = EmAbECIso
+        PreviousActiveMatter = Stage%ActiveMatter
+        HaveWorkspace        = .TRUE.
+      END IF
+
+      CALL SolveNeutrinoMatterCoupling_Balanced( Stage, Options, RateWork, AndersonWork, Result, Status )
+      IF ( Status%Code /= 0 .OR. .NOT. Result%Accepted ) THEN
+        CALL RecordPointFailure( iPoint, Stage, Status, Enabled, EmAbECIso, AndersonWork%Metrics )
+        CYCLE
+      END IF
+
+      CALL CommitAcceptedPoint &
+        ( iPoint, Roots, EmAbECIso, RateWork, Stage, Result, Status, &
+          TotalAndersonUpdates, TotalAndersonSources, TotalAndersonOpacities, TotalAndersonBlocks, &
+          TotalAndersonProbes, TotalAndersonRejections, MaximumAndersonUpdates, &
+          AndersonSourceSeconds, AndersonBlockSeconds, AndersonProbeSeconds, &
+          MaximumAndersonRadiation, MaximumAndersonConservation, MaximumAndersonSource )
+    END DO
+#if defined(THORNADO_OMP)
+    !$OMP END DO
+#endif
+
+    CALL FinalizeCollisionStageResult( Result )
+    CALL FinalizeBalancedSolver( AndersonWork )
+    CALL FinalizeCollisionRateWorkspace( RateWork )
+    IF ( ASSOCIATED( Stage%Native ) )            DEALLOCATE( Stage%Native )
+    IF ( ASSOCIATED( Stage%PrimitiveEstimate ) ) DEALLOCATE( Stage%PrimitiveEstimate )
+    IF ( ASSOCIATED( Stage%NumberWeights ) )     DEALLOCATE( Stage%NumberWeights )
+    IF ( ASSOCIATED( Stage%EnergyWeights ) )     DEALLOCATE( Stage%EnergyWeights )
+#if defined(THORNADO_OMP)
+    !$OMP END PARALLEL
+#endif
+
+    IF ( FailedPoint > 0 ) CALL AbortStage()
+#endif
+
     ! Publish only after every active point has accepted and populated its
     ! requested source groups. Inactive points retain the initialized zeros.
-    AcceptedCollisionSourcesAvailable=ComputeCollisionChecks
-      !WRITE(*,'(A,3I10)')'Coupled Anderson completed: rank,points,max updates ',ProcessRank,nX_G,MaximumAndersonUpdates
-      !WRITE(*,'(A,4I12)')'Coupled Anderson totals: updates,sources,opacities,number blocks ', &
-      !  TotalAndersonUpdates,TotalAndersonSources,TotalAndersonOpacities,TotalAndersonBlocks
-      !WRITE(*,'(A,2I12)')'Coupled Anderson primary probes,rejections ',TotalAndersonProbes,TotalAndersonRejections
-      !WRITE(*,'(A,3ES22.13E3)')'Coupled Anderson seconds: source,number/angular block,primary probes ', &
-      !  AndersonSourceSeconds,AndersonBlockSeconds,AndersonProbeSeconds
-      !WRITE(*,'(A,24ES22.13E3)')'Coupled Anderson maximum radiation residual norms ',MaximumAndersonRadiation
-      !WRITE(*,'(A,7ES22.13E3)')'Coupled Anderson maximum absolute conservation defects ',MaximumAndersonConservation
-      !WRITE(*,'(A,7ES22.13E3)')'Coupled Anderson maximum absolute source defects ',MaximumAndersonSource
-      !FLUSH(OUTPUT_UNIT)
-    CALL FinalizeCoupledAnderson(AndersonWork)
-    CALL FinalizeCollisionRateWorkspace(RateWork)
-    CALL FinalizeCollisionReactions(Stage%Reactions)
+    AcceptedCollisionSourcesAvailable = ComputeCollisionChecks
+    WRITE(*,'(A,3I10)') 'Coupled Anderson completed: rank,points,max updates ', ProcessRank, nX_G, MaximumAndersonUpdates
+    WRITE(*,'(A,4I12)') 'Coupled Anderson totals: updates,sources,opacities,number blocks ', &
+      TotalAndersonUpdates, TotalAndersonSources, TotalAndersonOpacities, TotalAndersonBlocks
+    WRITE(*,'(A,2I12)') 'Coupled Anderson primary probes,rejections ', TotalAndersonProbes, TotalAndersonRejections
+    WRITE(*,'(A,3ES22.13E3)') 'Coupled Anderson seconds: source,number/angular block,primary probes ', &
+      AndersonSourceSeconds, AndersonBlockSeconds, AndersonProbeSeconds
+    WRITE(*,'(A,24ES22.13E3)') 'Coupled Anderson maximum radiation residual norms ', MaximumAndersonRadiation
+    WRITE(*,'(A,7ES22.13E3)') 'Coupled Anderson maximum absolute conservation defects ', MaximumAndersonConservation
+    WRITE(*,'(A,7ES22.13E3)') 'Coupled Anderson maximum absolute source defects ', MaximumAndersonSource
+    FLUSH(OUTPUT_UNIT)
   CONTAINS
-    SUBROUTINE StoreAcceptedProcessSources()
+
+    SUBROUTINE PreparePointStage( iPt, PtStage, PtRoots, PtEnabled, PtEmAbECIso, PtStatus )
+      INTEGER,                  INTENT(in)    :: iPt
+      TYPE(CollisionStageType), INTENT(inout) :: PtStage
+      REAL(DP),                 INTENT(out)   :: PtRoots(3)
+      LOGICAL,                  INTENT(out)   :: PtEnabled(9), PtEmAbECIso(4)
+      TYPE(CollisionStatusType),INTENT(out)   :: PtStatus
+
+      INTEGER :: iSp, iEn, iBn, iComp
+
+      PtStatus      = CollisionStatusType()
+      PtStatus%Code = 0
+      PtStage%PointIndex   = iPt
+      PtStage%ActiveMatter = [ MatterSource_Mask(iYe,iPt), MatterSource_Mask(iYm,iPt), &
+                               MatterSource_Mask(iEf,iPt), MatterSource_Mask(iV1,iPt), &
+                               MatterSource_Mask(iV2,iPt), MatterSource_Mask(iV3,iPt) ]
+      PtEnabled = [ Include_NNS    .AND. Opacity_Mask(iOp_NNS,iPt),    &
+                    Include_NES    .AND. Opacity_Mask(iOp_NES,iPt),    &
+                    Include_Pair   .AND. Opacity_Mask(iOp_Pair,iPt),   &
+                    Include_NuPair .AND. Opacity_Mask(iOp_NuPair,iPt), &
+                    Include_Brem   .AND. Opacity_Mask(iOp_Brem,iPt),   &
+                    Include_NMS    .AND. Opacity_Mask(iOp_NMS,iPt),    &
+                    Include_LFE    .AND. Opacity_Mask(iOp_LFE,iPt),    &
+                    Include_LFC    .AND. Opacity_Mask(iOp_LFC,iPt),    &
+                    Include_IMD    .AND. Opacity_Mask(iOp_IMD,iPt) ]
+      PtEmAbECIso = [ Opacity_Mask(iOp_EmAb_Electron,iPt), &
+                      Opacity_Mask(iOp_EmAb_Muon,iPt), &
+                      use_EC_table > 0 .AND. Opacity_Mask(iOp_ECTable,iPt), &
+                      Opacity_Mask(iOp_Iso,iPt) ]
+      IF ( PtEmAbECIso(2) .AND. EmAb_Muon_Method /= 2 ) THEN
+        PtStatus%Code      = 1
+        PtStatus%Operation = ' method-2 muon EmAb'
+        PtStatus%Reason    = 'The configured muon EmAb method is unsupported by this backend.'
+        RETURN
+      END IF
+
+      PtRoots       = SQRT( [ G1(iPt), G2(iPt), G3(iPt) ] )
+      PtStage%D_In  = D(iPt)
+      PtStage%T_In  = T(iPt)
+      PtStage%Ye_In = Ye(iPt)
+      PtStage%Ym_In = Ym(iPt)
+      PtStage%E_In  = E(iPt)
+      PtStage%V_In  = PtRoots * [ V1(iPt), V2(iPt), V3(iPt) ] / SpeedOfLight
+
+      DO iSp = 1, nSpecies
+        DO iEn = 1, nE_G
+          iBn = ( iSp - 1 ) * nE_G + iEn
+          PtStage%Native(:,iBn) = [ Nnu(iEn,iSp,iPt), &
+                                    F1(iEn,iSp,iPt) / PtRoots(1), &
+                                    F2(iEn,iSp,iPt) / PtRoots(2), &
+                                    F3(iEn,iSp,iPt) / PtRoots(3) ]
+          PtStage%PrimitiveEstimate(:,iBn) = [ Dnu(iEn,iSp,iPt), &
+                                               PtRoots(1) * I1(iEn,iSp,iPt), &
+                                               PtRoots(2) * I2(iEn,iSp,iPt), &
+                                               PtRoots(3) * I3(iEn,iSp,iPt) ]
+          PtStage%NumberWeights(iBn) = AtomicMassUnit * W2_S(iEn) / D(iPt)
+          PtStage%EnergyWeights(iBn) = W3_S(iEn) / D(iPt)
+        END DO
+      END DO
+
+      ! Exact invariant subspace of the isotropic collision operator: if both
+      ! beta_j and every primitive/native flux component j enter as zero, no
+      ! collision term creates that component.
+      DO iComp = 1, 3
+        IF ( PtStage%V_In(iComp) /= Zero ) CYCLE
+        IF ( ANY( PtStage%Native(iComp+1,:) /= Zero ) ) CYCLE
+        IF ( ANY( PtStage%PrimitiveEstimate(iComp+1,:) /= Zero ) ) CYCLE
+        PtStage%ActiveMatter(iComp+3) = .FALSE.
+      END DO
+
+      PtStage%Enabled                   = PtEnabled
+      PtStage%EmissionAbsorptionEnabled = [ PtEmAbECIso(1) .OR. PtEmAbECIso(3), PtEmAbECIso(2) ]
+    END SUBROUTINE PreparePointStage
+
+
+    SUBROUTINE RecordPointFailure( iPt, PtStage, PtStatus, PtEnabled, PtEmAbECIso, PtMetrics )
+      INTEGER,                             INTENT(in) :: iPt
+      TYPE(CollisionStageType),            INTENT(in) :: PtStage
+      TYPE(CollisionStatusType),           INTENT(in) :: PtStatus
+      LOGICAL,                             INTENT(in) :: PtEnabled(9), PtEmAbECIso(4)
+      TYPE(CollisionAcceptanceResultType), INTENT(in) :: PtMetrics
+#if defined(THORNADO_OMP)
+      !$OMP CRITICAL(BalancedFailureCapture)
+#endif
+      IF ( FailedPoint == 0 .OR. iPt < FailedPoint ) THEN
+        IF ( FailedPoint > 0 ) THEN
+          IF ( ASSOCIATED( Stage%Native ) )            DEALLOCATE( Stage%Native )
+          IF ( ASSOCIATED( Stage%PrimitiveEstimate ) ) DEALLOCATE( Stage%PrimitiveEstimate )
+          IF ( ASSOCIATED( Stage%NumberWeights ) )     DEALLOCATE( Stage%NumberWeights )
+          IF ( ASSOCIATED( Stage%EnergyWeights ) )     DEALLOCATE( Stage%EnergyWeights )
+        END IF
+        FailedPoint   = iPt
+        Stage         = PtStage
+        ALLOCATE( Stage%Native(4,nE_G*nSpecies), Stage%PrimitiveEstimate(4,nE_G*nSpecies), &
+                  Stage%NumberWeights(nE_G*nSpecies), Stage%EnergyWeights(nE_G*nSpecies) )
+        Stage%Native            = PtStage%Native
+        Stage%PrimitiveEstimate = PtStage%PrimitiveEstimate
+        Stage%NumberWeights     = PtStage%NumberWeights
+        Stage%EnergyWeights     = PtStage%EnergyWeights
+        Status        = PtStatus
+        Enabled       = PtEnabled
+        EmAbECIso     = PtEmAbECIso
+        FailedMetrics = PtMetrics
+      END IF
+#if defined(THORNADO_OMP)
+      !$OMP END CRITICAL(BalancedFailureCapture)
+#endif
+    END SUBROUTINE RecordPointFailure
+
+
+    SUBROUTINE CommitAcceptedPoint &
+      ( iPt, PtRoots, PtEmAbECIso, PtRateWork, PtStage, PtResult, PtStatus, &
+        SumUpdates, SumSources, SumOpacities, SumBlocks, SumProbes, SumRejections, MaxUpdates, &
+        SumSourceSec, SumBlockSec, SumProbeSec, MaxRad, MaxCons, MaxSrc )
+      INTEGER,                          INTENT(in)    :: iPt
+      REAL(DP),                         INTENT(in)    :: PtRoots(3)
+      LOGICAL,                          INTENT(in)    :: PtEmAbECIso(4)
+      TYPE(CollisionRateWorkspaceType), INTENT(in)    :: PtRateWork
+      TYPE(CollisionStageType),         INTENT(in)    :: PtStage
+      TYPE(CollisionStageResultType),   INTENT(inout) :: PtResult
+      TYPE(CollisionStatusType),        INTENT(in)    :: PtStatus
+      INTEGER,                          INTENT(inout) :: SumUpdates, SumSources, SumOpacities, SumBlocks
+      INTEGER,                          INTENT(inout) :: SumProbes, SumRejections, MaxUpdates
+      REAL(DP),                         INTENT(inout) :: SumSourceSec, SumBlockSec, SumProbeSec
+      REAL(DP),                         INTENT(inout) :: MaxRad(4,6), MaxCons(7), MaxSrc(7)
+
+      INTEGER  :: iSp, iEn, iBn, iRw
+      REAL(DP) :: Val, Denom
+
+      SumUpdates    = SumUpdates    + PtStatus%Updates
+      SumSources    = SumSources    + PtStatus%SourceEvaluations
+      SumOpacities  = SumOpacities  + PtStatus%CoefficientEvaluations
+      SumBlocks     = SumBlocks     + PtStatus%NumberBlockSolves
+      SumProbes     = SumProbes     + PtStatus%AdmissibilityProbes
+      SumRejections = SumRejections + PtStatus%AdmissibilityRejections
+      MaxUpdates    = MAX( MaxUpdates, PtStatus%Updates )
+      SumSourceSec  = SumSourceSec  + PtStatus%SourceSeconds
+      SumBlockSec   = SumBlockSec   + PtStatus%NumberBlockSeconds
+      SumProbeSec   = SumProbeSec   + PtStatus%AdmissibilitySeconds
+      MaxRad        = MAX( MaxRad,  ABS( PtResult%Metrics%RadiationNorm ) )
+      MaxCons       = MAX( MaxCons, ABS( PtResult%Metrics%ConservationResidual ) )
+      MaxSrc        = MAX( MaxSrc,  ABS( PtResult%Metrics%SourceResidual ) )
+
+      ! Entry and accepted final limiting change radiation, not matter.
+      ClipRate(iQ_Le,iPt) = D(iPt) / AtomicMassUnit * PtResult%LimitingMoments(1) / dt
+      ClipRate(iQ_Lm,iPt) = D(iPt) / AtomicMassUnit * PtResult%LimitingMoments(2) / dt
+      ClipRate(iQ_E, iPt) = D(iPt) * PtResult%LimitingMoments(4) / dt
+      ClipRate(iQ_M1,iPt) = D(iPt) * PtRoots(1) * PtResult%LimitingMoments(5) / dt
+      ClipRate(iQ_M2,iPt) = D(iPt) * PtRoots(2) * PtResult%LimitingMoments(6) / dt
+      ClipRate(iQ_M3,iPt) = D(iPt) * PtRoots(3) * PtResult%LimitingMoments(7) / dt
+      ClipRate(iQ_H, iPt) = ClipRate(iQ_E,iPt) - V1(iPt) * ClipRate(iQ_M1,iPt) &
+                            - V2(iPt) * ClipRate(iQ_M2,iPt) - V3(iPt) * ClipRate(iQ_M3,iPt)
+      FlavorCheck(:,iLFC_EntryProjection,iPt) = D(iPt) / AtomicMassUnit * PtResult%LimitingMoments(1:3) / dt
+      PtResult%NativeIncrement = PtResult%NativeIncrement + PtResult%LimitingNativeIncrement
+
+      IF ( ComputeCollisionChecks ) CALL StoreAcceptedProcessSources( iPt, PtRoots, PtResult )
+
+      T(iPt)  = PtResult%State%T
+      Ye(iPt) = PtResult%State%Ye
+      Ym(iPt) = PtResult%State%Ym
+      E(iPt)  = PtResult%State%E
+      V1(iPt) = SpeedOfLight * PtResult%State%V(1) / PtRoots(1)
+      V2(iPt) = SpeedOfLight * PtResult%State%V(2) / PtRoots(2)
+      V3(iPt) = SpeedOfLight * PtResult%State%V(3) / PtRoots(3)
+      CollisionFluidIncrement(iPt,iCF_Ne) = -D(iPt) / AtomicMassUnit * PtResult%State%MatterTransfer(1)
+      CollisionFluidIncrement(iPt,iCF_Nm) = -D(iPt) / AtomicMassUnit * PtResult%State%MatterTransfer(2)
+      CollisionFluidIncrement(iPt,iCF_E)  = -D(iPt) * PtResult%State%MatterTransfer(3)
+      CollisionFluidIncrement(iPt,iCF_S1) = -D(iPt) * PtRoots(1) * PtResult%State%MatterTransfer(4)
+      CollisionFluidIncrement(iPt,iCF_S2) = -D(iPt) * PtRoots(2) * PtResult%State%MatterTransfer(5)
+      CollisionFluidIncrement(iPt,iCF_S3) = -D(iPt) * PtRoots(3) * PtResult%State%MatterTransfer(6)
+
+      DO iSp = 1, nSpecies
+        Denom = PtResult%FirstRadiationScale(iSp)
+        IF ( Denom > Zero ) FirstResidual(iPt) = MAX( FirstResidual(iPt), PtResult%InitialRadiationNorm(iSp) / Denom )
+        Denom = PtResult%Metrics%SpeciesScale(iSp)
+        IF ( Denom > Zero ) FinalResidual(iPt) = MAX( FinalResidual(iPt), MAXVAL( PtResult%Metrics%RadiationNorm(:,iSp) ) / Denom )
+      END DO
+
+      IF ( ComputeCollisionChecks ) THEN
+        MatterResidual(iQ_Le,iPt) = -D(iPt) / AtomicMassUnit * PtResult%Metrics%SourceResidual(1) / dt
+        MatterResidual(iQ_Lm,iPt) = -D(iPt) / AtomicMassUnit * PtResult%Metrics%SourceResidual(2) / dt
+        MatterResidual(iQ_E, iPt) = -D(iPt) * PtResult%Metrics%SourceResidual(4) / dt
+        MatterResidual(iQ_M1,iPt) = -D(iPt) * PtRoots(1) * PtResult%Metrics%SourceResidual(5) / dt
+        MatterResidual(iQ_M2,iPt) = -D(iPt) * PtRoots(2) * PtResult%Metrics%SourceResidual(6) / dt
+        MatterResidual(iQ_M3,iPt) = -D(iPt) * PtRoots(3) * PtResult%Metrics%SourceResidual(7) / dt
+        MatterResidual(iQ_H, iPt) = MatterResidual(iQ_E,iPt) - V1(iPt) * MatterResidual(iQ_M1,iPt) &
+                                    - V2(iPt) * MatterResidual(iQ_M2,iPt) - V3(iPt) * MatterResidual(iQ_M3,iPt)
+        DO iRw = 1, nSpecies / 2
+          FlavorCheck(iRw,iLFC_CollisionSource,iPt) = D(iPt) / AtomicMassUnit * PtResult%FamilySource(iRw)
+          IF ( iRw > 2 ) CYCLE
+          FlavorCheck(iRw,iLFC_RawMap,iPt) = D(iPt) / AtomicMassUnit &
+            * ( PtResult%State%MatterTransfer(iRw) - PtResult%Metrics%SourceResidual(iRw) ) / dt
+          FlavorCheck(iRw,iLFC_EquationResidual,iPt) = D(iPt) / AtomicMassUnit &
+            * ( PtResult%Metrics%ConservationResidual(iRw) + PtResult%Metrics%SourceResidual(iRw) ) / dt
+          FlavorCheck(iRw,iLFC_FixedPointResidual,iPt) = -FlavorCheck(iRw,iLFC_EquationResidual,iPt)
+        END DO
+      END IF
+
+      IterInner(iPt)  = PtStatus%Updates
+      IterOuter(iPt)  = 1
+      FinalInner(iPt) = PtStatus%Updates
+      FinalOuter(iPt) = 1
+
+      DO iSp = 1, nSpecies
+        DO iEn = 1, nE_G
+          iBn = ( iSp - 1 ) * nE_G + iEn
+          Val = Zero
+          IF ( iSp <= 2 .AND. PtEmAbECIso(1) ) Val = PtRateWork%ElectronChi(iEn,iSp)
+          IF ( iSp >= 3 .AND. iSp <= 4 .AND. PtEmAbECIso(2) ) Val = PtRateWork%MuonChi(iEn,iSp-2)
+          AcceptedEmAbRate(iEn,iSp,iPt)             = -Val * PtResult%Radiation%Departures(iBn)
+          Dnu(iEn,iSp,iPt)                          = PtResult%Radiation%Occupations(iBn)
+          I1(iEn,iSp,iPt)                           = PtResult%Radiation%Flux(1,iBn) / PtRoots(1)
+          I2(iEn,iSp,iPt)                           = PtResult%Radiation%Flux(2,iBn) / PtRoots(2)
+          I3(iEn,iSp,iPt)                           = PtResult%Radiation%Flux(3,iBn) / PtRoots(3)
+          CollisionRadiationIncrement(iEn,iSp,iPt,1)   = PtResult%NativeIncrement(1,iBn)
+          CollisionRadiationIncrement(iEn,iSp,iPt,2:4) = PtRoots * PtResult%NativeIncrement(2:4,iBn)
+          Nnu(iEn,iSp,iPt) = PtStage%Native(1,iBn) + PtResult%NativeIncrement(1,iBn)
+          F1(iEn,iSp,iPt)  = PtRoots(1) * ( PtStage%Native(2,iBn) + PtResult%NativeIncrement(2,iBn) )
+          F2(iEn,iSp,iPt)  = PtRoots(2) * ( PtStage%Native(3,iBn) + PtResult%NativeIncrement(3,iBn) )
+          F3(iEn,iSp,iPt)  = PtRoots(3) * ( PtStage%Native(4,iBn) + PtResult%NativeIncrement(4,iBn) )
+        END DO
+      END DO
+    END SUBROUTINE CommitAcceptedPoint
+
+
+    SUBROUTINE StoreAcceptedProcessSources( iPt, PtRoots, PtResult )
       ! Convert the same accepted comoving source to the existing Q_Matter
-      ! units/order. SourceByProcess is normalized per baryon/specific energy;
-      ! SpectralSourceByProcess uses primitive occupation/orthonormal flux.
-      ! Independent conserved increments and limiting tallies are unchanged.
-      REAL(DP) :: RadiationSource(4),MatterRate(nQ),Beta(3),Velocity(3),Charge
-      INTEGER :: iProcess,iSpeciesLocal,iEnergyLocal,iBinLocal,iGroup,iFamilyLocal
-      Beta=Result%State%Material(4:6)
-      Velocity=SpeedOfLight*Beta/Roots
-      AcceptedCollisionLeptonSource(:,:,iPoint)=D(iPoint)/AtomicMassUnit*Result%SourceByProcess(1:3,:)
-      DO iProcess=1,nC
-        DO iSpeciesLocal=1,nSpecies
-          MatterRate=Zero
-          Charge=REAL(LeptonNumber(iSpeciesLocal),DP)
-          iFamilyLocal=(iSpeciesLocal+1)/2
-          DO iEnergyLocal=1,nE_G
-            iBinLocal=(iSpeciesLocal-1)*nE_G+iEnergyLocal
-            RadiationSource=Result%SpectralSourceByProcess(:,iBinLocal,iProcess)
-            IF(iFamilyLocal==1)MatterRate(iQ_Le)=MatterRate(iQ_Le)-Charge*W2_S(iEnergyLocal)*RadiationSource(1)
-            IF(iFamilyLocal==2)MatterRate(iQ_Lm)=MatterRate(iQ_Lm)-Charge*W2_S(iEnergyLocal)*RadiationSource(1)
-            MatterRate(iQ_E)=MatterRate(iQ_E)-W3_S(iEnergyLocal)*(RadiationSource(1)+DOT_PRODUCT(Beta,RadiationSource(2:4)))
-            MatterRate(iQ_M1:iQ_M3)=MatterRate(iQ_M1:iQ_M3) &
-              -(W3_S(iEnergyLocal)*Roots)*(RadiationSource(2:4)+Beta*RadiationSource(1))
+      ! units/order. Thread-safe: writes only to slice iPt.
+      INTEGER,                        INTENT(in) :: iPt
+      REAL(DP),                       INTENT(in) :: PtRoots(3)
+      TYPE(CollisionStageResultType), INTENT(in) :: PtResult
+
+      REAL(DP) :: RadiationSource(4), MatterRate(nQ), Beta(3), Velocity(3), Charge
+      INTEGER  :: iProcess, iSpeciesLocal, iEnergyLocal, iBinLocal, iGroup, iFamilyLocal
+
+      Beta     = PtResult%State%V
+      Velocity = SpeedOfLight * Beta / PtRoots
+      AcceptedCollisionLeptonSource(:,:,iPt) = D(iPt) / AtomicMassUnit * PtResult%SourceByProcess(1:3,:)
+      DO iProcess = 1, nC
+        DO iSpeciesLocal = 1, nSpecies
+          MatterRate   = Zero
+          Charge       = REAL( LeptonNumber(iSpeciesLocal), DP )
+          iFamilyLocal = ( iSpeciesLocal + 1 ) / 2
+          DO iEnergyLocal = 1, nE_G
+            iBinLocal       = ( iSpeciesLocal - 1 ) * nE_G + iEnergyLocal
+            RadiationSource = PtResult%SpectralSourceByProcess(:,iBinLocal,iProcess)
+            IF ( iFamilyLocal == 1 ) MatterRate(iQ_Le) = MatterRate(iQ_Le) - Charge * W2_S(iEnergyLocal) * RadiationSource(1)
+            IF ( iFamilyLocal == 2 ) MatterRate(iQ_Lm) = MatterRate(iQ_Lm) - Charge * W2_S(iEnergyLocal) * RadiationSource(1)
+            MatterRate(iQ_E) = MatterRate(iQ_E) - W3_S(iEnergyLocal) * ( RadiationSource(1) + DOT_PRODUCT( Beta, RadiationSource(2:4) ) )
+            MatterRate(iQ_M1:iQ_M3) = MatterRate(iQ_M1:iQ_M3) &
+              - ( W3_S(iEnergyLocal) * PtRoots ) * ( RadiationSource(2:4) + Beta * RadiationSource(1) )
           END DO
-          MatterRate(iQ_H)=MatterRate(iQ_E)-DOT_PRODUCT(Velocity,MatterRate(iQ_M1:iQ_M3))
-          AcceptedCollisionSource(:,1+iSpeciesLocal,iPoint)= &
-            AcceptedCollisionSource(:,1+iSpeciesLocal,iPoint)+MatterRate
-          AcceptedCollisionSource(:,1+nSpecies+iProcess,iPoint)= &
-            AcceptedCollisionSource(:,1+nSpecies+iProcess,iPoint)+MatterRate
+          MatterRate(iQ_H) = MatterRate(iQ_E) - DOT_PRODUCT( Velocity, MatterRate(iQ_M1:iQ_M3) )
+          AcceptedCollisionSource(:,1+iSpeciesLocal,iPt) = &
+            AcceptedCollisionSource(:,1+iSpeciesLocal,iPt) + MatterRate
+          AcceptedCollisionSource(:,1+nSpecies+iProcess,iPt) = &
+            AcceptedCollisionSource(:,1+nSpecies+iProcess,iPt) + MatterRate
         END DO
         ! Use the direct integer-family current contraction for net lepton
         ! exchange; elastic and pair no-ops therefore remain exactly zero.
-        AcceptedCollisionSource(iQ_Le,1+nSpecies+iProcess,iPoint)=-AcceptedCollisionLeptonSource(1,iProcess,iPoint)
-        AcceptedCollisionSource(iQ_Lm,1+nSpecies+iProcess,iPoint)=-AcceptedCollisionLeptonSource(2,iProcess,iPoint)
+        AcceptedCollisionSource(iQ_Le,1+nSpecies+iProcess,iPt) = -AcceptedCollisionLeptonSource(1,iProcess,iPt)
+        AcceptedCollisionSource(iQ_Lm,1+nSpecies+iProcess,iPt) = -AcceptedCollisionLeptonSource(2,iProcess,iPt)
       END DO
-      DO iGroup=2,1+nSpecies
-        AcceptedCollisionSource(:,1,iPoint)=AcceptedCollisionSource(:,1,iPoint)+AcceptedCollisionSource(:,iGroup,iPoint)
+      DO iGroup = 2, 1 + nSpecies
+        AcceptedCollisionSource(:,1,iPt) = AcceptedCollisionSource(:,1,iPt) + AcceptedCollisionSource(:,iGroup,iPt)
       END DO
-      AcceptedCollisionSource(iQ_Le,1,iPoint)=-D(iPoint)/AtomicMassUnit*Result%FamilySource(1)
-      AcceptedCollisionSource(iQ_Lm,1,iPoint)=-D(iPoint)/AtomicMassUnit*Result%FamilySource(2)
+      AcceptedCollisionSource(iQ_Le,1,iPt) = -D(iPt) / AtomicMassUnit * PtResult%FamilySource(1)
+      AcceptedCollisionSource(iQ_Lm,1,iPt) = -D(iPt) / AtomicMassUnit * PtResult%FamilySource(2)
     END SUBROUTINE StoreAcceptedProcessSources
 
 
-    SUBROUTINE ComputeCoefficients(InputStage,Material,Request,Evaluation,CoefficientStatus)
-      ! Immutable actual stage/material request; RateWork is private to iPoint.
-      TYPE(CollisionStageType),INTENT(in) :: InputStage
-      REAL(DP),INTENT(in) :: Material(6)
-      TYPE(CollisionRequestType),INTENT(in) :: Request
-      TYPE(CollisionEvaluationType),INTENT(inout) :: Evaluation
-      TYPE(CollisionStatusType),INTENT(out) :: CoefficientStatus
-      CALL EvaluateCoefficients(InputStage,Material,Request,RateWork,Evaluation,CoefficientStatus)
-    END SUBROUTINE ComputeCoefficients
     SUBROUTINE AbortStage()
       ! Application boundary only. Numerical owners return Status; no rescue.
       INTEGER :: DumpError
       CHARACTER(256) :: DumpName
-        WRITE(ERROR_UNIT,'(A,3I10)')'Coupled Anderson failure: rank,point,status ',ProcessRank,iPoint,Status%Code
-      WRITE(ERROR_UNIT,'(A,A)')'operation: ',TRIM(Status%Operation)
-      WRITE(ERROR_UNIT,'(A,A)')'reason: ',TRIM(Status%Reason)
-      WRITE(ERROR_UNIT,'(A,5ES25.16E3)')'incoming rho[g/cm3],T[MeV],Ye,Ym,e[erg/g]: ', &
-        Stage%IncomingMaterial(1)/(Gram/Centimeter**3),BoltzmannConstant*Stage%IncomingMaterial(2)/MeV, &
-        Stage%IncomingMaterial(3:4),Stage%IncomingEnergy/(Erg/Gram)
-      WRITE(ERROR_UNIT,'(A,3ES25.16E3)')'incoming orthonormal v/c: ',Stage%IncomingBeta
-      WRITE(ERROR_UNIT,*)'spectral process mask: ',Enabled
-      WRITE(ERROR_UNIT,*)'EmAb electron/muon, EC, Iso masks: ',EmAbECIso
-      WRITE(ERROR_UNIT,*)'updates,opacity calculations: ',Status%Updates,Status%CoefficientEvaluations
-        WRITE(ERROR_UNIT,'(A,4I12)')'sources,number blocks,primary probes,rejections: ',Status%SourceEvaluations, &
-          Status%NumberBlockSolves,Status%AdmissibilityProbes,Status%AdmissibilityRejections
-        WRITE(ERROR_UNIT,'(A,3ES22.13E3)')'seconds: source,number/angular block,primary probes: ', &
-          Status%SourceSeconds,Status%NumberBlockSeconds,Status%AdmissibilitySeconds
-        WRITE(ERROR_UNIT,'(A,24ES22.13E3)')'last evaluated radiation residual norms: ',AndersonWork%Metrics%RadiationNorm
-        WRITE(ERROR_UNIT,'(A,7ES22.13E3)')'last evaluated conservation residuals: ',AndersonWork%Metrics%ConservationResidual
-        WRITE(ERROR_UNIT,'(A,7ES22.13E3)')'last evaluated conservation inventories: ',AndersonWork%Metrics%ConservationScale
-        WRITE(ERROR_UNIT,'(A,7ES22.13E3)')'last evaluated source residuals: ',AndersonWork%Metrics%SourceResidual
-        WRITE(ERROR_UNIT,'(A,7ES22.13E3)')'last evaluated source scales: ',AndersonWork%Metrics%SourceScale
-        WRITE(ERROR_UNIT,'(A,7I4)')'last evaluated conservation tests: ',AndersonWork%Metrics%ConservationTest
-        WRITE(ERROR_UNIT,'(A,7I4)')'last evaluated source tests: ',AndersonWork%Metrics%SourceTest
-      WRITE(DumpName,'("balanced_aa_failure_rank",I0,"_point",I0,".bin")')ProcessRank,iPoint
-      CALL WriteFailureReplay(TRIM(DumpName),DumpError)
-      IF(DumpError==0)THEN
-        WRITE(ERROR_UNIT,'(A,A)')'saved exact stage replay: ',TRIM(DumpName)
+      WRITE(ERROR_UNIT,'(A,3I10)') 'Coupled Anderson failure: rank,point,status ', ProcessRank, FailedPoint, Status%Code
+      WRITE(ERROR_UNIT,'(A,A)') 'operation: ', TRIM(Status%Operation)
+      WRITE(ERROR_UNIT,'(A,A)') 'reason: ', TRIM(Status%Reason)
+      WRITE(ERROR_UNIT,'(A,5ES25.16E3)') 'incoming rho[g/cm3],T[MeV],Ye,Ym,e[erg/g]: ', &
+        Stage%D_In / ( Gram / Centimeter**3 ), BoltzmannConstant * Stage%T_In / MeV, &
+        Stage%Ye_In, Stage%Ym_In, Stage%E_In / ( Erg / Gram )
+      WRITE(ERROR_UNIT,'(A,3ES25.16E3)') 'incoming orthonormal v/c: ', Stage%V_In
+      WRITE(ERROR_UNIT,*) 'spectral process mask: ', Enabled
+      WRITE(ERROR_UNIT,*) 'EmAb electron/muon, EC, Iso masks: ', EmAbECIso
+      WRITE(ERROR_UNIT,*) 'updates,opacity calculations: ', Status%Updates, Status%CoefficientEvaluations
+      WRITE(ERROR_UNIT,'(A,4I12)') 'sources,number blocks,primary probes,rejections: ', Status%SourceEvaluations, &
+        Status%NumberBlockSolves, Status%AdmissibilityProbes, Status%AdmissibilityRejections
+      WRITE(ERROR_UNIT,'(A,3ES22.13E3)') 'seconds: source,number/angular block,primary probes: ', &
+        Status%SourceSeconds, Status%NumberBlockSeconds, Status%AdmissibilitySeconds
+      WRITE(ERROR_UNIT,'(A,24ES22.13E3)') 'last evaluated radiation residual norms: ', FailedMetrics%RadiationNorm
+      WRITE(ERROR_UNIT,'(A,7ES22.13E3)') 'last evaluated conservation residuals: ', FailedMetrics%ConservationResidual
+      WRITE(ERROR_UNIT,'(A,7ES22.13E3)') 'last evaluated conservation inventories: ', FailedMetrics%ConservationScale
+      WRITE(ERROR_UNIT,'(A,7ES22.13E3)') 'last evaluated source residuals: ', FailedMetrics%SourceResidual
+      WRITE(ERROR_UNIT,'(A,7ES22.13E3)') 'last evaluated source scales: ', FailedMetrics%SourceScale
+      WRITE(ERROR_UNIT,'(A,7I4)') 'last evaluated conservation tests: ', FailedMetrics%ConservationTest
+      WRITE(ERROR_UNIT,'(A,7I4)') 'last evaluated source tests: ', FailedMetrics%SourceTest
+      WRITE(DumpName,'("balanced_aa_failure_rank",I0,"_point",I0,".bin")') ProcessRank, FailedPoint
+      CALL WriteFailureReplay( TRIM(DumpName), DumpError )
+      IF ( DumpError == 0 ) THEN
+        WRITE(ERROR_UNIT,'(A,A)') 'saved exact stage replay: ', TRIM(DumpName)
       ELSE
-        WRITE(ERROR_UNIT,'(A,I0)')'stage replay could not be written; I/O/setup status: ',DumpError
+        WRITE(ERROR_UNIT,'(A,I0)') 'stage replay could not be written; I/O/setup status: ', DumpError
       END IF
-      WRITE(ERROR_UNIT,'(A,A)')'compiler: ',COMPILER_VERSION()
-      WRITE(ERROR_UNIT,'(A,A)')'compiler options: ',COMPILER_OPTIONS()
+      WRITE(ERROR_UNIT,'(A,A)') 'compiler: ', COMPILER_VERSION()
+      WRITE(ERROR_UNIT,'(A,A)') 'compiler options: ', COMPILER_OPTIONS()
+      FLUSH(OUTPUT_UNIT)
       FLUSH(ERROR_UNIT)
-      CALL MPI_ABORT(MPI_COMM_WORLD,-1,MPIError)
+      CALL MPI_ABORT( MPI_COMM_WORLD, -1, MPIError )
     END SUBROUTINE AbortStage
 
     SUBROUTINE WriteFailureReplay(FileName,IOError)
@@ -3502,12 +3940,12 @@ CONTAINS
       CHARACTER(8) :: SlotNames(2)
       LOGICAL :: Exists
       IOError=1
-      IF((iPoint<1).OR.((.NOT.(ALLOCATED(Stage%Native))).OR.((.NOT.(ALLOCATED(Stage%Energy))).OR.(.NOT.(ALLOCATED(Stage%Reactions%Process))))))RETURN
+      IF((FailedPoint<1).OR.(.NOT.ASSOCIATED(Stage%Native)).OR.(.NOT.ASSOCIATED(Stage%Energy)))RETURN
       nBins=SIZE(Stage%Native,2)
-      nReactions=SIZE(Stage%Reactions%Process)
+      nReactions=0
       nCells=SIZE(Stage%Energy,2)
       nReconstruction=SIZE(Stage%Reconstruction,1)
-      Magic='thornado_balanced_stage_v3'
+      Magic='thornado_balanced_stage_v4'
       TableFiles=[CHARACTER(256)::EquationOfStateTableName,OpacityTableName_EmAb,OpacityTableName_Iso, &
                   OpacityTableName_NNS,OpacityTableName_NES,OpacityTableName_Pair,OpacityTableName_Brem,LeptonicTableFiles]
       TableBytes=-1
@@ -3518,97 +3956,116 @@ CONTAINS
       END DO
       OPEN(NEWUNIT=Unit,FILE=FileName,STATUS='REPLACE',ACCESS='STREAM',FORM='UNFORMATTED', &
            ACTION='WRITE',IOSTAT=IOError)
-      IF(IOError/=0)RETURN
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Magic
-      WRITE(Unit,IOSTAT=IOError,ERR=900)STORAGE_SIZE(0),STORAGE_SIZE(0.0_DP),STORAGE_SIZE(.FALSE.)
-      WRITE(Unit,IOSTAT=IOError,ERR=900)ProcessRank,Stage%PointIndex,Stage%nEnergy,Stage%nSpecies, &
-        Stage%nDOFE,Stage%nDOFX,nCells,nReconstruction,nReactions
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Options,Status
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Stage%dt,Stage%Cap,Stage%Rtol,Stage%SourceTolerance
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Stage%IncomingMaterial,Stage%IncomingBeta,Stage%IncomingEnergy
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Stage%MaterialLower,Stage%MaterialUpper,Stage%ProtonBounds,Stage%VelocityBound
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Stage%ActiveMatter,Stage%InteractionsEnabled
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Stage%Energy,Stage%QuadratureWeights,Stage%Reconstruction
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Stage%NumberWeights,Stage%EnergyWeights,Stage%Native, &
-        Stage%PrimitiveEstimate
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Stage%Reactions%Bins,Stage%Reactions%IsPair,Stage%Reactions%NumberWeights, &
-        Stage%Reactions%Process,Stage%Reactions%EnergyPair,Stage%Reactions%SpeciesChannel,Stage%Reactions%FamilySourceFactor, &
-        Stage%Reactions%PreserveGain,Stage%Reactions%CoefficientWeight
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Enabled,EmAbECIso,UseTables,UseGeneralNES, &
-        RateWork%Spectral%NNSWeakMagnetism,RateWork%Spectral%NNSManyBody
-      WRITE(Unit,IOSTAT=IOError,ERR=900)EmAb_Muon_Method,nE_Muon_2D,MuonCCCorrections,nE2_Lepton,nThetaScattering
-      QuadCount=0
-      IF(ALLOCATED(MuonCC_QuadratureNodes))QuadCount=SIZE(MuonCC_QuadratureNodes)
-      WRITE(Unit,IOSTAT=IOError,ERR=900)QuadCount
-      IF(QuadCount>0)WRITE(Unit,IOSTAT=IOError,ERR=900)MuonCC_QuadratureNodes,MuonCC_QuadratureWeights
-      WRITE(Unit,IOSTAT=IOError,ERR=900)E_N,W2_N,EnergyCell,EnergyFraction,Widths,Couplings,NuPairCouplings,Roots
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Gram,Centimeter,MeV,Kelvin,Second,Erg,SpeedOfLight
-      WRITE(Unit,IOSTAT=IOError,ERR=900)TableFiles,TableBytes
-      Magic='end_exact_stage_input'
-      WRITE(Unit,IOSTAT=IOError,ERR=900)Magic
-      ! These are diagnostics at failure; input replay starts at the exact
-      ! supplied stage above and rebuilds its own numerical work naturally.
-      IF(AndersonWork%Ready)THEN
-        Magic='coupled_anderson_conserved_state_v1'
-        WRITE(Unit,IOSTAT=IOError,ERR=900)Magic
-        CALL WriteReplayVector(Unit,'anderson/conserved_and_auxiliary_state',AndersonWork%State,IOError)
-        IF(IOError/=0)GOTO 900
-        CALL WriteReplayVector(Unit,'anderson/map_change',AndersonWork%MapChange,IOError)
-        IF(IOError/=0)GOTO 900
-        CALL WriteReplayMatrix(Unit,'anderson/history_value', &
-                               AndersonWork%HistoryValue,IOError,ColumnCount_Option=AndersonWork%nHistory)
-        IF(IOError/=0)GOTO 900
-        CALL WriteReplayMatrix(Unit,'anderson/history_change', &
-                               AndersonWork%HistoryChange,IOError,ColumnCount_Option=AndersonWork%nHistory)
-        IF(IOError/=0)GOTO 900
-        WRITE(Unit,IOSTAT=IOError,ERR=900)AndersonWork%nHistory,AndersonWork%PhysicalState%MatterTransfer, &
-          AndersonWork%PhysicalState%Material,AndersonWork%PhysicalState%SpecificEnergy
-      END IF
-900   CONTINUE
+      IF ( IOError /= 0 ) RETURN
+      DO
+        WRITE(Unit,IOSTAT=IOError) Magic
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) STORAGE_SIZE(0), STORAGE_SIZE(0.0_DP), STORAGE_SIZE(.FALSE.)
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) ProcessRank, Stage%PointIndex, Stage%nEnergy, Stage%nSpecies, &
+          Stage%nDOFE, Stage%nDOFX, nCells, nReconstruction, nReactions
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) Options, Status
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) Stage%dt, Stage%Cap, Stage%Rtol, Stage%SourceTolerance
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) [Stage%D_In, Stage%T_In, Stage%Ye_In, Stage%Ym_In], Stage%V_In, Stage%E_In
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) [Stage%T_Min, Stage%Ye_Min, Stage%Ym_Min, -One, -One, -One], &
+          [Stage%T_Max, Stage%Ye_Max, Stage%Ym_Max, One, One, One], [Stage%Yp_Min, Stage%Yp_Max], Stage%V_Max
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) Stage%ActiveMatter, Stage%InteractionsEnabled
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) Stage%Energy, Stage%QuadratureWeights, Stage%Reconstruction
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) Stage%NumberWeights, Stage%EnergyWeights, Stage%Native, Stage%PrimitiveEstimate
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) Enabled, EmAbECIso, UseTables, UseGeneralNES, &
+          RateWork%NNSWeakMagnetism, RateWork%NNSManyBody
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) EmAb_Muon_Method, nE_Muon_2D, MuonCCCorrections, nE2_Lepton, nThetaScattering
+        IF ( IOError /= 0 ) EXIT
+        QuadCount = 0
+        IF ( ALLOCATED(MuonCC_QuadratureNodes) ) QuadCount = SIZE(MuonCC_QuadratureNodes)
+        WRITE(Unit,IOSTAT=IOError) QuadCount
+        IF ( IOError /= 0 ) EXIT
+        IF ( QuadCount > 0 ) THEN
+          WRITE(Unit,IOSTAT=IOError) MuonCC_QuadratureNodes, MuonCC_QuadratureWeights
+          IF ( IOError /= 0 ) EXIT
+        END IF
+        WRITE(Unit,IOSTAT=IOError) E_N, W2_N, EnergyCell, EnergyFraction, Widths, Couplings, NuPairCouplings, Roots
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) Gram, Centimeter, MeV, Kelvin, Second, Erg, SpeedOfLight
+        IF ( IOError /= 0 ) EXIT
+        WRITE(Unit,IOSTAT=IOError) TableFiles, TableBytes
+        IF ( IOError /= 0 ) EXIT
+        Magic = 'end_exact_stage_input'
+        WRITE(Unit,IOSTAT=IOError) Magic
+        IF ( IOError /= 0 ) EXIT
+        IF ( AndersonWork%Ready ) THEN
+          Magic = 'coupled_anderson_conserved_state_v1'
+          WRITE(Unit,IOSTAT=IOError) Magic
+          IF ( IOError /= 0 ) EXIT
+          CALL WriteReplayVector(Unit, 'anderson/conserved_and_auxiliary_state', AndersonWork%State, IOError)
+          IF ( IOError /= 0 ) EXIT
+          CALL WriteReplayVector(Unit, 'anderson/map_change', AndersonWork%MapChange, IOError)
+          IF ( IOError /= 0 ) EXIT
+          CALL WriteReplayMatrix(Unit, 'anderson/history_value', &
+                                 AndersonWork%HistoryValue, IOError, ColumnCount_Option=AndersonWork%nHistory)
+          IF ( IOError /= 0 ) EXIT
+          CALL WriteReplayMatrix(Unit, 'anderson/history_change', &
+                                 AndersonWork%HistoryChange, IOError, ColumnCount_Option=AndersonWork%nHistory)
+          IF ( IOError /= 0 ) EXIT
+          WRITE(Unit,IOSTAT=IOError) AndersonWork%nHistory, AndersonWork%PhysicalState%MatterTransfer, &
+            [AndersonWork%PhysicalState%T, AndersonWork%PhysicalState%Ye, AndersonWork%PhysicalState%Ym, &
+             AndersonWork%PhysicalState%V], AndersonWork%PhysicalState%E
+        END IF
+        EXIT
+      END DO
       CLOSE(Unit,IOSTAT=CloseError)
-      IF(IOError==0)IOError=CloseError
+      IF ( IOError == 0 ) IOError = CloseError
     END SUBROUTINE WriteFailureReplay
 
-    SUBROUTINE WriteReplayVector(Unit,Name,Values,IOError)
+    SUBROUTINE WriteReplayVector( Unit, Name, Values, IOError )
       ! Failure-only stream item: 48-character identifier, rank, two extents,
-      ! then Fortran-order DP elements. Unallocated arrays use zero extents.
-      INTEGER,INTENT(in) :: Unit
-      CHARACTER(*),INTENT(in) :: Name
-      REAL(DP),ALLOCATABLE,INTENT(in) :: Values(:)
-      INTEGER,INTENT(out) :: IOError
+      ! then Fortran-order DP elements. Unassociated arrays use zero extents.
+      INTEGER,           INTENT(in)  :: Unit
+      CHARACTER(*),      INTENT(in)  :: Name
+      REAL(DP), POINTER, INTENT(in)  :: Values(:)
+      INTEGER,           INTENT(out) :: IOError
       CHARACTER(48) :: Label
       INTEGER :: Extent
-      Label=Name
-      Extent=0
-      IF(ALLOCATED(Values))Extent=SIZE(Values)
-      WRITE(Unit,IOSTAT=IOError)Label,1,Extent,0
-      IF(IOError/=0)RETURN
-      IF(Extent>0)WRITE(Unit,IOSTAT=IOError)Values
+      Label  = Name
+      Extent = 0
+      IF ( ASSOCIATED( Values ) ) Extent = SIZE( Values )
+      WRITE(Unit,IOSTAT=IOError) Label, 1, Extent, 0
+      IF ( IOError /= 0 ) RETURN
+      IF ( Extent > 0 ) WRITE(Unit,IOSTAT=IOError) Values
     END SUBROUTINE WriteReplayVector
 
-    SUBROUTINE WriteReplayMatrix(Unit,Name,Values,IOError,ColumnCount_Option)
+    SUBROUTINE WriteReplayMatrix( Unit, Name, Values, IOError, ColumnCount_Option )
       ! Same diagnostic stream item as WriteReplayVector, with matrix rank
       ! and exact extents. Does not inspect, transform or validate values.
       ! ColumnCount_Option limits output to initialized history columns;
-      ! omitted writes the full allocated matrix, as in existing replay items.
-      INTEGER,INTENT(in) :: Unit
-      CHARACTER(*),INTENT(in) :: Name
-      REAL(DP),ALLOCATABLE,INTENT(in) :: Values(:,:)
-      INTEGER,INTENT(out) :: IOError
-      INTEGER,INTENT(in),OPTIONAL :: ColumnCount_Option
+      ! omitted writes the full associated matrix.
+      INTEGER,           INTENT(in)           :: Unit
+      CHARACTER(*),      INTENT(in)           :: Name
+      REAL(DP), POINTER, INTENT(in)           :: Values(:,:)
+      INTEGER,           INTENT(out)          :: IOError
+      INTEGER,           INTENT(in), OPTIONAL :: ColumnCount_Option
       CHARACTER(48) :: Label
       INTEGER :: Extents(2)
-      Label=Name
-      Extents=0
-      IF(ALLOCATED(Values))Extents=SHAPE(Values)
-      IF(PRESENT(ColumnCount_Option))THEN
-        IOError=1
-        IF((ColumnCount_Option<0).OR.(ColumnCount_Option>Extents(2)))RETURN
-        Extents(2)=ColumnCount_Option
+      Label   = Name
+      Extents = 0
+      IF ( ASSOCIATED( Values ) ) Extents = SHAPE( Values )
+      IF ( PRESENT( ColumnCount_Option ) ) THEN
+        IOError = 1
+        IF ( ColumnCount_Option < 0 .OR. ColumnCount_Option > Extents(2) ) RETURN
+        Extents(2) = ColumnCount_Option
       END IF
-      WRITE(Unit,IOSTAT=IOError)Label,2,Extents
-      IF(IOError/=0)RETURN
-      IF(ALL(Extents>0))WRITE(Unit,IOSTAT=IOError)Values(:,:Extents(2))
+      WRITE(Unit,IOSTAT=IOError) Label, 2, Extents
+      IF ( IOError /= 0 ) RETURN
+      IF ( ALL( Extents > 0 ) ) WRITE(Unit,IOSTAT=IOError) Values(:,:Extents(2))
     END SUBROUTINE WriteReplayMatrix
   END SUBROUTINE SolveNeutrinoMatterCoupling_Conserved_OrderV
 

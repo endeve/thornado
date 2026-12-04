@@ -126,7 +126,7 @@ ifndef LIBNAME
 NeutrinoOpacitiesComputationModule.o: wlSemiLeptonicOpacityModule2D.o
 NeutrinoLeptonInteractionsModule.o: wlLeptonicOpacityTableModule.o wlChargedLeptonScatteringTableModule.o wlLeptonicOpacityTableIOModule.o
 endif
-OpacityModule_TABLE.o: TwoMoment_DiscreteCollisionModule_OrderV.o PhysicalConstantsModule.o
+OpacityModule_TABLE.o: PhysicalConstantsModule.o
 endif
 DiscreteEquilibriumModule.o: KindModule.o DiscreteEquilibriumModule.F90
 

@@ -27,11 +27,10 @@ TWO_MOMENT += TwoMoment_TimersModule.o TwoMoment_ClosureModule.o \
   TwoMoment_NeutrinoMatterSolverModule.o TwoMoment_DiscretizationModule_Collisions_Neutrinos.o
 
 ifeq ($(TWOMOMENT_ORDER),ORDER_V)
-TWO_MOMENT += TwoMoment_CollisionTypesModule.o TwoMoment_CollisionLinearAlgebraModule_OrderV.o TwoMoment_DiscreteCollisionModule_OrderV.o
+TWO_MOMENT += TwoMoment_BalancedCollisionModule_OrderV.o
 ifeq ($(MICROPHYSICS),WEAKLIB)
 TWO_MOMENT += \
   TwoMoment_CollisionCoefficientsModule.o \
-  TwoMoment_CappedLossModule_OrderV.o TwoMoment_CoupledNativeStateModule_OrderV.o \
-  TwoMoment_CoupledLeptonExchangeModule_OrderV.o TwoMoment_CoupledAndersonSolverModule_OrderV.o
+  TwoMoment_BalancedSolverModule_OrderV.o
 endif
 endif

@@ -136,4 +136,4 @@ TwoMoment_TimeSteppingModule.o: \
   TwoMoment_NeutrinoMatterSolverModule.o \
   TwoMoment_TimeSteppingModule.F90
 
-TwoMoment_UtilitiesModule.o: TwoMoment_CollisionTypesModule.o TwoMoment_DiscreteCollisionModule_OrderV.o
+TwoMoment_UtilitiesModule.o: TwoMoment_BalancedCollisionModule_OrderV.o

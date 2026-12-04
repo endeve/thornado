@@ -52,7 +52,7 @@ TwoMoment_NeutrinoMatterSolverModule.o: \
   TwoMoment_ClosureModule.o \
   TwoMoment_NeutrinoMatterSolverModule.F90
 
-TwoMoment_NeutrinoMatterSolverModule.o: ReferenceElementModuleE_Lagrange.o TwoMoment_CoupledAndersonSolverModule_OrderV.o TwoMoment_CollisionCoefficientsModule.o
+TwoMoment_NeutrinoMatterSolverModule.o: ReferenceElementModuleE_Lagrange.o TwoMoment_BalancedCollisionModule_OrderV.o TwoMoment_BalancedSolverModule_OrderV.o TwoMoment_CollisionCoefficientsModule.o
 
 TwoMoment_DiscretizationModule_Collisions_Neutrinos.o: \
   KindModule.o \
@@ -77,28 +77,14 @@ TwoMoment_CollisionCoefficientsModule.o: wlOpacityFieldsModule.o wlNeutralCurren
   wlSemiLeptonicOpacityModule2D.o wlChargedLeptonScatteringTableModule.o wlLeptonicOpacityTableModule.o \
   wlGeneralLeptonScatteringModuleThornadoInterface.o
 endif
-TwoMoment_CappedLossModule_OrderV.o: KindModule.o LinearAlgebraModule.o
-TwoMoment_CoupledNativeStateModule_OrderV.o: KindModule.o LinearAlgebraModule.o \
-  TwoMoment_UtilitiesModule.o TwoMoment_ClosureModule.o EquationOfStateModule_TABLE.o \
-  TwoMoment_CollisionTypesModule.o
-TwoMoment_CoupledLeptonExchangeModule_OrderV.o: KindModule.o \
-  TwoMoment_CollisionTypesModule.o TwoMoment_CappedLossModule_OrderV.o \
-  TwoMoment_DiscreteCollisionModule_OrderV.o
-TwoMoment_CoupledAndersonSolverModule_OrderV.o: TwoMoment_CappedLossModule_OrderV.o \
-  TwoMoment_CoupledNativeStateModule_OrderV.o TwoMoment_CoupledLeptonExchangeModule_OrderV.o \
-  KindModule.o LinearAlgebraModule.o EquationOfStateModule_TABLE.o \
-  TwoMoment_ClosureModule.o TwoMoment_UtilitiesModule.o TwoMoment_CollisionTypesModule.o \
-  TwoMoment_DiscreteCollisionModule_OrderV.o
-TwoMoment_CollisionTypesModule.o: KindModule.o
-TwoMoment_CollisionLinearAlgebraModule_OrderV.o: KindModule.o LinearAlgebraModule.o \
-  TwoMoment_CollisionTypesModule.o
-TwoMoment_DiscreteCollisionModule_OrderV.o: KindModule.o TwoMoment_CollisionTypesModule.o \
-  TwoMoment_ClosureModule.o LinearAlgebraModule.o TwoMoment_CollisionLinearAlgebraModule_OrderV.o
+TwoMoment_BalancedCollisionModule_OrderV.o: KindModule.o TwoMoment_ClosureModule.o LinearAlgebraModule.o
+TwoMoment_BalancedSolverModule_OrderV.o: KindModule.o UnitsModule.o LinearAlgebraModule.o \
+  EquationOfStateModule_TABLE.o TwoMoment_ClosureModule.o TwoMoment_UtilitiesModule.o \
+  TwoMoment_BalancedCollisionModule_OrderV.o TwoMoment_CollisionCoefficientsModule.o
 TwoMoment_CollisionCoefficientsModule.o: KindModule.o UnitsModule.o PhysicalConstantsModule.o RadiationFieldsModule.o \
   EquationOfStateModule_TABLE.o OpacityModule_TABLE.o NeutrinoOpacitiesComputationModule.o \
-  TwoMoment_DiscreteCollisionModule_OrderV.o TwoMoment_CollisionTypesModule.o \
-  DiscreteEquilibriumModule.o
+  TwoMoment_BalancedCollisionModule_OrderV.o DiscreteEquilibriumModule.o
 
-TwoMoment_UtilitiesModule.o: TwoMoment_DiscreteCollisionModule_OrderV.o TwoMoment_CollisionTypesModule.o
+TwoMoment_UtilitiesModule.o: TwoMoment_BalancedCollisionModule_OrderV.o
 
 TwoMoment_CollisionCoefficientsModule.o: NeutrinoLeptonInteractionsModule.o

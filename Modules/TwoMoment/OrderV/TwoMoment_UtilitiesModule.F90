@@ -69,14 +69,16 @@ MODULE TwoMoment_UtilitiesModule
     Timer_Streaming_LinearAlgebra
   USE LinearAlgebraModule, ONLY: &
     MatrixMatrixMultiply, &
-    EigenvaluesSymmetric3,VectorNorm2
+    EigenvaluesSymmetric3, &
+    VectorNorm2_Kernel
+  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: &
+    IEEE_IS_FINITE
 
 
   USE TwoMoment_ClosureModule, ONLY: ComputeMinerboTensor_Scalar,ProjectRadiationCone_Scalar
-  USE TwoMoment_DiscreteCollisionModule_OrderV, ONLY: IsFiniteCollisionInput, &
-    ComputeMovingIncrement,ComputeMovingMoments
-  USE TwoMoment_CollisionTypesModule, ONLY: RadiationRecoveryInfoType, &
-    RadiationRecoveryAnderson,IncomingRadiationType
+  USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
+    ComputeMovingIncrement, ComputeMovingMoments, &
+    RadiationRecoveryInfoType, RadiationRecoveryAnderson, IncomingRadiationType
 
   IMPLICIT NONE
   PRIVATE
@@ -125,6 +127,11 @@ CONTAINS
       Incoming, &
       Error, &
       FailureBin)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     ! Stage ownership / closurebinding / v2recoverycomparison. This part of
     ! stage initialization owns the fixed incoming native tuples. It does
     ! NOT implement a collision Newton solve. Freeze NativeDefect as the
@@ -158,17 +165,23 @@ CONTAINS
     FailureBin=0
     nBins=SIZE(Native,2)
     IF(nBins<1.OR.SIZE(Native,1)/=4.OR.ANY(SHAPE(Estimate)/=[4,nBins]))RETURN
-    IF((.NOT.(ALL(IsFiniteCollisionInput(Native)))).OR.(.NOT.(ALL(IsFiniteCollisionInput([Beta,Cap])))))RETURN
+    IF((.NOT.(ALL(IEEE_IS_FINITE(Native)))).OR.(.NOT.(ALL(IEEE_IS_FINITE([Beta,Cap])))))RETURN
     IF((Cap<=0.0_DP).OR.(Cap>1.0_DP))RETURN
-    HaveStorage=ALLOCATED(Incoming%LimitingNativeIncrement).AND.ALLOCATED(Incoming%Native).AND.ALLOCATED(Incoming%Primitive).AND.ALLOCATED(Incoming%Recovery).AND.ALLOCATED(Incoming%NativeDefect).AND.ALLOCATED(Incoming%ExchangeDefect)
+    HaveStorage=ASSOCIATED(Incoming%LimitingNativeIncrement).AND.ASSOCIATED(Incoming%Native).AND.ASSOCIATED(Incoming%Primitive).AND.ASSOCIATED(Incoming%Recovery).AND.ASSOCIATED(Incoming%NativeDefect).AND.ASSOCIATED(Incoming%ExchangeDefect)
     IF(HaveStorage)HaveStorage=ALL(SHAPE(Incoming%Native)==[4,nBins]).AND.ALL(SHAPE(Incoming%Primitive)==[4,nBins]) &
       .AND.SIZE(Incoming%Recovery)==nBins.AND.ALL(SHAPE(Incoming%NativeDefect)==[4,nBins]) &
       .AND.ALL(SHAPE(Incoming%ExchangeDefect)==[4,nBins])
     IF(.NOT.(HaveStorage))THEN
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
       CALL FinalizeIncomingRadiation(Incoming)
       ALLOCATE(Incoming%Native(4,nBins),Incoming%Primitive(4,nBins),Incoming%Recovery(nBins),Incoming%NativeDefect(4,nBins),Incoming%ExchangeDefect(4,nBins),Incoming%LimitingNativeIncrement(4,nBins),STAT=AllocationError)
       Error=5
       IF(AllocationError/=0)RETURN
+      Incoming%OwnsStorage=.TRUE.
+#else
+      Error=5
+      RETURN
+#endif
     END IF
     Incoming%Native=Native
     Incoming%Primitive=Estimate
@@ -187,7 +200,7 @@ CONTAINS
       RETURN
     END IF
     Error=1
-    IF(.NOT.ALL(IsFiniteCollisionInput(Estimate)))RETURN
+    IF(.NOT.ALL(IEEE_IS_FINITE(Estimate)))RETURN
     DO iBin=1,nBins
       CALL RecoverIncoming_TwoMoment(Incoming%Native(:,iBin), &
       Beta, &
@@ -224,17 +237,11 @@ CONTAINS
         FailureBin=iBin
         RETURN
       END IF
-      DO iField=1,4
-        Incoming%NativeDefect(iField,iBin) = SUM([Forward(iField),-Incoming%Native(iField,iBin)])
-
-        Error = 0
-        IF(Error /= 0)THEN
-          FailureBin=iBin
-          RETURN
-        END IF
+      DO iField = 1, 4
+        Incoming%NativeDefect(iField,iBin) = Forward(iField) - Incoming%Native(iField,iBin)
       END DO
       Incoming%Recovery(iBin)%NativeDefect=Incoming%NativeDefect(:,iBin)
-      CALL VectorNorm2(4,Incoming%NativeDefect(:,iBin),1,Incoming%Recovery(iBin)%ForwardResidualNorm)
+      CALL VectorNorm2_Kernel(4,Incoming%NativeDefect(:,iBin),1,Incoming%Recovery(iBin)%ForwardResidualNorm)
     END DO
     Incoming%ExchangeFromRecovery=.TRUE.
     Incoming%Ready=.TRUE.
@@ -251,66 +258,86 @@ CONTAINS
     Incoming%Ready=.FALSE.
     Incoming%Bypass=.FALSE.
     Incoming%ExchangeFromRecovery=.FALSE.
-    IF(ALLOCATED(Incoming%LimitingNativeIncrement))DEALLOCATE(Incoming%LimitingNativeIncrement)
-    IF(ALLOCATED(Incoming%ExchangeDefect))DEALLOCATE(Incoming%ExchangeDefect)
-    IF(ALLOCATED(Incoming%NativeDefect))DEALLOCATE(Incoming%NativeDefect)
-    IF(ALLOCATED(Incoming%Native))DEALLOCATE(Incoming%Native)
-    IF(ALLOCATED(Incoming%Primitive))DEALLOCATE(Incoming%Primitive)
-    IF(ALLOCATED(Incoming%Recovery))DEALLOCATE(Incoming%Recovery)
+    IF(Incoming%OwnsStorage)THEN
+      IF(ASSOCIATED(Incoming%LimitingNativeIncrement))DEALLOCATE(Incoming%LimitingNativeIncrement)
+      IF(ASSOCIATED(Incoming%ExchangeDefect))DEALLOCATE(Incoming%ExchangeDefect)
+      IF(ASSOCIATED(Incoming%NativeDefect))DEALLOCATE(Incoming%NativeDefect)
+      IF(ASSOCIATED(Incoming%Native))DEALLOCATE(Incoming%Native)
+      IF(ASSOCIATED(Incoming%Primitive))DEALLOCATE(Incoming%Primitive)
+      IF(ASSOCIATED(Incoming%Recovery))DEALLOCATE(Incoming%Recovery)
+    END IF
+    NULLIFY(Incoming%LimitingNativeIncrement,Incoming%ExchangeDefect,Incoming%NativeDefect, &
+            Incoming%Native,Incoming%Primitive,Incoming%Recovery)
+    Incoming%OwnsStorage=.FALSE.
   END SUBROUTINE FinalizeIncomingRadiation
 
-  SUBROUTINE RecoverIncoming_TwoMoment (Native, &
-      Beta, &
-      Cap, &
-      MaxIterations, &
-      Primitive, &
-      Recovery)
-    ! sec:v2recoverycomparison: use the existing scalar Anderson C2P only.
-    ! Native/Estimate/Primitive(4) are dimensionless orthonormal moments;
-    ! Beta(3) is velocity/c. Normalize by NativeScale to keep the existing
-    ! Anderson norm calculation away from population underflow. This scaling
-    ! changes neither its fixed point nor its established relative tolerance.
-    ! Cap is checked by the incoming-state owner, which also records the signed
-    ! forward-map defect without imposing another recovery accuracy budget.
-    ! Use the original conserved-moment initial guess. Scaling an
-    ! old estimate by a tiny candidate density can overflow without changing
-    ! the physical inverse; the original initial guess avoids that operation.
-    ! Error is the existing Anderson status; no Newton call or method switch.
-    REAL(DP),INTENT(in) :: Native(4), &
-      Beta(3), &
-      Cap
-    INTEGER,INTENT(in) :: MaxIterations
-    REAL(DP),INTENT(out)::Primitive(4)
-    TYPE(RadiationRecoveryInfoType),INTENT(out)::Recovery
-    REAL(DP)::NativeScale,ScaledNative(4),ScaledPrimitive(4),BetaNorm
-    INTEGER::nIterations,AndersonError
-    Recovery=RadiationRecoveryInfoType()
-    Recovery%Method=RadiationRecoveryAnderson
-    Primitive=Zero
-    IF(.NOT.(ALL(IsFiniteCollisionInput([Native,Beta,Cap]))))RETURN
-    IF((Cap<=Zero).OR.((Cap>One).OR.(MaxIterations<1)))RETURN
-    CALL VectorNorm2(3,Beta,1,BetaNorm)
-    IF(BetaNorm>=One)RETURN
-    IF((ANY(Native/=Zero)).AND.(Native(1)<=Zero))THEN
-      Recovery%Error=6
+  SUBROUTINE RecoverIncoming_TwoMoment &
+    ( Native, Beta, Cap, MaxIterations, Primitive, Recovery )
+
+    ! sec:v2recoverycomparison: invoke Thornado's existing scalar Anderson C2P.
+    ! Native(4), Primitive(4) are dimensionless orthonormal moments; Beta(3) is
+    ! velocity/c. Scaling by NativeScale keeps the Anderson norm away from
+    ! underflow without changing the fixed point or tolerance.
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP),                        INTENT(in)  :: Native(4), Beta(3), Cap
+    INTEGER,                         INTENT(in)  :: MaxIterations
+    REAL(DP),                        INTENT(out) :: Primitive(4)
+    TYPE(RadiationRecoveryInfoType), INTENT(out) :: Recovery
+
+    INTEGER  :: iComp, nIterations, AndersonError
+    REAL(DP) :: NativeScale, ScaledNative(4), ScaledPrimitive(4), BetaNorm
+
+    Recovery%Error               = 1
+    Recovery%Iterations          = 0
+    Recovery%ForwardEvaluations  = 0
+    Recovery%LinearSolves        = 0
+    Recovery%Method              = RadiationRecoveryAnderson
+    Recovery%AndersonIterations  = 0
+    Recovery%AssessmentCalls     = 0
+    Recovery%ForwardResidualNorm = Zero
+    Recovery%NativeDefect        = Zero
+    Primitive                    = Zero
+
+    DO iComp = 1, 4
+      IF ( .NOT. IEEE_IS_FINITE( Native(iComp) ) ) RETURN
+    END DO
+    DO iComp = 1, 3
+      IF ( .NOT. IEEE_IS_FINITE( Beta(iComp) ) ) RETURN
+    END DO
+    IF ( .NOT. IEEE_IS_FINITE( Cap ) ) RETURN
+    IF ( Cap <= Zero .OR. Cap > One .OR. MaxIterations < 1 ) RETURN
+
+    CALL VectorNorm2_Kernel( 3, Beta, 1, BetaNorm )
+    IF ( BetaNorm >= One ) RETURN
+    IF ( ANY( Native /= Zero ) .AND. Native(1) <= Zero ) THEN
+      Recovery%Error = 6
       RETURN
     END IF
-    IF((ALL(Native==Zero)).OR.(ALL(Beta==Zero)))THEN
-      Primitive=Native
-      Recovery%Error=0
+    IF ( ALL( Native == Zero ) .OR. ALL( Beta == Zero ) ) THEN
+      Primitive      = Native
+      Recovery%Error = 0
       RETURN
     END IF
-    NativeScale=MAXVAL(ABS(Native))
-    ScaledNative=Native/NativeScale
-    CALL ComputePrimitive_TwoMoment_Scalar(ScaledNative(1),ScaledNative(2),ScaledNative(3),ScaledNative(4), &
-      ScaledPrimitive(1),ScaledPrimitive(2),ScaledPrimitive(3),ScaledPrimitive(4),Beta(1),Beta(2),Beta(3), &
-      One,One,One,nIterations, &
-      MaxIterations_Option=MaxIterations,Error_Option=AndersonError)
-    Recovery%Error=AndersonError
-    Recovery%AndersonIterations=nIterations
-    Recovery%Iterations=nIterations
-    IF(AndersonError/=0)RETURN
-    Primitive=ScaledPrimitive*NativeScale
+
+    NativeScale  = MAXVAL( ABS( Native ) )
+    ScaledNative = Native / NativeScale
+    CALL ComputePrimitive_TwoMoment_Scalar &
+      ( ScaledNative(1), ScaledNative(2), ScaledNative(3), ScaledNative(4), &
+        ScaledPrimitive(1), ScaledPrimitive(2), ScaledPrimitive(3), ScaledPrimitive(4), &
+        Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
+        MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
+    Recovery%Error              = AndersonError
+    Recovery%AndersonIterations = nIterations
+    Recovery%Iterations         = nIterations
+    IF ( AndersonError /= 0 ) RETURN
+    Primitive = ScaledPrimitive * NativeScale
+
   END SUBROUTINE RecoverIncoming_TwoMoment
 
 
@@ -1266,7 +1293,7 @@ CONTAINS
     MaxIterations=100
     IF(PRESENT(RelativeTolerance_Option))Rtol=RelativeTolerance_Option
     IF(PRESENT(MaxIterations_Option))MaxIterations=MaxIterations_Option
-    IF(.NOT.(ALL(IsFiniteCollisionInput([N,G_d_1,G_d_2,G_d_3,V_u_1,V_u_2,V_u_3,Gm_dd_11,Gm_dd_22,Gm_dd_33,Rtol]))))RETURN
+    IF(.NOT.(ALL(IEEE_IS_FINITE([N,G_d_1,G_d_2,G_d_3,V_u_1,V_u_2,V_u_3,Gm_dd_11,Gm_dd_22,Gm_dd_33,Rtol]))))RETURN
     IF((Rtol<=Zero).OR.((MaxIterations<1).OR.(MIN(Gm_dd_11,Gm_dd_22,Gm_dd_33)<=Zero)))RETURN
     MetricRoot=SQRT([Gm_dd_11,Gm_dd_22,Gm_dd_33])
     CVEC = [ N, G_d_1, G_d_2, G_d_3 ]
@@ -1279,7 +1306,7 @@ CONTAINS
     I_u_3 = G_d_3 / Gm_dd_33
 
     IF(PRESENT(Estimate_Option))THEN
-      IF(.NOT.(ALL(IsFiniteCollisionInput(Estimate_Option))))RETURN
+      IF(.NOT.(ALL(IEEE_IS_FINITE(Estimate_Option))))RETURN
       D=Estimate_Option(1)
       I_u_1=Estimate_Option(2)
       I_u_2=Estimate_Option(3)
@@ -1291,7 +1318,7 @@ CONTAINS
 
     k = 0
     CONVERGED = .FALSE.
-    CALL VectorNorm2(4,CVEC,1,NativeNorm)
+    CALL VectorNorm2_Kernel(4,CVEC,1,NativeNorm)
     DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
 
       k  = k + 1
@@ -1378,11 +1405,11 @@ CONTAINS
 
       FVECm = GVECm - UVEC
 
-      CALL VectorNorm2(4,FVECm,1,ResidualNorm)
+      CALL VectorNorm2_Kernel(4,FVECm,1,ResidualNorm)
       ! Finish the existing recovery at an admissible primitive state. An
       ! internal closure extension is not permission to return an invalid
       ! distribution. This adds no accuracy budget or occupation cap.
-      CALL VectorNorm2(3,GVECm(2:4)/MetricRoot,1,PrimitiveFluxNorm)
+      CALL VectorNorm2_Kernel(3,GVECm(2:4)/MetricRoot,1,PrimitiveFluxNorm)
       IF((ResidualNorm <= Rtol*NativeNorm).AND.(GVECm(1) >= PrimitiveFluxNorm))THEN
 
         CONVERGED = .TRUE.

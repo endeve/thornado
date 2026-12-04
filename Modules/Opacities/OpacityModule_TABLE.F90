@@ -56,7 +56,6 @@ MODULE OpacityModule_TABLE
     iNuM, iNuM_Bar
 
 #if defined(MICROPHYSICS_WEAKLIB)
-  USE TwoMoment_DiscreteCollisionModule_OrderV,ONLY:IsFiniteCollisionInput
   USE wlInterpolationUtilitiesModule, ONLY: Index1D,LinearInterp4D_4DArray_Point,LinearInterpDeriv4D_4DArray_Point, &
     LinearInterp2D_4DArray_2DAligned_Point,LinearInterpDeriv2D_4DArray_2DAligned_Point, &
     LinearInterp3D_3DArray_Point,LinearInterpDeriv3D_3DArray_Point
@@ -199,20 +198,24 @@ MODULE OpacityModule_TABLE
   PUBLIC :: ComputeEmAbIsoTables,ComputeAlignedOpacityTable,FermiScalingInRange
   PUBLIC :: InitializeNuclearCaptureWorkspace,FinalizeNuclearCaptureWorkspace
   PUBLIC :: ComputeNuclearCaptureSpectrum
+  PUBLIC :: NuclearCaptureArenaSize, BindNuclearCaptureWorkspace
 
 
   TYPE, PUBLIC :: NuclearCaptureWorkspaceType
-    ! Caller-owned EC spectral work. All values/actions use the same table
-    ! corners and fixed native-energy projection. Allocation is stage setup.
-    REAL(DP), ALLOCATABLE :: FineValues(:)
-    REAL(DP), ALLOCATABLE :: NodeValues(:)
-    REAL(DP), ALLOCATABLE :: ElementValues(:)
-    REAL(DP), ALLOCATABLE :: LogDensityGrid(:),LogTemperatureGrid(:)
+    ! Caller-owned EC spectral work. All array components are contiguous
+    ! pointers so host workspaces allocate them once and GPU batches bind
+    ! them directly into a flat device arena without deep-copy allocatables.
+    LOGICAL :: OwnsStorage = .FALSE.
+    REAL(DP), POINTER, CONTIGUOUS :: FineValues(:) => NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: NodeValues(:) => NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: ElementValues(:) => NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: LogDensityGrid(:) => NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: LogTemperatureGrid(:) => NULL()
     ! The stage adapter supplies the incoming native T and Ye for the same
     ! fixed-cell extrapolation as ComputeNeutrinoOpacities_EC_NuE_Nuclei.
     ! Standalone queries leave UseIncomingReference false and use current T/Ye.
-    LOGICAL :: UseIncomingReference=.FALSE.
-    REAL(DP) :: ReferenceTemperature=0.0_DP,ReferenceElectronFraction=0.0_DP
+    LOGICAL :: UseIncomingReference = .FALSE.
+    REAL(DP) :: ReferenceTemperature = 0.0_DP, ReferenceElectronFraction = 0.0_DP
   END TYPE NuclearCaptureWorkspaceType
 #endif
   PUBLIC :: InitializeOpacities_TABLE
@@ -304,6 +307,11 @@ MODULE OpacityModule_TABLE
 CONTAINS
 
   PURE FUNCTION GetCollisionKernelScale( Process ) RESULT(MagnitudeScale)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     INTEGER, INTENT(in) :: Process
     REAL(DP) :: MagnitudeScale
     MagnitudeScale = One
@@ -390,6 +398,11 @@ CONTAINS
 
 
   LOGICAL FUNCTION FermiScalingInRange(Value,X) RESULT(InRange)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     REAL(DP),INTENT(in)::Value,X
     REAL(DP)::Z,MaximumValue,LogarithmicValue,ExponentialPart
     InRange=.TRUE.
@@ -421,6 +434,11 @@ CONTAINS
       Coordinate, &
       Kernel, &
       Error)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
 
     ! Raw zeroth-moment conventional tables in their existing aligned owner.
     ! Process IDs: 1=NNS, 2=legacy NES, 3=Pair, 4=NuPair, 5=Brem.
@@ -482,7 +500,7 @@ CONTAINS
         CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_NNS(Component,1), &
                                               Table=NNS_AT(:,:,:,:,1,Component),Kernel=Kernel,Error=Error)
         IF(Error/=0)RETURN
-        CALL EnforceNNSKernelBounds()
+        CALL EnforceNNSKernelBounds(Component,Primary,Kernel)
       CASE(2)
         IF((.NOT.(ALLOCATED(NES_AT))).OR.(.NOT.(ALLOCATED(OS_NES))))RETURN
         CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_NES(1,Component), &
@@ -497,42 +515,35 @@ CONTAINS
                                               Table=Brem_AT(:,:,:,:,1,1),Kernel=Kernel,Error=Error)
       END SELECT
       RETURN
-  CONTAINS
-    SUBROUTINE EnforceNNSKernelBounds()
-      ! Process=1 selects the NONNEGATIVE NNS zeroth moment, unlike signed
-      ! higher Legendre moments supported by the shared WeakLib interpolator.
-      ! Its table stores log10(Kernel+OS_NNS(Component,1)). A cell whose four
-      ! logarithms are at/below log10(OS_NNS(Component,1)) encodes zero.
-      ! Exponentiating that level then subtracting the offset can create a
-      ! signed roundoff remainder. Return the encoded zero before using it
-      ! as a physical scattering coefficient; no positive floor is imposed.
-      ! Negative reconstructed values likewise lie outside this kernel's
-      ! physical domain. Preserve positive values in all other cells.
-      ! Kernel/KernelAction are caller-owned outputs from the existing
-      ! interpolation. Primary indexes T and baryon chemical potential.
-      ! The action is zero inside a zero table cell. At a cell boundary,
-      ! Incident selects the directional cell; retain its nonnegative
-      ! one-sided action when entering a nonzero cell from the zero bound.
-      ! No opacity query, new locator, persistent cache or acceptance change.
-      INTEGER :: iE1,iE2
-      REAL(DP) :: LogOffset
-      LOGICAL :: ZeroCell
-
-      LogOffset=-HUGE(1.0_DP)
-      IF(OS_NNS(Component,1)>0.0_DP)LogOffset=LOG10(OS_NNS(Component,1))
-      DO iE2=1,SIZE(Kernel,2)
-      DO iE1=1,iE2
-        ZeroCell=MAXVAL(NNS_AT(iE1,iE2,Primary(1):Primary(1)+1, &
-                              Primary(2):Primary(2)+1,1,Component))<=LogOffset
-        IF(ZeroCell)THEN
-          Kernel(iE1,iE2)=0.0_DP
-        ELSE IF(Kernel(iE1,iE2)<0.0_DP)THEN
-          Kernel(iE1,iE2)=0.0_DP
-        END IF
-      END DO
-      END DO
-    END SUBROUTINE EnforceNNSKernelBounds
   END SUBROUTINE ComputeAlignedOpacityTable
+
+  SUBROUTINE EnforceNNSKernelBounds(Component,Primary,Kernel)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+      ! Process=1 selects the NONNEGATIVE NNS zeroth moment. Its table stores
+      ! log10(Kernel+OS_NNS(Component,1)). A cell whose four logarithms are
+      ! at/below log10(OS_NNS(Component,1)) encodes zero; return exact zero
+      ! rather than signed roundoff noise after subtracting the offset.
+      INTEGER,  INTENT(in)    :: Component, Primary(2)
+      REAL(DP), INTENT(inout) :: Kernel(:,:)
+      INTEGER  :: iE1, iE2
+      REAL(DP) :: LogOffset, CellMax
+
+      LogOffset = -HUGE(1.0_DP)
+      IF ( OS_NNS(Component,1) > 0.0_DP ) LogOffset = LOG10( OS_NNS(Component,1) )
+      DO iE2 = 1, SIZE( Kernel, 2 )
+        DO iE1 = 1, iE2
+          CellMax = MAX( NNS_AT(iE1,iE2,Primary(1),  Primary(2),  1,Component), &
+                         NNS_AT(iE1,iE2,Primary(1)+1,Primary(2),  1,Component), &
+                         NNS_AT(iE1,iE2,Primary(1),  Primary(2)+1,1,Component), &
+                         NNS_AT(iE1,iE2,Primary(1)+1,Primary(2)+1,1,Component) )
+          IF ( CellMax <= LogOffset .OR. Kernel(iE1,iE2) < 0.0_DP ) Kernel(iE1,iE2) = 0.0_DP
+        END DO
+      END DO
+  END SUBROUTINE EnforceNNSKernelBounds
 
   SUBROUTINE AlignedTableInterpolation (Primary, &
       Fractions, &
@@ -540,6 +551,11 @@ CONTAINS
       Table, &
       Kernel, &
       Error)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     INTEGER,INTENT(in)::Primary(2)
     REAL(DP),INTENT(in)::Fractions(2),OffsetValue,Table(:,:,:,:)
     REAL(DP),INTENT(out)::Kernel(:,:)
@@ -572,6 +588,11 @@ CONTAINS
       ChiElectron, &
       PhiIso, &
       Error)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
 
     ! Design v2/processmap: existing electron EmAb relaxation and both Iso
     ! moments, using the SAME initialized log tables and WeakLib interpolants.
@@ -671,6 +692,11 @@ CONTAINS
       FractionValue, &
       Error, &
       AllowBoundaryExtrapolation_Option)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     REAL(DP),INTENT(in)::Coordinate,Grid(:)
     INTEGER,INTENT(out)::Primary,Error
     REAL(DP),INTENT(out)::FractionValue
@@ -700,6 +726,11 @@ CONTAINS
       OffsetValue, &
       Table, &
       Value)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     ! Wrap existing WeakLib value/derivative procedures; no new interpolant.
     INTEGER,INTENT(in)::Primary(4)
     REAL(DP),INTENT(in)::Fractions(4),OffsetValue,Table(:,:,:,:)
@@ -727,24 +758,81 @@ CONTAINS
              Work%ElementValues(nElements), &
              Work%LogDensityGrid(SIZE(Ds_EC_T)),Work%LogTemperatureGrid(SIZE(Ts_EC_T)),STAT=AllocationStatus)
     IF(AllocationStatus/=0)THEN
+      Work%OwnsStorage=.TRUE.
       CALL FinalizeNuclearCaptureWorkspace(Work)
       RETURN
     END IF
+    Work%OwnsStorage=.TRUE.
     Work%LogDensityGrid=LOG10(Ds_EC_T)
     Work%LogTemperatureGrid=LOG10(Ts_EC_T)
     Error=0
   END SUBROUTINE InitializeNuclearCaptureWorkspace
 
+  PURE INTEGER FUNCTION NuclearCaptureArenaSize( nEnergy, nElements )
+    INTEGER, INTENT(in) :: nEnergy, nElements
+    IF ( ALLOCATED( Ds_EC_T ) .AND. ALLOCATED( Ts_EC_T ) .AND. EC_nE >= 2 ) THEN
+      NuclearCaptureArenaSize = EC_nE + nEnergy + nElements + SIZE( Ds_EC_T ) + SIZE( Ts_EC_T )
+    ELSE
+      NuclearCaptureArenaSize = 0
+    END IF
+  END FUNCTION NuclearCaptureArenaSize
+
+  SUBROUTINE BindNuclearCaptureWorkspace( nEnergy, nElements, RealArena, Pos, Work )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,                           INTENT(in)    :: nEnergy, nElements
+    REAL(DP),                          INTENT(inout), TARGET :: RealArena(:)
+    INTEGER,                           INTENT(inout) :: Pos
+    TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
+
+    INTEGER :: nD, nT, i
+
+    Work%OwnsStorage               = .FALSE.
+    Work%UseIncomingReference      = .FALSE.
+    Work%ReferenceTemperature      = 0.0_DP
+    Work%ReferenceElectronFraction = 0.0_DP
+    NULLIFY( Work%FineValues, Work%NodeValues, Work%ElementValues, &
+             Work%LogDensityGrid, Work%LogTemperatureGrid )
+    IF ( .NOT. ( ALLOCATED( Ds_EC_T ) .AND. ALLOCATED( Ts_EC_T ) ) .OR. EC_nE < 2 ) RETURN
+
+    nD = SIZE( Ds_EC_T )
+    nT = SIZE( Ts_EC_T )
+    Work%FineValues(1:EC_nE)          => RealArena(Pos : Pos + EC_nE - 1)
+    Pos = Pos + EC_nE
+    Work%NodeValues(1:nEnergy)        => RealArena(Pos : Pos + nEnergy - 1)
+    Pos = Pos + nEnergy
+    Work%ElementValues(1:nElements)   => RealArena(Pos : Pos + nElements - 1)
+    Pos = Pos + nElements
+    Work%LogDensityGrid(1:nD)         => RealArena(Pos : Pos + nD - 1)
+    Pos = Pos + nD
+    Work%LogTemperatureGrid(1:nT)     => RealArena(Pos : Pos + nT - 1)
+    Pos = Pos + nT
+    DO i = 1, nD
+      Work%LogDensityGrid(i) = LOG10( Ds_EC_T(i) )
+    END DO
+    DO i = 1, nT
+      Work%LogTemperatureGrid(i) = LOG10( Ts_EC_T(i) )
+    END DO
+  END SUBROUTINE BindNuclearCaptureWorkspace
+
   SUBROUTINE FinalizeNuclearCaptureWorkspace( Work )
     TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
-    IF(ALLOCATED(Work%FineValues))DEALLOCATE(Work%FineValues)
-    IF(ALLOCATED(Work%NodeValues))DEALLOCATE(Work%NodeValues)
-    IF(ALLOCATED(Work%ElementValues))DEALLOCATE(Work%ElementValues)
-    IF(ALLOCATED(Work%LogDensityGrid))DEALLOCATE(Work%LogDensityGrid)
-    IF(ALLOCATED(Work%LogTemperatureGrid))DEALLOCATE(Work%LogTemperatureGrid)
-    Work%UseIncomingReference=.FALSE.
-    Work%ReferenceTemperature=0.0_DP
-    Work%ReferenceElectronFraction=0.0_DP
+    IF ( Work%OwnsStorage ) THEN
+      IF ( ASSOCIATED( Work%FineValues ) )         DEALLOCATE( Work%FineValues )
+      IF ( ASSOCIATED( Work%NodeValues ) )         DEALLOCATE( Work%NodeValues )
+      IF ( ASSOCIATED( Work%ElementValues ) )      DEALLOCATE( Work%ElementValues )
+      IF ( ASSOCIATED( Work%LogDensityGrid ) )     DEALLOCATE( Work%LogDensityGrid )
+      IF ( ASSOCIATED( Work%LogTemperatureGrid ) ) DEALLOCATE( Work%LogTemperatureGrid )
+    END IF
+    NULLIFY( Work%FineValues, Work%NodeValues, Work%ElementValues, &
+             Work%LogDensityGrid, Work%LogTemperatureGrid )
+    Work%OwnsStorage               = .FALSE.
+    Work%UseIncomingReference      = .FALSE.
+    Work%ReferenceTemperature      = 0.0_DP
+    Work%ReferenceElectronFraction = 0.0_DP
   END SUBROUTINE FinalizeNuclearCaptureWorkspace
 
   SUBROUTINE ComputeNuclearCaptureSpectrum (D, &
@@ -757,6 +845,11 @@ CONTAINS
       Work, &
       CaptureRate, &
       Error)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     ! Existing EC table and native-DG spectrum projection. D,T use Thornado
     ! units; NodeEnergies/ElementWidths use MeV and NodeWeights sum to one.
     ! Work%NodeValues is the normalized spectral density divided by E**2,
@@ -786,7 +879,7 @@ CONTAINS
 
     CaptureRate=0.0_DP
     Error=1
-    IF(.NOT.(ALLOCATED(Work%NodeValues)))RETURN
+    IF(.NOT.(ASSOCIATED(Work%NodeValues)))RETURN
     Work%NodeValues=0.0_DP
     IF(.NOT.(Enabled))THEN
       Error=0
@@ -916,6 +1009,11 @@ CONTAINS
       OffsetValue, &
       Table, &
       Value)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     INTEGER,INTENT(in)::Primary(3)
     REAL(DP),INTENT(in)::Fractions(3),OffsetValue,Table(:,:,:)
     REAL(DP),INTENT(out)::Value
@@ -928,6 +1026,11 @@ CONTAINS
       Cell, &
       Work, &
       Value)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     REAL(DP),INTENT(in)::Energy
     INTEGER,INTENT(in)::Cell(2)
     TYPE(NuclearCaptureWorkspaceType),INTENT(in)::Work
@@ -942,6 +1045,11 @@ CONTAINS
       Work, &
       Value, &
       Error)
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     INTEGER,INTENT(in)::iElement
     TYPE(NuclearCaptureWorkspaceType),INTENT(in)::Work
     REAL(DP),INTENT(out)::Value
@@ -966,17 +1074,17 @@ CONTAINS
           Cell=EC_bk(iElement,:), &
           Work=Work, &
           Value=UpperValue)
-      CALL AddTrapezoid(0.5_DP*(EC_b(iElement,2)-EC_a(iElement,1)))
+      Value = Value + 0.5_DP * (EC_b(iElement,2) - EC_a(iElement,1)) * (LowerValue + UpperValue)
     ELSE
       iFine=EC_kfmin(iElement)+1
       IF((iFine<1).OR.(iFine>EC_nE))RETURN
       UpperValue=Work%FineValues(iFine)
-      CALL AddTrapezoid(0.5_DP*(EC_b(iElement,1)-EC_a(iElement,1)))
+      Value = Value + 0.5_DP * (EC_b(iElement,1) - EC_a(iElement,1)) * (LowerValue + UpperValue)
       DO iFine=EC_kfmin(iElement)+1,EC_kfmax(iElement)-1
         IF((iFine<1).OR.(iFine>=EC_nE))RETURN
         LowerValue=Work%FineValues(iFine)
         UpperValue=Work%FineValues(iFine+1)
-        CALL AddTrapezoid(0.5_DP*EC_dE)
+        Value = Value + 0.5_DP * EC_dE * (LowerValue + UpperValue)
       END DO
       iFine=EC_kfmax(iElement)
       IF((iFine<1).OR.(iFine>EC_nE))RETURN
@@ -986,14 +1094,9 @@ CONTAINS
           Cell=EC_bk(iElement,:), &
           Work=Work, &
           Value=UpperValue)
-      CALL AddTrapezoid(0.5_DP*(EC_b(iElement,2)-EC_a(iElement,2)))
+      Value = Value + 0.5_DP * (EC_b(iElement,2) - EC_a(iElement,2)) * (LowerValue + UpperValue)
     END IF
     Error=0
-  CONTAINS
-    SUBROUTINE AddTrapezoid(HalfWidth)
-      REAL(DP),INTENT(in)::HalfWidth
-      Value=Value+HalfWidth*(LowerValue+UpperValue)
-    END SUBROUTINE AddTrapezoid
   END SUBROUTINE CaptureElementIntegral
 #endif
 

@@ -1005,197 +1005,244 @@ CONTAINS
 
 
   ELEMENTAL LOGICAL FUNCTION IsFiniteClosureInput( Value )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
     ! Classify exceptional inputs without floating comparisons, including
     ! when invalid-operation traps are enabled in optimized builds.
-    REAL(DP), INTENT(in) :: Value
+    REAL(DP), INTENT(in)  :: Value
     TYPE(IEEE_CLASS_TYPE) :: Classification
-    Classification=IEEE_CLASS(Value)
-    IsFiniteClosureInput=Classification/=IEEE_QUIET_NAN.AND.Classification/=IEEE_SIGNALING_NAN &
-      .AND.Classification/=IEEE_POSITIVE_INF.AND.Classification/=IEEE_NEGATIVE_INF
+
+    Classification = IEEE_CLASS( Value )
+    IsFiniteClosureInput = ( Classification /= IEEE_QUIET_NAN ) &
+      .AND. ( Classification /= IEEE_SIGNALING_NAN ) &
+      .AND. ( Classification /= IEEE_POSITIVE_INF ) &
+      .AND. ( Classification /= IEEE_NEGATIVE_INF )
+
   END FUNCTION IsFiniteClosureInput
 
-  SUBROUTINE ComputeMinerboRatio_Real( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
 
-    REAL(DP), INTENT(in) :: Dnu, Inu_Ortho(:)
+  SUBROUTINE ComputeMinerboRatio_Real( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(in)  :: Dnu, Inu_Ortho(:)
     REAL(DP), INTENT(out) :: FluxRatio(3), FluxRatioNorm
-    INTEGER, INTENT(out) :: Error
+    INTEGER,  INTENT(out) :: Error
+
+    INTEGER  :: iDim
     REAL(DP) :: LargestRatio
-    INTEGER :: iDim
-    FluxRatio = Zero
+
+    FluxRatio     = Zero
     FluxRatioNorm = Zero
-    Error = 1
-    IF(SIZE(Inu_Ortho) /= 3)RETURN
-    IF((.NOT.(IsFiniteClosureInput(Dnu))).OR.(.NOT.(ALL(IsFiniteClosureInput(Inu_Ortho)))))RETURN
+    Error         = 1
+    IF ( SIZE( Inu_Ortho ) /= 3 ) RETURN
+    IF ( .NOT. IsFiniteClosureInput( Dnu ) ) RETURN
+    DO iDim = 1, 3
+      IF ( .NOT. IsFiniteClosureInput( Inu_Ortho(iDim) ) ) RETURN
+    END DO
+
     Error = 2
-    IF(Dnu < Zero)RETURN
-    IF(Dnu == Zero)THEN
-      IF(ANY(Inu_Ortho /= Zero))RETURN
+    IF ( Dnu < Zero ) RETURN
+    IF ( Dnu == Zero ) THEN
+      IF ( ANY( Inu_Ortho /= Zero ) ) RETURN
       Error = 0
       RETURN
     END IF
-    IF(ANY(ABS(Inu_Ortho) > Dnu))RETURN
-    FluxRatio = Inu_Ortho/Dnu
-    LargestRatio = MAXVAL(ABS(FluxRatio))
-    IF(LargestRatio > Zero)FluxRatioNorm = LargestRatio*SQRT(DOT_PRODUCT(FluxRatio/LargestRatio,FluxRatio/LargestRatio))
-    IF(FluxRatioNorm > One)RETURN
+    IF ( ANY( ABS( Inu_Ortho ) > Dnu ) ) RETURN
+
+    FluxRatio    = Inu_Ortho / Dnu
+    LargestRatio = MAXVAL( ABS( FluxRatio ) )
+    IF ( LargestRatio > Zero ) &
+      FluxRatioNorm = LargestRatio * SQRT( DOT_PRODUCT( FluxRatio / LargestRatio, FluxRatio / LargestRatio ) )
+    IF ( FluxRatioNorm > One ) RETURN
     Error = 0
 
   END SUBROUTINE ComputeMinerboRatio_Real
 
+
   SUBROUTINE ComputeMinerboTensor_Real &
     ( Dnu, Inu_Ortho, Knu_Ortho, Error )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
 
     ! --- Homogeneous polynomial Minerbo tensor; design sec. 12.4.1. ---
     ! Dnu and Inu_Ortho are dimensionless angular moments. Knu_Ortho
     ! is normalized pressure P/Dnu in an orthonormal frame, shape (3,3).
-    ! Error=1: nonfinite input; Error=2: outside the classical flux cone.
+    ! Error = 1: nonfinite input; Error = 2: outside the classical flux cone.
     ! Exact vacuum returns Id/3. No population floor or clipping is used.
-    ! Output is zero on failure; the caller must check Error before use.
 
     REAL(DP), INTENT(in)  :: Dnu, Inu_Ortho(:)
     REAL(DP), INTENT(out) :: Knu_Ortho(3,3)
-    INTEGER, INTENT(out) :: Error
+    INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: FluxRatio(3), FluxRatioNorm
 
     Knu_Ortho = Zero
-    CALL ComputeMinerboRatio_Real(Dnu,Inu_Ortho,FluxRatio,FluxRatioNorm,Error)
-    IF(Error /= 0)RETURN
-    CALL ComputeMinerboTensorFromRatio_Real(FluxRatio,FluxRatioNorm,Knu_Ortho)
+    CALL ComputeMinerboRatio_Real( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
+    IF ( Error /= 0 ) RETURN
+    CALL ComputeMinerboTensorFromRatio_Real( FluxRatio, FluxRatioNorm, Knu_Ortho )
 
   END SUBROUTINE ComputeMinerboTensor_Real
 
-  SUBROUTINE ComputeMinerboTensorFromRatio_Real(FluxRatio,FluxRatioNorm,Knu_Ortho)
-    ! Private formula shared by ComputeMinerboTensor_Real and the finite
-    ! ComputeMinerboPressureIncrement_Real identity (design closurebinding).
-    ! FluxRatio(3)=Inu_Ortho/Dnu and scalar FluxRatioNorm are dimensionless,
-    ! orthonormal and already validated by ComputeMinerboRatio_Real. Reuse
-    ! them rather than repeating divisions, norms and domain checks.
-    ! Knu_Ortho(3,3), INTENT(out), is normalized pressure, not full pressure.
-    ! Inputs are read-only and do not alias output. No optional arguments,
-    ! state mutation, allocation or failure branch: callers own validation.
-    REAL(DP), INTENT(in) :: FluxRatio(3),FluxRatioNorm
+
+  SUBROUTINE ComputeMinerboTensorFromRatio_Real( FluxRatio, FluxRatioNorm, Knu_Ortho )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    ! Private formula shared by ComputeMinerboTensor_Real and
+    ! ComputeMinerboPressureIncrement_Real (design closurebinding).
+    ! FluxRatio(3) = Inu_Ortho / Dnu and FluxRatioNorm are already validated.
+    ! Knu_Ortho(3,3) is normalized pressure P/Dnu.
+
+    REAL(DP), INTENT(in)  :: FluxRatio(3), FluxRatioNorm
     REAL(DP), INTENT(out) :: Knu_Ortho(3,3)
-    REAL(DP) :: FluxRatioSquared,ClosureCoefficient,TensorComponent
-    INTEGER :: iDim,jDim
-    FluxRatioSquared=FluxRatioNorm*FluxRatioNorm
-    ClosureCoefficient=(Three-FluxRatioNorm+Three*FluxRatioSquared)/Five
-    DO jDim=1,3
-    DO iDim=1,3
-      TensorComponent=FluxRatio(iDim)*FluxRatio(jDim)
-      IF(iDim == jDim)TensorComponent=TensorComponent-FluxRatioSquared/Three
-      Knu_Ortho(iDim,jDim)=ClosureCoefficient*TensorComponent
-      IF(iDim == jDim)Knu_Ortho(iDim,jDim)=Knu_Ortho(iDim,jDim)+One/Three
+
+    INTEGER  :: iDim, jDim
+    REAL(DP) :: FluxRatioSquared, ClosureCoefficient, TensorComponent
+
+    FluxRatioSquared   = FluxRatioNorm * FluxRatioNorm
+    ClosureCoefficient = ( Three - FluxRatioNorm + Three * FluxRatioSquared ) / Five
+    DO jDim = 1, 3
+      DO iDim = 1, 3
+        TensorComponent = FluxRatio(iDim) * FluxRatio(jDim)
+        IF ( iDim == jDim ) TensorComponent = TensorComponent - FluxRatioSquared / Three
+        Knu_Ortho(iDim,jDim) = ClosureCoefficient * TensorComponent
+        IF ( iDim == jDim ) Knu_Ortho(iDim,jDim) = Knu_Ortho(iDim,jDim) + One / Three
+      END DO
     END DO
-    END DO
+
   END SUBROUTINE ComputeMinerboTensorFromRatio_Real
+
 
   SUBROUTINE ComputeMinerboPressure_Real &
     ( Dnu, Inu_Ortho, Knu_Ortho, Error )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
 
-    ! --- Pressure P, not P/Dnu; same frame/units and status as tensor. ---
+    ! --- Full Minerbo pressure P = Dnu * Knu_Ortho; same frame/units and status. ---
 
     REAL(DP), INTENT(in)  :: Dnu, Inu_Ortho(:)
     REAL(DP), INTENT(out) :: Knu_Ortho(3,3)
-    INTEGER, INTENT(out) :: Error
+    INTEGER,  INTENT(out) :: Error
+
     INTEGER :: iDim, jDim
 
     CALL ComputeMinerboTensor_Real( Dnu, Inu_Ortho, Knu_Ortho, Error )
-    IF(Error /= 0)RETURN
+    IF ( Error /= 0 ) RETURN
     DO jDim = 1, 3
-    DO iDim = 1, 3
-      Knu_Ortho(iDim,jDim) = Dnu * Knu_Ortho(iDim,jDim)
-    END DO
+      DO iDim = 1, 3
+        Knu_Ortho(iDim,jDim) = Dnu * Knu_Ortho(iDim,jDim)
+      END DO
     END DO
 
   END SUBROUTINE ComputeMinerboPressure_Real
 
 
   SUBROUTINE ComputeMinerboPressureIncrement_Real &
-    ( DnuOld, InuOld_Ortho, dDnu, dInu_Ortho, PressureIncrement, Error &
-      , DnuNew_Option, InuNew_Ortho_Option &
-    )
+    ( DnuOld, InuOld_Ortho, dDnu, dInu_Ortho, PressureIncrement, Error, &
+      DnuNew_Option, InuNew_Ortho_Option )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
 
-    ! Finite pressure identity, design pressureremainder/closurebinding.
-    ! Preserve dDnu and dInu_Ortho separately from absolute states.
-    ! RatioChange uses dInu_Ortho/dDnu and the larger of DnuOld/DnuNew.
-    ! The matching homogeneous pressure identity avoids dividing by a
-    ! depleted population and then multiplying by the larger population.
-    REAL(DP), INTENT(in) :: DnuOld, InuOld_Ortho(3), dDnu, dInu_Ortho(3)
-    REAL(DP), INTENT(out) :: PressureIncrement(3,3)
-    INTEGER, INTENT(out) :: Error
-    REAL(DP) :: RatioOld(3), RatioNew(3), RatioChange(3), NormOld, NormNew, NormChange, InuNew_Ortho(3)
-    REAL(DP) :: DnuNew, CoefficientNew, CoefficientChange, SquareChange, TensorOld, TensorChange
-    REAL(DP) :: TensorNew(3,3), UnitPressureOld(3,3), OldPressure(3,3)
-    INTEGER :: iDim, jDim
-    ! DnuNew_Option/InuNew_Ortho_Option are the already constructed
-    ! candidate number and orthonormal flux, dimensionless. Supply both or
-    ! neither; Error=1 reports an incomplete pair. When absent, compute them
-    ! as DnuOld+dDnu and InuOld_Ortho+dInu_Ortho. The independent dDnu and
-    ! dInu_Ortho are never reconstructed by subtracting absolute states.
+    ! Finite pressure identity (design pressureremainder/closurebinding).
+    ! Preserves dDnu and dInu_Ortho independently from absolute states, dividing
+    ! by MAX(DnuOld, DnuNew) to avoid amplifying numerator roundoff on depletion.
+
+    REAL(DP), INTENT(in)           :: DnuOld, InuOld_Ortho(3), dDnu, dInu_Ortho(3)
+    REAL(DP), INTENT(out)          :: PressureIncrement(3,3)
+    INTEGER,  INTENT(out)          :: Error
     REAL(DP), INTENT(in), OPTIONAL :: DnuNew_Option, InuNew_Ortho_Option(3)
 
-    PressureIncrement=Zero
-    Error=1
-    IF((PRESENT(DnuNew_Option)).NEQV.(PRESENT(InuNew_Ortho_Option)))RETURN
-    CALL ComputeMinerboRatio_Real(DnuOld,InuOld_Ortho,RatioOld,NormOld,Error)
-    IF(Error /= 0)RETURN
-    IF(PRESENT(DnuNew_Option))THEN
-      DnuNew=DnuNew_Option
-      InuNew_Ortho=InuNew_Ortho_Option
+    INTEGER  :: iDim, jDim
+    REAL(DP) :: RatioOld(3), RatioNew(3), RatioChange(3), InuNew_Ortho(3)
+    REAL(DP) :: NormOld, NormNew, NormChange, DnuNew
+    REAL(DP) :: CoefficientNew, CoefficientChange, SquareChange, TensorOld, TensorChange
+    REAL(DP) :: TensorNew(3,3), UnitPressureOld(3,3), OldPressure(3,3)
+
+    PressureIncrement = Zero
+    Error             = 1
+    IF ( PRESENT( DnuNew_Option ) .NEQV. PRESENT( InuNew_Ortho_Option ) ) RETURN
+
+    CALL ComputeMinerboRatio_Real( DnuOld, InuOld_Ortho, RatioOld, NormOld, Error )
+    IF ( Error /= 0 ) RETURN
+
+    IF ( PRESENT( DnuNew_Option ) ) THEN
+      DnuNew       = DnuNew_Option
+      InuNew_Ortho = InuNew_Ortho_Option
     ELSE
-      DnuNew=DnuOld+dDnu
-      InuNew_Ortho=InuOld_Ortho+dInu_Ortho
+      DnuNew       = DnuOld + dDnu
+      InuNew_Ortho = InuOld_Ortho + dInu_Ortho
     END IF
-    CALL ComputeMinerboRatio_Real(DnuNew,InuNew_Ortho,RatioNew,NormNew,Error)
-    IF(Error /= 0)RETURN
-    IF(DnuOld==Zero)THEN
-      CALL ComputeMinerboPressure_Real(DnuNew,InuNew_Ortho,PressureIncrement,Error)
+
+    CALL ComputeMinerboRatio_Real( DnuNew, InuNew_Ortho, RatioNew, NormNew, Error )
+    IF ( Error /= 0 ) RETURN
+
+    IF ( DnuOld == Zero ) THEN
+      CALL ComputeMinerboPressure_Real( DnuNew, InuNew_Ortho, PressureIncrement, Error )
       RETURN
     END IF
-    IF(DnuNew==Zero)THEN
-      CALL ComputeMinerboPressure_Real(DnuOld,InuOld_Ortho,OldPressure,Error)
-      PressureIncrement=-OldPressure
+    IF ( DnuNew == Zero ) THEN
+      CALL ComputeMinerboPressure_Real( DnuOld, InuOld_Ortho, OldPressure, Error )
+      PressureIncrement = -OldPressure
       RETURN
     END IF
-    ! RatioNew/NormNew were validated above for this identical absolute state.
-    CALL ComputeMinerboTensorFromRatio_Real(RatioNew,NormNew,TensorNew)
-    IF(DnuNew>=DnuOld)THEN
-      RatioChange=(dInu_Ortho-RatioOld*dDnu)/DnuNew
+
+    CALL ComputeMinerboTensorFromRatio_Real( RatioNew, NormNew, TensorNew )
+    IF ( DnuNew >= DnuOld ) THEN
+      RatioChange = ( dInu_Ortho - RatioOld * dDnu ) / DnuNew
     ELSE
-      ! The equivalent ratio identity divides by DnuOld on depletion.
-      ! DnuOld/DnuNew can be enormous in an emptied spectral tail; using
-      ! DnuNew here would amplify numerator roundoff by that same ratio.
-      RatioChange=(dInu_Ortho-RatioNew*dDnu)/DnuOld
-      CALL ComputeMinerboTensorFromRatio_Real(RatioOld,NormOld,UnitPressureOld)
+      RatioChange = ( dInu_Ortho - RatioNew * dDnu ) / DnuOld
+      CALL ComputeMinerboTensorFromRatio_Real( RatioOld, NormOld, UnitPressureOld )
     END IF
-    SquareChange=DOT_PRODUCT(RatioChange,RatioNew+RatioOld)
-    NormChange=Zero
-    IF(NormOld+NormNew>Zero)NormChange=SquareChange/(NormOld+NormNew)
-    CoefficientNew=(Three-NormNew+Three*NormNew*NormNew)/Five
-    CoefficientChange=NormChange*(-One+Three*(NormOld+NormNew))/Five
-    DO jDim=1,3
-    DO iDim=1,3
-      TensorOld=RatioOld(iDim)*RatioOld(jDim)
-      TensorChange=RatioChange(iDim)*RatioNew(jDim)+RatioOld(iDim)*RatioChange(jDim)
-      IF(iDim == jDim)THEN
-        TensorOld=TensorOld-NormOld*NormOld/Three
-        TensorChange=TensorChange-SquareChange/Three
-      END IF
-      IF(DnuNew>=DnuOld)THEN
-        PressureIncrement(iDim,jDim)=dDnu*TensorNew(iDim,jDim) &
-          +DnuOld*(CoefficientNew*TensorChange+CoefficientChange*TensorOld)
-      ELSE
-        ! UnitPressureOld is the existing Minerbo tensor at RatioOld.
-        ! The same unit-tensor change is multiplied by the smaller DnuNew;
-        ! dDnu remains the supplied independent finite density increment.
-        PressureIncrement(iDim,jDim)=dDnu*UnitPressureOld(iDim,jDim) &
-          +DnuNew*(CoefficientNew*TensorChange+CoefficientChange*TensorOld)
-      END IF
+
+    SquareChange = DOT_PRODUCT( RatioChange, RatioNew + RatioOld )
+    NormChange   = Zero
+    IF ( NormOld + NormNew > Zero ) NormChange = SquareChange / ( NormOld + NormNew )
+    CoefficientNew    = ( Three - NormNew + Three * NormNew * NormNew ) / Five
+    CoefficientChange = NormChange * ( -One + Three * ( NormOld + NormNew ) ) / Five
+
+    DO jDim = 1, 3
+      DO iDim = 1, 3
+        TensorOld    = RatioOld(iDim) * RatioOld(jDim)
+        TensorChange = RatioChange(iDim) * RatioNew(jDim) + RatioOld(iDim) * RatioChange(jDim)
+        IF ( iDim == jDim ) THEN
+          TensorOld    = TensorOld    - NormOld * NormOld / Three
+          TensorChange = TensorChange - SquareChange / Three
+        END IF
+        IF ( DnuNew >= DnuOld ) THEN
+          PressureIncrement(iDim,jDim) = dDnu * TensorNew(iDim,jDim) &
+            + DnuOld * ( CoefficientNew * TensorChange + CoefficientChange * TensorOld )
+        ELSE
+          PressureIncrement(iDim,jDim) = dDnu * UnitPressureOld(iDim,jDim) &
+            + DnuNew * ( CoefficientNew * TensorChange + CoefficientChange * TensorOld )
+        END IF
+      END DO
     END DO
+
+    DO jDim = 1, 3
+      DO iDim = 1, 3
+        IF ( .NOT. IsFiniteClosureInput( PressureIncrement(iDim,jDim) ) ) Error = 4
+      END DO
     END DO
-    IF(.NOT.(ALL(IsFiniteClosureInput(PressureIncrement))))Error=4
-    IF(Error /= 0)RETURN
+
   END SUBROUTINE ComputeMinerboPressureIncrement_Real
 
 
