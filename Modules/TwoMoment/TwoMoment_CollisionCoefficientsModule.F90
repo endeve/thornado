@@ -43,11 +43,12 @@ MODULE TwoMoment_CollisionCoefficientsModule
   USE wlLeptonicOpacityTableModule, ONLY: &
     LookupMixedLeptonKernels, LookupMixedLeptonKernelGrid
   USE wlGeneralLeptonScatteringModuleThornadoInterface, ONLY: &
-    CalculateAllPhout
+    CalculateAllPhout, &
+    CalculateDirectLeptonGrid_L0
   USE wlEosConstantsModule, ONLY: &
     mmu
   USE wlSemiLeptonicOpacityModule2D, ONLY: &
-    OpacityCC2D
+    AmpCoeffsType, Calc_AmpCoeffs, OpacityCC2D_Reactions
   USE DiscreteEquilibriumModule, ONLY: &
     LimitEquilibriumValues
   USE wlOpacityFieldsModule, ONLY: &
@@ -55,7 +56,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   USE wlNeutralCurrentCorrectionsModule, ONLY: &
     ComputeNCManyBodyCorrection
   USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
-    BalanceEmissionCoefficient, BalanceReactionPair, &
+    BalanceEmissionCoefficient, BalanceReactionPair, CombineCollisionRates, &
+    nMaxStackBins, &
     CollisionPointType, CollisionRatesType, CollisionStageType, &
     CollisionRequestType, CollisionEvaluationType, CollisionStatusType, &
     iC_Iso, iC_NES, iC_NMS, CollisionProcessIndex, &
@@ -466,9 +468,13 @@ CONTAINS
   END SUBROUTINE EnsureChemicalPotentials
 
 
-  SUBROUTINE EvaluateCoefficients( Stage, T_Guess, Ye, Ym, V, Request, Workspace, Evaluation, Status )
+  SUBROUTINE EvaluateCoefficients &
+    ( Stage, T_Guess, Ye, Ym, V, Request, Workspace, Evaluation, Status, &
+      HaveCachedState_Option, LastT_Option, LastYe_Option, LastYm_Option )
     ! Recover temperature T from Request%SpecificEnergy when requested, then evaluate
     ! limited Fermi-Dirac equilibrium targets and enabled collision rates at (D, T, Ye, Ym, V).
+    ! When HaveCachedState_Option is .TRUE. and the recovered (T, Ye, Ym) matches the cached
+    ! state, redundant equilibrium and microphysics recomputations are skipped exactly.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -480,11 +486,14 @@ CONTAINS
     TYPE(CollisionRateWorkspaceType), INTENT(inout) :: Workspace
     TYPE(CollisionEvaluationType),    INTENT(inout) :: Evaluation
     TYPE(CollisionStatusType),        INTENT(out)   :: Status
+    LOGICAL,  OPTIONAL,               INTENT(in)    :: HaveCachedState_Option
+    REAL(DP), OPTIONAL,               INTENT(in)    :: LastT_Option, LastYe_Option, LastYm_Option
 
     TYPE(EOSCacheType) :: EOSCache
     REAL(DP) :: D, T
-    REAL(DP) :: CellMeans(SIZE(Stage%Energy,2), Stage%nSpecies)
-    INTEGER  :: Error, nBins
+    REAL(DP) :: CellMeans(nMaxStackBins, 6)
+    INTEGER  :: Error, nBins, nCells
+    LOGICAL  :: NeedEq, NeedMicro
 
     D = Stage%D_In
     T = T_Guess
@@ -505,18 +514,34 @@ CONTAINS
       END IF
     END IF
 
+    NeedEq    = Request%NeedEquilibrium
+    NeedMicro = Request%NeedMicrophysics
+    IF ( PRESENT(HaveCachedState_Option) .AND. PRESENT(LastT_Option) &
+         .AND. PRESENT(LastYe_Option) .AND. PRESENT(LastYm_Option) ) THEN
+      IF ( HaveCachedState_Option .AND. Evaluation%EquilibriumReady .AND. Evaluation%RatesReady ) THEN
+        IF ( T == LastT_Option .AND. Ye == LastYe_Option .AND. Ym == LastYm_Option ) THEN
+          NeedEq    = .FALSE.
+          NeedMicro = .FALSE.
+        END IF
+      END IF
+    END IF
+
     Status            = CollisionStatusType()
     Status%PointIndex = Stage%PointIndex
     Status%Operation  = 'physical EOS, limited target and coefficient evaluation'
     Status%Reason     = 'Invalid or unallocated stage/evaluation storage.'
 
-    Evaluation%ValuesReady        = .FALSE.
-    Evaluation%EquilibriumReady   = .FALSE.
-    Evaluation%RatesReady         = .FALSE.
-    Evaluation%ActualCoefficients = .FALSE.
+    Evaluation%ValuesReady = .FALSE.
+    IF ( NeedEq .OR. NeedMicro ) Evaluation%EquilibriumReady = .FALSE.
+    IF ( NeedMicro ) THEN
+      Evaluation%RatesReady         = .FALSE.
+      Evaluation%ActualCoefficients = .FALSE.
+    END IF
 
-    nBins = Stage%nEnergy * Stage%nSpecies
-    IF ( nBins < 1 .OR. Stage%nDOFE /= SIZE(Stage%Energy,1) .OR. Stage%nDOFX < 1 ) RETURN
+    nBins  = Stage%nEnergy * Stage%nSpecies
+    nCells = SIZE(Stage%Energy, 2)
+    IF ( nBins < 1 .OR. nBins > nMaxStackBins .OR. nCells > nMaxStackBins &
+         .OR. Stage%nDOFE /= SIZE(Stage%Energy,1) .OR. Stage%nDOFX < 1 ) RETURN
     IF ( .NOT. ASSOCIATED(Evaluation%Point%TargetValues) .OR. .NOT. ASSOCIATED(Evaluation%Point%Vacancies) ) RETURN
     IF ( SIZE(Evaluation%Point%TargetValues) /= nBins .OR. SIZE(Evaluation%Point%Vacancies) /= nBins ) RETURN
     IF ( .NOT. ASSOCIATED(Evaluation%StructuralTargetZero) ) RETURN
@@ -534,12 +559,12 @@ CONTAINS
     EOSCache%Log10T = LOG10( T / Kelvin )
 
     Evaluation%SpecificEnergy = Request%SpecificEnergy
-    IF ( Request%NeedEquilibrium .OR. Request%NeedMicrophysics ) THEN
+    IF ( NeedEq .OR. NeedMicro ) THEN
       Status%TargetEvaluations = Status%TargetEvaluations + 1
       CALL ComputeDiscreteTarget &
         ( D, T, Ye, Ym, Stage%Energy, Stage%QuadratureWeights, Stage%Reconstruction, &
           Stage%ActiveMatter(1), Stage%ActiveMatter(2), Stage%Cap, EOSCache, &
-          Evaluation%Point, CellMeans, Evaluation%MuonChemicalPotential, &
+          Evaluation%Point, CellMeans(1:nCells, 1:Stage%nSpecies), Evaluation%MuonChemicalPotential, &
           Evaluation%MuonZeroCapacity, Error )
       IF ( Error /= 0 ) THEN
         Status%Code   = Error
@@ -550,7 +575,7 @@ CONTAINS
       Evaluation%StructuralTargetZero = .FALSE.
     END IF
 
-    IF ( Request%NeedMicrophysics ) THEN
+    IF ( NeedMicro ) THEN
       Status%CoefficientEvaluations = Status%CoefficientEvaluations + 1
       CALL ComputeCollisionRates &
         ( D, T, Ye, Ym, Stage%NumberWeights, Evaluation%Point, Evaluation%StructuralTargetZero, &
@@ -589,7 +614,7 @@ CONTAINS
     REAL(DP),                 INTENT(out)   :: CellMeans(:,:), MuonChemicalPotential, MuonZeroCapacity
     INTEGER,                  INTENT(out)   :: Error
 
-    REAL(DP), POINTER :: SpeciesValues(:,:)
+    REAL(DP), POINTER :: SpeciesValues(:,:), SpeciesVacancies(:,:)
     REAL(DP) :: TargetMuE, TargetMuM, MuNu, Chirality, Occupied, Vacancy, Arg, f0_Max
     INTEGER  :: nNodes, nElements, nE, nSpecies, iSpecies, iElem, iNode, iFirst, iLast, iFamily, iBin
     LOGICAL  :: ChargedActive(2)
@@ -651,16 +676,23 @@ CONTAINS
 
       iFirst = (iSpecies - 1) * nE + 1
       iLast  = iSpecies * nE
-      SpeciesValues(1:nNodes, 1:nElements) => Point%TargetValues(iFirst:iLast)
+      SpeciesValues(1:nNodes, 1:nElements)    => Point%TargetValues(iFirst:iLast)
+      SpeciesVacancies(1:nNodes, 1:nElements) => Point%Vacancies(iFirst:iLast)
 
       DO iElem = 1, nElements
         DO iNode = 1, nNodes
-          Occupied = FermiDirac_Scalar( Energy(iNode,iElem), MuNu, EOSCache%kT )
-          SpeciesValues(iNode,iElem) = Occupied
+          Arg = (Energy(iNode,iElem) - MuNu) / EOSCache%kT
+          IF ( Arg >= 0.0_DP ) THEN
+            Occupied = FermiDirac_Scalar( Energy(iNode,iElem), MuNu, EOSCache%kT )
+            Vacancy  = 1.0_DP - Occupied
+          ELSE
+            Vacancy  = FermiDirac_Scalar( -Energy(iNode,iElem), -MuNu, EOSCache%kT )
+            Occupied = 1.0_DP - Vacancy
+          END IF
+          SpeciesValues(iNode,iElem)    = Occupied
+          SpeciesVacancies(iNode,iElem) = Vacancy
           IF ( Point%BoundMuonCoefficients ) THEN
-            iBin    = iFirst + (iElem - 1) * nNodes + iNode - 1
-            Vacancy = FermiDirac_Scalar( -Energy(iNode,iElem), -MuNu, EOSCache%kT )
-            Arg     = (Energy(iNode,iElem) - MuNu) / EOSCache%kT
+            iBin = iFirst + (iElem - 1) * nNodes + iNode - 1
             IF ( Occupied > 0.0_DP ) THEN
               Point%LogFermiDirac(iBin) = LOG(Occupied)
             ELSE
@@ -676,9 +708,9 @@ CONTAINS
       END DO
 
       CALL LimitEquilibriumValues( Energy, QuadratureWeights, Reconstruction, SpeciesValues, &
-                                   f0_Max, CellMeans(:,iSpecies), Error )
+                                   f0_Max, CellMeans(:,iSpecies), Error, &
+                                   Vacancies_Option = SpeciesVacancies )
       IF ( Error /= 0 ) RETURN
-      Point%Vacancies(iFirst:iLast) = 1.0_DP - Point%TargetValues(iFirst:iLast)
     END DO
 
     Error = 0
@@ -732,6 +764,8 @@ CONTAINS
                                            Workspace%CanonicalIMD, Workspace%SpectralEnabled(iProc_IMD), Rates, Error )
       IF ( Error /= 0 ) RETURN
     END IF
+
+    CALL CombineCollisionRates( nE, nSpecies, Workspace%SpectralEnabled, Rates )
 
     Error = 0
   END SUBROUTINE ComputeCollisionRates
@@ -823,14 +857,19 @@ CONTAINS
     INTEGER,                          INTENT(out)   :: Error
     REAL(DP),                         INTENT(inout), OPTIONAL :: SigmaByProcess_Option(:,:)
 
-    REAL(DP) :: Odds(SIZE(NumberWeights)), InvOdds(SIZE(NumberWeights))
+    REAL(DP) :: Odds(nMaxStackBins), InvOdds(nMaxStackBins)
     REAL(DP) :: KernelScale, wE2, OddsB, RawLoss, KernelVal, EventRatio
-    INTEGER  :: nE, nSpecies, nFamilies, iE1, iE2, iS, iS1, iS2, iCh, iA, iB, iBin, iPart
+    INTEGER  :: nE, nSpecies, nFamilies, nBins, iE1, iE2, iS, iS1, iS2, iCh, iA, iB, iBin, iPart
     LOGICAL  :: LeptonEnabled(5), InteriorTarget
 
     nE        = Workspace%nEnergy
     nSpecies  = Workspace%nSpecies
     nFamilies = nSpecies / 2
+    nBins     = nE * nSpecies
+    IF ( nBins > nMaxStackBins .OR. SIZE(NumberWeights) /= nBins ) THEN
+      Error = 1
+      RETURN
+    END IF
 
     Rates%ScatGain = 0.0_DP
     Rates%ScatLoss = 0.0_DP
@@ -854,11 +893,11 @@ CONTAINS
       InteriorTarget = (MINVAL(Point%TargetValues) * MINVAL(Point%Vacancies)) >= TINY(1.0_DP)
     END IF
     IF ( InteriorTarget ) THEN
-      Odds    = Point%TargetValues / Point%Vacancies
-      InvOdds = Point%Vacancies    / Point%TargetValues
+      Odds(1:nBins)    = Point%TargetValues / Point%Vacancies
+      InvOdds(1:nBins) = Point%Vacancies    / Point%TargetValues
     ELSE
-      Odds    = 0.0_DP
-      InvOdds = 0.0_DP
+      Odds(1:nBins)    = 0.0_DP
+      InvOdds(1:nBins) = 0.0_DP
     END IF
 
     LeptonEnabled = [ Workspace%SpectralEnabled(iProc_NES) .AND. Workspace%GeneralNES, &
@@ -876,7 +915,7 @@ CONTAINS
       CALL AssembleScatteringRates( iScat_NNS, .FALSE., .FALSE., KernelScale, Workspace%Kernel, &
                                     Workspace%Couplings, NumberWeights, Workspace%OpacityWeights, &
                                     Workspace%Energy, T, Point, StructuralZero, &
-                                    InteriorTarget, Odds, InvOdds, Rates%ScatGain, Rates%ScatLoss, Error )
+                                    InteriorTarget, Odds(1:nBins), InvOdds(1:nBins), Rates%ScatGain, Rates%ScatLoss, Error )
       IF ( Error /= 0 ) RETURN
       IF ( PRESENT(SigmaByProcess_Option) ) THEN
         CALL AddScatteringDiagonal( iProc_NNS, Workspace%Kernel, Workspace%Couplings, KernelScale, &
@@ -894,7 +933,7 @@ CONTAINS
         CALL AssembleScatteringRates( iScat_NES, .TRUE., .FALSE., 1.0_DP, Workspace%Scattering(:,:,:,1), &
                                       Workspace%Couplings, NumberWeights, Workspace%OpacityWeights, &
                                       Workspace%Energy, T, Point, StructuralZero, &
-                                      InteriorTarget, Odds, InvOdds, Rates%ScatGain, Rates%ScatLoss, Error )
+                                      InteriorTarget, Odds(1:nBins), InvOdds(1:nBins), Rates%ScatGain, Rates%ScatLoss, Error )
         IF ( Error /= 0 ) RETURN
       ELSE
         CALL ComputeNESPairNuPairKernels( iProc_NES, D, T, Ye, Ym, EOSCache, Workspace%Kernel, Error )
@@ -903,7 +942,7 @@ CONTAINS
         CALL AssembleScatteringRates( iScat_NES, .FALSE., .TRUE., KernelScale, Workspace%Kernel, &
                                       Workspace%Couplings, NumberWeights, Workspace%OpacityWeights, &
                                       Workspace%Energy, T, Point, StructuralZero, &
-                                      InteriorTarget, Odds, InvOdds, Rates%ScatGain, Rates%ScatLoss, Error )
+                                      InteriorTarget, Odds(1:nBins), InvOdds(1:nBins), Rates%ScatGain, Rates%ScatLoss, Error )
         IF ( Error /= 0 ) RETURN
         IF ( PRESENT(SigmaByProcess_Option) ) THEN
           CALL AddScatteringDiagonal( iProc_NES, Workspace%Kernel, Workspace%Couplings, KernelScale, &
@@ -921,7 +960,7 @@ CONTAINS
       CALL AssembleScatteringRates( iScat_NMS, .TRUE., .FALSE., 1.0_DP, Workspace%Scattering(:,:,:,2), &
                                     Workspace%Couplings, NumberWeights, Workspace%OpacityWeights, &
                                     Workspace%Energy, T, Point, StructuralZero, &
-                                    InteriorTarget, Odds, InvOdds, Rates%ScatGain, Rates%ScatLoss, Error )
+                                    InteriorTarget, Odds(1:nBins), InvOdds(1:nBins), Rates%ScatGain, Rates%ScatLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
@@ -931,7 +970,7 @@ CONTAINS
       IF ( Error /= 0 ) RETURN
       CALL AssemblePairRates( iPair_Pair, .TRUE., GetCollisionKernelScale(iProc_Pair), Workspace%Kernel, &
                               Workspace%Couplings, NumberWeights, Workspace%OpacityWeights, Point, &
-                              StructuralZero, InteriorTarget, Odds, Rates%PairGain, Rates%PairLoss, Error )
+                              StructuralZero, InteriorTarget, Odds(1:nBins), Rates%PairGain, Rates%PairLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
@@ -940,7 +979,7 @@ CONTAINS
       IF ( Error /= 0 ) RETURN
       CALL AssemblePairRates( iPair_NuPair, .TRUE., GetCollisionKernelScale(iProc_NuPair), Workspace%Kernel, &
                               Workspace%NuPairCouplings, NumberWeights, Workspace%OpacityWeights, Point, &
-                              StructuralZero, InteriorTarget, Odds, Rates%PairGain, Rates%PairLoss, Error )
+                              StructuralZero, InteriorTarget, Odds(1:nBins), Rates%PairGain, Rates%PairLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
@@ -950,20 +989,20 @@ CONTAINS
       IF ( Error /= 0 ) RETURN
       CALL AssemblePairRates( iPair_Brem, .FALSE., GetCollisionKernelScale(iProc_Brem), Workspace%Kernel, &
                               Workspace%Couplings, NumberWeights, Workspace%OpacityWeights, Point, &
-                              StructuralZero, InteriorTarget, Odds, Rates%PairGain, Rates%PairLoss, Error )
+                              StructuralZero, InteriorTarget, Odds(1:nBins), Rates%PairGain, Rates%PairLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
     ! 7 & 8. LFE and LFC (cross-family flavor exchange/conversion, PreserveGain = .TRUE.)
     IF ( Workspace%SpectralEnabled(iProc_LFE) ) THEN
       CALL AssembleFlavorTransferRates( iProc_LFE, iFlav_LFE, D, T, Ye, Ym, EOSCache, Workspace, NumberWeights, &
-                                        Point, StructuralZero, InteriorTarget, Odds, InvOdds, &
+                                        Point, StructuralZero, InteriorTarget, Odds(1:nBins), InvOdds(1:nBins), &
                                         Rates%FlavorGain, Rates%FlavorLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
     IF ( Workspace%SpectralEnabled(iProc_LFC) ) THEN
       CALL AssembleFlavorTransferRates( iProc_LFC, iFlav_LFC, D, T, Ye, Ym, EOSCache, Workspace, NumberWeights, &
-                                        Point, StructuralZero, InteriorTarget, Odds, InvOdds, &
+                                        Point, StructuralZero, InteriorTarget, Odds(1:nBins), InvOdds(1:nBins), &
                                         Rates%FlavorGain, Rates%FlavorLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
@@ -1366,14 +1405,10 @@ CONTAINS
     TYPE(CollisionRateWorkspaceType), INTENT(inout) :: Workspace
     INTEGER,                          INTENT(out)   :: Error
 
-    REAL(DP) :: NativeKernelScale, DirectPhi(iIMD_Nub_Forward,1)
+    REAL(DP) :: NativeKernelScale
     INTEGER(INT64) :: ValueFailure
-    INTEGER  :: nE, nS, iPart, iS, iE, iOther, iCh, iProc, RawProc
+    INTEGER  :: nE, nS, iPart, iS, iE, iCh
     LOGICAL  :: DirectEnabled(5), TableEnabled(5), NeedE, NeedM, ChargedChannel, GridOK
-    LOGICAL  :: Wanted(iIMD_Nub_Forward)
-    INTEGER, PARAMETER :: DirectCanonical(2,3) = RESHAPE( &
-      [iLFE_Nu_Forward, iLFE_Nub_Forward, iLFC_Nu_Forward, iLFC_Nub_Forward, &
-       iIMD_Nu_Forward, iIMD_Nub_Forward], [2,3] )
 
     nE = Workspace%nEnergy
     nS = Workspace%nSpecies
@@ -1391,44 +1426,9 @@ CONTAINS
     NativeKernelScale = 1.0_DP / (Centimeter * MeV**3)
 
     IF ( ANY(DirectEnabled) ) THEN
-      DO iOther = 1, nE
-        DO iE = 1, nE
-          Wanted = .FALSE.
-          IF ( iE >= iOther ) THEN
-            DO iPart = 1, 2
-              IF ( .NOT. DirectEnabled(iPart) ) CYCLE
-              DO iS = 1, nS
-                RawProc = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
-                Wanted(RawProc:RawProc+1) = .TRUE.
-              END DO
-            END DO
-          END IF
-          DO iProc = 1, 3
-            IF ( DirectEnabled(iProc+2) ) Wanted(DirectCanonical(:,iProc)) = .TRUE.
-          END DO
-          IF ( .NOT. ANY(Wanted) ) CYCLE
-
-          CALL CalculateAllPhout( iE, iOther, Workspace%EnergyMeV(iE), Workspace%EnergyMeV(iOther), &
-                                  EOSCache%T_MeV, EOSCache%MuE / MeV, EOSCache%MuM / MeV, &
-                                  DirectPhi, 1, ProcessMask_Option=Wanted )
-
-          IF ( iE >= iOther ) THEN
-            DO iPart = 1, 2
-              IF ( .NOT. DirectEnabled(iPart) ) CYCLE
-              DO iS = 1, nS
-                RawProc = 1 + 12 * (iPart - 1) + 2 * (iS - 1)
-                Workspace%Scattering(iOther,iE,iS,iPart) = (DirectPhi(RawProc,1) + DirectPhi(RawProc+1,1)) * NativeKernelScale
-              END DO
-            END DO
-          END IF
-          DO iProc = 1, 3
-            IF ( .NOT. DirectEnabled(iProc+2) ) CYCLE
-            DO iCh = 1, 2
-              Workspace%Flavor(iE,iOther,iCh,iProc) = DirectPhi(DirectCanonical(iCh,iProc),1) * NativeKernelScale
-            END DO
-          END DO
-        END DO
-      END DO
+      CALL CalculateDirectLeptonGrid_L0 &
+        ( Workspace%EnergyMeV, nE, nS, EOSCache%T_MeV, EOSCache%MuE / MeV, EOSCache%MuM / MeV, &
+          DirectEnabled, NativeKernelScale, Workspace%Scattering, Workspace%Flavor )
     END IF
 
     DO iPart = 1, 2
@@ -1496,15 +1496,17 @@ CONTAINS
     REAL(DP),           INTENT(out)   :: ChiMuon(:,:)
     INTEGER,            INTENT(out)   :: Error
 
+    TYPE(AmpCoeffsType) :: Coeffs1, Coeffs23
     REAL(DP) :: MassN, MassP, SelfEnergyN, SelfEnergyP, MuNu, MuM_MeV, MuN_MeV, MuP_MeV
-    REAL(DP) :: Absorption(3), RawValue, Argument, Chirality
-    INTEGER  :: iE, iReaction, iChiral
+    REAL(DP) :: Absorption(3), RawValue, Argument, Chirality, InvT_MeV, InvkT
+    INTEGER  :: nE, iE, iChiral
 
     ChiMuon = 0.0_DP
     Error   = 1
     IF ( EmAb_Muon_Method /= 2 ) RETURN
     IF ( .NOT. ALLOCATED(MuonCC_QuadratureNodes) .OR. .NOT. ALLOCATED(MuonCC_QuadratureWeights) ) RETURN
     IF ( SIZE(MuonCC_QuadratureNodes) /= nE_Muon_2D .OR. SIZE(MuonCC_QuadratureWeights) /= nE_Muon_2D ) RETURN
+    IF ( ANY(MuonCCCorrections < 0) .OR. ANY(MuonCCCorrections > 1) ) RETURN
 
     CALL EnsureChemicalPotentials( D, T, Ye, Ym, .FALSE., .TRUE., .TRUE., EOSCache, Error )
     IF ( Error /= 0 ) RETURN
@@ -1513,6 +1515,7 @@ CONTAINS
     CALL ComputeNeutronSelfEnergy_TABLE   ( D, T, Ye, Ym, SelfEnergyN )
     CALL ComputeProtonSelfEnergy_TABLE    ( D, T, Ye, Ym, SelfEnergyP )
 
+    nE          = SIZE(Energy)
     MuNu        = EOSCache%MuM - (EOSCache%MuN - EOSCache%MuP)
     MuM_MeV     = EOSCache%MuM / MeV
     MuN_MeV     = EOSCache%MuN / MeV
@@ -1521,20 +1524,25 @@ CONTAINS
     MassP       = MassP / MeV
     SelfEnergyN = SelfEnergyN / MeV
     SelfEnergyP = SelfEnergyP / MeV
+    IF ( EOSCache%T_MeV <= 0.0_DP .OR. MIN(MassN, MassP) <= 0.0_DP ) RETURN
+    InvT_MeV    = 1.0_DP / EOSCache%T_MeV
+    InvkT       = 1.0_DP / EOSCache%kT
 
-    DO iE = 1, SIZE(Energy)
-      DO iReaction = 1, 3
-        CALL OpacityCC2D( IncludeCorrections=MuonCCCorrections, ReactionIndex=iReaction, &
-                          Enu=EnergyMeV(iE), T=EOSCache%T_MeV, MuL=MuM_MeV, MuN=MuN_MeV, MuP=MuP_MeV, &
-                          MassL=mmu, MassN=MassN, MassP=MassP, UN=SelfEnergyN, UP=SelfEnergyP, &
-                          nE=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
-                          Opacity=Absorption(iReaction), Error=Error )
-        IF ( Error /= 0 ) RETURN
-      END DO
+    CALL Calc_AmpCoeffs( MassN, MassP, SelfEnergyN, SelfEnergyP,  1.0_DP, MuonCCCorrections, Coeffs1  )
+    CALL Calc_AmpCoeffs( MassP, MassN, SelfEnergyP, SelfEnergyN, -1.0_DP, MuonCCCorrections, Coeffs23 )
+
+    DO iE = 1, nE
+      CALL OpacityCC2D_Reactions( IncludeCorrections=MuonCCCorrections, Enu=EnergyMeV(iE), &
+                                  T=EOSCache%T_MeV, InvT=InvT_MeV, MuL=MuM_MeV, MuN=MuN_MeV, MuP=MuP_MeV, &
+                                  MassL=mmu, MassN=MassN, MassP=MassP, UN=SelfEnergyN, UP=SelfEnergyP, &
+                                  Coeffs1=Coeffs1, Coeffs23=Coeffs23, nQuad=nE_Muon_2D, &
+                                  Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
+                                  Absorption=Absorption, Error=Error )
+      IF ( Error /= 0 ) RETURN
       DO iChiral = 1, 2
         Chirality = MERGE( 1.0_DP, -1.0_DP, iChiral == 1 )
         RawValue  = MERGE( Absorption(1), Absorption(2) + Absorption(3), iChiral == 1 )
-        Argument  = (Chirality * MuNu - Energy(iE)) / EOSCache%kT
+        Argument  = (Chirality * MuNu - Energy(iE)) * InvkT
         IF ( .NOT. FermiScalingInRange( RawValue, Argument ) ) THEN
           Error = 4
           RETURN
@@ -1759,16 +1767,16 @@ CONTAINS
 
     REAL(DP) :: LogChi, LogEmissionBound, LogAbsorptionBound
     REAL(DP) :: LogLoss, LogGain, LogPhysicalRatio, LogDiscreteRatio, SelectedLogLoss, SelectedLogGain
-    REAL(DP) :: ChemicalDiff, RawLoss, LogMaxDP, InvThermal
-    REAL(DP) :: LogOdds(nE * nSpecies)
-    LOGICAL  :: ValidOdds(nE * nSpecies)
+    REAL(DP) :: ChemicalDiff, RawLoss, LogMaxDP, InvThermal, GainCandidate
+    REAL(DP) :: LogOdds(nMaxStackBins), OddsBin(nMaxStackBins)
+    LOGICAL  :: ValidOdds(nMaxStackBins)
     INTEGER  :: iBin, iSpecies, iCh, iS1, iS2, iE1, iE2, FirstBin, SecondBin
 
     IF ( .NOT. Point%BoundMuonCoefficients ) THEN
       Error = 0
       RETURN
     END IF
-    IF ( Point%ThermalEnergy <= 0.0_DP .OR. SIZE(Energy) /= nE ) THEN
+    IF ( Point%ThermalEnergy <= 0.0_DP .OR. SIZE(Energy) /= nE .OR. nE * nSpecies > nMaxStackBins ) THEN
       Error = 1
       RETURN
     END IF
@@ -1795,10 +1803,12 @@ CONTAINS
 
     IF ( HaveIMD .AND. ASSOCIATED(CanonicalIMD) ) THEN
       LogOdds   = 0.0_DP
+      OddsBin   = 0.0_DP
       ValidOdds = .FALSE.
       DO iBin = 1, MIN(4, nSpecies) * nE
         IF ( Point%TargetValues(iBin) < 0.0_DP .OR. Point%Vacancies(iBin) <= 0.0_DP ) RETURN
         IF ( Point%TargetValues(iBin) > 0.0_DP ) THEN
+          OddsBin(iBin)   = Point%TargetValues(iBin) / Point%Vacancies(iBin)
           LogOdds(iBin)   = LOG(Point%TargetValues(iBin)) - LOG(Point%Vacancies(iBin))
           ValidOdds(iBin) = .TRUE.
         END IF
@@ -1822,9 +1832,20 @@ CONTAINS
               CYCLE
             END IF
             LogPhysicalRatio = (ChemicalDiff - Energy(iE1) - Energy(iE2)) * InvThermal
+            LogDiscreteRatio = LogOdds(FirstBin) + LogOdds(SecondBin)
+            ! Fast inactive-bound path: when LogPhysicalRatio >= LogDiscreteRatio,
+            ! SelectedLogLoss == LOG(RawLoss), avoiding LOG and two EXP calls
+            ! whenever the product RawLoss * Odds(FirstBin) * Odds(SecondBin) is in normal range.
+            IF ( LogPhysicalRatio >= LogDiscreteRatio ) THEN
+              GainCandidate = ( RawLoss * OddsBin(FirstBin) ) * OddsBin(SecondBin)
+              IF ( GainCandidate > 0.0_DP .AND. IEEE_IS_FINITE(GainCandidate) ) THEN
+                Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) = GainCandidate
+                Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) = RawLoss
+                CYCLE
+              END IF
+            END IF
             LogLoss          = LOG(RawLoss)
             LogGain          = LogLoss + LogPhysicalRatio
-            LogDiscreteRatio = LogOdds(FirstBin) + LogOdds(SecondBin)
             SelectedLogLoss  = MIN( LogLoss, LogGain - LogDiscreteRatio )
             SelectedLogGain  = SelectedLogLoss + LogDiscreteRatio
             IF ( MAX(SelectedLogGain, SelectedLogLoss) > LogMaxDP ) RETURN

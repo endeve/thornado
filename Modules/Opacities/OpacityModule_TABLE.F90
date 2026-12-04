@@ -628,7 +628,8 @@ CONTAINS
       Error=0
       RETURN
     END IF
-    IF((.NOT.(ALLOCATED(LogEs_T))).OR.((.NOT.(ALLOCATED(LogDs_T))).OR.((.NOT.(ALLOCATED(LogTs_T))).OR.(.NOT.(ALLOCATED(Ys_T))))))RETURN
+    IF ( .NOT. ALLOCATED( LogEs_T ) .OR. .NOT. ALLOCATED( LogDs_T ) &
+         .OR. .NOT. ALLOCATED( LogTs_T ) .OR. .NOT. ALLOCATED( Ys_T ) ) RETURN
     IF((D<=0.0_DP).OR.(T<=0.0_DP))RETURN
     IF((ANY(EnergyCell<1)).OR.(ANY(EnergyCell>=SIZE(LogEs_T))))RETURN
     IF((ANY(EnergyFraction<0.0_DP)).OR.(ANY(EnergyFraction>1.0_DP)))RETURN
@@ -675,8 +676,10 @@ CONTAINS
           UnitsFactor=1.0_DP/(Centimeter*MeV**2)
           DO iMoment=1,2
           DO iChiral=1,2
-            CALL InterpolateEmAbIsoTable(Primary(:,2),Fractions(:,2), &
-                                                OffsetValue=OS_Iso(iChiral,iMoment),Table=Iso_T(:,:,:,:,iMoment,iChiral),Value=Value)
+            CALL InterpolateEmAbIsoTable &
+                   ( Primary(:,2), Fractions(:,2), &
+                     OffsetValue = OS_Iso(iChiral,iMoment), &
+                     Table = Iso_T(:,:,:,:,iMoment,iChiral), Value = Value )
             PhiIso(iE,iChiral,iMoment)=UnitsFactor*Value
           END DO
           END DO
@@ -893,7 +896,8 @@ CONTAINS
     nEnergy=SIZE(NodeEnergies)
     nNodes=SIZE(NodeWeights)
     IF((nNodes<2).OR.(nEnergy/=nNodes*SIZE(ElementWidths)))RETURN
-    IF((SIZE(Work%NodeValues)/=nEnergy).OR.((SIZE(Work%FineValues)/=EC_nE).OR.(SIZE(Work%ElementValues)/=SIZE(ElementWidths))))RETURN
+    IF ( SIZE( Work%NodeValues ) /= nEnergy .OR. SIZE( Work%FineValues ) /= EC_nE &
+         .OR. SIZE( Work%ElementValues ) /= SIZE( ElementWidths ) ) RETURN
     IF((EC_iNodeE_max<1).OR.((EC_iNodeE_max>nEnergy).OR.((EC_iE_max<1).OR.(EC_iE_max>SIZE(ElementWidths)))))RETURN
     IF((ANY(NodeEnergies<=0.0_DP)).OR.((ANY(ElementWidths<=0.0_DP)).OR.(ANY(NodeWeights<=0.0_DP))))RETURN
     IF((D<=0.0_DP).OR.((T<=0.0_DP).OR.(EC_dE<=0.0_DP)))RETURN
@@ -1123,7 +1127,9 @@ CONTAINS
       EquationOfStateTableName_Option, Verbose_Option, &
       EmAb_Muon_2D_WeakMagnetism_Option, EmAb_Muon_2D_Pseudoscalar_Option, &
       EmAb_Muon_2D_FormFactors_Option, &
-      OpacityTableName_NLS_Option, OpacityTableName_LF_Option, OpacityTableName_IMD_Option, UseGeneralNES_Option, LeptonicProcesses_Option )
+      OpacityTableName_NLS_Option, OpacityTableName_LF_Option, &
+      OpacityTableName_IMD_Option, UseGeneralNES_Option, &
+      LeptonicProcesses_Option )
 
     CHARACTER(LEN=*), INTENT(in), OPTIONAL :: OpacityTableName_EmAb_Option
     CHARACTER(LEN=*), INTENT(in), OPTIONAL :: OpacityTableName_Iso_Option

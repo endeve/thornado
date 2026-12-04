@@ -31,7 +31,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   USE TwoMoment_UtilitiesModule, ONLY: &
     InitializeIncomingRadiation, FinalizeIncomingRadiation, RecoverIncoming_TwoMoment
   USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
-    nC, iProc_NNS, iProc_NES, iProc_Pair, iProc_NuPair, iProc_Brem, iProc_NMS, &
+    nC, nMaxStackBins, iProc_NNS, iProc_NES, iProc_Pair, iProc_NuPair, iProc_Brem, iProc_NMS, &
     iProc_LFE, iProc_LFC, iProc_IMD, nPairProcesses, PairProcessID, &
     nFlavProcesses, FlavorProcessID, iFlav_IMD, &
     CollisionStageType, CollisionOptionsType, CollisionStageResultType, &
@@ -97,7 +97,8 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
     REAL(DP), POINTER, CONTIGUOUS :: PrimitiveStep(:,:) => NULL(), NativeStep(:,:) => NULL(), NativeDensityFactor(:,:) => NULL()
     REAL(DP), POINTER, CONTIGUOUS :: ProposalDeparture(:) => NULL(), NumberFactor(:) => NULL()
     REAL(DP), POINTER, CONTIGUOUS :: PopulationCorrection(:) => NULL(), FluxRatio(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: PressureReference(:,:,:) => NULL(), PressureChange(:,:,:) => NULL(), PressureBefore(:,:,:) => NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: PressureReference(:,:,:) => NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: PressureChange(:,:,:) => NULL(), PressureBefore(:,:,:) => NULL()
     REAL(DP), POINTER, CONTIGUOUS :: RecoveredNativeChange(:,:) => NULL(), CandidateLimitingNative(:,:) => NULL()
     REAL(DP), POINTER, CONTIGUOUS :: Production(:) => NULL(), Relaxation(:) => NULL()
     REAL(DP), POINTER, CONTIGUOUS :: AngularDamping(:) => NULL(), Damping(:,:) => NULL()
@@ -113,6 +114,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
     REAL(DP), POINTER, CONTIGUOUS :: FlavorDep(:) => NULL(), FlavorVac(:) => NULL()
     REAL(DP), POINTER, CONTIGUOUS :: TargetCoefficients(:,:) => NULL(), CoefficientCorrections(:,:) => NULL()
     REAL(DP), POINTER, CONTIGUOUS :: Breakpoint(:,:) => NULL(), ChargeValue(:,:) => NULL(), ChargeSlope(:,:) => NULL()
+    REAL(DP), POINTER, CONTIGUOUS :: FlavorBreaks(:) => NULL()
 
     REAL(DP) :: SelectedTemperature = Zero, CandidateLimitingMoments(7) = Zero
     REAL(DP) :: SourceByProcess(7,nC) = Zero, MuonDestruction(2) = Zero
@@ -174,7 +176,8 @@ CONTAINS
       Work%FlavorDep(nBins), Work%FlavorVac(nBins), &
       Work%TargetCoefficients(3,nBins), Work%CoefficientCorrections(3,nBins), &
       Work%Breakpoint(2*MaxFamBins+1,nTotalFamilies), Work%ChargeValue(2*MaxFamBins+1,nTotalFamilies), &
-      Work%ChargeSlope(2*MaxFamBins+2,nTotalFamilies), STAT=iStat )
+      Work%ChargeSlope(2*MaxFamBins+2,nTotalFamilies), &
+      Work%FlavorBreaks(2*(2*MaxFamBins+1)+2), STAT=iStat )
     IF ( iStat /= 0 ) THEN
       Status%Code   = 5
       Status%Reason = 'Could not allocate balanced solver workspace arrays.'
@@ -379,7 +382,7 @@ CONTAINS
 
     nReal = ( 9 + 4 * HistoryLength + nCol ) * nVar + HistoryLength &
           + 151 * nBins + 2 * nE + nS &
-          + ( 3 * nBreak + 1 ) * nTotalFamilies &
+          + ( 3 * nBreak + 1 ) * nTotalFamilies + ( 2 * nBreak + 2 ) &
           + CollisionRatesArenaSize( nE, nS, CollectProcessSources )
     IF ( CollectProcessSources ) nReal = nReal + 4 * nBins * nC
     IF ( BoundMuon )             nReal = nReal + 2 * nBins
@@ -558,6 +561,7 @@ CONTAINS
     CALL BindReal2D( RealArena, RealPos, nBreak,     nTotalFamilies, Work%Breakpoint )
     CALL BindReal2D( RealArena, RealPos, nBreak,     nTotalFamilies, Work%ChargeValue )
     CALL BindReal2D( RealArena, RealPos, nBreak + 1, nTotalFamilies, Work%ChargeSlope )
+    CALL BindReal1D( RealArena, RealPos, 2 * nBreak + 2,             Work%FlavorBreaks )
 
     CALL BindCollisionRates( nE, nS, Stage%CollectProcessSources, RealArena, RealPos, Work%Evaluation%Rates )
 
@@ -662,6 +666,7 @@ CONTAINS
       IF ( ASSOCIATED( Work%Breakpoint ) )              DEALLOCATE( Work%Breakpoint )
       IF ( ASSOCIATED( Work%ChargeValue ) )             DEALLOCATE( Work%ChargeValue )
       IF ( ASSOCIATED( Work%ChargeSlope ) )             DEALLOCATE( Work%ChargeSlope )
+      IF ( ASSOCIATED( Work%FlavorBreaks ) )            DEALLOCATE( Work%FlavorBreaks )
       IF ( ASSOCIATED( Work%Evaluation%Point%Occupations ) )          DEALLOCATE( Work%Evaluation%Point%Occupations )
       IF ( ASSOCIATED( Work%Evaluation%Point%ActualVacancies ) )      DEALLOCATE( Work%Evaluation%Point%ActualVacancies )
       IF ( ASSOCIATED( Work%Evaluation%Point%TargetValues ) )         DEALLOCATE( Work%Evaluation%Point%TargetValues )
@@ -691,7 +696,7 @@ CONTAINS
              Work%Direction, Work%DensityBefore, Work%DensityChange, Work%PopulationReference, &
              Work%PopulationNext, Work%PopulationDelta, Work%FlavorDep, Work%FlavorVac, &
              Work%TargetCoefficients, Work%CoefficientCorrections, Work%Breakpoint, &
-             Work%ChargeValue, Work%ChargeSlope, Work%Evaluation%Point%Occupations, &
+             Work%ChargeValue, Work%ChargeSlope, Work%FlavorBreaks, Work%Evaluation%Point%Occupations, &
              Work%Evaluation%Point%ActualVacancies, Work%Evaluation%Point%TargetValues, &
              Work%Evaluation%Point%Vacancies, Work%Evaluation%Point%Departures, &
              Work%Evaluation%Point%Flux, Work%Evaluation%Point%OccupationChanges, &
@@ -910,7 +915,9 @@ CONTAINS
       END IF
 
       CALL EvaluateCoefficients( Stage, Work%PhysicalState%T, Work%PhysicalState%Ye, Work%PhysicalState%Ym, &
-                                 Work%PhysicalState%V, Request, RateWork, Work%Evaluation, EvalStatus )
+                                 Work%PhysicalState%V, Request, RateWork, Work%Evaluation, EvalStatus, &
+                                 HaveCachedState_Option=HaveCoeffState, LastT_Option=LastCoeffT, &
+                                 LastYe_Option=LastCoeffYe, LastYm_Option=LastCoeffYm )
       Status%CoefficientCalls       = Status%CoefficientCalls + 1
       Status%CoefficientEvaluations = Status%CoefficientEvaluations + EvalStatus%CoefficientEvaluations
       Status%TargetEvaluations      = Status%TargetEvaluations + EvalStatus%TargetEvaluations
@@ -1066,6 +1073,14 @@ CONTAINS
     Result%InitialRadiationNorm       = Work%InitialRadiationNorm
     Result%FamilySource               = Work%FamilySource
     IF ( Stage%CollectProcessSources ) THEN
+      Work%SourceByProcess = Zero
+      Work%SpectralSourceByProcess = Zero
+      IF ( Work%Evaluation%RatesReady .AND. Work%Evaluation%ValuesReady ) THEN
+        CALL ComputeCollisionSources( Stage%nEnergy, Stage%nSpecies, Stage%Enabled, Stage%NumberWeights, &
+          Work%Evaluation%Point, Work%Evaluation%Rates, Work%Source(1,:), Work%Source(2:4,:), Error, &
+          FamilySource_Option=Work%FamilySource, EnergyWeights_Option=Stage%EnergyWeights, &
+          SourceByProcess_Option=Work%SourceByProcess, SpectralSourceByProcess_Option=Work%SpectralSourceByProcess )
+      END IF
       Result%SourceByProcess(:,:)            = Work%SourceByProcess(:,:)
       Result%SpectralSourceByProcess(:,:,:)  = Work%SpectralSourceByProcess(:,:,:)
     END IF
@@ -1280,15 +1295,7 @@ CONTAINS
       END DO
 
       Work%MuonDestruction = Zero
-      IF ( Stage%CollectProcessSources ) THEN
-        CALL ComputeCollisionSources( Stage%nEnergy, Stage%nSpecies, Stage%Enabled, Stage%NumberWeights, &
-          Point, Work%Evaluation%Rates, Work%Source(1,:), Work%Source(2:4,:), Error, &
-          FamilySource_Option=Work%FamilySource, Production_Option=Work%Production, &
-          Relaxation_Option=Work%Relaxation, AngularDamping_Option=Work%AngularDamping, &
-          EnergyWeights_Option=Stage%EnergyWeights, SourceInventory_Option=Work%SourceInventory, &
-          NativeSource_Option=Work%NativeSource, MuonDestruction_Option=Work%MuonDestruction, &
-          SourceByProcess_Option=Work%SourceByProcess, SpectralSourceByProcess_Option=Work%SpectralSourceByProcess )
-      ELSE IF ( Stage%ActiveMatter(2) ) THEN
+      IF ( Stage%ActiveMatter(2) ) THEN
         CALL ComputeCollisionSources( Stage%nEnergy, Stage%nSpecies, Stage%Enabled, Stage%NumberWeights, &
           Point, Work%Evaluation%Rates, Work%Source(1,:), Work%Source(2:4,:), Error, &
           FamilySource_Option=Work%FamilySource, Production_Option=Work%Production, &
@@ -1333,9 +1340,11 @@ CONTAINS
         Work%RecoveredNativeChange(2:4,iBin) = Work%FluxChange(:,iBin) + MATMUL( Work%PressureChange(:,:,iBin), Beta ) &
           + MATMUL( Work%PressureReference(:,:,iBin), BetaChg ) + Work%Incoming%NativeDefect(2:4,iBin)
 
-        ExchInc(1)   = Work%NativeChange(1,iBin) + AlphaVal + Work%Incoming%ExchangeDefect(1,iBin) - Work%Incoming%NativeDefect(1,iBin)
+        ExchInc(1)   = Work%NativeChange(1,iBin) + AlphaVal &
+          + Work%Incoming%ExchangeDefect(1,iBin) - Work%Incoming%NativeDefect(1,iBin)
         ExchInc(2:4) = Work%NativeChange(2:4,iBin) + Beta * Work%PhysicalState%Change(1,iBin) &
-          + BetaChg * Work%Incoming%Primitive(1,iBin) + Work%Incoming%ExchangeDefect(2:4,iBin) - Work%Incoming%NativeDefect(2:4,iBin)
+          + BetaChg * Work%Incoming%Primitive(1,iBin) &
+          + Work%Incoming%ExchangeDefect(2:4,iBin) - Work%Incoming%NativeDefect(2:4,iBin)
 
         FrameRem(1) = DOT_PRODUCT( BetaChg, Work%Incoming%Primitive(2:4,iBin) ) &
           + DOT_PRODUCT( Beta, Work%FluxChange(:,iBin) - Work%NativeChange(2:4,iBin) ) &
@@ -1408,16 +1417,17 @@ CONTAINS
     TYPE(CollisionStageType),          INTENT(in) :: Stage
     TYPE(BalancedSolverWorkspaceType), INTENT(in) :: Work
     INTEGER  :: iS, iComp, iFirst, iLast
-    REAL(DP) :: Values(Stage%nEnergy), NormVal
+    REAL(DP) :: Values(nMaxStackBins), NormVal
 
     NativeConsistencyPasses = .FALSE.
+    IF ( Stage%nEnergy > nMaxStackBins ) RETURN
     DO iS = 1, Stage%nSpecies
       iFirst = ( iS - 1 ) * Stage%nEnergy + 1
       iLast  = iS * Stage%nEnergy
       DO iComp = 1, nNativeMoments
-        Values = SQRT( Stage%NumberWeights(iFirst:iLast) ) &
+        Values(1:Stage%nEnergy) = SQRT( Stage%NumberWeights(iFirst:iLast) ) &
           * ( Work%RecoveredNativeChange(iComp,iFirst:iLast) - Work%NativeChange(iComp,iFirst:iLast) )
-        CALL VectorNorm2_Kernel( Stage%nEnergy, Values, 1, NormVal )
+        CALL VectorNorm2_Kernel( Stage%nEnergy, Values(1:Stage%nEnergy), 1, NormVal )
         IF ( .NOT. ( NormVal <= Stage%Rtol * Work%Metrics%SpeciesScale(iS) ) ) RETURN
       END DO
     END DO
@@ -1782,12 +1792,12 @@ CONTAINS
     REAL(DP), INTENT(in), OPTIONAL :: Departure_Option(nBins), MaterialResponse_Option, MaterialChange_Option
 
     INTEGER  :: nBreaks, iBin, iBreak, RefBreak
-    REAL(DP) :: PopDir(nBins), ActiveSlope(nBins), PopBefore, PopAfter, PopChg, PopDep
+    REAL(DP) :: PopDir(nMaxStackBins), ActiveSlope(nMaxStackBins), PopBefore, PopAfter, PopChg, PopDep
     REAL(DP) :: ChgTerm, LossSlope, MinAbs, MatResp, ChgW, MatW
 
     Error   = 1
     nBreaks = 2 * nBins + 1
-    IF ( nBins < 1 .OR. .NOT. ( TimeStep >= Zero .AND. DnuMax > Zero .AND. DnuMax <= One ) ) RETURN
+    IF ( nBins < 1 .OR. nBins > nMaxStackBins .OR. .NOT. ( TimeStep >= Zero .AND. DnuMax > Zero .AND. DnuMax <= One ) ) RETURN
     DO iBin = 1, nBins
       IF ( ABS( ChargeSign(iBin) ) /= One .OR. NumberWeights(iBin) <= Zero .OR. NumberFactor(iBin) <= Zero ) RETURN
       IF ( BinNumberWeight(iBin) < Zero .OR. DnuProposal(iBin) < Zero .OR. Chi(iBin) < Zero ) RETURN
@@ -1830,11 +1840,11 @@ CONTAINS
 
     CALL SortBreakpoints( nBreaks, Breakpoint, BreakpointBin, BreakpointAtCap )
 
-    ActiveSlope = Zero
+    ActiveSlope(1:nBins) = Zero
     DO iBin = 1, nBins
       IF ( ChargeSign(iBin) < Zero ) ActiveSlope(iBin) = BinNumberWeight(iBin)
     END DO
-    ChargeSlope(1) = SUM( ActiveSlope )
+    ChargeSlope(1) = SUM( ActiveSlope(1:nBins) )
     DO iBreak = 1, nBreaks
       iBin = BreakpointBin(iBreak)
       IF ( iBin == 0 ) THEN
@@ -1848,7 +1858,7 @@ CONTAINS
       ELSE
         ActiveSlope(iBin) = MERGE( BinNumberWeight(iBin) + LossSlope, Zero, ChargeSign(iBin) > Zero )
       END IF
-      ChargeSlope(iBreak+1) = SUM( ActiveSlope )
+      ChargeSlope(iBreak+1) = SUM( ActiveSlope(1:nBins) )
     END DO
 
     RefBreak = 1
@@ -2044,7 +2054,7 @@ CONTAINS
     INTEGER  :: iGrp, iLoc, iBin, iS, iPart, iPair, iFlav, iCh, iF, iSlot
     INTEGER  :: nE, nS, iFirst, iLast, iE1, iE2, iS1, iS2, iA, iB, SpIdx(2), LocSlot
     LOGICAL  :: StiffLoss, HaveDir, HasEmAb, HasFlav, StiffFam, HasFamPair, StB
-    REAL(DP) :: RelWeight(Stage%nSpecies), NumConst, NumLin, NumQuad
+    REAL(DP) :: RelWeight(nMaxSpecies), NumConst, NumLin, NumQuad
     REAL(DP) :: StepSign, MaxChg, BoundDist, RootFrac, NextConstr
     REAL(DP) :: Gain, Loss, Curr, LinCurr, QuadCurr, PopA, PopB, VacA, VacB, ChgA, ChgB
     REAL(DP) :: TB, VB, DepB, ConstV, LinV, QuadV, UpdDens
@@ -2124,32 +2134,62 @@ CONTAINS
           IF ( Work%SpeciesGroup(SpIdx(1)) == iGrp ) THEN
             iS1 = SpIdx(1)
             iS2 = SpIdx(2)
-            DO iPair = 1, nPairProcesses
-              IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
-              HasFamPair = .TRUE.
-              DO iE2 = 1, nE
-                iB = (iS2 - 1) * nE + iE2
-                PopB = Work%CappedPopulation(iB)
-                VacB = One - PopB
-                TB = Point%TargetValues(iB)
-                VB = Point%Vacancies(iB)
-                DepB = Work%CappedDeparture(iB)
-                StB = Work%InSterbenz(iB)
-                DO iE1 = 1, nE
-                  iA = (iS1 - 1) * nE + iE1
-                  PopA = Work%CappedPopulation(iA)
-                  VacA = One - PopA
-                  Gain = Rates%PairGain(iE1,iE2,iF,iPair)
-                  Loss = Rates%PairLoss(iE1,iE2,iF,iPair)
-                  Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
-                    Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, Work%CappedDeparture(iA), DepB )
-                  SpRes(1)     = SpRes(1)     - TimeStep * Curr
-                  SpRes(2)     = SpRes(2)     - TimeStep * Curr
-                  PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Work%Direction(iA)
-                  PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+            IF ( Rates%HasCombinedRates ) THEN
+              IF ( Rates%HasAnyPair ) THEN
+                HasFamPair = .TRUE.
+                DO iE2 = 1, nE
+                  iB = (iS2 - 1) * nE + iE2
+                  PopB = Work%CappedPopulation(iB)
+                  VacB = One - PopB
+                  TB = Point%TargetValues(iB)
+                  VB = Point%Vacancies(iB)
+                  DepB = Work%CappedDeparture(iB)
+                  StB = Work%InSterbenz(iB)
+                  DO iE1 = 1, nE
+                    iA = (iS1 - 1) * nE + iE1
+                    PopA = Work%CappedPopulation(iA)
+                    VacA = One - PopA
+                    Gain = Rates%TotalPairGain(iE1,iE2,iF)
+                    Loss = Rates%TotalPairLoss(iE1,iE2,iF)
+                    Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
+                      Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
+                      Work%CappedDeparture(iA), DepB )
+                    SpRes(1)     = SpRes(1)     - TimeStep * Curr
+                    SpRes(2)     = SpRes(2)     - TimeStep * Curr
+                    PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Work%Direction(iA)
+                    PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                  END DO
+                END DO
+              END IF
+            ELSE
+              DO iPair = 1, nPairProcesses
+                IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
+                HasFamPair = .TRUE.
+                DO iE2 = 1, nE
+                  iB = (iS2 - 1) * nE + iE2
+                  PopB = Work%CappedPopulation(iB)
+                  VacB = One - PopB
+                  TB = Point%TargetValues(iB)
+                  VB = Point%Vacancies(iB)
+                  DepB = Work%CappedDeparture(iB)
+                  StB = Work%InSterbenz(iB)
+                  DO iE1 = 1, nE
+                    iA = (iS1 - 1) * nE + iE1
+                    PopA = Work%CappedPopulation(iA)
+                    VacA = One - PopA
+                    Gain = Rates%PairGain(iE1,iE2,iF,iPair)
+                    Loss = Rates%PairLoss(iE1,iE2,iF,iPair)
+                    Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
+                      Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
+                      Work%CappedDeparture(iA), DepB )
+                    SpRes(1)     = SpRes(1)     - TimeStep * Curr
+                    SpRes(2)     = SpRes(2)     - TimeStep * Curr
+                    PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Work%Direction(iA)
+                    PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                  END DO
                 END DO
               END DO
-            END DO
+            END IF
           END IF
 
           IF ( Stage%Enabled(iProc_IMD) .AND. iF <= 2 ) THEN
@@ -2188,39 +2228,76 @@ CONTAINS
           IF ( .NOT. HasFamPair ) CYCLE
 
           IF ( iF <= 2 ) THEN
-            DO iFlav = 1, 2
-              IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
-              DO iCh = 1, 2
-                iS1 = iCh
-                iS2 = iCh + 2
-                IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
-                DO iE2 = 1, nE
-                  iB = (iS2 - 1) * nE + iE2
-                  PopB = Work%CappedPopulation(iB)
-                  VacB = One - PopB
-                  TB = Point%TargetValues(iB)
-                  VB = Point%Vacancies(iB)
-                  DepB = Work%CappedDeparture(iB)
-                  StB = Work%InSterbenz(iB)
-                  DO iE1 = 1, nE
-                    iA = (iS1 - 1) * nE + iE1
-                    PopA = Work%CappedPopulation(iA)
-                    VacA = One - PopA
-                    Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
-                    Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
-                    Curr = ComputeReactionCurrent( .FALSE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
-                      Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, Work%CappedDeparture(iA), DepB )
-                    IF ( iF == 1 ) THEN
-                      SpRes(iCh)     = SpRes(iCh)     - TimeStep * Curr
-                      FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Work%Direction(iA)
-                    ELSE
-                      SpRes(iCh)     = SpRes(iCh)     + TimeStep * Curr
-                      FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
-                    END IF
+            IF ( Rates%HasCombinedRates ) THEN
+              IF ( Rates%HasAnyFlavScat ) THEN
+                DO iCh = 1, 2
+                  iS1 = iCh
+                  iS2 = iCh + 2
+                  IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+                  DO iE2 = 1, nE
+                    iB = (iS2 - 1) * nE + iE2
+                    PopB = Work%CappedPopulation(iB)
+                    VacB = One - PopB
+                    TB = Point%TargetValues(iB)
+                    VB = Point%Vacancies(iB)
+                    DepB = Work%CappedDeparture(iB)
+                    StB = Work%InSterbenz(iB)
+                    DO iE1 = 1, nE
+                      iA = (iS1 - 1) * nE + iE1
+                      PopA = Work%CappedPopulation(iA)
+                      VacA = One - PopA
+                      Gain = Rates%TotalFlavScatGain(iE1,iE2,iCh)
+                      Loss = Rates%TotalFlavScatLoss(iE1,iE2,iCh)
+                      Curr = ComputeReactionCurrent( .FALSE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
+                        Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
+                        Work%CappedDeparture(iA), DepB )
+                      IF ( iF == 1 ) THEN
+                        SpRes(iCh)     = SpRes(iCh)     - TimeStep * Curr
+                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Work%Direction(iA)
+                      ELSE
+                        SpRes(iCh)     = SpRes(iCh)     + TimeStep * Curr
+                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                      END IF
+                    END DO
+                  END DO
+                END DO
+              END IF
+            ELSE
+              DO iFlav = 1, 2
+                IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
+                DO iCh = 1, 2
+                  iS1 = iCh
+                  iS2 = iCh + 2
+                  IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+                  DO iE2 = 1, nE
+                    iB = (iS2 - 1) * nE + iE2
+                    PopB = Work%CappedPopulation(iB)
+                    VacB = One - PopB
+                    TB = Point%TargetValues(iB)
+                    VB = Point%Vacancies(iB)
+                    DepB = Work%CappedDeparture(iB)
+                    StB = Work%InSterbenz(iB)
+                    DO iE1 = 1, nE
+                      iA = (iS1 - 1) * nE + iE1
+                      PopA = Work%CappedPopulation(iA)
+                      VacA = One - PopA
+                      Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
+                      Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
+                      Curr = ComputeReactionCurrent( .FALSE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
+                        Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
+                        Work%CappedDeparture(iA), DepB )
+                      IF ( iF == 1 ) THEN
+                        SpRes(iCh)     = SpRes(iCh)     - TimeStep * Curr
+                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Work%Direction(iA)
+                      ELSE
+                        SpRes(iCh)     = SpRes(iCh)     + TimeStep * Curr
+                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                      END IF
+                    END DO
                   END DO
                 END DO
               END DO
-            END DO
+            END IF
           END IF
 
           DO iSlot = 1, 2
@@ -2236,7 +2313,8 @@ CONTAINS
           ColScale = BaseSlope + PairSlope
           Error = 2
           Reason = 'Invalid species-resolved number moment system.'
-          IF ( .NOT. ALL( IEEE_IS_FINITE( ColScale ) ) .OR. ANY( ColScale <= Zero ) .OR. .NOT. ALL( IEEE_IS_FINITE( SpRes ) ) ) RETURN
+          IF ( .NOT. ALL( IEEE_IS_FINITE( ColScale ) ) .OR. ANY( ColScale <= Zero ) &
+               .OR. .NOT. ALL( IEEE_IS_FINITE( SpRes ) ) ) RETURN
           BaseFrac  = BaseSlope / ColScale
           PairFrac = PairSlope / ColScale
           ScaledDet = BaseFrac(1) * BaseFrac(2) + BaseFrac(1) * PairFrac(2) + BaseFrac(2) * PairFrac(1)
@@ -2314,8 +2392,8 @@ CONTAINS
         iS1 = 2 * iF - 1
         iS2 = 2 * iF
         IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
-        DO iPair = 1, nPairProcesses
-          IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
+        IF ( Rates%HasCombinedRates ) THEN
+          IF ( .NOT. Rates%HasAnyPair ) CYCLE
           DO iE2 = 1, nE
             iB = (iS2 - 1) * nE + iE2
             PopB = Work%CappedPopulation(iB)
@@ -2329,12 +2407,36 @@ CONTAINS
               PopA = Work%CappedPopulation(iA)
               VacA = One - PopA
               Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, &
-                Rates%PairGain(iE1,iE2,iF,iPair), Rates%PairLoss(iE1,iE2,iF,iPair), &
-                Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, Work%CappedDeparture(iA), DepB )
+                Rates%TotalPairGain(iE1,iE2,iF), Rates%TotalPairLoss(iE1,iE2,iF), &
+                Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
+                Work%CappedDeparture(iA), DepB )
               NumConst = NumConst - Two * TimeStep * Curr
             END DO
           END DO
-        END DO
+        ELSE
+          DO iPair = 1, nPairProcesses
+            IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
+            DO iE2 = 1, nE
+              iB = (iS2 - 1) * nE + iE2
+              PopB = Work%CappedPopulation(iB)
+              VacB = One - PopB
+              TB = Point%TargetValues(iB)
+              VB = Point%Vacancies(iB)
+              DepB = Work%CappedDeparture(iB)
+              StB = Work%InSterbenz(iB)
+              DO iE1 = 1, nE
+                iA = (iS1 - 1) * nE + iE1
+                PopA = Work%CappedPopulation(iA)
+                VacA = One - PopA
+                Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, &
+                  Rates%PairGain(iE1,iE2,iF,iPair), Rates%PairLoss(iE1,iE2,iF,iPair), &
+                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
+                  Work%CappedDeparture(iA), DepB )
+                NumConst = NumConst - Two * TimeStep * Curr
+              END DO
+            END DO
+          END DO
+        END IF
       END DO
       IF ( NumConst == Zero ) CYCLE
 
@@ -2356,7 +2458,8 @@ CONTAINS
         iS = Work%GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
           Work%DensityChange(iBin) = StepSign * MaxChg * Work%Direction(iBin)
-          NumLin = NumLin + Stage%NumberWeights(iBin) * ( NumberFactor(iBin) + TimeStep * Rates%Chi(iBin) ) * Work%DensityChange(iBin)
+          NumLin = NumLin + Stage%NumberWeights(iBin) * ( NumberFactor(iBin) + TimeStep * Rates%Chi(iBin) ) &
+            * Work%DensityChange(iBin)
         END DO
       END DO
 
@@ -2365,8 +2468,8 @@ CONTAINS
         iS1 = 2 * iF - 1
         iS2 = 2 * iF
         IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
-        DO iPair = 1, nPairProcesses
-          IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
+        IF ( Rates%HasCombinedRates ) THEN
+          IF ( .NOT. Rates%HasAnyPair ) CYCLE
           DO iE2 = 1, nE
             iB = (iS2 - 1) * nE + iE2
             PopB = Work%CappedPopulation(iB)
@@ -2377,15 +2480,37 @@ CONTAINS
               PopA = Work%CappedPopulation(iA)
               VacA = One - PopA
               ChgA = Work%DensityChange(iA)
-              Gain = Rates%PairGain(iE1,iE2,iF,iPair)
-              Loss = Rates%PairLoss(iE1,iE2,iF,iPair)
+              Gain = Rates%TotalPairGain(iE1,iE2,iF)
+              Loss = Rates%TotalPairLoss(iE1,iE2,iF)
               LinCurr  = -( Gain * VacB + Loss * PopB ) * ChgA - ( Gain * VacA + Loss * PopA ) * ChgB
               QuadCurr = ( Gain - Loss ) * ChgA * ChgB
               NumLin   = NumLin  - Two * TimeStep * LinCurr
               NumQuad  = NumQuad - Two * TimeStep * QuadCurr
             END DO
           END DO
-        END DO
+        ELSE
+          DO iPair = 1, nPairProcesses
+            IF ( .NOT. Stage%Enabled(PairProcessID(iPair)) ) CYCLE
+            DO iE2 = 1, nE
+              iB = (iS2 - 1) * nE + iE2
+              PopB = Work%CappedPopulation(iB)
+              VacB = One - PopB
+              ChgB = Work%DensityChange(iB)
+              DO iE1 = 1, nE
+                iA = (iS1 - 1) * nE + iE1
+                PopA = Work%CappedPopulation(iA)
+                VacA = One - PopA
+                ChgA = Work%DensityChange(iA)
+                Gain = Rates%PairGain(iE1,iE2,iF,iPair)
+                Loss = Rates%PairLoss(iE1,iE2,iF,iPair)
+                LinCurr  = -( Gain * VacB + Loss * PopB ) * ChgA - ( Gain * VacA + Loss * PopA ) * ChgB
+                QuadCurr = ( Gain - Loss ) * ChgA * ChgB
+                NumLin   = NumLin  - Two * TimeStep * LinCurr
+                NumQuad  = NumQuad - Two * TimeStep * QuadCurr
+              END DO
+            END DO
+          END DO
+        END IF
       END DO
 
       ConstV = StepSign * NumConst
@@ -2448,12 +2573,14 @@ CONTAINS
 
     INTEGER  :: nE, nBins, iGrp, iLoc, iS, iBin, iF, iFlav, iCh, iE1, iE2, nBreaks, Piece
     INTEGER  :: FamCnt(nTotalFamilies), SingleBreakBin(3)
-    LOGICAL  :: HasFlav, FoundRoot, FlavOvfl, SingleBreakCap(3)
+    INTEGER  :: nB1, nB2, i1, i2, s1, s2, nCandBrk, nFinBrk, iLo, iHi, iMid
+    LOGICAL  :: HasFlav, FoundRoot, FlavOvfl, SingleBreakCap(3), Have1, Have2, Pick1
     REAL(DP) :: MuonResp(2), MuonChg, TotMuonResp, MuonChgFac, FlavSrcW, MuonSrcW
     REAL(DP) :: MuonSrcRef, MuonSrcNext, MuonDiffStep, MuonCorr, MuonPropChg
     REAL(DP) :: CompSrc(3), Defect(3), ChgParam(3), GrpRes, GrpPopMeas, PopFrac
     REAL(DP) :: InvSlope, FlavBound, ExchLo, ExchHi, BndTerm, Lambda(2), LambdaSlope(2), RefLambda(2)
-    REAL(DP) :: CurExch, CurVal, NextCur, ExchDir, BrkExch, LinCur, QuadCur, NextConstr
+    REAL(DP) :: CurExch, CurVal, NextCur, ExchDir, BrkExch, LinCur, QuadCur, NextConstr, EndExch
+    REAL(DP) :: Val1, Val2, MidExch, MidCur, MuonSrcMid, MidConstr
     REAL(DP) :: UnbRef, UnbNext, RootFrac, NextExch, ExchW, ConstV, LinV, QuadV, SelExch, BefVal
     REAL(DP) :: SingleBreak(3), SingleVal(3), SingleSlope(4), SingleDep
 
@@ -2497,7 +2624,7 @@ CONTAINS
 
       IF ( ANY( MuonResp > Zero ) .AND. FamCnt(2) > 0 ) THEN
         Error = 2
-        Reason = 'Material response requires a complete muon family in one reaction group.'
+        Reason = 'Matter response requires a complete muon family in one reaction group.'
         IF ( FamCnt(2) /= 2 * nE ) RETURN
       END IF
 
@@ -2527,10 +2654,13 @@ CONTAINS
         iS = Work%GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
           PopFrac = Zero
-          IF ( GrpPopMeas > Zero ) PopFrac = Stage%NumberWeights(iBin) * NumberFactor(iBin) * Work%CappedPopulation(iBin) / GrpPopMeas
+          IF ( GrpPopMeas > Zero ) THEN
+            PopFrac = Stage%NumberWeights(iBin) * NumberFactor(iBin) * Work%CappedPopulation(iBin) / GrpPopMeas
+          END IF
           Work%BinNumberWeight(iBin) = Stage%NumberWeights(iBin) * NumberFactor(iBin) &
             * Point%Occupations(iBin) * ( One - Point%Occupations(iBin) ) + GrpRes * PopFrac
-          Work%BinDirection(iBin) = Work%ChargeSign(iBin) * ( Work%BinNumberWeight(iBin) / Stage%NumberWeights(iBin) ) / NumberFactor(iBin)
+          Work%BinDirection(iBin) = Work%ChargeSign(iBin) &
+            * ( Work%BinNumberWeight(iBin) / Stage%NumberWeights(iBin) ) / NumberFactor(iBin)
         END DO
       END DO
 
@@ -2638,103 +2768,286 @@ CONTAINS
         IF ( FoundRoot ) ChgParam(1:2) = Lambda
         ExchDir = MERGE( -One, One, ConstV > Zero )
 
-        DO WHILE ( .NOT. FoundRoot )
-          CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                        MuonChgFac, CurExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
-          IF ( Error /= 0 ) RETURN
-          RefLambda = Lambda
-          NextExch  = MERGE( ExchLo, ExchHi, ExchDir < Zero )
-          DO iF = 1, 2
-            DO iLoc = 1, 2 * FamCnt(iF) + 1
-              BrkExch = MERGE( -MuonChgFac * Work%ChargeValue(iLoc,iF), Work%ChargeValue(iLoc,iF), iF == 2 )
+        IF ( .NOT. FoundRoot ) THEN
+          EndExch = MERGE( ExchLo, ExchHi, ExchDir < Zero )
+          nB1 = 2 * FamCnt(1) + 1
+          nB2 = 2 * FamCnt(2) + 1
+          IF ( ExchDir > Zero ) THEN
+            i1 = 1
+            s1 = 1
+            i2 = nB2
+            s2 = -1
+          ELSE
+            i1 = nB1
+            s1 = -1
+            i2 = 1
+            s2 = 1
+          END IF
+
+          ! Merge the two monotone family breakpoint lists in O(nE) strictly inside (CurExch, EndExch).
+          nCandBrk = 1
+          Work%FlavorBreaks(1) = CurExch
+          DO
+            Have1 = .FALSE.
+            DO WHILE ( i1 >= 1 .AND. i1 <= nB1 )
+              Val1 = Work%ChargeValue(i1, 1)
               IF ( ExchDir > Zero ) THEN
-                IF ( BrkExch > CurExch ) NextExch = MIN( NextExch, BrkExch )
+                IF ( Val1 <= CurExch ) THEN
+                  i1 = i1 + s1
+                ELSE IF ( Val1 < EndExch ) THEN
+                  Have1 = .TRUE.
+                  EXIT
+                ELSE
+                  i1 = nB1 + 1
+                END IF
               ELSE
-                IF ( BrkExch < CurExch ) NextExch = MAX( NextExch, BrkExch )
+                IF ( Val1 >= CurExch ) THEN
+                  i1 = i1 + s1
+                ELSE IF ( Val1 > EndExch ) THEN
+                  Have1 = .TRUE.
+                  EXIT
+                ELSE
+                  i1 = 0
+                END IF
               END IF
             END DO
-          END DO
-          Error = 2
-          Reason = 'No distinct interval in shared flavor constraint.'
-          IF ( NextExch == CurExch ) RETURN
 
+            Have2 = .FALSE.
+            DO WHILE ( i2 >= 1 .AND. i2 <= nB2 )
+              Val2 = -MuonChgFac * Work%ChargeValue(i2, 2)
+              IF ( ExchDir > Zero ) THEN
+                IF ( Val2 <= CurExch ) THEN
+                  i2 = i2 + s2
+                ELSE IF ( Val2 < EndExch ) THEN
+                  Have2 = .TRUE.
+                  EXIT
+                ELSE
+                  i2 = 0
+                END IF
+              ELSE
+                IF ( Val2 >= CurExch ) THEN
+                  i2 = i2 + s2
+                ELSE IF ( Val2 > EndExch ) THEN
+                  Have2 = .TRUE.
+                  EXIT
+                ELSE
+                  i2 = nB2 + 1
+                END IF
+              END IF
+            END DO
+
+            IF ( .NOT. Have1 .AND. .NOT. Have2 ) EXIT
+            IF ( Have1 .AND. Have2 ) THEN
+              Pick1 = MERGE( Val1 <= Val2, Val1 >= Val2, ExchDir > Zero )
+            ELSE
+              Pick1 = Have1
+            END IF
+            IF ( Pick1 ) THEN
+              BrkExch = Val1
+              i1 = i1 + s1
+            ELSE
+              BrkExch = Val2
+              i2 = i2 + s2
+            END IF
+            IF ( ( ExchDir > Zero .AND. BrkExch > Work%FlavorBreaks(nCandBrk) ) &
+                 .OR. ( ExchDir < Zero .AND. BrkExch < Work%FlavorBreaks(nCandBrk) ) ) THEN
+              nCandBrk = nCandBrk + 1
+              Work%FlavorBreaks(nCandBrk) = BrkExch
+            END IF
+          END DO
+          IF ( ( ExchDir > Zero .AND. EndExch > Work%FlavorBreaks(nCandBrk) ) &
+               .OR. ( ExchDir < Zero .AND. EndExch < Work%FlavorBreaks(nCandBrk) ) ) THEN
+            nCandBrk = nCandBrk + 1
+            Work%FlavorBreaks(nCandBrk) = EndExch
+          END IF
+
+          Error  = 2
+          Reason = 'No distinct interval in shared flavor constraint.'
+          IF ( nCandBrk < 2 ) RETURN
+
+          ! Locate the unique bracketed piece [iLo, iHi] using fast-path piece 1
+          ! followed by O(log nE) monotone binary search (EvaluateFlavorCurrent only).
+          iLo = 1
+          iHi = 2
+          NextExch = Work%FlavorBreaks(2)
           CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
                                         MuonChgFac, NextExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
           IF ( Error /= 0 ) RETURN
           CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
             Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
             TimeStep, DnuMax, Lambda, Work%PopulationNext, MuonResp(2) > Zero, MuonSrcNext )
-
-          Work%PopulationDelta = Zero
-          DO iF = 1, 2
-            DO iLoc = 1, FamCnt(iF)
-              iBin   = Work%FamilyBin(iLoc, iF)
-              UnbRef = DnuProposal(iBin) + Work%BinDirection(iBin) * RefLambda(iF)
-              UnbNext= DnuProposal(iBin) + Work%BinDirection(iBin) * Lambda(iF)
-              Work%PopulationDelta(iBin) = Work%PopulationNext(iBin) - Work%PopulationReference(iBin)
-              IF ( UnbRef >= Zero .AND. UnbRef <= DnuMax .AND. UnbNext >= Zero .AND. UnbNext <= DnuMax ) &
-                Work%PopulationDelta(iBin) = Work%BinDirection(iBin) * ( Lambda(iF) - RefLambda(iF) )
-            END DO
-          END DO
-
           CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
                                       Work, Work%PopulationNext, Lambda, NextCur, Error, Reason )
           IF ( Error /= 0 ) RETURN
-          CALL EvaluateFlavorFinitePolynomial( iGrp, Stage, Rates, Work, Work%PopulationReference, &
-                                               Work%PopulationDelta, LinCur, QuadCur )
-
-          ExchW = NextExch - CurExch
-          MuonDiffStep = Zero
           IF ( MuonResp(2) > Zero ) THEN
-            DO iLoc = 1, FamCnt(2)
-              iBin    = Work%FamilyBin(iLoc, 2)
-              UnbRef  = DnuProposal(iBin) + Work%BinDirection(iBin) * RefLambda(2)
-              UnbNext = DnuProposal(iBin) + Work%BinDirection(iBin) * Lambda(2)
-              BefVal  = MAX( Zero, UnbNext ) - MAX( Zero, UnbRef )
-              IF ( UnbRef >= Zero .AND. UnbNext >= Zero ) BefVal = Work%BinDirection(iBin) * ( Lambda(2) - RefLambda(2) )
-              MuonDiffStep = MuonDiffStep + Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) * NumberFactor(iBin) * BefVal
-            END DO
-            ConstV     = ExchDir * ( CurExch - FlavSrcW * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChg ) )
-            LinV       = ExchDir * FlavSrcW * ( ExchW - TimeStep * LinCur ) - ExchDir * ( FlavSrcW * MuonResp(2) ) * MuonDiffStep
-            QuadV      = -ExchDir * FlavSrcW * TimeStep * QuadCur
             NextConstr = ExchDir * ( NextExch - FlavSrcW * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext - MuonChg ) )
           ELSE
-            ConstV     = ExchDir * ( CurExch - TimeStep * CurVal )
-            LinV       = ExchDir * ( ExchW - TimeStep * LinCur )
-            QuadV      = -ExchDir * TimeStep * QuadCur
             NextConstr = ExchDir * ( NextExch - TimeStep * NextCur )
           END IF
-
-          Error = 2
+          Error  = 2
           Reason = 'Invalid local shared flavor polynomial.'
-          IF ( .NOT. IEEE_IS_FINITE( ConstV ) .OR. .NOT. IEEE_IS_FINITE( LinV ) &
-               .OR. .NOT. IEEE_IS_FINITE( QuadV ) .OR. .NOT. IEEE_IS_FINITE( NextConstr ) ) RETURN
-          IF ( ConstV > Zero .OR. LinV <= Zero ) RETURN
+          IF ( .NOT. IEEE_IS_FINITE( NextConstr ) ) RETURN
 
-          IF ( NextConstr >= Zero ) THEN
-            IF ( NextConstr == Zero ) THEN
-              RootFrac = One
+          IF ( NextConstr < Zero ) THEN
+            IF ( nCandBrk == 2 ) THEN
+              FoundRoot = .FALSE.
             ELSE
-              CALL SolveMonotoneChargeQuadratic( ConstV, LinV, QuadV, RootFrac, Error )
-              IF ( Error /= 0 ) THEN
-                Reason = 'Local shared flavor quadratic failed its unit-interval contract.'
-                RETURN
+              nFinBrk = nCandBrk
+              IF ( ABS( Work%FlavorBreaks(nCandBrk) ) == HUGE( One ) .AND. nCandBrk >= 3 ) nFinBrk = nCandBrk - 1
+
+              ! Check upper finite endpoint before binary searching [2, nFinBrk].
+              IF ( nFinBrk > 2 ) THEN
+                MidExch = Work%FlavorBreaks(nFinBrk)
+                CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
+                                              MuonChgFac, MidExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
+                IF ( Error /= 0 ) RETURN
+                CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
+                  Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
+                  TimeStep, DnuMax, Lambda, Work%PopulationNext, MuonResp(2) > Zero, MuonSrcMid )
+                CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
+                                            Work, Work%PopulationNext, Lambda, MidCur, Error, Reason )
+                IF ( Error /= 0 ) RETURN
+                IF ( MuonResp(2) > Zero ) THEN
+                  MidConstr = ExchDir * ( MidExch - FlavSrcW * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid - MuonChg ) )
+                ELSE
+                  MidConstr = ExchDir * ( MidExch - TimeStep * MidCur )
+                END IF
+                Error  = 2
+                Reason = 'Invalid local shared flavor polynomial.'
+                IF ( .NOT. IEEE_IS_FINITE( MidConstr ) ) RETURN
+              ELSE
+                MidConstr = NextConstr
+              END IF
+
+              IF ( MidConstr >= Zero ) THEN
+                iLo = 2
+                iHi = nFinBrk
+                DO WHILE ( iHi - iLo > 1 )
+                  iMid    = ( iLo + iHi ) / 2
+                  MidExch = Work%FlavorBreaks(iMid)
+                  CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
+                                                MuonChgFac, MidExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
+                  IF ( Error /= 0 ) RETURN
+                  CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
+                    Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
+                    TimeStep, DnuMax, Lambda, Work%PopulationNext, MuonResp(2) > Zero, MuonSrcMid )
+                  CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
+                                              Work, Work%PopulationNext, Lambda, MidCur, Error, Reason )
+                  IF ( Error /= 0 ) RETURN
+                  IF ( MuonResp(2) > Zero ) THEN
+                    MidConstr = ExchDir * ( MidExch - FlavSrcW * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid - MuonChg ) )
+                  ELSE
+                    MidConstr = ExchDir * ( MidExch - TimeStep * MidCur )
+                  END IF
+                  Error  = 2
+                  Reason = 'Invalid local shared flavor polynomial.'
+                  IF ( .NOT. IEEE_IS_FINITE( MidConstr ) ) RETURN
+                  IF ( MidConstr >= Zero ) THEN
+                    iHi = iMid
+                  ELSE
+                    iLo = iMid
+                  END IF
+                END DO
+                FoundRoot = .TRUE.
+              ELSE IF ( nFinBrk < nCandBrk ) THEN
+                ! Root lies on the outer unbounded ray [nFinBrk, nCandBrk].
+                iLo       = nFinBrk
+                iHi       = nCandBrk
+                FoundRoot = .TRUE.
+              ELSE
+                FoundRoot = .FALSE.
               END IF
             END IF
-            SelExch = CurExch + RootFrac * ExchW
-            CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                          MuonChgFac, SelExch, .TRUE., Lambda, LambdaSlope, Error, Reason )
-            IF ( Error /= 0 ) RETURN
-            ChgParam(1:2) = Lambda
-            FoundRoot = .TRUE.
           ELSE
-            IF ( NextExch == ExchLo .OR. NextExch == ExchHi ) EXIT
-            CurExch = NextExch
-            Work%PopulationReference = Work%PopulationNext
-            CurVal = NextCur
-            IF ( MuonResp(2) > Zero ) MuonSrcRef = MuonSrcNext
+            FoundRoot = .TRUE.
           END IF
-        END DO
+
+          IF ( FoundRoot ) THEN
+            CurExch  = Work%FlavorBreaks(iLo)
+            NextExch = Work%FlavorBreaks(iHi)
+            CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
+                                          MuonChgFac, CurExch, ( ExchDir > Zero ), RefLambda, LambdaSlope, Error, Reason )
+            IF ( Error /= 0 ) RETURN
+            IF ( iLo > 1 ) THEN
+              CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
+                Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
+                TimeStep, DnuMax, RefLambda, Work%PopulationReference, MuonResp(2) > Zero, MuonSrcRef )
+              CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
+                                          Work, Work%PopulationReference, RefLambda, CurVal, Error, Reason )
+              IF ( Error /= 0 ) RETURN
+              CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
+                                            MuonChgFac, NextExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
+              IF ( Error /= 0 ) RETURN
+              CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
+                Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
+                TimeStep, DnuMax, Lambda, Work%PopulationNext, MuonResp(2) > Zero, MuonSrcNext )
+              CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
+                                          Work, Work%PopulationNext, Lambda, NextCur, Error, Reason )
+              IF ( Error /= 0 ) RETURN
+            END IF
+
+            Work%PopulationDelta = Zero
+            DO iF = 1, 2
+              DO iLoc = 1, FamCnt(iF)
+                iBin    = Work%FamilyBin(iLoc, iF)
+                UnbRef  = DnuProposal(iBin) + Work%BinDirection(iBin) * RefLambda(iF)
+                UnbNext = DnuProposal(iBin) + Work%BinDirection(iBin) * Lambda(iF)
+                Work%PopulationDelta(iBin) = Work%PopulationNext(iBin) - Work%PopulationReference(iBin)
+                IF ( UnbRef >= Zero .AND. UnbRef <= DnuMax .AND. UnbNext >= Zero .AND. UnbNext <= DnuMax ) &
+                  Work%PopulationDelta(iBin) = Work%BinDirection(iBin) * ( Lambda(iF) - RefLambda(iF) )
+              END DO
+            END DO
+
+            CALL EvaluateFlavorFinitePolynomial( iGrp, Stage, Rates, Work, Work%PopulationReference, &
+                                                 Work%PopulationDelta, LinCur, QuadCur )
+
+            ExchW = NextExch - CurExch
+            MuonDiffStep = Zero
+            IF ( MuonResp(2) > Zero ) THEN
+              DO iLoc = 1, FamCnt(2)
+                iBin    = Work%FamilyBin(iLoc, 2)
+                UnbRef  = DnuProposal(iBin) + Work%BinDirection(iBin) * RefLambda(2)
+                UnbNext = DnuProposal(iBin) + Work%BinDirection(iBin) * Lambda(2)
+                BefVal  = MAX( Zero, UnbNext ) - MAX( Zero, UnbRef )
+                IF ( UnbRef >= Zero .AND. UnbNext >= Zero ) BefVal = Work%BinDirection(iBin) * ( Lambda(2) - RefLambda(2) )
+                MuonDiffStep = MuonDiffStep + Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) * NumberFactor(iBin) * BefVal
+              END DO
+              ConstV     = ExchDir * ( CurExch - FlavSrcW * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChg ) )
+              LinV       = ExchDir * FlavSrcW * ( ExchW - TimeStep * LinCur ) - ExchDir * ( FlavSrcW * MuonResp(2) ) * MuonDiffStep
+              QuadV      = -ExchDir * FlavSrcW * TimeStep * QuadCur
+              NextConstr = ExchDir * ( NextExch - FlavSrcW * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext - MuonChg ) )
+            ELSE
+              ConstV     = ExchDir * ( CurExch - TimeStep * CurVal )
+              LinV       = ExchDir * ( ExchW - TimeStep * LinCur )
+              QuadV      = -ExchDir * TimeStep * QuadCur
+              NextConstr = ExchDir * ( NextExch - TimeStep * NextCur )
+            END IF
+
+            Error  = 2
+            Reason = 'Invalid local shared flavor polynomial.'
+            IF ( .NOT. IEEE_IS_FINITE( ConstV ) .OR. .NOT. IEEE_IS_FINITE( LinV ) &
+                 .OR. .NOT. IEEE_IS_FINITE( QuadV ) .OR. .NOT. IEEE_IS_FINITE( NextConstr ) ) RETURN
+            IF ( ConstV > Zero .OR. LinV <= Zero ) RETURN
+            IF ( NextConstr < Zero ) THEN
+              FoundRoot = .FALSE.
+            ELSE
+              IF ( NextConstr == Zero ) THEN
+                RootFrac = One
+              ELSE
+                CALL SolveMonotoneChargeQuadratic( ConstV, LinV, QuadV, RootFrac, Error )
+                IF ( Error /= 0 ) THEN
+                  Reason = 'Local shared flavor quadratic failed its unit-interval contract.'
+                  RETURN
+                END IF
+              END IF
+              SelExch = CurExch + RootFrac * ExchW
+              CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
+                                            MuonChgFac, SelExch, .TRUE., Lambda, LambdaSlope, Error, Reason )
+              IF ( Error /= 0 ) RETURN
+              ChgParam(1:2) = Lambda
+            END IF
+          END IF
+        END IF
         Error = 2
         Reason = 'Shared flavor constraint has no bracketed polynomial root.'
         IF ( .NOT. FoundRoot ) RETURN
@@ -2785,7 +3098,7 @@ CONTAINS
       iF = ( iS + 1 ) / 2
       IF ( iF == 2 .AND. ANY( MuonResp > Zero ) ) THEN
         Error = 2
-        Reason = 'Material response requires a complete muon family in one reaction group.'
+        Reason = 'Matter response requires a complete muon family in one reaction group.'
         RETURN
       END IF
       DO iBin = (iS - 1) * nE + 1, iS * nE
@@ -2803,7 +3116,8 @@ CONTAINS
         PopFrac = MERGE( One, Zero, Work%CappedPopulation(iBin) > Zero )
         Work%BinNumberWeight(iBin) = Stage%NumberWeights(iBin) * NumberFactor(iBin) &
           * Point%Occupations(iBin) * ( One - Point%Occupations(iBin) ) + GrpRes * PopFrac
-        Work%BinDirection(iBin) = Work%ChargeSign(iBin) * ( Work%BinNumberWeight(iBin) / Stage%NumberWeights(iBin) ) / NumberFactor(iBin)
+        Work%BinDirection(iBin) = Work%ChargeSign(iBin) &
+          * ( Work%BinNumberWeight(iBin) / Stage%NumberWeights(iBin) ) / NumberFactor(iBin)
 
         CALL BuildLeptonChargePath( 1, Work%ChargeSign(iBin:iBin), Stage%NumberWeights(iBin:iBin), &
           NumberFactor(iBin:iBin), DnuProposal(iBin:iBin), NativeNumberChange(iBin:iBin), &
@@ -2888,48 +3202,115 @@ CONTAINS
     END DO
 
     IF ( Work%GroupHasFlavor(iGrp) ) THEN
-      DO iFlav = 1, nFlavProcesses
-        IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
-        IsPair = ( iFlav == iFlav_IMD )
-        DO iCh = 1, 2
-          iS1 = iCh
-          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
-          iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          DO iE2 = 1, nE
-            iB = (iS2 - 1) * nE + iE2
-            PopB = Work%CappedPopulation(iB)
-            VacB = One - PopB
-            TB = Point%TargetValues(iB)
-            VB = Point%Vacancies(iB)
-            DepB = Work%CappedDeparture(iB)
-            StB = Work%InSterbenz(iB)
-            DO iE1 = 1, nE
-              iA = (iS1 - 1) * nE + iE1
-              PopA = Work%CappedPopulation(iA)
-              VacA = One - PopA
-              UseDep = Work%InSterbenz(iA) .AND. StB
-              Val = ComputeReactionCurrent( IsPair, UseDep, Rates%FlavorGain(iE1,iE2,iCh,iFlav), &
-                Rates%FlavorLoss(iE1,iE2,iCh,iFlav), Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, &
-                PopA, PopB, VacA, VacB, Work%CappedDeparture(iA), DepB )
-              IF ( GroupTarget ) THEN
-                IF ( IsPair ) THEN
-                  CALL AccumulateIMDFamilySource( iB, ChargeSign, Rates%FlavorLoss(iE1,iE2,iCh,iFlav), &
-                    Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, UseDep, &
-                    Val, Rates%PreserveIMDProduction, Work%TargetCoefficients, Work%CoefficientCorrections, &
-                    FamilySource, SrcCorr )
-                ELSE
+      IF ( Rates%HasCombinedRates ) THEN
+        IF ( Rates%HasAnyFlavScat ) THEN
+          DO iCh = 1, 2
+            iS1 = iCh
+            IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+            iS2        = iCh + 2
+            ChargeSign = REAL( 3 - 2 * iCh, DP )
+            DO iE2 = 1, nE
+              iB = (iS2 - 1) * nE + iE2
+              PopB = Work%CappedPopulation(iB)
+              VacB = One - PopB
+              TB = Point%TargetValues(iB)
+              VB = Point%Vacancies(iB)
+              DepB = Work%CappedDeparture(iB)
+              StB = Work%InSterbenz(iB)
+              DO iE1 = 1, nE
+                iA = (iS1 - 1) * nE + iE1
+                PopA = Work%CappedPopulation(iA)
+                VacA = One - PopA
+                Val = ComputeReactionCurrent( .FALSE., Work%InSterbenz(iA) .AND. StB, &
+                  Rates%TotalFlavScatGain(iE1,iE2,iCh), Rates%TotalFlavScatLoss(iE1,iE2,iCh), &
+                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
+                  Work%CappedDeparture(iA), DepB )
+                IF ( GroupTarget ) THEN
                   CALL AccumulateFamilySource(  ChargeSign * Val, FamilySource(1), SrcCorr(1) )
                   CALL AccumulateFamilySource( -ChargeSign * Val, FamilySource(2), SrcCorr(2) )
+                ELSE
+                  FamilySource(1) = FamilySource(1) + ChargeSign * Val
+                  FamilySource(2) = FamilySource(2) - ChargeSign * Val
                 END IF
-              ELSE
-                FamilySource(1) = FamilySource(1) + ChargeSign * Val
-                FamilySource(2) = FamilySource(2) - ChargeSign * Val
-              END IF
+              END DO
+            END DO
+          END DO
+        END IF
+        IF ( Stage%Enabled(iProc_IMD) ) THEN
+          DO iCh = 1, 2
+            iS1 = iCh
+            IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+            iS2        = 5 - iCh
+            ChargeSign = REAL( 3 - 2 * iCh, DP )
+            DO iE2 = 1, nE
+              iB = (iS2 - 1) * nE + iE2
+              PopB = Work%CappedPopulation(iB)
+              VacB = One - PopB
+              TB = Point%TargetValues(iB)
+              VB = Point%Vacancies(iB)
+              DepB = Work%CappedDeparture(iB)
+              StB = Work%InSterbenz(iB)
+              DO iE1 = 1, nE
+                iA = (iS1 - 1) * nE + iE1
+                PopA = Work%CappedPopulation(iA)
+                VacA = One - PopA
+                UseDep = Work%InSterbenz(iA) .AND. StB
+                Val = ComputeReactionCurrent( .TRUE., UseDep, &
+                  Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD), Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD), &
+                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
+                  Work%CappedDeparture(iA), DepB )
+                CALL AccumulateIMDFamilySource( iB, ChargeSign, Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD), &
+                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, UseDep, &
+                  Val, Rates%PreserveIMDProduction, Work%TargetCoefficients, Work%CoefficientCorrections, &
+                  FamilySource, SrcCorr )
+              END DO
+            END DO
+          END DO
+        END IF
+      ELSE
+        DO iFlav = 1, nFlavProcesses
+          IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
+          IsPair = ( iFlav == iFlav_IMD )
+          DO iCh = 1, 2
+            iS1 = iCh
+            IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+            iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
+            ChargeSign = REAL( 3 - 2 * iCh, DP )
+            DO iE2 = 1, nE
+              iB = (iS2 - 1) * nE + iE2
+              PopB = Work%CappedPopulation(iB)
+              VacB = One - PopB
+              TB = Point%TargetValues(iB)
+              VB = Point%Vacancies(iB)
+              DepB = Work%CappedDeparture(iB)
+              StB = Work%InSterbenz(iB)
+              DO iE1 = 1, nE
+                iA = (iS1 - 1) * nE + iE1
+                PopA = Work%CappedPopulation(iA)
+                VacA = One - PopA
+                UseDep = Work%InSterbenz(iA) .AND. StB
+                Val = ComputeReactionCurrent( IsPair, UseDep, Rates%FlavorGain(iE1,iE2,iCh,iFlav), &
+                  Rates%FlavorLoss(iE1,iE2,iCh,iFlav), Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, &
+                  PopA, PopB, VacA, VacB, Work%CappedDeparture(iA), DepB )
+                IF ( GroupTarget ) THEN
+                  IF ( IsPair ) THEN
+                    CALL AccumulateIMDFamilySource( iB, ChargeSign, Rates%FlavorLoss(iE1,iE2,iCh,iFlav), &
+                      Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, UseDep, &
+                      Val, Rates%PreserveIMDProduction, Work%TargetCoefficients, Work%CoefficientCorrections, &
+                      FamilySource, SrcCorr )
+                  ELSE
+                    CALL AccumulateFamilySource(  ChargeSign * Val, FamilySource(1), SrcCorr(1) )
+                    CALL AccumulateFamilySource( -ChargeSign * Val, FamilySource(2), SrcCorr(2) )
+                  END IF
+                ELSE
+                  FamilySource(1) = FamilySource(1) + ChargeSign * Val
+                  FamilySource(2) = FamilySource(2) - ChargeSign * Val
+                END IF
+              END DO
             END DO
           END DO
         END DO
-      END DO
+      END IF
     END IF
 
     IF ( GroupTarget ) THEN
@@ -3050,35 +3431,104 @@ CONTAINS
       Work%InSterbenz(iBin) = InSterbenzInterval( PopulationValues(iBin), Point%TargetValues(iBin) )
     END DO
 
-    DO iFlav = 1, nFlavProcesses
-      IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
-      IsPair = ( iFlav == iFlav_IMD )
-      DO iCh = 1, 2
-        iS1 = iCh
-        IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
-        iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
-        ChargeSign = REAL( 3 - 2 * iCh, DP )
-        LocalSum   = Zero
-        DO iE2 = 1, nE
-          iB   = (iS2 - 1) * nE + iE2
-          PopB = PopulationValues(iB)
-          VacB = Work%FlavorVac(iB)
-          TB   = Point%TargetValues(iB)
-          VB = Point%Vacancies(iB)
-          DepB = Work%FlavorDep(iB)
-          StB = Work%InSterbenz(iB)
-          DO iE1 = 1, nE
-            iA       = (iS1 - 1) * nE + iE1
-            LocalSum = LocalSum + ComputeReactionCurrent &
-              ( IsPair, Work%InSterbenz(iA) .AND. StB, &
-                Rates%FlavorGain(iE1,iE2,iCh,iFlav), Rates%FlavorLoss(iE1,iE2,iCh,iFlav), &
-                Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, &
-                PopulationValues(iA), PopB, Work%FlavorVac(iA), VacB, Work%FlavorDep(iA), DepB )
+    IF ( Rates%HasCombinedRates ) THEN
+      IF ( Rates%HasAnyFlavScat ) THEN
+        DO iCh = 1, 2
+          iS1 = iCh
+          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          iS2        = iCh + 2
+          ChargeSign = REAL( 3 - 2 * iCh, DP )
+          LocalSum   = Zero
+          DO iE2 = 1, nE
+            iB   = (iS2 - 1) * nE + iE2
+            PopB = PopulationValues(iB)
+            VacB = Work%FlavorVac(iB)
+            TB   = Point%TargetValues(iB)
+            VB   = Point%Vacancies(iB)
+            DepB = Work%FlavorDep(iB)
+            StB  = Work%InSterbenz(iB)
+            DO iE1 = 1, nE
+              iA = (iS1 - 1) * nE + iE1
+              IF ( Work%InSterbenz(iA) .AND. StB ) THEN
+                LocalSum = LocalSum + ( ( Rates%TotalFlavScatGain(iE1,iE2,iCh) * Point%Vacancies(iA) * DepB &
+                                        + Rates%TotalFlavScatLoss(iE1,iE2,iCh) * Point%TargetValues(iA) * DepB ) &
+                                      + ( -( Rates%TotalFlavScatGain(iE1,iE2,iCh) * TB * Work%FlavorDep(iA) ) &
+                                        - ( Rates%TotalFlavScatLoss(iE1,iE2,iCh) * VB * Work%FlavorDep(iA) ) ) ) &
+                                      + ( -( Rates%TotalFlavScatGain(iE1,iE2,iCh) * Work%FlavorDep(iA) * DepB ) &
+                                        + Rates%TotalFlavScatLoss(iE1,iE2,iCh) * Work%FlavorDep(iA) * DepB )
+              ELSE
+                LocalSum = LocalSum + ( Rates%TotalFlavScatGain(iE1,iE2,iCh) * PopB ) * Work%FlavorVac(iA) &
+                                    + ( -Rates%TotalFlavScatLoss(iE1,iE2,iCh) * PopulationValues(iA) ) * VacB
+              END IF
+            END DO
           END DO
+          ExchangeValue = ExchangeValue + ChargeSign * LocalSum
         END DO
-        ExchangeValue = ExchangeValue + ChargeSign * LocalSum
+      END IF
+      IF ( Stage%Enabled(iProc_IMD) ) THEN
+        DO iCh = 1, 2
+          iS1 = iCh
+          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          iS2        = 5 - iCh
+          ChargeSign = REAL( 3 - 2 * iCh, DP )
+          LocalSum   = Zero
+          DO iE2 = 1, nE
+            iB   = (iS2 - 1) * nE + iE2
+            PopB = PopulationValues(iB)
+            VacB = Work%FlavorVac(iB)
+            TB   = Point%TargetValues(iB)
+            VB   = Point%Vacancies(iB)
+            DepB = Work%FlavorDep(iB)
+            StB  = Work%InSterbenz(iB)
+            DO iE1 = 1, nE
+              iA = (iS1 - 1) * nE + iE1
+              IF ( Work%InSterbenz(iA) .AND. StB ) THEN
+                LocalSum = LocalSum + ( ( -( Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) * VB * Work%FlavorDep(iA) ) &
+                                        - ( Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) * TB * Work%FlavorDep(iA) ) ) &
+                                      + ( -( Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) * Point%Vacancies(iA) * DepB ) &
+                                        - ( Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) * Point%TargetValues(iA) * DepB ) ) ) &
+                                      + ( Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) * Work%FlavorDep(iA) * DepB &
+                                        - Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) * Work%FlavorDep(iA) * DepB )
+              ELSE
+                LocalSum = LocalSum + ( Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) * Work%FlavorVac(iA) ) * VacB &
+                                    + ( -Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) * PopulationValues(iA) ) * PopB
+              END IF
+            END DO
+          END DO
+          ExchangeValue = ExchangeValue + ChargeSign * LocalSum
+        END DO
+      END IF
+    ELSE
+      DO iFlav = 1, nFlavProcesses
+        IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
+        IsPair = ( iFlav == iFlav_IMD )
+        DO iCh = 1, 2
+          iS1 = iCh
+          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
+          ChargeSign = REAL( 3 - 2 * iCh, DP )
+          LocalSum   = Zero
+          DO iE2 = 1, nE
+            iB   = (iS2 - 1) * nE + iE2
+            PopB = PopulationValues(iB)
+            VacB = Work%FlavorVac(iB)
+            TB   = Point%TargetValues(iB)
+            VB   = Point%Vacancies(iB)
+            DepB = Work%FlavorDep(iB)
+            StB  = Work%InSterbenz(iB)
+            DO iE1 = 1, nE
+              iA       = (iS1 - 1) * nE + iE1
+              LocalSum = LocalSum + ComputeReactionCurrent &
+                ( IsPair, Work%InSterbenz(iA) .AND. StB, &
+                  Rates%FlavorGain(iE1,iE2,iCh,iFlav), Rates%FlavorLoss(iE1,iE2,iCh,iFlav), &
+                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, &
+                  PopulationValues(iA), PopB, Work%FlavorVac(iA), VacB, Work%FlavorDep(iA), DepB )
+            END DO
+          END DO
+          ExchangeValue = ExchangeValue + ChargeSign * LocalSum
+        END DO
       END DO
-    END DO
+    END IF
   END SUBROUTINE EvaluateFlavorCurrent
 
 
@@ -3104,49 +3554,108 @@ CONTAINS
     LinearCurrent = Zero
     QuadraticCurrent = Zero
     nE = Stage%nEnergy
-    DO iFlav = 1, nFlavProcesses
-      IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
-      IsPair = ( iFlav == iFlav_IMD )
-      DO iCh = 1, 2
-        iS1 = iCh
-        IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
-        iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
-        ChargeSign = REAL( 3 - 2 * iCh, DP )
-        LocalLin   = Zero
-        LocalQuad = Zero
-        DO iE2 = 1, nE
-          iB = (iS2 - 1) * nE + iE2
-          PopB = PopulationValues(iB)
-          VacB = One - PopB
-          ChgB = PopulationChanges(iB)
-          IF ( IsPair ) THEN
+    IF ( Rates%HasCombinedRates ) THEN
+      IF ( Rates%HasAnyFlavScat ) THEN
+        DO iCh = 1, 2
+          iS1 = iCh
+          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          iS2        = iCh + 2
+          ChargeSign = REAL( 3 - 2 * iCh, DP )
+          LocalLin   = Zero
+          LocalQuad  = Zero
+          DO iE2 = 1, nE
+            iB = (iS2 - 1) * nE + iE2
+            PopB = PopulationValues(iB)
+            VacB = One - PopB
+            ChgB = PopulationChanges(iB)
             DO iE1 = 1, nE
               iA   = (iS1 - 1) * nE + iE1
               PopA = PopulationValues(iA)
               VacA = One - PopA
               ChgA = PopulationChanges(iA)
-              Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
-              Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
-              LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
-              LocalQuad = LocalQuad + ( Gain - Loss ) * ChgA * ChgB
-            END DO
-          ELSE
-            DO iE1 = 1, nE
-              iA   = (iS1 - 1) * nE + iE1
-              PopA = PopulationValues(iA)
-              VacA = One - PopA
-              ChgA = PopulationChanges(iA)
-              Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
-              Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
+              Gain = Rates%TotalFlavScatGain(iE1,iE2,iCh)
+              Loss = Rates%TotalFlavScatLoss(iE1,iE2,iCh)
               LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) + ( Gain * VacA * ChgB + Loss * PopA * ChgB )
               LocalQuad = LocalQuad + ( Loss - Gain ) * ChgA * ChgB
             END DO
-          END IF
+          END DO
+          LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
+          QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
         END DO
-        LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
-        QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
+      END IF
+      IF ( Stage%Enabled(iProc_IMD) ) THEN
+        DO iCh = 1, 2
+          iS1 = iCh
+          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          iS2        = 5 - iCh
+          ChargeSign = REAL( 3 - 2 * iCh, DP )
+          LocalLin   = Zero
+          LocalQuad  = Zero
+          DO iE2 = 1, nE
+            iB = (iS2 - 1) * nE + iE2
+            PopB = PopulationValues(iB)
+            VacB = One - PopB
+            ChgB = PopulationChanges(iB)
+            DO iE1 = 1, nE
+              iA   = (iS1 - 1) * nE + iE1
+              PopA = PopulationValues(iA)
+              VacA = One - PopA
+              ChgA = PopulationChanges(iA)
+              Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD)
+              Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD)
+              LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
+              LocalQuad = LocalQuad + ( Gain - Loss ) * ChgA * ChgB
+            END DO
+          END DO
+          LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
+          QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
+        END DO
+      END IF
+    ELSE
+      DO iFlav = 1, nFlavProcesses
+        IF ( .NOT. Stage%Enabled(FlavorProcessID(iFlav)) ) CYCLE
+        IsPair = ( iFlav == iFlav_IMD )
+        DO iCh = 1, 2
+          iS1 = iCh
+          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
+          ChargeSign = REAL( 3 - 2 * iCh, DP )
+          LocalLin   = Zero
+          LocalQuad  = Zero
+          DO iE2 = 1, nE
+            iB = (iS2 - 1) * nE + iE2
+            PopB = PopulationValues(iB)
+            VacB = One - PopB
+            ChgB = PopulationChanges(iB)
+            IF ( IsPair ) THEN
+              DO iE1 = 1, nE
+                iA   = (iS1 - 1) * nE + iE1
+                PopA = PopulationValues(iA)
+                VacA = One - PopA
+                ChgA = PopulationChanges(iA)
+                Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
+                Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
+                LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
+                LocalQuad = LocalQuad + ( Gain - Loss ) * ChgA * ChgB
+              END DO
+            ELSE
+              DO iE1 = 1, nE
+                iA   = (iS1 - 1) * nE + iE1
+                PopA = PopulationValues(iA)
+                VacA = One - PopA
+                ChgA = PopulationChanges(iA)
+                Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
+                Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
+                LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) + ( Gain * VacA * ChgB + Loss * PopA * ChgB )
+                LocalQuad = LocalQuad + ( Loss - Gain ) * ChgA * ChgB
+              END DO
+            END IF
+          END DO
+          LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
+          QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
+        END DO
       END DO
-    END DO
+    END IF
   END SUBROUTINE EvaluateFlavorFinitePolynomial
 
 
@@ -3337,10 +3846,14 @@ CONTAINS
     CHARACTER(*),                      INTENT(out)   :: Reason
 
     INTEGER  :: iBin, iS, iField, iCol, iRow, iFirst, iLast, HistSlot
-    REAL(DP) :: SpDenom, ImpProdScale, MomScale, MomNorm, CoeffFrac, RowNorm(Stage%nEnergy), MapT
+    REAL(DP) :: SpDenom, ImpProdScale, MomScale, MomNorm, CoeffFrac, RowNorm(nMaxStackBins), MapT
 
     Error = 0
     Reason = 'SolveLS_FP_Point least-squares solve failed.'
+    IF ( Stage%nEnergy > nMaxStackBins ) THEN
+      Error = 1
+      RETURN
+    END IF
     IF ( Work%nHistory == Work%HistoryCapacity ) THEN
       Work%HistoryValue(:,1:Work%HistoryCapacity-1)  = Work%HistoryValue(:,2:Work%HistoryCapacity)
       Work%HistoryChange(:,1:Work%HistoryCapacity-1) = Work%HistoryChange(:,2:Work%HistoryCapacity)
@@ -3360,9 +3873,9 @@ CONTAINS
     DO iS = 1, Stage%nSpecies
       iFirst  = ( iS - 1 ) * Stage%nEnergy + 1
       iLast = iS * Stage%nEnergy
-      RowNorm = SQRT( Stage%NumberWeights(iFirst:iLast) ) * Stage%dt * Work%Production(iFirst:iLast) &
+      RowNorm(1:Stage%nEnergy) = SQRT( Stage%NumberWeights(iFirst:iLast) ) * Stage%dt * Work%Production(iFirst:iLast) &
                 / ( One + Stage%dt * Work%Relaxation(iFirst:iLast) )
-      CALL VectorNorm2_Kernel( Stage%nEnergy, RowNorm, 1, ImpProdScale )
+      CALL VectorNorm2_Kernel( Stage%nEnergy, RowNorm(1:Stage%nEnergy), 1, ImpProdScale )
       SpDenom = MAX( Work%Metrics%SpeciesScale(iS), ImpProdScale )
       DO iBin = iFirst, iLast
         Work%RowDenominator((iBin-1)*nNativeMoments+1:iBin*nNativeMoments) = SpDenom / SQRT( Stage%NumberWeights(iBin) )
