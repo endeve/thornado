@@ -8,8 +8,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
 
   USE KindModule, ONLY: &
     DP, Pi
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: &
-    IEEE_IS_FINITE
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
+  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: &
     INT64
   USE RadiationFieldsModule, ONLY: &
@@ -117,6 +117,7 @@ MODULE TwoMoment_CollisionCoefficientsModule
 CONTAINS
 
 
+
   SUBROUTINE InitializeCollisionRateWorkspace &
     ( nSpecies, Energy, OpacityWeights, Couplings, NuPairCouplings, &
       SpectralEnabled, GeneralNES, UseLeptonTables, NNSWeakMagnetism, NNSManyBody, &
@@ -143,7 +144,7 @@ CONTAINS
     IF ( ANY(SpectralEnabled(iProc_LFE:iProc_IMD)) .AND. nSpecies < 4 ) RETURN
     IF ( SIZE(EnergyCell) /= nE .OR. SIZE(EnergyFraction) /= nE ) RETURN
     IF ( ANY(SHAPE(Couplings) /= [2,nSpecies]) .OR. ANY(SHAPE(NuPairCouplings) /= [2,nSpecies]) ) RETURN
-    IF ( .NOT. ALL(IEEE_IS_FINITE(Energy)) .OR. ANY(Energy <= 0.0_DP) ) RETURN
+    IF ( .NOT. ALL(IsFiniteDP(Energy)) .OR. ANY(Energy <= 0.0_DP) ) RETURN
     IF ( ANY(OpacityWeights <= 0.0_DP) .OR. ANY(Couplings < 0.0_DP) .OR. ANY(NuPairCouplings < 0.0_DP) ) RETURN
     IF ( ANY(EmAbECIsoEnabled([1,4])) ) THEN
       IF ( ANY(EnergyCell < 1) .OR. ANY(EnergyFraction < 0.0_DP) .OR. ANY(EnergyFraction > 1.0_DP) ) RETURN
@@ -801,7 +802,8 @@ CONTAINS
       CALL ComputeEmAbIsoTables &
         ( D=D, T=T, Ye=Ye, Ym=Ym, EnergyCell=Workspace%EnergyCell, EnergyFraction=Workspace%EnergyFraction, &
           IncludeElectron=Workspace%EmAbECIsoEnabled(1), IncludeIso=Workspace%EmAbECIsoEnabled(4), &
-          ChiElectron=Workspace%ElectronChi, PhiIso=Workspace%Iso, Error=Error )
+          ChiElectron=Workspace%ElectronChi, PhiIso=Workspace%Iso, Error=Error, &
+          TransportOnly_Option=.TRUE. )
       IF ( Error /= 0 ) RETURN
       IF ( Workspace%EmAbECIsoEnabled(1) ) THEN
         Chi(1:nE)      = Workspace%ElectronChi(:,1)
@@ -830,7 +832,7 @@ CONTAINS
         DO iE = 1, nE
           iBin        = (iS - 1) * nE + iE
           FourPiE2    = 4.0_DP * Pi * Workspace%Energy(iE)**2
-          Sigma(iBin) = FourPiE2 * ( Workspace%Iso(iE,iCh,1) - Workspace%Iso(iE,iCh,2) / 3.0_DP )
+          Sigma(iBin) = FourPiE2 * Workspace%Iso(iE,iCh,1)
         END DO
       END DO
     END IF
@@ -1280,7 +1282,7 @@ CONTAINS
               CALL ComputeReverseFlavorLoss( iProc, iCh, iE1, iE2, D, T, Ye, Ym, EOSCache, Workspace, MicroLoss, Error )
               IF ( Error /= 0 ) RETURN
               RawLoss = MicroLoss * Weight
-              IF ( .NOT. IEEE_IS_FINITE(RawLoss) ) THEN
+              IF ( .NOT. IsFiniteDP(RawLoss) ) THEN
                 Error = 4
                 RETURN
               END IF
@@ -1349,7 +1351,7 @@ CONTAINS
       MicroLoss = DirectPhi(iWeakProcess, 1) * NativeKernelScale
     END IF
 
-    IF ( .NOT. IEEE_IS_FINITE(MicroLoss) .OR. MicroLoss < 0.0_DP ) THEN
+    IF ( .NOT. IsFiniteDP(MicroLoss) .OR. MicroLoss < 0.0_DP ) THEN
       Error = 4
       RETURN
     END IF
@@ -1843,7 +1845,7 @@ CONTAINS
             ! whenever the product RawLoss * Odds(FirstBin) * Odds(SecondBin) is in normal range.
             IF ( LogPhysicalRatio >= LogDiscreteRatio ) THEN
               GainCandidate = ( RawLoss * OddsBin(FirstBin) ) * OddsBin(SecondBin)
-              IF ( GainCandidate > 0.0_DP .AND. IEEE_IS_FINITE(GainCandidate) ) THEN
+              IF ( GainCandidate > 0.0_DP .AND. IsFiniteDP(GainCandidate) ) THEN
                 Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) = GainCandidate
                 Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) = RawLoss
                 CYCLE

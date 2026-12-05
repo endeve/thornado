@@ -128,6 +128,6 @@ NeutrinoLeptonInteractionsModule.o: wlLeptonicOpacityTableModule.o wlChargedLept
 endif
 OpacityModule_TABLE.o: PhysicalConstantsModule.o
 endif
-DiscreteEquilibriumModule.o: KindModule.o DiscreteEquilibriumModule.F90
+DiscreteEquilibriumModule.o: KindModule.o ArrayUtilitiesModule.o DiscreteEquilibriumModule.F90
 
 NeutrinoOpacitiesComputationModule.o: DiscreteEquilibriumModule.o

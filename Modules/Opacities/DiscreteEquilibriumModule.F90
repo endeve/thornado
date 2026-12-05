@@ -7,8 +7,7 @@ MODULE DiscreteEquilibriumModule
 
   USE KindModule, ONLY: &
     DP, Zero, Half, One
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: &
-    IEEE_IS_FINITE
+  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
 
   IMPLICIT NONE
   PRIVATE
@@ -16,6 +15,7 @@ MODULE DiscreteEquilibriumModule
   PUBLIC :: LimitEquilibriumValues
 
 CONTAINS
+
 
 
   SUBROUTINE LimitEquilibriumValues &
@@ -89,25 +89,25 @@ CONTAINS
       IF ( SIZE( Vacancies_Option, 1 ) /= nNodes .OR. SIZE( Vacancies_Option, 2 ) /= nCells ) RETURN
     END IF
 
-    IF ( .NOT. IEEE_IS_FINITE( UpperCap ) ) RETURN
+    IF ( .NOT. IsFiniteDP( UpperCap ) ) RETURN
     IF ( UpperCap <= Zero .OR. UpperCap > One - EPSILON( One ) ) RETURN
     MinVacancy = One - UpperCap
 
     DO iNode = 1, nNodes
-      IF ( .NOT. IEEE_IS_FINITE( QuadratureWeights(iNode) ) ) RETURN
+      IF ( .NOT. IsFiniteDP( QuadratureWeights(iNode) ) ) RETURN
       IF ( QuadratureWeights(iNode) <= Zero ) RETURN
       DO iFace = 1, nFaces
-        IF ( .NOT. IEEE_IS_FINITE( Reconstruction(iFace,iNode) ) ) RETURN
+        IF ( .NOT. IsFiniteDP( Reconstruction(iFace,iNode) ) ) RETURN
       END DO
     END DO
 
     DO iCell = 1, nCells
       DO iNode = 1, nNodes
-        IF ( .NOT. IEEE_IS_FINITE( Energy(iNode,iCell) ) ) RETURN
+        IF ( .NOT. IsFiniteDP( Energy(iNode,iCell) ) ) RETURN
         IF ( Energy(iNode,iCell) <= Zero ) RETURN
-        IF ( .NOT. IEEE_IS_FINITE( Occupied(iNode,iCell) ) ) RETURN
+        IF ( .NOT. IsFiniteDP( Occupied(iNode,iCell) ) ) RETURN
         IF ( HaveVacancies ) THEN
-          IF ( .NOT. IEEE_IS_FINITE( Vacancies_Option(iNode,iCell) ) ) RETURN
+          IF ( .NOT. IsFiniteDP( Vacancies_Option(iNode,iCell) ) ) RETURN
         END IF
       END DO
     END DO

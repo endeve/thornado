@@ -59,8 +59,8 @@ MODULE NeutrinoOpacitiesComputationModule
     FermiDirac_Scalar, &
     DivideByFermiDirac, &
 #ifdef MICROPHYSICS_WEAKLIB
-    OS_EmAb, OS_Iso, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
-    EmAb_T, Iso_T, NNS_T, NES_T, Pair_T, Brem_T, &
+    OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
+    EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T, &
     NNS_AT, NES_AT, Pair_AT, Brem_AT, &
     NNS_Xi_Nu_N, NNS_Xi_Nu_P, &
     NNS_Xi_NuBar_N, NNS_Xi_NuBar_P, &
@@ -176,7 +176,7 @@ MODULE NeutrinoOpacitiesComputationModule
   PUBLIC :: DiscreteScatteringBalance, DiscretePairBalance, BalanceDiscreteScattering, BalanceDiscretePair
   PUBLIC :: GetCollisionKernelScale
 
-  PUBLIC :: iM0, iM1
+  PUBLIC :: iM_Transport, iM0, iM1
   PUBLIC :: nOp
   PUBLIC :: iOp_EmAb
   PUBLIC :: iOp_EmAb_Electron
@@ -213,8 +213,9 @@ MODULE NeutrinoOpacitiesComputationModule
                                * hbarMeVs**3
 
 
-  INTEGER,  PARAMETER :: iM0         = 1
-  INTEGER,  PARAMETER :: iM1         = 2
+  INTEGER,  PARAMETER :: iM_Transport = 0
+  INTEGER,  PARAMETER :: iM0          = 1
+  INTEGER,  PARAMETER :: iM1          = 2
 
   INTEGER,  PARAMETER :: nOp         = 14
   INTEGER,  PARAMETER :: iOp_EmAb    = 1
@@ -2242,7 +2243,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRESENT( LogEs_T, LogDs_T, LogTs_T, Ys_T, &
-    !$ACC          OS_Iso, Iso_T, Opacity_Mask ) &
+    !$ACC          OS_Iso, Iso_T, OS_IsoTransport, IsoTransport_T, Opacity_Mask ) &
     !$ACC PRIVATE( LogE_P, LogD_P, LogT_P, Yp_P )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(3) &
@@ -2260,12 +2261,19 @@ CONTAINS
         LogT_P = LOG10( T (iX) / UnitT )
         Yp_P   = (Ye(iX) + Ym(iX)) / UnitY
 
-        CALL LogInterpolateSingleVariable_4D_Custom_Point &
-               ( LogE_P , LogD_P , LogT_P , Yp_P, &
-                 LogEs_T, LogDs_T, LogTs_T, Ys_T, &
-                 OS_Iso(iC,iMoment), Iso_T(:,:,:,:,iMoment,iC), opES(iE,iC,iX) )
-
-        opES(iE,iC,iX) = opES(iE,iC,iX) * UnitES
+        IF ( iMoment == iM_Transport ) THEN
+          CALL LogInterpolateSingleVariable_4D_Custom_Point &
+                 ( LogE_P , LogD_P , LogT_P , Yp_P, &
+                   LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+                   OS_IsoTransport(iC), IsoTransport_T(:,:,:,:,iC), opES(iE,iC,iX) )
+          opES(iE,iC,iX) = MAX( opES(iE,iC,iX) * UnitES, Zero )
+        ELSE
+          CALL LogInterpolateSingleVariable_4D_Custom_Point &
+                 ( LogE_P , LogD_P , LogT_P , Yp_P, &
+                   LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+                   OS_Iso(iC,iMoment), Iso_T(:,:,:,:,iMoment,iC), opES(iE,iC,iX) )
+          opES(iE,iC,iX) = opES(iE,iC,iX) * UnitES
+        END IF
 
       ELSE
 

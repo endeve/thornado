@@ -1,5 +1,7 @@
 MODULE ArrayUtilitiesModule
 
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: &
+    INT64
   USE KindModule, ONLY: &
     DP
 
@@ -10,6 +12,7 @@ MODULE ArrayUtilitiesModule
   PUBLIC :: ArrayPack
   PUBLIC :: ArrayUnpack
   PUBLIC :: ArrayCopy
+  PUBLIC :: IsFiniteDP
 
   INTERFACE ArrayPack
     MODULE PROCEDURE ArrayPack1D_1_i
@@ -77,6 +80,23 @@ MODULE ArrayUtilitiesModule
   END INTERFACE ArrayCopy
 
 CONTAINS
+
+
+  PURE ELEMENTAL LOGICAL FUNCTION IsFiniteDP( X )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! IEEE-754 binary64 finiteness test using integer bit inspection: finite iff
+    ! the 11 exponent bits are not all 1s. Avoids IEEE_ARITHMETIC module globals
+    ! (which Cray Fortran rejects in DECLARE TARGET), avoids FPE traps on NaN,
+    ! and remains valid under -ffast-math.
+    REAL(DP), INTENT(in) :: X
+    INTEGER(INT64), PARAMETER :: ExponentMask = ISHFT( 2047_INT64, 52 )
+
+    IsFiniteDP = ( IAND( TRANSFER( X, 0_INT64 ), ExponentMask ) /= ExponentMask )
+  END FUNCTION IsFiniteDP
 
 
   SUBROUTINE CreatePackIndex &

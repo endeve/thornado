@@ -5,8 +5,7 @@ MODULE TwoMoment_ClosureModule
     Zero, One, Two, Three, Four, Five, &
     Fifth, Third
 
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_CLASS, IEEE_CLASS_TYPE, &
-    IEEE_QUIET_NAN, IEEE_SIGNALING_NAN, IEEE_POSITIVE_INF, IEEE_NEGATIVE_INF, OPERATOR(/=)
+  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
 
   IMPLICIT NONE
   PRIVATE
@@ -1004,24 +1003,6 @@ CONTAINS
 
 
 
-  ELEMENTAL LOGICAL FUNCTION IsFiniteClosureInput( Value )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    ! Classify exceptional inputs without floating comparisons, including
-    ! when invalid-operation traps are enabled in optimized builds.
-    REAL(DP), INTENT(in)  :: Value
-    TYPE(IEEE_CLASS_TYPE) :: Classification
-
-    Classification = IEEE_CLASS( Value )
-    IsFiniteClosureInput = ( Classification /= IEEE_QUIET_NAN ) &
-      .AND. ( Classification /= IEEE_SIGNALING_NAN ) &
-      .AND. ( Classification /= IEEE_POSITIVE_INF ) &
-      .AND. ( Classification /= IEEE_NEGATIVE_INF )
-
-  END FUNCTION IsFiniteClosureInput
 
 
   SUBROUTINE ComputeMinerboRatio_Real( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
@@ -1042,9 +1023,9 @@ CONTAINS
     FluxRatioNorm = Zero
     Error         = 1
     IF ( SIZE( Inu_Ortho ) /= 3 ) RETURN
-    IF ( .NOT. IsFiniteClosureInput( Dnu ) ) RETURN
+    IF ( .NOT. IsFiniteDP( Dnu ) ) RETURN
     DO iDim = 1, 3
-      IF ( .NOT. IsFiniteClosureInput( Inu_Ortho(iDim) ) ) RETURN
+      IF ( .NOT. IsFiniteDP( Inu_Ortho(iDim) ) ) RETURN
     END DO
 
     Error = 2
@@ -1239,7 +1220,7 @@ CONTAINS
 
     DO jDim = 1, 3
       DO iDim = 1, 3
-        IF ( .NOT. IsFiniteClosureInput( PressureIncrement(iDim,jDim) ) ) Error = 4
+        IF ( .NOT. IsFiniteDP( PressureIncrement(iDim,jDim) ) ) Error = 4
       END DO
     END DO
 

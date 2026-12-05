@@ -18,8 +18,8 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
     DP, Zero, Half, One, Two, Four
   USE UnitsModule, ONLY: &
     BoltzmannConstant
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: &
-    IEEE_IS_FINITE
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
+  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: &
     INT64
   USE LinearAlgebraModule, ONLY: &
@@ -123,6 +123,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   END TYPE BalancedSolverWorkspaceType
 
 CONTAINS
+
 
 
   SUBROUTINE InitializeBalancedSolver( Stage, HistoryLength, Work, Status )
@@ -1666,12 +1667,12 @@ CONTAINS
     ELSE
       DnuProposal = DnuMax + ( NumRHS - DnuMax * ( One + ImpNumLoss ) )
     END IF
-    IF ( .NOT. IEEE_IS_FINITE( DnuProposal ) .OR. .NOT. ( DnuProposal >= Zero ) ) RETURN
+    IF ( .NOT. IsFiniteDP( DnuProposal ) .OR. .NOT. ( DnuProposal >= Zero ) ) RETURN
 
     CapFrac     = MERGE( DnuMax / DnuProposal, One, DnuProposal > DnuMax )
     InuProposal = FluxRHS / ( One + ImpFluxLoss * CapFrac )
     DO iComp = 1, 3
-      IF ( .NOT. IEEE_IS_FINITE( InuProposal(iComp) ) ) RETURN
+      IF ( .NOT. IsFiniteDP( InuProposal(iComp) ) ) RETURN
     END DO
     CALL VectorNorm2_Kernel( 3, InuProposal, 1, FluxNorm )
     IF ( .NOT. ( DnuProposal >= FluxNorm ) ) RETURN
@@ -1705,7 +1706,7 @@ CONTAINS
       PrimitiveChange_Option(2:4) = -VelRel * ( NativeResidual_Option(2:4) + TimeStep * FluxLoss * CapFracChg * InuBefore ) &
                                     / ( One + ImpFluxLoss * CapFrac )
       DO iComp = 1, 4
-        IF ( .NOT. IEEE_IS_FINITE( PrimitiveChange_Option(iComp) ) ) RETURN
+        IF ( .NOT. IsFiniteDP( PrimitiveChange_Option(iComp) ) ) RETURN
       END DO
     END IF
     Error = 0
@@ -1824,7 +1825,7 @@ CONTAINS
         CYCLE
       END IF
       PopDir(iBin) = ChargeSign(iBin) * ( BinNumberWeight(iBin) / NumberWeights(iBin) ) / NumberFactor(iBin)
-      IF ( .NOT. IEEE_IS_FINITE( PopDir(iBin) ) .OR. PopDir(iBin) == Zero ) RETURN
+      IF ( .NOT. IsFiniteDP( PopDir(iBin) ) .OR. PopDir(iBin) == Zero ) RETURN
       Breakpoint(2*iBin-1) = -DnuProposal(iBin) / PopDir(iBin)
       Breakpoint(2*iBin)   = ( DnuMax - DnuProposal(iBin) ) / PopDir(iBin)
       BreakpointBin(2*iBin-1:2*iBin) = iBin
@@ -1835,7 +1836,7 @@ CONTAINS
     BreakpointBin(nBreaks) = 0
     BreakpointAtCap(nBreaks) = .FALSE.
     DO iBreak = 1, nBreaks
-      IF ( .NOT. IEEE_IS_FINITE( Breakpoint(iBreak) ) ) RETURN
+      IF ( .NOT. IsFiniteDP( Breakpoint(iBreak) ) ) RETURN
     END DO
 
     CALL SortBreakpoints( nBreaks, Breakpoint, BreakpointBin, BreakpointAtCap )
@@ -1896,10 +1897,10 @@ CONTAINS
     END DO
 
     DO iBreak = 1, nBreaks
-      IF ( .NOT. IEEE_IS_FINITE( ChargeValue(iBreak) ) ) RETURN
+      IF ( .NOT. IsFiniteDP( ChargeValue(iBreak) ) ) RETURN
     END DO
     DO iBreak = 1, nBreaks + 1
-      IF ( .NOT. IEEE_IS_FINITE( ChargeSlope(iBreak) ) .OR. ChargeSlope(iBreak) < Zero ) RETURN
+      IF ( .NOT. IsFiniteDP( ChargeSlope(iBreak) ) .OR. ChargeSlope(iBreak) < Zero ) RETURN
     END DO
     Error = 0
   END SUBROUTINE BuildLeptonChargePath
@@ -2026,7 +2027,7 @@ CONTAINS
       ChargeParameter = Breakpoint(RefBreak) + ( RequestedCharge - ChargeValue(RefBreak) ) * InverseSlope
     END IF
     Error = 3
-    IF ( .NOT. IEEE_IS_FINITE( ChargeParameter ) .OR. .NOT. IEEE_IS_FINITE( InverseSlope ) ) RETURN
+    IF ( .NOT. IsFiniteDP( ChargeParameter ) .OR. .NOT. IsFiniteDP( InverseSlope ) ) RETURN
     Error = 0
   END SUBROUTINE InvertLeptonChargePath
 
@@ -2313,15 +2314,15 @@ CONTAINS
           ColScale = BaseSlope + PairSlope
           Error = 2
           Reason = 'Invalid species-resolved number moment system.'
-          IF ( .NOT. ALL( IEEE_IS_FINITE( ColScale ) ) .OR. ANY( ColScale <= Zero ) &
-               .OR. .NOT. ALL( IEEE_IS_FINITE( SpRes ) ) ) RETURN
+          IF ( .NOT. ALL( IsFiniteDP( ColScale ) ) .OR. ANY( ColScale <= Zero ) &
+               .OR. .NOT. ALL( IsFiniteDP( SpRes ) ) ) RETURN
           BaseFrac  = BaseSlope / ColScale
           PairFrac = PairSlope / ColScale
           ScaledDet = BaseFrac(1) * BaseFrac(2) + BaseFrac(1) * PairFrac(2) + BaseFrac(2) * PairFrac(1)
-          IF ( .NOT. IEEE_IS_FINITE( ScaledDet ) .OR. ScaledDet <= Zero ) RETURN
+          IF ( .NOT. IsFiniteDP( ScaledDet ) .OR. ScaledDet <= Zero ) RETURN
           SpStep(1) = ( ( -SpRes(1) + PairFrac(2) * SpRes(2) ) / ScaledDet ) / ColScale(1)
           SpStep(2) = ( ( -SpRes(2) + PairFrac(1) * SpRes(1) ) / ScaledDet ) / ColScale(2)
-          IF ( .NOT. ALL( IEEE_IS_FINITE( SpStep ) ) ) RETURN
+          IF ( .NOT. ALL( IsFiniteDP( SpStep ) ) ) RETURN
 
           DO iSlot = 1, 2
             IF ( FamW(iSlot) <= Zero .OR. SpStep(iSlot) == Zero ) CYCLE
@@ -2518,7 +2519,7 @@ CONTAINS
       QuadV = StepSign * NumQuad
       Error = 2
       Reason = 'Invalid bounded total-number moment polynomial.'
-      IF ( .NOT. IEEE_IS_FINITE( ConstV ) .OR. .NOT. IEEE_IS_FINITE( LinV ) .OR. .NOT. IEEE_IS_FINITE( QuadV ) ) RETURN
+      IF ( .NOT. IsFiniteDP( ConstV ) .OR. .NOT. IsFiniteDP( LinV ) .OR. .NOT. IsFiniteDP( QuadV ) ) RETURN
       IF ( ConstV > Zero .OR. LinV <= Zero ) RETURN
 
       NextConstr = ConstV + LinV + QuadV
@@ -2590,7 +2591,7 @@ CONTAINS
     MuonChg = Zero
     IF ( PRESENT( MuonResponse_Option ) .NEQV. PRESENT( MuonChange_Option ) ) RETURN
     IF ( PRESENT( MuonResponse_Option ) ) THEN
-      IF ( ANY( MuonResponse_Option < Zero ) .OR. .NOT. ALL( IEEE_IS_FINITE( MuonResponse_Option ) ) ) RETURN
+      IF ( ANY( MuonResponse_Option < Zero ) .OR. .NOT. ALL( IsFiniteDP( MuonResponse_Option ) ) ) RETURN
       MuonResp = MuonResponse_Option
       MuonChg = MuonChange_Option
     END IF
@@ -2731,7 +2732,7 @@ CONTAINS
         ExchHi = MERGE(  HUGE( One ),  FlavBound, MuonResp(2) > Zero )
         Error = 2
         Reason = 'Nonrepresentable shared flavor-current interval.'
-        IF ( .NOT. IEEE_IS_FINITE( ExchLo ) .OR. .NOT. IEEE_IS_FINITE( ExchHi ) ) RETURN
+        IF ( .NOT. IsFiniteDP( ExchLo ) .OR. .NOT. IsFiniteDP( ExchHi ) ) RETURN
 
         DO iF = 1, 2
           nBreaks = 2 * FamCnt(iF) + 1
@@ -2886,7 +2887,7 @@ CONTAINS
           END IF
           Error  = 2
           Reason = 'Invalid local shared flavor polynomial.'
-          IF ( .NOT. IEEE_IS_FINITE( NextConstr ) ) RETURN
+          IF ( .NOT. IsFiniteDP( NextConstr ) ) RETURN
 
           IF ( NextConstr < Zero ) THEN
             IF ( nCandBrk == 2 ) THEN
@@ -2914,7 +2915,7 @@ CONTAINS
                 END IF
                 Error  = 2
                 Reason = 'Invalid local shared flavor polynomial.'
-                IF ( .NOT. IEEE_IS_FINITE( MidConstr ) ) RETURN
+                IF ( .NOT. IsFiniteDP( MidConstr ) ) RETURN
               ELSE
                 MidConstr = NextConstr
               END IF
@@ -2941,7 +2942,7 @@ CONTAINS
                   END IF
                   Error  = 2
                   Reason = 'Invalid local shared flavor polynomial.'
-                  IF ( .NOT. IEEE_IS_FINITE( MidConstr ) ) RETURN
+                  IF ( .NOT. IsFiniteDP( MidConstr ) ) RETURN
                   IF ( MidConstr >= Zero ) THEN
                     iHi = iMid
                   ELSE
@@ -3025,8 +3026,8 @@ CONTAINS
 
             Error  = 2
             Reason = 'Invalid local shared flavor polynomial.'
-            IF ( .NOT. IEEE_IS_FINITE( ConstV ) .OR. .NOT. IEEE_IS_FINITE( LinV ) &
-                 .OR. .NOT. IEEE_IS_FINITE( QuadV ) .OR. .NOT. IEEE_IS_FINITE( NextConstr ) ) RETURN
+            IF ( .NOT. IsFiniteDP( ConstV ) .OR. .NOT. IsFiniteDP( LinV ) &
+                 .OR. .NOT. IsFiniteDP( QuadV ) .OR. .NOT. IsFiniteDP( NextConstr ) ) RETURN
             IF ( ConstV > Zero .OR. LinV <= Zero ) RETURN
             IF ( NextConstr < Zero ) THEN
               FoundRoot = .FALSE.

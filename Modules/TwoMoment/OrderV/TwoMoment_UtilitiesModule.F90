@@ -71,8 +71,7 @@ MODULE TwoMoment_UtilitiesModule
     MatrixMatrixMultiply, &
     EigenvaluesSymmetric3, &
     VectorNorm2_Kernel
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: &
-    IEEE_IS_FINITE
+  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
 
 
   USE TwoMoment_ClosureModule, ONLY: ComputeMinerboTensor_Scalar,ProjectRadiationCone_Scalar
@@ -117,6 +116,7 @@ MODULE TwoMoment_UtilitiesModule
   END INTERFACE ComputePrimitive_TwoMoment
 
 CONTAINS
+
 
   SUBROUTINE InitializeIncomingRadiation(Native, &
       Estimate, &
@@ -165,7 +165,7 @@ CONTAINS
     FailureBin=0
     nBins=SIZE(Native,2)
     IF(nBins<1.OR.SIZE(Native,1)/=4.OR.ANY(SHAPE(Estimate)/=[4,nBins]))RETURN
-    IF((.NOT.(ALL(IEEE_IS_FINITE(Native)))).OR.(.NOT.(ALL(IEEE_IS_FINITE([Beta,Cap])))))RETURN
+    IF((.NOT.(ALL(IsFiniteDP(Native)))).OR.(.NOT.(ALL(IsFiniteDP([Beta,Cap])))))RETURN
     IF((Cap<=0.0_DP).OR.(Cap>1.0_DP))RETURN
     HaveStorage=ASSOCIATED(Incoming%LimitingNativeIncrement).AND.ASSOCIATED(Incoming%Native).AND.ASSOCIATED(Incoming%Primitive).AND.ASSOCIATED(Incoming%Recovery).AND.ASSOCIATED(Incoming%NativeDefect).AND.ASSOCIATED(Incoming%ExchangeDefect)
     IF(HaveStorage)HaveStorage=ALL(SHAPE(Incoming%Native)==[4,nBins]).AND.ALL(SHAPE(Incoming%Primitive)==[4,nBins]) &
@@ -200,7 +200,7 @@ CONTAINS
       RETURN
     END IF
     Error=1
-    IF(.NOT.ALL(IEEE_IS_FINITE(Estimate)))RETURN
+    IF(.NOT.ALL(IsFiniteDP(Estimate)))RETURN
     DO iBin=1,nBins
       CALL RecoverIncoming_TwoMoment(Incoming%Native(:,iBin), &
       Beta, &
@@ -305,12 +305,12 @@ CONTAINS
     Primitive                    = Zero
 
     DO iComp = 1, 4
-      IF ( .NOT. IEEE_IS_FINITE( Native(iComp) ) ) RETURN
+      IF ( .NOT. IsFiniteDP( Native(iComp) ) ) RETURN
     END DO
     DO iComp = 1, 3
-      IF ( .NOT. IEEE_IS_FINITE( Beta(iComp) ) ) RETURN
+      IF ( .NOT. IsFiniteDP( Beta(iComp) ) ) RETURN
     END DO
-    IF ( .NOT. IEEE_IS_FINITE( Cap ) ) RETURN
+    IF ( .NOT. IsFiniteDP( Cap ) ) RETURN
     IF ( Cap <= Zero .OR. Cap > One .OR. MaxIterations < 1 ) RETURN
 
     CALL VectorNorm2_Kernel( 3, Beta, 1, BetaNorm )
@@ -1293,7 +1293,7 @@ CONTAINS
     MaxIterations=100
     IF(PRESENT(RelativeTolerance_Option))Rtol=RelativeTolerance_Option
     IF(PRESENT(MaxIterations_Option))MaxIterations=MaxIterations_Option
-    IF(.NOT.(ALL(IEEE_IS_FINITE([N,G_d_1,G_d_2,G_d_3,V_u_1,V_u_2,V_u_3,Gm_dd_11,Gm_dd_22,Gm_dd_33,Rtol]))))RETURN
+    IF(.NOT.(ALL(IsFiniteDP([N,G_d_1,G_d_2,G_d_3,V_u_1,V_u_2,V_u_3,Gm_dd_11,Gm_dd_22,Gm_dd_33,Rtol]))))RETURN
     IF((Rtol<=Zero).OR.((MaxIterations<1).OR.(MIN(Gm_dd_11,Gm_dd_22,Gm_dd_33)<=Zero)))RETURN
     MetricRoot=SQRT([Gm_dd_11,Gm_dd_22,Gm_dd_33])
     CVEC = [ N, G_d_1, G_d_2, G_d_3 ]
@@ -1306,7 +1306,7 @@ CONTAINS
     I_u_3 = G_d_3 / Gm_dd_33
 
     IF(PRESENT(Estimate_Option))THEN
-      IF(.NOT.(ALL(IEEE_IS_FINITE(Estimate_Option))))RETURN
+      IF(.NOT.(ALL(IsFiniteDP(Estimate_Option))))RETURN
       D=Estimate_Option(1)
       I_u_1=Estimate_Option(2)
       I_u_2=Estimate_Option(3)

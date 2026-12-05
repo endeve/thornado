@@ -15,8 +15,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
     DP, Zero, Half, One, Two
   USE LinearAlgebraModule, ONLY: &
     VectorNorm2_Kernel
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: &
-    IEEE_IS_FINITE
+  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
   USE TwoMoment_ClosureModule, ONLY: &
     ComputeFluxNorm_Scalar, ComputeMinerboPressure_Scalar, &
     ComputeMinerboPressureIncrement_Real
@@ -210,6 +209,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   PUBLIC :: CheckAcceptance_TwoMoment_OrderV, CheckConservation
 
 CONTAINS
+
 
 
   PURE INTEGER FUNCTION CollisionProcessIndexOf( iProc ) RESULT( iDiag )
@@ -950,7 +950,7 @@ CONTAINS
     Chi   = Zero
     Error = 1
     IF ( SIZE( EmissionFactors ) < 1 ) RETURN
-    IF ( .NOT. ALL( IEEE_IS_FINITE( EmissionFactors ) ) .OR. .NOT. IEEE_IS_FINITE( TargetValue ) ) RETURN
+    IF ( .NOT. ALL( IsFiniteDP( EmissionFactors ) ) .OR. .NOT. IsFiniteDP( TargetValue ) ) RETURN
     IF ( ANY( EmissionFactors < Zero ) .OR. TargetValue < Zero .OR. TargetValue > One ) RETURN
 
     Error = 4
@@ -2182,9 +2182,9 @@ CONTAINS
     TestStatus = 0
     AbsFloor   = Zero
     IF ( PRESENT( AbsoluteFloor_Option ) ) AbsFloor = AbsoluteFloor_Option
-    IF ( .NOT. IEEE_IS_FINITE( Value ) .OR. .NOT. IEEE_IS_FINITE( ScaleValue ) &
-         .OR. .NOT. IEEE_IS_FINITE( Tolerance ) .OR. .NOT. IEEE_IS_FINITE( FloorValue ) &
-         .OR. .NOT. IEEE_IS_FINITE( AbsFloor ) ) RETURN
+    IF ( .NOT. IsFiniteDP( Value ) .OR. .NOT. IsFiniteDP( ScaleValue ) &
+         .OR. .NOT. IsFiniteDP( Tolerance ) .OR. .NOT. IsFiniteDP( FloorValue ) &
+         .OR. .NOT. IsFiniteDP( AbsFloor ) ) RETURN
     IF ( MIN( ScaleValue, FloorValue, AbsFloor ) < Zero .OR. Tolerance <= Zero ) RETURN
 
     TestStatus = 2
@@ -2225,8 +2225,8 @@ CONTAINS
     nBins = nEnergy * nSpecies
     IF ( SIZE( NumberWeights ) /= nBins .OR. ANY( SHAPE( InitialResidual ) /= [ 4, nBins ] ) &
          .OR. ANY( SHAPE( InitialDamping ) /= [ 4, nBins ] ) ) RETURN
-    IF ( .NOT. IEEE_IS_FINITE( Cap ) .OR. Cap <= Zero .OR. Cap > One ) RETURN
-    IF ( .NOT. ALL( IEEE_IS_FINITE( NumberWeights ) ) .OR. .NOT. ALL( IEEE_IS_FINITE( InitialDamping ) ) ) RETURN
+    IF ( .NOT. IsFiniteDP( Cap ) .OR. Cap <= Zero .OR. Cap > One ) RETURN
+    IF ( .NOT. ALL( IsFiniteDP( NumberWeights ) ) .OR. .NOT. ALL( IsFiniteDP( InitialDamping ) ) ) RETURN
     IF ( ANY( NumberWeights <= Zero ) .OR. ANY( InitialDamping < One ) ) RETURN
 
     HaveStorage = ASSOCIATED( Data%InitialRadiationNorm ) .AND. ASSOCIATED( Data%NumberWeights )

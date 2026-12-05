@@ -214,6 +214,7 @@ $(error Set COLLISION_FP_FLAGS in Makefile.h to strict IEEE/no-reassociation/no-
 endif
 endif
 
+TwoMoment_BalancedCollisionModule_OrderV.o TwoMoment_BalancedSolverModule_OrderV.o \
 TwoMoment_NeutrinoMatterSolverModule.o NeutrinoLeptonInteractionsModule.o NeutrinoOpacitiesComputationModule.o \
 TimeSteppingModule_Flash.o: %.o: %.F90
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $(COLLISION_FP_FLAGS) $< -o $@

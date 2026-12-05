@@ -306,10 +306,7 @@ ProgenitorModule.o: \
   ProgenitorModule.F90
 
 ifeq ($(PE_ENV),CRAY)
-TwoMoment_PositivityLimiterModule.o : TwoMoment_PositivityLimiterModule.F90
-	$(FORTRAN) -c $(DEFINES) $(FLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) -h ipa1 $< -o $@
-TwoMoment_NeutrinoMatterSolverModule.o : TwoMoment_NeutrinoMatterSolverModule.F90
-	$(FORTRAN) -c $(DEFINES) $(FLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) -h ipa1 $< -o $@
-Euler_XCFC_UtilitiesModule.o : Euler_XCFC_UtilitiesModule.f90
-	$(FORTRAN) -c $(DEFINES) $(FLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) -h ipa1 $< -o $@
+TwoMoment_PositivityLimiterModule.o: FLAGS += -h ipa1
+TwoMoment_NeutrinoMatterSolverModule.o: FLAGS += -h ipa1
+Euler_XCFC_UtilitiesModule.o: FLAGS += -h ipa1
 endif

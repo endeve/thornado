@@ -119,11 +119,11 @@ MODULE OpacityModule_TABLE
   INTEGER, DIMENSION(:,:), ALLOCATABLE, PUBLIC :: &
     EC_ak, EC_bk
   REAL(DP), DIMENSION(:), ALLOCATABLE, PUBLIC :: &
-    OS_EmAb
+    OS_EmAb, OS_IsoTransport
   REAL(DP), DIMENSION(:,:), ALLOCATABLE, PUBLIC :: &
     OS_Iso, OS_NNS, OS_NES, OS_Pair, OS_Brem
   REAL(DP), DIMENSION(:,:,:,:,:), ALLOCATABLE, PUBLIC :: &
-    EmAb_T
+    EmAb_T, IsoTransport_T
 !EC table spectrum, integrated onto thornados energy elements
   INTEGER, PUBLIC :: use_EC_table
   REAL(DP), DIMENSION(:), ALLOCATABLE, PUBLIC :: &
@@ -245,9 +245,9 @@ MODULE OpacityModule_TABLE
     !$OMP ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
     !$OMP   LogEtas_T, MuBs_T, UseGeneralNES, &
     !$OMP   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,             &
-    !$OMP   OS_EmAb, OS_Iso, OS_NNS, OS_NES,                &
+    !$OMP   OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, &
     !$OMP   OS_Pair, OS_Brem,                               &
-    !$OMP   EmAb_T, Iso_T, NNS_T, NNS_AT, NES_T, NES_AT,    &
+    !$OMP   EmAb_T, Iso_T, IsoTransport_T, NNS_T, NNS_AT, NES_T, NES_AT, &
     !$OMP   Pair_T, Pair_AT, Brem_T, Brem_AT,               &
     !$OMP   C1, C2, C1_NuPair, C2_NuPair,                   &
     !$OMP   use_EC_table, OS_EmAb_EC_rate, OS_EmAb_EC_spec, &
@@ -276,9 +276,9 @@ MODULE OpacityModule_TABLE
     !$ACC ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
     !$ACC   LogEtas_T, MuBs_T, UseGeneralNES, &
     !$ACC   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,             &
-    !$ACC   OS_EmAb, OS_Iso, OS_NNS, OS_NES,                &
+    !$ACC   OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, &
     !$ACC   OS_Pair, OS_Brem,                               &
-    !$ACC   EmAb_T, Iso_T, NNS_T, NNS_AT, NES_T, NES_AT,    &
+    !$ACC   EmAb_T, Iso_T, IsoTransport_T, NNS_T, NNS_AT, NES_T, NES_AT, &
     !$ACC   Pair_T, Pair_AT, Brem_T, Brem_AT,               &
     !$ACC   C1, C2, C1_NuPair, C2_NuPair,                   &
     !$ACC   use_EC_table, OS_EmAb_EC_rate, OS_EmAb_EC_spec, &
@@ -587,7 +587,8 @@ CONTAINS
       IncludeIso, &
       ChiElectron, &
       PhiIso, &
-      Error)
+      Error, &
+      TransportOnly_Option)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -608,6 +609,7 @@ CONTAINS
     REAL(DP),INTENT(out)::ChiElectron(:,:)
     REAL(DP),INTENT(out)::PhiIso(:,:,:)
     INTEGER,INTENT(out)::Error
+    LOGICAL,INTENT(in),OPTIONAL::TransportOnly_Option
     INTEGER :: nEnergy, &
       Primary(4,2), &
       iE, &
@@ -616,10 +618,12 @@ CONTAINS
     REAL(DP) :: Fractions(4,2)
     REAL(DP) :: Value, &
       UnitsFactor
-    LOGICAL::Wanted(2)
+    LOGICAL::Wanted(2),TransportOnly
     ChiElectron=0.0_DP
     PhiIso=0.0_DP
     Error=1
+    TransportOnly=.FALSE.
+    IF(PRESENT(TransportOnly_Option))TransportOnly=TransportOnly_Option
     nEnergy=SIZE(EnergyCell)
     IF((SIZE(EnergyFraction)/=nEnergy).OR.(ANY(SHAPE(ChiElectron)/=[nEnergy,2])))RETURN
     IF(ANY(SHAPE(PhiIso)/=[nEnergy,2,2]))RETURN
@@ -637,7 +641,11 @@ CONTAINS
       IF((.NOT.(ALLOCATED(EmAb_T))).OR.(.NOT.(ALLOCATED(OS_EmAb))))RETURN
     END IF
     IF(IncludeIso)THEN
-      IF((.NOT.(ALLOCATED(Iso_T))).OR.(.NOT.(ALLOCATED(OS_Iso))))RETURN
+      IF(TransportOnly)THEN
+        IF((.NOT.(ALLOCATED(IsoTransport_T))).OR.(.NOT.(ALLOCATED(OS_IsoTransport))))RETURN
+      ELSE
+        IF((.NOT.(ALLOCATED(Iso_T))).OR.(.NOT.(ALLOCATED(OS_Iso))))RETURN
+      END IF
     END IF
     ! The coupled fixed-point caller supplies no directional arguments.
     ! Reuse the same locator, interpolants, axes and native unit conversion.
@@ -674,15 +682,25 @@ CONTAINS
         END IF
         IF(IncludeIso)THEN
           UnitsFactor=1.0_DP/(Centimeter*MeV**2)
-          DO iMoment=1,2
-          DO iChiral=1,2
-            CALL InterpolateEmAbIsoTable &
-                   ( Primary(:,2), Fractions(:,2), &
-                     OffsetValue = OS_Iso(iChiral,iMoment), &
-                     Table = Iso_T(:,:,:,:,iMoment,iChiral), Value = Value )
-            PhiIso(iE,iChiral,iMoment)=UnitsFactor*Value
-          END DO
-          END DO
+          IF(TransportOnly)THEN
+            DO iChiral=1,2
+              CALL InterpolateEmAbIsoTable &
+                     ( Primary(:,2), Fractions(:,2), &
+                       OffsetValue = OS_IsoTransport(iChiral), &
+                       Table = IsoTransport_T(:,:,:,:,iChiral), Value = Value )
+              PhiIso(iE,iChiral,1)=MAX(UnitsFactor*Value,0.0_DP)
+            END DO
+          ELSE
+            DO iMoment=1,2
+            DO iChiral=1,2
+              CALL InterpolateEmAbIsoTable &
+                     ( Primary(:,2), Fractions(:,2), &
+                       OffsetValue = OS_Iso(iChiral,iMoment), &
+                       Table = Iso_T(:,:,:,:,iMoment,iChiral), Value = Value )
+              PhiIso(iE,iChiral,iMoment)=UnitsFactor*Value
+            END DO
+            END DO
+          END IF
         END IF
       END DO
       Error=0
@@ -1800,6 +1818,32 @@ CONTAINS
       END DO
     END DO
 
+    ! Precompute log10 of the non-negative transport kernel Phi_0 - (1/3)*Phi_1 at
+    ! every table node so 4D log-interpolation preserves positivity across sharp
+    ! nuclear-dissolution transitions where Phi_0 (offset=0) and Phi_1 (large offset)
+    ! otherwise mix geometric and near-linear means and can overshoot Phi_1/3 > Phi_0.
+    ALLOCATE( OS_IsoTransport(1:OPACITIES % Scat_Iso % nOpacities) )
+    ALLOCATE( IsoTransport_T(1:OPACITIES % Scat_Iso % nPoints(1), &
+                             1:OPACITIES % Scat_Iso % nPoints(3), &
+                             1:OPACITIES % Scat_Iso % nPoints(4), &
+                             1:OPACITIES % Scat_Iso % nPoints(5), &
+                             1:OPACITIES % Scat_Iso % nOpacities) )
+    DO iS = 1, OPACITIES % Scat_Iso % nOpacities
+      IF ( OPACITIES % Scat_Iso % nMoments >= 2 ) THEN
+        IsoTransport_T(:,:,:,:,iS) = MAX( &
+          ( 10.0_DP**Iso_T(:,:,:,:,1,iS) - OS_Iso(iS,1) ) &
+          - ( 1.0_DP / 3.0_DP ) * ( 10.0_DP**Iso_T(:,:,:,:,2,iS) - OS_Iso(iS,2) ), Zero )
+      ELSE
+        IsoTransport_T(:,:,:,:,iS) = MAX( 10.0_DP**Iso_T(:,:,:,:,1,iS) - OS_Iso(iS,1), Zero )
+      END IF
+      IF ( MINVAL( IsoTransport_T(:,:,:,:,iS) ) > Zero ) THEN
+        OS_IsoTransport(iS) = Zero
+      ELSE
+        OS_IsoTransport(iS) = MAX( 1.0e-100_DP, 1.0e-12_DP * MAXVAL( IsoTransport_T(:,:,:,:,iS) ) )
+      END IF
+      IsoTransport_T(:,:,:,:,iS) = LOG10( IsoTransport_T(:,:,:,:,iS) + OS_IsoTransport(iS) )
+    END DO
+
     IF(OPACITIES % EmAb % nuclei_EC_table .gt. 0) THEN
 
       ALLOCATE( Ds_EC_T(OPACITIES % EmAb % EC_Table_nRho) )
@@ -1904,8 +1948,8 @@ CONTAINS
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( always, to: LogEs_T, LogDs_T, LogTs_T, Ys_T, &
     !$OMP                  LogEtas_T, MuBs_T, &
-    !$OMP                  OS_EmAb, OS_Iso, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
-    !$OMP                  EmAb_T, Iso_T, NNS_T, NES_T, Pair_T, Brem_T, &
+    !$OMP                  OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
+    !$OMP                  EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T, &
     !$OMP                  NNS_AT, NES_AT, Pair_AT, Brem_AT, C1, C2, &
     !$OMP                  C1_NuPair, C2_NuPair, &
     !$OMP                  EmAb_Nucleon_MinD, EmAb_Nucleon_MaxD, &
@@ -1928,8 +1972,8 @@ CONTAINS
     !$ACC UPDATE DEVICE &
     !$ACC ( LogEs_T, LogDs_T, LogTs_T, Ys_T,            &
     !$ACC   LogEtas_T, MuBs_T,                       &
-    !$ACC   OS_EmAb, OS_Iso, OS_NNS, OS_NES, OS_Pair, OS_Brem,  &
-    !$ACC   EmAb_T, Iso_T, NNS_T, NES_T, Pair_T, Brem_T,       &
+    !$ACC   OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem,  &
+    !$ACC   EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T,       &
     !$ACC   NNS_AT, NES_AT, Pair_AT, Brem_AT, C1, C2,           &
     !$ACC   C1_NuPair, C2_NuPair, &
     !$ACC   EmAb_Nucleon_MinD, EmAb_Nucleon_MaxD, &
@@ -2349,8 +2393,8 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: LogEs_T, LogDs_T, LogTs_T, Ys_T, LogEtas_T, MuBs_T, &
-    !$OMP               OS_EmAb, OS_Iso, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
-    !$OMP               EmAb_T, Iso_T, NNS_T, NES_T, Pair_T, Brem_T, &
+    !$OMP               OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
+    !$OMP               EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T, &
     !$OMP               NNS_AT, NES_AT, Pair_AT, Brem_AT, C1, C2, &
     !$OMP               C1_NuPair, C2_NuPair, &
     !$OMP               EmAb_Nucleon_MinD, EmAb_Nucleon_MaxD, &
@@ -2383,8 +2427,8 @@ CONTAINS
     DEALLOCATE( Es_T, Ds_T, Ts_T, Ys_T, Etas_T, MuBs_T )
     DEALLOCATE( LogEs_T, LogDs_T, LogTs_T, LogEtas_T )
 
-    DEALLOCATE( OS_EmAb, OS_Iso, OS_NNS, OS_NES, OS_Pair, OS_Brem )
-    DEALLOCATE( EmAb_T, Iso_T, NNS_T, NES_T, Pair_T, Brem_T )
+    DEALLOCATE( OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem )
+    DEALLOCATE( EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T )
     DEALLOCATE( NNS_AT, NES_AT, Pair_AT, Brem_AT )
 
     DEALLOCATE( NNS_Xi_Nu_N, NNS_Xi_Nu_P )

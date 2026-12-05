@@ -128,7 +128,7 @@ MODULE LinearAlgebraModule
     MagmaFull
 #endif
 
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
+  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
 
   IMPLICIT NONE
   PRIVATE
@@ -153,6 +153,7 @@ MODULE LinearAlgebraModule
   PUBLIC :: EigenvaluesSymmetric3
 
 CONTAINS
+
 
   INTEGER FUNCTION itrans_from_char( ctrans )
     CHARACTER, INTENT(in) :: ctrans

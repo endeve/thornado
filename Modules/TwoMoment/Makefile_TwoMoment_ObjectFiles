@@ -7,20 +7,22 @@ else ifeq ($(TWOMOMENT_ORDER),RELATIVISTIC)
 endif
 
 
-# Preserve ordinary DP evaluation order in compensated physical source sums.
+# Preserve ordinary DP evaluation order and disable FMA contraction in
+# compensated physical source sums and exact detailed-balance cancellations.
 # The retained and Newton implementations are archived outside this build.
 ifneq ($(filter %nvhpc %pgi,$(MACHINE)),)
 COLLISION_FP_FLAGS ?= -Kieee -Mnofma
 else ifneq ($(findstring intel,$(MACHINE)),)
 COLLISION_FP_FLAGS ?= -fp-model strict -no-fma
 else ifneq ($(findstring cce,$(MACHINE)),)
-COLLISION_FP_FLAGS ?= $(error Set COLLISION_FP_FLAGS to strict IEEE flags for this CCE version)
+COLLISION_FP_FLAGS ?= -hfp0 -hnofma
 else
 COLLISION_FP_FLAGS ?= -fno-fast-math -fprotect-parens -ffp-contract=off
 endif
 
-TwoMoment_NeutrinoMatterSolverModule.o NeutrinoLeptonInteractionsModule.o NeutrinoOpacitiesComputationModule.o: %.o: %.F90
-	$(FORTRAN) -c $(DEFINES) $(FLAGS) $(COLLISION_FP_FLAGS) $(INCLUDE) $(SUFFIX_f90) $<
+TwoMoment_BalancedCollisionModule_OrderV.o TwoMoment_BalancedSolverModule_OrderV.o \
+TwoMoment_NeutrinoMatterSolverModule.o NeutrinoLeptonInteractionsModule.o \
+NeutrinoOpacitiesComputationModule.o: FLAGS += $(COLLISION_FP_FLAGS)
 
 TWO_MOMENT += TwoMoment_TimersModule.o TwoMoment_ClosureModule.o \
   TwoMoment_MeshRefinementModule.o TwoMoment_BoundaryConditionsModule.o \

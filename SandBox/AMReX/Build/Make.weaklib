@@ -14,6 +14,6 @@ f90EXE_sources += wlEquationOfStateTableModule.f90
 F90EXE_sources += wlEOSInversionModule.F90
 
 VPATH_LOCATIONS += $(WEAKLIB_HOME)/Distributions/OpacitySource
-f90EXE_sources += wlOpacityTableIOModuleHDF.f90
-f90EXE_sources += wlOpacityTableModule.f90
+F90EXE_sources += wlOpacityTableIOModuleHDF.F90
+F90EXE_sources += wlOpacityTableModule.F90
 f90EXE_sources += wlOpacityFieldsModule.f90

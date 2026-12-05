@@ -40,6 +40,7 @@ TimersModule_Euler.o: \
 
 LinearAlgebraModule.o: \
   KindModule.o \
+  ArrayUtilitiesModule.o \
   DeviceModule.o \
   LinearAlgebraModule.F90
 

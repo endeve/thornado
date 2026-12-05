@@ -53,6 +53,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
     CreatePackIndex, &
     ArrayPack, &
     ArrayUnpack, &
+    IsFiniteDP, &
     ArrayCopy
   USE LinearAlgebraModule, ONLY: &
     SolveLS_FP, &
@@ -107,7 +108,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
     DiscreteScatteringBalance, DiscretePairBalance, &
     GetCollisionKernelScale, &
     SetOpacityMask, &
-    iM0, iM1, &
+    iM_Transport, iM0, iM1, &
     nOp, iOp_EmAb_Electron, iOp_EmAb_Muon, &
     iOp_ECTable, iOp_Iso, &
     iOp_NNS, iOp_NES, iOp_Pair, iOp_NuPair, iOp_Brem, &
@@ -124,7 +125,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   USE TwoMoment_ClosureModule, ONLY: &
     FluxFactor, &
     EddingtonFactor
-  USE, INTRINSIC :: IEEE_ARITHMETIC, ONLY: IEEE_IS_FINITE
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
 #if defined(TWOMOMENT_ORDER_V)
   USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: nC,iC_EmAb,iC_Iso,iC_NNS,iC_NES,iC_Pair,iC_NuPair, &
     iC_Brem,iC_NMS,iC_LFE,iC_LFC,iC_IMD
@@ -503,6 +504,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
 #endif
 
 CONTAINS
+
 
 
 
@@ -1454,7 +1456,7 @@ CONTAINS
     END IF
     CollisionFluidSourceTolerance = Rtol_inner
     IF(PRESENT(CollisionFluidSourceTolerance_Option))THEN
-      IF((.NOT.(IEEE_IS_FINITE(CollisionFluidSourceTolerance_Option))).OR.(CollisionFluidSourceTolerance_Option<Zero))THEN
+      IF((.NOT.(IsFiniteDP(CollisionFluidSourceTolerance_Option))).OR.(CollisionFluidSourceTolerance_Option<Zero))THEN
         WRITE(ERROR_UNIT,'(A)') 'Collision source tolerance must be finite and nonnegative (zero inherits Rtol_inner).'
         CALL MPI_ABORT(MPI_COMM_WORLD,-1,ierr)
       END IF
@@ -1903,6 +1905,15 @@ CONTAINS
            ( D, T, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, nX_P0 = nX_G, &
              Opacity_Mask_Input = Opacity_Mask )
 
+    ! Separate zeroth/first isoenergetic scattering moments are only required
+    ! by this diagnostic; ComputeOpacities_Packed evaluates IsoTransport_T once.
+    CALL ComputeNeutrinoOpacities_ES &
+           ( 1, nE_G, 1, nX_G, E_N, D, T, Ye, Ym, &
+             iM0, Phi_0_Iso, Opacity_Mask )
+    CALL ComputeNeutrinoOpacities_ES &
+           ( 1, nE_G, 1, nX_G, E_N, D, T, Ye, Ym, &
+             iM1, Phi_1_Iso, Opacity_Mask )
+
     CALL AssembleTransportOpacity( TransportOpacity )
 
     IF(PRESENT( PatchHasCollisions_Option ))PatchHasCollisions_Option = .TRUE.
@@ -2054,6 +2065,15 @@ CONTAINS
     CALL ComputeRates_Packed &
            ( D, T, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, nX_P0 = nX_G, &
              Opacity_Mask_Input = Opacity_Mask )
+
+    ! Separate zeroth/first isoenergetic scattering moments are only required
+    ! by this diagnostic; ComputeOpacities_Packed evaluates IsoTransport_T once.
+    CALL ComputeNeutrinoOpacities_ES &
+           ( 1, nE_G, 1, nX_G, E_N, D, T, Ye, Ym, &
+             iM0, Phi_0_Iso, Opacity_Mask )
+    CALL ComputeNeutrinoOpacities_ES &
+           ( 1, nE_G, 1, nX_G, E_N, D, T, Ye, Ym, &
+             iM1, Phi_1_Iso, Opacity_Mask )
 
     ! This diagnostic is a ratio of energy integrals.  Normalize the
     ! quadrature measure before accumulating it so its scale cancels exactly
@@ -3756,9 +3776,15 @@ CONTAINS
     !$OMP          ReuseWorkspace )
 #endif
     Stage        = BaseStage
-    RateWork     = CollisionRateWorkspaceType()
-    AndersonWork = BalancedSolverWorkspaceType()
-    Result       = CollisionStageResultType()
+    RateWork%OwnsStorage                      = .FALSE.
+    RateWork%Capture%OwnsStorage              = .FALSE.
+    AndersonWork%OwnsStorage                  = .FALSE.
+    AndersonWork%Incoming%OwnsStorage         = .FALSE.
+    AndersonWork%AcceptanceWork%OwnsStorage   = .FALSE.
+    AndersonWork%Evaluation%Point%OwnsStorage = .FALSE.
+    AndersonWork%Evaluation%Rates%OwnsStorage = .FALSE.
+    Result%OwnsStorage                        = .FALSE.
+    Result%Radiation%OwnsStorage              = .FALSE.
     Status       = CollisionStatusType()
     ALLOCATE( Stage%Native(4,nE_G*nSpecies), Stage%PrimitiveEstimate(4,nE_G*nSpecies), &
               Stage%NumberWeights(nE_G*nSpecies), Stage%EnergyWeights(nE_G*nSpecies) )
@@ -4933,11 +4959,7 @@ CONTAINS
 
     CALL ComputeNeutrinoOpacities_ES &
            ( 1, nE_G, 1, nX, E_N, D_P, T_P, Ye_P, Ym_P, &
-             iM0, Phi_0_Iso_P, Opacity_Mask_P )
-
-    CALL ComputeNeutrinoOpacities_ES &
-           ( 1, nE_G, 1, nX, E_N, D_P, T_P, Ye_P, Ym_P, &
-             iM1, Phi_1_Iso_P, Opacity_Mask_P )
+             iM_Transport, Sigma_Iso_P, Opacity_Mask_P )
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
@@ -4951,7 +4973,7 @@ CONTAINS
     DO iE = 1, nE_G
 
       Sigma_Iso_P(iE,iC,iX) &
-        = FourPiEp2(iE) * ( Phi_0_Iso_P(iE,iC,iX) - Third * Phi_1_Iso_P(iE,iC,iX) )
+        = FourPiEp2(iE) * Sigma_Iso_P(iE,iC,iX)
 
     END DO
     END DO
