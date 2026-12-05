@@ -5961,6 +5961,7 @@ CONTAINS
   END SUBROUTINE ApplyNeutrinoDistributionLimit_OrderV
 
 
+#if defined( TWOMOMENT_ORDER_1 )
   SUBROUTINE InitializeRHS_OrderOne &
     ( Dnu, Inu_u_1, Inu_u_2, Inu_u_3, D, Ye, Ym, E, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
@@ -6051,8 +6052,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE InitializeRHS_OrderOne
+#endif
 
 
+#if defined( TWOMOMENT_ORDER_V )
   SUBROUTINE InitializeRHS_OrderV &
     ( Dnu, Inu_u_1, Inu_u_2, Inu_u_3, D, Ye, Ym, E, T, V_u_1, V_u_2, V_u_3, &
       Gm_dd_11, Gm_dd_22, Gm_dd_33, Nnu_Clipped, &
@@ -6287,8 +6290,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE InitializeRHS_OrderV
+#endif
 
 
+#if defined( TWOMOMENT_RELATIVISTIC )
   SUBROUTINE InitializeRHS_Relativistic &
     ( Dnu, Inu_u_1, Inu_u_2, Inu_u_3, D, Ye, Ym, E, P, V_u_1, V_u_2, V_u_3, &
       Gm_dd_11, Gm_dd_22, Gm_dd_33, Alpha, Beta_u_1, Beta_u_2, Beta_u_3 )
@@ -6590,6 +6595,7 @@ CONTAINS
     END DO
 
   END SUBROUTINE InitializeRHS_Relativistic
+#endif
 
 
 #if defined( TWOMOMENT_ORDER_V )
@@ -7205,7 +7211,7 @@ CONTAINS
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
-    !$OMP PRIVATE( V2 )
+    !$OMP PRIVATE( iN_X, iS, iN_E, V2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( V2 ) &
@@ -7274,7 +7280,8 @@ CONTAINS
 
     ! Species sums.
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) PRIVATE( iP )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP PRIVATE( iN_X, iS, iP )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) PRIVATE( iP ) &
     !$ACC PRESENT( Q_SP, QLm_SP, Q_Matter )
@@ -7302,7 +7309,8 @@ CONTAINS
 
     ! Process sums.
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) PRIVATE( iS )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP PRIVATE( iN_X, iP, iS )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) PRIVATE( iS ) &
     !$ACC PRESENT( Q_SP, QLm_SP, Q_Matter )
@@ -7330,7 +7338,8 @@ CONTAINS
 
     ! Totals and internal-energy source.
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) PRIVATE( iS )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP PRIVATE( iN_X, iG, iS )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) PRIVATE( iS ) &
     !$ACC PRESENT( Q_Matter, Q_SP )
@@ -7368,7 +7377,8 @@ CONTAINS
 
     IF(PRESENT( QH_ByProcessSpecies_Option ))THEN
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP PRIVATE( iN_X, iS, iP )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRESENT( Q_SP, QH_ByProcessSpecies )
@@ -7607,7 +7617,8 @@ CONTAINS
     INTEGER :: iN_X, iS
 
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP PRIVATE( iN_X, iS )
 #elif defined(THORNADO_OACC  )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2)
 #elif defined(THORNADO_OMP   )
@@ -7628,6 +7639,7 @@ CONTAINS
   END SUBROUTINE ComputeDnuNorm
 
 
+#if defined( TWOMOMENT_ORDER_1 )
   SUBROUTINE ComputeMatterRHS_OrderOne &
     ( MASK, Fm, Gm, &
       Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
@@ -7701,6 +7713,7 @@ CONTAINS
     END DO
 
   END SUBROUTINE ComputeMatterRHS_OrderOne
+#endif
 
 
   PURE SUBROUTINE ComputeChargedCurrentLeptonSource_Point &
@@ -7887,6 +7900,7 @@ CONTAINS
 
   END SUBROUTINE ComputeMuonLeptonSource_OrderV
 
+#if defined( TWOMOMENT_ORDER_V )
   SUBROUTINE ComputeMatterRHS_OrderV &
     ( MASK, Fm, Gm, &
       Dnu, Inu_u_1, Inu_u_2, Inu_u_3, V_u_1, V_u_2, V_u_3, &
@@ -8110,8 +8124,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE ComputeMatterRHS_OrderV
+#endif
 
 
+#if defined( TWOMOMENT_RELATIVISTIC )
   SUBROUTINE ComputeMatterRHS_Relativistic &
     ( MASK, Fm, Gm, &
       Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
@@ -8384,8 +8400,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE ComputeMatterRHS_Relativistic 
+#endif
 
 
+#if defined( TWOMOMENT_ORDER_1 )
   SUBROUTINE ComputeNeutrinoRHS_OrderOne &
     ( MASK, Fm, Gm, dt, &
       Dnu, Inu_u_1, Inu_u_2, Inu_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
@@ -8602,8 +8620,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE ComputeNeutrinoRHS_OrderOne
+#endif
 
 
+#if defined( TWOMOMENT_ORDER_V )
   SUBROUTINE ComputeNeutrinoRHS_OrderV &
     ( MASK, Fm, Gm, dt, &
       Dnu, Inu_u_1, Inu_u_2, Inu_u_3, V_u_1, V_u_2, V_u_3, &
@@ -8852,8 +8872,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE ComputeNeutrinoRHS_OrderV
+#endif
 
 
+#if defined( TWOMOMENT_RELATIVISTIC )
   SUBROUTINE ComputeNeutrinoRHS_Relativistic &
     ( MASK, Fm, Gm, dt, &
       Dnu, Inu_u_1, Inu_u_2, Inu_u_3, V_u_1, V_u_2, V_u_3, &
@@ -9022,8 +9044,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE ComputeNeutrinoRHS_Relativistic
+#endif
 
 
+#if defined( TWOMOMENT_ORDER_1 )
   SUBROUTINE UpdateMatterRHS_OrderOne &
     ( MASK, Fm, Gm, Ye, Ym, E, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
@@ -9062,8 +9086,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE UpdateMatterRHS_OrderOne
+#endif
 
 
+#if defined( TWOMOMENT_ORDER_V )
   SUBROUTINE UpdateMatterRHS_OrderV &
     ( MASK, Fm, Gm, Ye, Ym, E, V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
@@ -9133,8 +9159,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE UpdateMatterRHS_OrderV
+#endif
 
 
+#if defined( TWOMOMENT_RELATIVISTIC )
   SUBROUTINE UpdateMatterRHS_Relativistic &
     ( MASK, Fm, Gm, D, Ye, Ym, E, V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
@@ -9212,8 +9240,10 @@ CONTAINS
 
     END DO
   END SUBROUTINE UpdateMatterRHS_Relativistic 
+#endif
 
 
+#if defined( TWOMOMENT_ORDER_1 )
   SUBROUTINE UpdateNeutrinoRHS_OrderOne &
     ( MASK, Fm, Gm, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
       Gm_dd_11, Gm_dd_22, Gm_dd_33 )
@@ -9266,8 +9296,10 @@ CONTAINS
     END DO
 
   END SUBROUTINE UpdateNeutrinoRHS_OrderOne
+#endif
 
 
+#if defined( TWOMOMENT_ORDER_V )
   SUBROUTINE UpdateNeutrinoRHS_OrderV &
     ( MASK, Fm, Gm, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
       Gm_dd_11, Gm_dd_22, Gm_dd_33 )
@@ -9320,12 +9352,14 @@ CONTAINS
     END DO
 
   END SUBROUTINE UpdateNeutrinoRHS_OrderV
+#endif
 
 
 
 
 
 
+#if defined( TWOMOMENT_RELATIVISTIC )
   SUBROUTINE UpdateNeutrinoRHS_Relativistic &
     ( MASK, Fm, Gm, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
       V_u_1, V_u_2, V_u_3, &
@@ -9419,6 +9453,7 @@ CONTAINS
     END DO
 
   END SUBROUTINE UpdateNeutrinoRHS_Relativistic 
+#endif
 
 
 

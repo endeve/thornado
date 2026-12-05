@@ -39,7 +39,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
     nC, nMaxStackBins, nCollisionProcesses, &
     iProc_NNS, iProc_NES, iProc_Pair, iProc_NuPair, iProc_Brem, iProc_NMS, &
     iProc_LFE, iProc_LFC, iProc_IMD, &
-    nPairProcesses, PairProcessIDOf, nFlavProcesses, FlavorProcessIDOf, iFlav_IMD, &
+    nFlavProcesses, FlavorProcessIDOf, iFlav_IMD, &
     iOp_None, iOp_Init, iOp_BalancedStage, &
     iReason_None, iReason_OK, iReason_InvalidInput, iReason_IncomingRecovery, &
     iReason_InitialResidual, iReason_InitialAccept, iReason_MapFailed, &
@@ -1091,7 +1091,7 @@ CONTAINS
       CALL FormConservedMap &
         ( iSlot, nEnergy, nSpecies, dt, Cap, Enabled, ActiveMatter, &
           nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
-          PreserveIMDProd, HasCombined, HasAnyPair, HasAnyFlavScat, &
+          PreserveIMDProd, HasAnyPair, HasAnyFlavScat, &
           PhysT, PhysYm, PhysV, MuM, MuonZeroCap, MuonDestruction, ResConservation, Error, EvalReason )
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
       CALL SYSTEM_CLOCK( CurTick )
@@ -1590,7 +1590,7 @@ CONTAINS
   SUBROUTINE FormConservedMap &
     ( iSlot, nEnergy, nSpecies, dt, Cap, Enabled, ActiveMatter, &
       nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
-      PreserveIMDProd, HasCombined, HasAnyPair, HasAnyFlavScat, &
+      PreserveIMDProd, HasAnyPair, HasAnyFlavScat, &
       PhysT, PhysYm, PhysV, MuM, MuonZeroCap, MuonDestruction, ResConservation, Error, ReasonCode )
     ! Frozen-coefficient single coupled map: capped loss -> number-moment ->
     ! piecewise-affine lepton exchange -> finite momentum balance.
@@ -1604,7 +1604,7 @@ CONTAINS
     INTEGER,  INTENT(in)  :: GroupSpecies(nMaxSpecies,nMaxSpecies)
     LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), ActiveMatter(6)
     LOGICAL,  INTENT(in)  :: GroupHasPair(nMaxSpecies), GroupHasFlavor(nMaxSpecies)
-    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasCombined, HasAnyPair, HasAnyFlavScat
+    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasAnyPair, HasAnyFlavScat
     REAL(DP), INTENT(in)  :: dt, Cap, PhysT, PhysYm, PhysV(3), MuM, MuonZeroCap
     REAL(DP), INTENT(in)  :: MuonDestruction(2), ResConservation(6)
     INTEGER,  INTENT(out) :: Error, ReasonCode
@@ -1680,7 +1680,7 @@ CONTAINS
     CALL CorrectSpeciesNumberMoments &
       ( iSlot, nEnergy, nSpecies, Enabled, dt, Cap, &
         nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
-        HasCombined, HasAnyPair, HasAnyFlavScat, &
+        HasAnyPair, HasAnyFlavScat, &
         Bal_NumW(:,iSlot), Bal_NumberFactor(:,iSlot), Bal_Relaxation(:,iSlot), &
         Bal_Proposal(1,:,iSlot), Bal_ProposalNative(1,:,iSlot), Bal_ProposalDep(:,iSlot), &
         Bal_PopCorr(:,iSlot), Error )
@@ -1711,7 +1711,7 @@ CONTAINS
     CALL CorrectSharedLeptonExchange &
       ( iSlot, nEnergy, nSpecies, Enabled, dt, Cap, &
         nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasFlavor, &
-        PreserveIMDProd, HasCombined, HasAnyFlavScat, &
+        PreserveIMDProd, HasAnyFlavScat, &
         Bal_NumW(:,iSlot), Bal_NumberFactor(:,iSlot), Bal_RadResidual(1,:,iSlot), &
         Bal_Proposal(1,:,iSlot), Bal_ProposalNative(1,:,iSlot), Bal_ProposalDep(:,iSlot), &
         MuonResp, Bal_State(Bal_FamOff + 2, iSlot), &
@@ -2169,7 +2169,7 @@ CONTAINS
   SUBROUTINE CorrectSpeciesNumberMoments &
     ( iSlot, nEnergy, nSpecies, Enabled, TimeStep, DnuMax, &
       nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
-      HasCombined, HasAnyPair, HasAnyFlavScat, &
+      HasAnyPair, HasAnyFlavScat, &
       NumberWeights, NumberFactor, NumberLoss, DnuProposal, NativeNumberChange, ProposalDeparture, &
       PopulationCorrection, Error )
     ! Bounded species-resolved 2x2 / EmAb-free quadratic number-moment correction.
@@ -2183,14 +2183,14 @@ CONTAINS
     INTEGER,  INTENT(in)    :: GroupSpecies(nMaxSpecies,nMaxSpecies)
     LOGICAL,  INTENT(in)    :: Enabled(nCollisionProcesses)
     LOGICAL,  INTENT(in)    :: GroupHasPair(nMaxSpecies), GroupHasFlavor(nMaxSpecies)
-    LOGICAL,  INTENT(in)    :: HasCombined, HasAnyPair, HasAnyFlavScat
+    LOGICAL,  INTENT(in)    :: HasAnyPair, HasAnyFlavScat
     REAL(DP), INTENT(in)    :: TimeStep, DnuMax
     REAL(DP), INTENT(in)    :: NumberWeights(:), NumberFactor(:), NumberLoss(:)
     REAL(DP), INTENT(in)    :: DnuProposal(:), NativeNumberChange(:), ProposalDeparture(:)
     REAL(DP), INTENT(inout) :: PopulationCorrection(:)
     INTEGER,  INTENT(out)   :: Error
 
-    INTEGER  :: iGrp, iLoc, iBin, iS, iPart, iPair, iFlav, iCh, iF, iSpSlot
+    INTEGER  :: iGrp, iLoc, iBin, iS, iPart, iCh, iF, iSpSlot
     INTEGER  :: nE, nS, iFirst, iLast, iE1, iE2, iS1, iS2, iA, iB, SpIdx(2), LocSlot
     LOGICAL  :: StiffLoss, HaveDir, HasEmAb, HasFlav, StiffFam, HasFamPair, StB
     REAL(DP) :: RelWeight(nMaxSpecies), NumConst, NumLin, NumQuad
@@ -2270,65 +2270,33 @@ CONTAINS
           END DO
 
           HasFamPair = .FALSE.
-          IF ( SpeciesGroup(SpIdx(1)) == iGrp ) THEN
-            iS1 = SpIdx(1)
-            iS2 = SpIdx(2)
-            IF ( HasCombined ) THEN
-              IF ( HasAnyPair ) THEN
-                HasFamPair = .TRUE.
-                DO iE2 = 1, nE
-                  iB   = (iS2 - 1) * nE + iE2
-                  PopB = Bal_CapPop(iB,iSlot)
-                  VacB = One - PopB
-                  TB   = Bal_Target(iB,iSlot)
-                  VB   = Bal_Vac(iB,iSlot)
-                  DepB = Bal_CapDep(iB,iSlot)
-                  StB  = Bal_InSterbenz(iB,iSlot)
-                  DO iE1 = 1, nE
-                    iA   = (iS1 - 1) * nE + iE1
-                    PopA = Bal_CapPop(iA,iSlot)
-                    VacA = One - PopA
-                    Gain = Bal_TotPairGain(iE1,iE2,iF,iSlot)
-                    Loss = Bal_TotPairLoss(iE1,iE2,iF,iSlot)
-                    Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
-                      Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
-                      Bal_CapDep(iA,iSlot), DepB )
-                    SpRes(1)     = SpRes(1)     - TimeStep * Curr
-                    SpRes(2)     = SpRes(2)     - TimeStep * Curr
-                    PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Bal_Dir(iA,iSlot)
-                    PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
-                  END DO
-                END DO
-              END IF
-            ELSE
-              DO iPair = 1, nPairProcesses
-                IF ( .NOT. Enabled(PairProcessIDOf(iPair)) ) CYCLE
-                HasFamPair = .TRUE.
-                DO iE2 = 1, nE
-                  iB   = (iS2 - 1) * nE + iE2
-                  PopB = Bal_CapPop(iB,iSlot)
-                  VacB = One - PopB
-                  TB   = Bal_Target(iB,iSlot)
-                  VB   = Bal_Vac(iB,iSlot)
-                  DepB = Bal_CapDep(iB,iSlot)
-                  StB  = Bal_InSterbenz(iB,iSlot)
-                  DO iE1 = 1, nE
-                    iA   = (iS1 - 1) * nE + iE1
-                    PopA = Bal_CapPop(iA,iSlot)
-                    VacA = One - PopA
-                    Gain = Bal_PairGain(iE1,iE2,iF,iPair,iSlot)
-                    Loss = Bal_PairLoss(iE1,iE2,iF,iPair,iSlot)
-                    Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
-                      Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
-                      Bal_CapDep(iA,iSlot), DepB )
-                    SpRes(1)     = SpRes(1)     - TimeStep * Curr
-                    SpRes(2)     = SpRes(2)     - TimeStep * Curr
-                    PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Bal_Dir(iA,iSlot)
-                    PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
-                  END DO
-                END DO
+          IF ( SpeciesGroup(SpIdx(1)) == iGrp .AND. HasAnyPair ) THEN
+            iS1        = SpIdx(1)
+            iS2        = SpIdx(2)
+            HasFamPair = .TRUE.
+            DO iE2 = 1, nE
+              iB   = (iS2 - 1) * nE + iE2
+              PopB = Bal_CapPop(iB,iSlot)
+              VacB = One - PopB
+              TB   = Bal_Target(iB,iSlot)
+              VB   = Bal_Vac(iB,iSlot)
+              DepB = Bal_CapDep(iB,iSlot)
+              StB  = Bal_InSterbenz(iB,iSlot)
+              DO iE1 = 1, nE
+                iA   = (iS1 - 1) * nE + iE1
+                PopA = Bal_CapPop(iA,iSlot)
+                VacA = One - PopA
+                Gain = Bal_TotPairGain(iE1,iE2,iF,iSlot)
+                Loss = Bal_TotPairLoss(iE1,iE2,iF,iSlot)
+                Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
+                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                  Bal_CapDep(iA,iSlot), DepB )
+                SpRes(1)     = SpRes(1)     - TimeStep * Curr
+                SpRes(2)     = SpRes(2)     - TimeStep * Curr
+                PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Bal_Dir(iA,iSlot)
+                PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
               END DO
-            END IF
+            END DO
           END IF
 
           IF ( Enabled(iProc_IMD) .AND. iF <= 2 ) THEN
@@ -2367,77 +2335,38 @@ CONTAINS
           END IF
           IF ( .NOT. HasFamPair ) CYCLE
 
-          IF ( iF <= 2 ) THEN
-            IF ( HasCombined ) THEN
-              IF ( HasAnyFlavScat ) THEN
-                DO iCh = 1, 2
-                  iS1 = iCh
-                  iS2 = iCh + 2
-                  IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-                  DO iE2 = 1, nE
-                    iB   = (iS2 - 1) * nE + iE2
-                    PopB = Bal_CapPop(iB,iSlot)
-                    VacB = One - PopB
-                    TB   = Bal_Target(iB,iSlot)
-                    VB   = Bal_Vac(iB,iSlot)
-                    DepB = Bal_CapDep(iB,iSlot)
-                    StB  = Bal_InSterbenz(iB,iSlot)
-                    DO iE1 = 1, nE
-                      iA   = (iS1 - 1) * nE + iE1
-                      PopA = Bal_CapPop(iA,iSlot)
-                      VacA = One - PopA
-                      Gain = Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot)
-                      Loss = Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot)
-                      Curr = ComputeReactionCurrent( .FALSE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
-                        Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
-                        Bal_CapDep(iA,iSlot), DepB )
-                      IF ( iF == 1 ) THEN
-                        SpRes(iCh)     = SpRes(iCh)     - TimeStep * Curr
-                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Bal_Dir(iA,iSlot)
-                      ELSE
-                        SpRes(iCh)     = SpRes(iCh)     + TimeStep * Curr
-                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
-                      END IF
-                    END DO
-                  END DO
-                END DO
-              END IF
-            ELSE
-              DO iFlav = 1, 2
-                IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
-                DO iCh = 1, 2
-                  iS1 = iCh
-                  iS2 = iCh + 2
-                  IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-                  DO iE2 = 1, nE
-                    iB   = (iS2 - 1) * nE + iE2
-                    PopB = Bal_CapPop(iB,iSlot)
-                    VacB = One - PopB
-                    TB   = Bal_Target(iB,iSlot)
-                    VB   = Bal_Vac(iB,iSlot)
-                    DepB = Bal_CapDep(iB,iSlot)
-                    StB  = Bal_InSterbenz(iB,iSlot)
-                    DO iE1 = 1, nE
-                      iA   = (iS1 - 1) * nE + iE1
-                      PopA = Bal_CapPop(iA,iSlot)
-                      VacA = One - PopA
-                      Gain = Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot)
-                      Loss = Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot)
-                      Curr = ComputeReactionCurrent( .FALSE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
-                        Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
-                        Bal_CapDep(iA,iSlot), DepB )
-                      IF ( iF == 1 ) THEN
-                        SpRes(iCh)     = SpRes(iCh)     - TimeStep * Curr
-                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Bal_Dir(iA,iSlot)
-                      ELSE
-                        SpRes(iCh)     = SpRes(iCh)     + TimeStep * Curr
-                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
-                      END IF
-                    END DO
-                  END DO
+          IF ( iF <= 2 .AND. HasAnyFlavScat ) THEN
+            DO iCh = 1, 2
+              iS1 = iCh
+              iS2 = iCh + 2
+              IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+              DO iE2 = 1, nE
+                iB   = (iS2 - 1) * nE + iE2
+                PopB = Bal_CapPop(iB,iSlot)
+                VacB = One - PopB
+                TB   = Bal_Target(iB,iSlot)
+                VB   = Bal_Vac(iB,iSlot)
+                DepB = Bal_CapDep(iB,iSlot)
+                StB  = Bal_InSterbenz(iB,iSlot)
+                DO iE1 = 1, nE
+                  iA   = (iS1 - 1) * nE + iE1
+                  PopA = Bal_CapPop(iA,iSlot)
+                  VacA = One - PopA
+                  Gain = Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot)
+                  Loss = Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot)
+                  Curr = ComputeReactionCurrent( .FALSE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
+                    Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                    Bal_CapDep(iA,iSlot), DepB )
+                  IF ( iF == 1 ) THEN
+                    SpRes(iCh)     = SpRes(iCh)     - TimeStep * Curr
+                    FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Bal_Dir(iA,iSlot)
+                  ELSE
+                    SpRes(iCh)     = SpRes(iCh)     + TimeStep * Curr
+                    FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
+                  END IF
                 END DO
               END DO
-            END IF
+            END DO
           END IF
 
           DO iSpSlot = 1, 2
@@ -2531,52 +2460,26 @@ CONTAINS
       DO iF = 1, nS / 2
         iS1 = 2 * iF - 1
         iS2 = 2 * iF
-        IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-        IF ( HasCombined ) THEN
-          IF ( .NOT. HasAnyPair ) CYCLE
-          DO iE2 = 1, nE
-            iB   = (iS2 - 1) * nE + iE2
-            PopB = Bal_CapPop(iB,iSlot)
-            VacB = One - PopB
-            TB   = Bal_Target(iB,iSlot)
-            VB   = Bal_Vac(iB,iSlot)
-            DepB = Bal_CapDep(iB,iSlot)
-            StB  = Bal_InSterbenz(iB,iSlot)
-            DO iE1 = 1, nE
-              iA   = (iS1 - 1) * nE + iE1
-              PopA = Bal_CapPop(iA,iSlot)
-              VacA = One - PopA
-              Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, &
-                Bal_TotPairGain(iE1,iE2,iF,iSlot), Bal_TotPairLoss(iE1,iE2,iF,iSlot), &
-                Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
-                Bal_CapDep(iA,iSlot), DepB )
-              NumConst = NumConst - Two * TimeStep * Curr
-            END DO
+        IF ( SpeciesGroup(iS1) /= iGrp .OR. .NOT. HasAnyPair ) CYCLE
+        DO iE2 = 1, nE
+          iB   = (iS2 - 1) * nE + iE2
+          PopB = Bal_CapPop(iB,iSlot)
+          VacB = One - PopB
+          TB   = Bal_Target(iB,iSlot)
+          VB   = Bal_Vac(iB,iSlot)
+          DepB = Bal_CapDep(iB,iSlot)
+          StB  = Bal_InSterbenz(iB,iSlot)
+          DO iE1 = 1, nE
+            iA   = (iS1 - 1) * nE + iE1
+            PopA = Bal_CapPop(iA,iSlot)
+            VacA = One - PopA
+            Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, &
+              Bal_TotPairGain(iE1,iE2,iF,iSlot), Bal_TotPairLoss(iE1,iE2,iF,iSlot), &
+              Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+              Bal_CapDep(iA,iSlot), DepB )
+            NumConst = NumConst - Two * TimeStep * Curr
           END DO
-        ELSE
-          DO iPair = 1, nPairProcesses
-            IF ( .NOT. Enabled(PairProcessIDOf(iPair)) ) CYCLE
-            DO iE2 = 1, nE
-              iB   = (iS2 - 1) * nE + iE2
-              PopB = Bal_CapPop(iB,iSlot)
-              VacB = One - PopB
-              TB   = Bal_Target(iB,iSlot)
-              VB   = Bal_Vac(iB,iSlot)
-              DepB = Bal_CapDep(iB,iSlot)
-              StB  = Bal_InSterbenz(iB,iSlot)
-              DO iE1 = 1, nE
-                iA   = (iS1 - 1) * nE + iE1
-                PopA = Bal_CapPop(iA,iSlot)
-                VacA = One - PopA
-                Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, &
-                  Bal_PairGain(iE1,iE2,iF,iPair,iSlot), Bal_PairLoss(iE1,iE2,iF,iPair,iSlot), &
-                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
-                  Bal_CapDep(iA,iSlot), DepB )
-                NumConst = NumConst - Two * TimeStep * Curr
-              END DO
-            END DO
-          END DO
-        END IF
+        END DO
       END DO
       IF ( NumConst == Zero ) CYCLE
 
@@ -2608,50 +2511,25 @@ CONTAINS
       DO iF = 1, nS / 2
         iS1 = 2 * iF - 1
         iS2 = 2 * iF
-        IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-        IF ( HasCombined ) THEN
-          IF ( .NOT. HasAnyPair ) CYCLE
-          DO iE2 = 1, nE
-            iB   = (iS2 - 1) * nE + iE2
-            PopB = Bal_CapPop(iB,iSlot)
-            VacB = One - PopB
-            ChgB = Bal_DensChg(iB,iSlot)
-            DO iE1 = 1, nE
-              iA       = (iS1 - 1) * nE + iE1
-              PopA     = Bal_CapPop(iA,iSlot)
-              VacA     = One - PopA
-              ChgA     = Bal_DensChg(iA,iSlot)
-              Gain     = Bal_TotPairGain(iE1,iE2,iF,iSlot)
-              Loss     = Bal_TotPairLoss(iE1,iE2,iF,iSlot)
-              LinCurr  = -( Gain * VacB + Loss * PopB ) * ChgA - ( Gain * VacA + Loss * PopA ) * ChgB
-              QuadCurr = ( Gain - Loss ) * ChgA * ChgB
-              NumLin   = NumLin  - Two * TimeStep * LinCurr
-              NumQuad  = NumQuad - Two * TimeStep * QuadCurr
-            END DO
+        IF ( SpeciesGroup(iS1) /= iGrp .OR. .NOT. HasAnyPair ) CYCLE
+        DO iE2 = 1, nE
+          iB   = (iS2 - 1) * nE + iE2
+          PopB = Bal_CapPop(iB,iSlot)
+          VacB = One - PopB
+          ChgB = Bal_DensChg(iB,iSlot)
+          DO iE1 = 1, nE
+            iA       = (iS1 - 1) * nE + iE1
+            PopA     = Bal_CapPop(iA,iSlot)
+            VacA     = One - PopA
+            ChgA     = Bal_DensChg(iA,iSlot)
+            Gain     = Bal_TotPairGain(iE1,iE2,iF,iSlot)
+            Loss     = Bal_TotPairLoss(iE1,iE2,iF,iSlot)
+            LinCurr  = -( Gain * VacB + Loss * PopB ) * ChgA - ( Gain * VacA + Loss * PopA ) * ChgB
+            QuadCurr = ( Gain - Loss ) * ChgA * ChgB
+            NumLin   = NumLin  - Two * TimeStep * LinCurr
+            NumQuad  = NumQuad - Two * TimeStep * QuadCurr
           END DO
-        ELSE
-          DO iPair = 1, nPairProcesses
-            IF ( .NOT. Enabled(PairProcessIDOf(iPair)) ) CYCLE
-            DO iE2 = 1, nE
-              iB   = (iS2 - 1) * nE + iE2
-              PopB = Bal_CapPop(iB,iSlot)
-              VacB = One - PopB
-              ChgB = Bal_DensChg(iB,iSlot)
-              DO iE1 = 1, nE
-                iA       = (iS1 - 1) * nE + iE1
-                PopA     = Bal_CapPop(iA,iSlot)
-                VacA     = One - PopA
-                ChgA     = Bal_DensChg(iA,iSlot)
-                Gain     = Bal_PairGain(iE1,iE2,iF,iPair,iSlot)
-                Loss     = Bal_PairLoss(iE1,iE2,iF,iPair,iSlot)
-                LinCurr  = -( Gain * VacB + Loss * PopB ) * ChgA - ( Gain * VacA + Loss * PopA ) * ChgB
-                QuadCurr = ( Gain - Loss ) * ChgA * ChgB
-                NumLin   = NumLin  - Two * TimeStep * LinCurr
-                NumQuad  = NumQuad - Two * TimeStep * QuadCurr
-              END DO
-            END DO
-          END DO
-        END IF
+        END DO
       END DO
 
       ConstV = StepSign * NumConst
@@ -2687,7 +2565,7 @@ CONTAINS
   SUBROUTINE CorrectSharedLeptonExchange &
     ( iSlot, nEnergy, nSpecies, Enabled, TimeStep, DnuMax, &
       nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasFlavor, &
-      PreserveIMDProd, HasCombined, HasAnyFlavScat, &
+      PreserveIMDProd, HasAnyFlavScat, &
       NumberWeights, NumberFactor, NumberResidual, DnuProposal, NativeNumberChange, ProposalDeparture, &
       MuonResponse, MuonChange, PopulationCorrection, FamilyChange, Error, ReasonCode )
     ! Enforce frozen family lepton-charge balance across all reaction groups and
@@ -2701,7 +2579,7 @@ CONTAINS
     INTEGER,  INTENT(in)  :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
     INTEGER,  INTENT(in)  :: GroupSpecies(nMaxSpecies,nMaxSpecies)
     LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), GroupHasFlavor(nMaxSpecies)
-    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasCombined, HasAnyFlavScat
+    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasAnyFlavScat
     REAL(DP), INTENT(in)  :: TimeStep, DnuMax
     REAL(DP), INTENT(in)  :: NumberWeights(:), NumberFactor(:), NumberResidual(:)
     REAL(DP), INTENT(in)  :: DnuProposal(:), NativeNumberChange(:), ProposalDeparture(:)
@@ -2760,7 +2638,7 @@ CONTAINS
 
       CALL ComputeSharedFamilySources &
         ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, GroupHasFlavor(iGrp), &
-          PreserveIMDProd, HasCombined, HasAnyFlavScat, NumberWeights, CompSrc )
+          PreserveIMDProd, HasAnyFlavScat, NumberWeights, CompSrc )
 
       Defect     = -TimeStep * CompSrc
       GrpRes     = Zero
@@ -2877,7 +2755,7 @@ CONTAINS
             Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
             TimeStep, DnuMax, Lambda, Bal_PopRef(:,iSlot), MuonResponse(2) > Zero, MuonSrcRef )
         CALL EvaluateFlavorCurrent &
-          ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+          ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasAnyFlavScat, &
             DnuProposal, ProposalDeparture, DnuMax, Bal_PopRef(:,iSlot), Lambda, CurVal )
 
         IF ( MuonResponse(2) > Zero ) THEN
@@ -2999,7 +2877,7 @@ CONTAINS
               Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
               TimeStep, DnuMax, Lambda, Bal_PopNext(:,iSlot), MuonResponse(2) > Zero, MuonSrcNext )
           CALL EvaluateFlavorCurrent &
-            ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+            ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasAnyFlavScat, &
               DnuProposal, ProposalDeparture, DnuMax, Bal_PopNext(:,iSlot), Lambda, NextCur )
           IF ( MuonResponse(2) > Zero ) THEN
             NextConstr = ExchDir * ( NextExch - FlavSrcW * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext - MuonChange ) )
@@ -3027,7 +2905,7 @@ CONTAINS
                     Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
                     TimeStep, DnuMax, Lambda, Bal_PopNext(:,iSlot), MuonResponse(2) > Zero, MuonSrcMid )
                 CALL EvaluateFlavorCurrent &
-                  ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                  ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasAnyFlavScat, &
                     DnuProposal, ProposalDeparture, DnuMax, Bal_PopNext(:,iSlot), Lambda, MidCur )
                 IF ( MuonResponse(2) > Zero ) THEN
                   MidConstr = ExchDir * ( MidExch - FlavSrcW * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid - MuonChange ) )
@@ -3055,7 +2933,7 @@ CONTAINS
                       Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
                       TimeStep, DnuMax, Lambda, Bal_PopNext(:,iSlot), MuonResponse(2) > Zero, MuonSrcMid )
                   CALL EvaluateFlavorCurrent &
-                    ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                    ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasAnyFlavScat, &
                       DnuProposal, ProposalDeparture, DnuMax, Bal_PopNext(:,iSlot), Lambda, MidCur )
                   IF ( MuonResponse(2) > Zero ) THEN
                     MidConstr = ExchDir * ( MidExch - FlavSrcW * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid - MuonChange ) )
@@ -3096,7 +2974,7 @@ CONTAINS
                   Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
                   TimeStep, DnuMax, RefLambda, Bal_PopRef(:,iSlot), MuonResponse(2) > Zero, MuonSrcRef )
               CALL EvaluateFlavorCurrent &
-                ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasAnyFlavScat, &
                   DnuProposal, ProposalDeparture, DnuMax, Bal_PopRef(:,iSlot), RefLambda, CurVal )
               CALL InvertFlavorChargePaths &
                 ( FamCnt, Bal_Brk(:,:,iSlot), Bal_ChgVal(:,:,iSlot), Bal_ChgSlope(:,:,iSlot), &
@@ -3107,7 +2985,7 @@ CONTAINS
                   Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
                   TimeStep, DnuMax, Lambda, Bal_PopNext(:,iSlot), MuonResponse(2) > Zero, MuonSrcNext )
               CALL EvaluateFlavorCurrent &
-                ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasAnyFlavScat, &
                   DnuProposal, ProposalDeparture, DnuMax, Bal_PopNext(:,iSlot), Lambda, NextCur )
             END IF
 
@@ -3124,7 +3002,7 @@ CONTAINS
             END DO
 
             CALL EvaluateFlavorFinitePolynomial &
-              ( iSlot, iGrp, nEnergy, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+              ( iSlot, iGrp, nEnergy, Enabled, SpeciesGroup, HasAnyFlavScat, &
                 Bal_PopRef(:,iSlot), Bal_PopDelta(:,iSlot), LinCur, QuadCur )
 
             ExchW        = NextExch - CurExch
@@ -3206,7 +3084,7 @@ CONTAINS
 
       CALL ComputeSharedFamilySources &
         ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, GroupHasFlavor(iGrp), &
-          PreserveIMDProd, HasCombined, HasAnyFlavScat, NumberWeights, CompSrc )
+          PreserveIMDProd, HasAnyFlavScat, NumberWeights, CompSrc )
       IF ( TotMuonResp > Zero .AND. FamCnt(2) > 0 ) THEN
         MuonCorr        = ( TimeStep * CompSrc(2) - MuonChange ) / ( One + TotMuonResp )
         MuonPropChg     = MuonChange + MuonCorr
@@ -3283,7 +3161,7 @@ CONTAINS
 
   SUBROUTINE ComputeSharedFamilySources &
     ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, GrpHasFlavor, &
-      PreserveIMDProd, HasCombined, HasAnyFlavScat, NumberWeights, FamilySource )
+      PreserveIMDProd, HasAnyFlavScat, NumberWeights, FamilySource )
     ! Sum EmAb and shared-flavor family sources for iGrp using slot scratch.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -3292,13 +3170,13 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)  :: iSlot, iGrp, nEnergy, nBins, SpeciesGroup(nMaxSpecies)
     LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), GrpHasFlavor
-    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasCombined, HasAnyFlavScat
+    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasAnyFlavScat
     REAL(DP), INTENT(in)  :: NumberWeights(:)
     REAL(DP), INTENT(out) :: FamilySource(3)
 
-    INTEGER  :: nE, iBin, iS, iF, iFlav, iCh, iS1, iS2, iE1, iE2, iA, iB
+    INTEGER  :: nE, iBin, iS, iF, iCh, iS1, iS2, iE1, iE2, iA, iB
     REAL(DP) :: Val, ChargeSign, PopA, PopB, VacA, VacB, TB, VB, DepB, SrcCorr(3)
-    LOGICAL  :: GroupTarget, IsPair, StB, UseDep
+    LOGICAL  :: GroupTarget, StB, UseDep
 
     nE           = nEnergy
     FamilySource = Zero
@@ -3326,111 +3204,66 @@ CONTAINS
     END DO
 
     IF ( GrpHasFlavor ) THEN
-      IF ( HasCombined ) THEN
-        IF ( HasAnyFlavScat ) THEN
-          DO iCh = 1, 2
-            iS1 = iCh
-            IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-            iS2        = iCh + 2
-            ChargeSign = REAL( 3 - 2 * iCh, DP )
-            DO iE2 = 1, nE
-              iB   = (iS2 - 1) * nE + iE2
-              PopB = Bal_CapPop(iB,iSlot)
-              VacB = One - PopB
-              TB   = Bal_Target(iB,iSlot)
-              VB   = Bal_Vac(iB,iSlot)
-              DepB = Bal_CapDep(iB,iSlot)
-              StB  = Bal_InSterbenz(iB,iSlot)
-              DO iE1 = 1, nE
-                iA   = (iS1 - 1) * nE + iE1
-                PopA = Bal_CapPop(iA,iSlot)
-                VacA = One - PopA
-                Val  = ComputeReactionCurrent( .FALSE., Bal_InSterbenz(iA,iSlot) .AND. StB, &
-                  Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot), Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot), &
-                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
-                  Bal_CapDep(iA,iSlot), DepB )
-                IF ( GroupTarget ) THEN
-                  CALL AccumulateFamilySource(  ChargeSign * Val, FamilySource(1), SrcCorr(1) )
-                  CALL AccumulateFamilySource( -ChargeSign * Val, FamilySource(2), SrcCorr(2) )
-                ELSE
-                  FamilySource(1) = FamilySource(1) + ChargeSign * Val
-                  FamilySource(2) = FamilySource(2) - ChargeSign * Val
-                END IF
-              END DO
+      IF ( HasAnyFlavScat ) THEN
+        DO iCh = 1, 2
+          iS1 = iCh
+          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+          iS2        = iCh + 2
+          ChargeSign = REAL( 3 - 2 * iCh, DP )
+          DO iE2 = 1, nE
+            iB   = (iS2 - 1) * nE + iE2
+            PopB = Bal_CapPop(iB,iSlot)
+            VacB = One - PopB
+            TB   = Bal_Target(iB,iSlot)
+            VB   = Bal_Vac(iB,iSlot)
+            DepB = Bal_CapDep(iB,iSlot)
+            StB  = Bal_InSterbenz(iB,iSlot)
+            DO iE1 = 1, nE
+              iA   = (iS1 - 1) * nE + iE1
+              PopA = Bal_CapPop(iA,iSlot)
+              VacA = One - PopA
+              Val  = ComputeReactionCurrent( .FALSE., Bal_InSterbenz(iA,iSlot) .AND. StB, &
+                Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot), Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot), &
+                Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                Bal_CapDep(iA,iSlot), DepB )
+              IF ( GroupTarget ) THEN
+                CALL AccumulateFamilySource(  ChargeSign * Val, FamilySource(1), SrcCorr(1) )
+                CALL AccumulateFamilySource( -ChargeSign * Val, FamilySource(2), SrcCorr(2) )
+              ELSE
+                FamilySource(1) = FamilySource(1) + ChargeSign * Val
+                FamilySource(2) = FamilySource(2) - ChargeSign * Val
+              END IF
             END DO
           END DO
-        END IF
-        IF ( Enabled(iProc_IMD) ) THEN
-          DO iCh = 1, 2
-            iS1 = iCh
-            IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-            iS2        = 5 - iCh
-            ChargeSign = REAL( 3 - 2 * iCh, DP )
-            DO iE2 = 1, nE
-              iB   = (iS2 - 1) * nE + iE2
-              PopB = Bal_CapPop(iB,iSlot)
-              VacB = One - PopB
-              TB   = Bal_Target(iB,iSlot)
-              VB   = Bal_Vac(iB,iSlot)
-              DepB = Bal_CapDep(iB,iSlot)
-              StB  = Bal_InSterbenz(iB,iSlot)
-              DO iE1 = 1, nE
-                iA     = (iS1 - 1) * nE + iE1
-                PopA   = Bal_CapPop(iA,iSlot)
-                VacA   = One - PopA
-                UseDep = Bal_InSterbenz(iA,iSlot) .AND. StB
-                Val    = ComputeReactionCurrent( .TRUE., UseDep, &
-                  Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot), Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot), &
-                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
-                  Bal_CapDep(iA,iSlot), DepB )
-                CALL AccumulateIMDFamilySource( iB, ChargeSign, Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot), &
-                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, UseDep, &
-                  Val, PreserveIMDProd, Bal_TgtCoeff(:,:,iSlot), Bal_CoeffCorr(:,:,iSlot), &
-                  FamilySource, SrcCorr )
-              END DO
-            END DO
-          END DO
-        END IF
-      ELSE
-        DO iFlav = 1, nFlavProcesses
-          IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
-          IsPair = ( iFlav == iFlav_IMD )
-          DO iCh = 1, 2
-            iS1 = iCh
-            IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-            iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
-            ChargeSign = REAL( 3 - 2 * iCh, DP )
-            DO iE2 = 1, nE
-              iB   = (iS2 - 1) * nE + iE2
-              PopB = Bal_CapPop(iB,iSlot)
-              VacB = One - PopB
-              TB   = Bal_Target(iB,iSlot)
-              VB   = Bal_Vac(iB,iSlot)
-              DepB = Bal_CapDep(iB,iSlot)
-              StB  = Bal_InSterbenz(iB,iSlot)
-              DO iE1 = 1, nE
-                iA     = (iS1 - 1) * nE + iE1
-                PopA   = Bal_CapPop(iA,iSlot)
-                VacA   = One - PopA
-                UseDep = Bal_InSterbenz(iA,iSlot) .AND. StB
-                Val    = ComputeReactionCurrent( IsPair, UseDep, Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot), &
-                  Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot), Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, &
-                  PopA, PopB, VacA, VacB, Bal_CapDep(iA,iSlot), DepB )
-                IF ( GroupTarget ) THEN
-                  IF ( IsPair ) THEN
-                    CALL AccumulateIMDFamilySource( iB, ChargeSign, Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot), &
-                      Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, UseDep, &
-                      Val, PreserveIMDProd, Bal_TgtCoeff(:,:,iSlot), Bal_CoeffCorr(:,:,iSlot), &
-                      FamilySource, SrcCorr )
-                  ELSE
-                    CALL AccumulateFamilySource(  ChargeSign * Val, FamilySource(1), SrcCorr(1) )
-                    CALL AccumulateFamilySource( -ChargeSign * Val, FamilySource(2), SrcCorr(2) )
-                  END IF
-                ELSE
-                  FamilySource(1) = FamilySource(1) + ChargeSign * Val
-                  FamilySource(2) = FamilySource(2) - ChargeSign * Val
-                END IF
-              END DO
+        END DO
+      END IF
+      IF ( Enabled(iProc_IMD) ) THEN
+        DO iCh = 1, 2
+          iS1 = iCh
+          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+          iS2        = 5 - iCh
+          ChargeSign = REAL( 3 - 2 * iCh, DP )
+          DO iE2 = 1, nE
+            iB   = (iS2 - 1) * nE + iE2
+            PopB = Bal_CapPop(iB,iSlot)
+            VacB = One - PopB
+            TB   = Bal_Target(iB,iSlot)
+            VB   = Bal_Vac(iB,iSlot)
+            DepB = Bal_CapDep(iB,iSlot)
+            StB  = Bal_InSterbenz(iB,iSlot)
+            DO iE1 = 1, nE
+              iA     = (iS1 - 1) * nE + iE1
+              PopA   = Bal_CapPop(iA,iSlot)
+              VacA   = One - PopA
+              UseDep = Bal_InSterbenz(iA,iSlot) .AND. StB
+              Val    = ComputeReactionCurrent( .TRUE., UseDep, &
+                Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot), Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot), &
+                Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                Bal_CapDep(iA,iSlot), DepB )
+              CALL AccumulateIMDFamilySource( iB, ChargeSign, Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot), &
+                Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, UseDep, &
+                Val, PreserveIMDProd, Bal_TgtCoeff(:,:,iSlot), Bal_CoeffCorr(:,:,iSlot), &
+                FamilySource, SrcCorr )
             END DO
           END DO
         END DO
@@ -3511,7 +3344,7 @@ CONTAINS
 
 
   SUBROUTINE EvaluateFlavorCurrent &
-    ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+    ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasAnyFlavScat, &
       DnuProposal, ProposalDeparture, DnuMax, PopulationValues, Parameters, ExchangeValue )
     ! Evaluate shared electron-muon flavor current; hoists per-bin departures,
     ! vacancies, and Sterbenz flags once across the 4*nE bins.
@@ -3521,13 +3354,13 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)  :: iSlot, iGrp, nEnergy, nBins, SpeciesGroup(nMaxSpecies)
-    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), HasCombined, HasAnyFlavScat
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), HasAnyFlavScat
     REAL(DP), INTENT(in)  :: DnuProposal(:), ProposalDeparture(:), DnuMax
     REAL(DP), INTENT(in)  :: PopulationValues(:), Parameters(2)
     REAL(DP), INTENT(out) :: ExchangeValue
 
-    INTEGER  :: nE, iBin, iF, iFlav, iCh, iS1, iS2, iE1, iE2, iA, iB
-    LOGICAL  :: IsPair, StB
+    INTEGER  :: nE, iBin, iF, iCh, iS1, iS2, iE1, iE2, iA, iB
+    LOGICAL  :: StB
     REAL(DP) :: Unb, ChargeSign, LocalSum, PopB, VacB, TB, VB, DepB
 
     ExchangeValue = Zero
@@ -3545,109 +3378,77 @@ CONTAINS
       Bal_InSterbenz(iBin,iSlot) = InSterbenzInterval( PopulationValues(iBin), Bal_Target(iBin,iSlot) )
     END DO
 
-    IF ( HasCombined ) THEN
-      IF ( HasAnyFlavScat ) THEN
-        DO iCh = 1, 2
-          iS1 = iCh
-          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-          iS2        = iCh + 2
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          LocalSum   = Zero
-          DO iE2 = 1, nE
-            iB   = (iS2 - 1) * nE + iE2
-            PopB = PopulationValues(iB)
-            VacB = Bal_FlavVac(iB,iSlot)
-            TB   = Bal_Target(iB,iSlot)
-            VB   = Bal_Vac(iB,iSlot)
-            DepB = Bal_FlavDep(iB,iSlot)
-            StB  = Bal_InSterbenz(iB,iSlot)
-            DO iE1 = 1, nE
-              iA = (iS1 - 1) * nE + iE1
-              IF ( Bal_InSterbenz(iA,iSlot) .AND. StB ) THEN
-                LocalSum = LocalSum + ( ( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * Bal_Vac(iA,iSlot) * DepB &
-                                        + Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * Bal_Target(iA,iSlot) * DepB ) &
-                                      + ( -( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * TB * Bal_FlavDep(iA,iSlot) ) &
-                                        - ( Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * VB * Bal_FlavDep(iA,iSlot) ) ) ) &
-                                      + ( -( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * Bal_FlavDep(iA,iSlot) * DepB ) &
-                                        + Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * Bal_FlavDep(iA,iSlot) * DepB )
-              ELSE
-                LocalSum = LocalSum + ( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * PopB ) * Bal_FlavVac(iA,iSlot) &
-                                    + ( -Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * PopulationValues(iA) ) * VacB
-              END IF
-            END DO
+    IF ( HasAnyFlavScat ) THEN
+      DO iCh = 1, 2
+        iS1 = iCh
+        IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+        iS2        = iCh + 2
+        ChargeSign = REAL( 3 - 2 * iCh, DP )
+        LocalSum   = Zero
+        DO iE2 = 1, nE
+          iB   = (iS2 - 1) * nE + iE2
+          PopB = PopulationValues(iB)
+          VacB = Bal_FlavVac(iB,iSlot)
+          TB   = Bal_Target(iB,iSlot)
+          VB   = Bal_Vac(iB,iSlot)
+          DepB = Bal_FlavDep(iB,iSlot)
+          StB  = Bal_InSterbenz(iB,iSlot)
+          DO iE1 = 1, nE
+            iA = (iS1 - 1) * nE + iE1
+            IF ( Bal_InSterbenz(iA,iSlot) .AND. StB ) THEN
+              LocalSum = LocalSum + ( ( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * Bal_Vac(iA,iSlot) * DepB &
+                                      + Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * Bal_Target(iA,iSlot) * DepB ) &
+                                    + ( -( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * TB * Bal_FlavDep(iA,iSlot) ) &
+                                      - ( Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * VB * Bal_FlavDep(iA,iSlot) ) ) ) &
+                                    + ( -( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * Bal_FlavDep(iA,iSlot) * DepB ) &
+                                      + Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * Bal_FlavDep(iA,iSlot) * DepB )
+            ELSE
+              LocalSum = LocalSum + ( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * PopB ) * Bal_FlavVac(iA,iSlot) &
+                                  + ( -Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * PopulationValues(iA) ) * VacB
+            END IF
           END DO
-          ExchangeValue = ExchangeValue + ChargeSign * LocalSum
         END DO
-      END IF
-      IF ( Enabled(iProc_IMD) ) THEN
-        DO iCh = 1, 2
-          iS1 = iCh
-          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-          iS2        = 5 - iCh
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          LocalSum   = Zero
-          DO iE2 = 1, nE
-            iB   = (iS2 - 1) * nE + iE2
-            PopB = PopulationValues(iB)
-            VacB = Bal_FlavVac(iB,iSlot)
-            TB   = Bal_Target(iB,iSlot)
-            VB   = Bal_Vac(iB,iSlot)
-            DepB = Bal_FlavDep(iB,iSlot)
-            StB  = Bal_InSterbenz(iB,iSlot)
-            DO iE1 = 1, nE
-              iA = (iS1 - 1) * nE + iE1
-              IF ( Bal_InSterbenz(iA,iSlot) .AND. StB ) THEN
-                LocalSum = LocalSum + ( ( -( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * VB * Bal_FlavDep(iA,iSlot) ) &
-                                        - ( Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * TB * Bal_FlavDep(iA,iSlot) ) ) &
-                                      + ( -( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_Vac(iA,iSlot) * DepB ) &
-                                        - ( Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_Target(iA,iSlot) * DepB ) ) ) &
-                                      + ( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavDep(iA,iSlot) * DepB &
-                                        - Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavDep(iA,iSlot) * DepB )
-              ELSE
-                LocalSum = LocalSum + ( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavVac(iA,iSlot) ) * VacB &
-                                    + ( -Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * PopulationValues(iA) ) * PopB
-              END IF
-            END DO
+        ExchangeValue = ExchangeValue + ChargeSign * LocalSum
+      END DO
+    END IF
+    IF ( Enabled(iProc_IMD) ) THEN
+      DO iCh = 1, 2
+        iS1 = iCh
+        IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+        iS2        = 5 - iCh
+        ChargeSign = REAL( 3 - 2 * iCh, DP )
+        LocalSum   = Zero
+        DO iE2 = 1, nE
+          iB   = (iS2 - 1) * nE + iE2
+          PopB = PopulationValues(iB)
+          VacB = Bal_FlavVac(iB,iSlot)
+          TB   = Bal_Target(iB,iSlot)
+          VB   = Bal_Vac(iB,iSlot)
+          DepB = Bal_FlavDep(iB,iSlot)
+          StB  = Bal_InSterbenz(iB,iSlot)
+          DO iE1 = 1, nE
+            iA = (iS1 - 1) * nE + iE1
+            IF ( Bal_InSterbenz(iA,iSlot) .AND. StB ) THEN
+              LocalSum = LocalSum + ( ( -( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * VB * Bal_FlavDep(iA,iSlot) ) &
+                                      - ( Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * TB * Bal_FlavDep(iA,iSlot) ) ) &
+                                    + ( -( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_Vac(iA,iSlot) * DepB ) &
+                                      - ( Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_Target(iA,iSlot) * DepB ) ) ) &
+                                    + ( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavDep(iA,iSlot) * DepB &
+                                      - Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavDep(iA,iSlot) * DepB )
+            ELSE
+              LocalSum = LocalSum + ( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavVac(iA,iSlot) ) * VacB &
+                                  + ( -Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * PopulationValues(iA) ) * PopB
+            END IF
           END DO
-          ExchangeValue = ExchangeValue + ChargeSign * LocalSum
         END DO
-      END IF
-    ELSE
-      DO iFlav = 1, nFlavProcesses
-        IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
-        IsPair = ( iFlav == iFlav_IMD )
-        DO iCh = 1, 2
-          iS1 = iCh
-          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-          iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          LocalSum   = Zero
-          DO iE2 = 1, nE
-            iB   = (iS2 - 1) * nE + iE2
-            PopB = PopulationValues(iB)
-            VacB = Bal_FlavVac(iB,iSlot)
-            TB   = Bal_Target(iB,iSlot)
-            VB   = Bal_Vac(iB,iSlot)
-            DepB = Bal_FlavDep(iB,iSlot)
-            StB  = Bal_InSterbenz(iB,iSlot)
-            DO iE1 = 1, nE
-              iA       = (iS1 - 1) * nE + iE1
-              LocalSum = LocalSum + ComputeReactionCurrent &
-                ( IsPair, Bal_InSterbenz(iA,iSlot) .AND. StB, &
-                  Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot), Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot), &
-                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, &
-                  PopulationValues(iA), PopB, Bal_FlavVac(iA,iSlot), VacB, Bal_FlavDep(iA,iSlot), DepB )
-            END DO
-          END DO
-          ExchangeValue = ExchangeValue + ChargeSign * LocalSum
-        END DO
+        ExchangeValue = ExchangeValue + ChargeSign * LocalSum
       END DO
     END IF
   END SUBROUTINE EvaluateFlavorCurrent
 
 
   SUBROUTINE EvaluateFlavorFinitePolynomial &
-    ( iSlot, iGrp, nEnergy, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+    ( iSlot, iGrp, nEnergy, Enabled, SpeciesGroup, HasAnyFlavScat, &
       PopulationValues, PopulationChanges, LinearCurrent, QuadraticCurrent )
     ! Exact finite linear and quadratic coefficients of shared flavor current on [0,1].
 #if defined(THORNADO_OMP_OL)
@@ -3656,121 +3457,72 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)  :: iSlot, iGrp, nEnergy, SpeciesGroup(nMaxSpecies)
-    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), HasCombined, HasAnyFlavScat
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), HasAnyFlavScat
     REAL(DP), INTENT(in)  :: PopulationValues(:), PopulationChanges(:)
     REAL(DP), INTENT(out) :: LinearCurrent, QuadraticCurrent
 
-    INTEGER  :: nE, iFlav, iCh, iS1, iS2, iE1, iE2, iA, iB
-    LOGICAL  :: IsPair
+    INTEGER  :: nE, iCh, iS1, iS2, iE1, iE2, iA, iB
     REAL(DP) :: Gain, Loss, PopA, PopB, VacA, VacB, ChgA, ChgB, LocalLin, LocalQuad, ChargeSign
 
     LinearCurrent    = Zero
     QuadraticCurrent = Zero
     nE               = nEnergy
-    IF ( HasCombined ) THEN
-      IF ( HasAnyFlavScat ) THEN
-        DO iCh = 1, 2
-          iS1 = iCh
-          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-          iS2        = iCh + 2
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          LocalLin   = Zero
-          LocalQuad  = Zero
-          DO iE2 = 1, nE
-            iB   = (iS2 - 1) * nE + iE2
-            PopB = PopulationValues(iB)
-            VacB = One - PopB
-            ChgB = PopulationChanges(iB)
-            DO iE1 = 1, nE
-              iA        = (iS1 - 1) * nE + iE1
-              PopA      = PopulationValues(iA)
-              VacA      = One - PopA
-              ChgA      = PopulationChanges(iA)
-              Gain      = Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot)
-              Loss      = Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot)
-              LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) &
-                                    + (  Gain * VacA * ChgB + Loss * PopA * ChgB )
-              LocalQuad = LocalQuad + ( Loss - Gain ) * ChgA * ChgB
-            END DO
+    IF ( HasAnyFlavScat ) THEN
+      DO iCh = 1, 2
+        iS1 = iCh
+        IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+        iS2        = iCh + 2
+        ChargeSign = REAL( 3 - 2 * iCh, DP )
+        LocalLin   = Zero
+        LocalQuad  = Zero
+        DO iE2 = 1, nE
+          iB   = (iS2 - 1) * nE + iE2
+          PopB = PopulationValues(iB)
+          VacB = One - PopB
+          ChgB = PopulationChanges(iB)
+          DO iE1 = 1, nE
+            iA        = (iS1 - 1) * nE + iE1
+            PopA      = PopulationValues(iA)
+            VacA      = One - PopA
+            ChgA      = PopulationChanges(iA)
+            Gain      = Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot)
+            Loss      = Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot)
+            LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) &
+                                  + (  Gain * VacA * ChgB + Loss * PopA * ChgB )
+            LocalQuad = LocalQuad + ( Loss - Gain ) * ChgA * ChgB
           END DO
-          LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
-          QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
         END DO
-      END IF
-      IF ( Enabled(iProc_IMD) ) THEN
-        DO iCh = 1, 2
-          iS1 = iCh
-          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-          iS2        = 5 - iCh
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          LocalLin   = Zero
-          LocalQuad  = Zero
-          DO iE2 = 1, nE
-            iB   = (iS2 - 1) * nE + iE2
-            PopB = PopulationValues(iB)
-            VacB = One - PopB
-            ChgB = PopulationChanges(iB)
-            DO iE1 = 1, nE
-              iA        = (iS1 - 1) * nE + iE1
-              PopA      = PopulationValues(iA)
-              VacA      = One - PopA
-              ChgA      = PopulationChanges(iA)
-              Gain      = Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot)
-              Loss      = Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot)
-              LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) &
-                                    + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
-              LocalQuad = LocalQuad + ( Gain - Loss ) * ChgA * ChgB
-            END DO
+        LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
+        QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
+      END DO
+    END IF
+    IF ( Enabled(iProc_IMD) ) THEN
+      DO iCh = 1, 2
+        iS1 = iCh
+        IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+        iS2        = 5 - iCh
+        ChargeSign = REAL( 3 - 2 * iCh, DP )
+        LocalLin   = Zero
+        LocalQuad  = Zero
+        DO iE2 = 1, nE
+          iB   = (iS2 - 1) * nE + iE2
+          PopB = PopulationValues(iB)
+          VacB = One - PopB
+          ChgB = PopulationChanges(iB)
+          DO iE1 = 1, nE
+            iA        = (iS1 - 1) * nE + iE1
+            PopA      = PopulationValues(iA)
+            VacA      = One - PopA
+            ChgA      = PopulationChanges(iA)
+            Gain      = Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot)
+            Loss      = Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot)
+            LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) &
+                                  + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
+            LocalQuad = LocalQuad + ( Gain - Loss ) * ChgA * ChgB
           END DO
-          LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
-          QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
         END DO
-      END IF
-    ELSE
-      DO iFlav = 1, nFlavProcesses
-        IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
-        IsPair = ( iFlav == iFlav_IMD )
-        DO iCh = 1, 2
-          iS1 = iCh
-          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
-          iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          LocalLin   = Zero
-          LocalQuad  = Zero
-          DO iE2 = 1, nE
-            iB   = (iS2 - 1) * nE + iE2
-            PopB = PopulationValues(iB)
-            VacB = One - PopB
-            ChgB = PopulationChanges(iB)
-            IF ( IsPair ) THEN
-              DO iE1 = 1, nE
-                iA        = (iS1 - 1) * nE + iE1
-                PopA      = PopulationValues(iA)
-                VacA      = One - PopA
-                ChgA      = PopulationChanges(iA)
-                Gain      = Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot)
-                Loss      = Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot)
-                LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) &
-                                      + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
-                LocalQuad = LocalQuad + ( Gain - Loss ) * ChgA * ChgB
-              END DO
-            ELSE
-              DO iE1 = 1, nE
-                iA        = (iS1 - 1) * nE + iE1
-                PopA      = PopulationValues(iA)
-                VacA      = One - PopA
-                ChgA      = PopulationChanges(iA)
-                Gain      = Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot)
-                Loss      = Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot)
-                LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) &
-                                      + (  Gain * VacA * ChgB + Loss * PopA * ChgB )
-                LocalQuad = LocalQuad + ( Loss - Gain ) * ChgA * ChgB
-              END DO
-            END IF
-          END DO
-          LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
-          QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
-        END DO
+        LinearCurrent    = LinearCurrent    + ChargeSign * LocalLin
+        QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
       END DO
     END IF
   END SUBROUTINE EvaluateFlavorFinitePolynomial

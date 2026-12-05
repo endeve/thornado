@@ -1182,7 +1182,7 @@ CONTAINS
     WRITE(*,'(A,ES14.6E3)') '  perturbation amplitude       = ', &
       OpaqueDiffusionAmplitude
     WRITE(*,'(A,ES14.6E3)') '  slow-mode decay rate [1/ms]  = ', &
-      OpaqueDiffusionDecayRate() * Millisecond
+      DecayRate * Millisecond
     WRITE(*,* )
 
   END SUBROUTINE InitializeFields_ManufacturedOpaqueDiffusion
