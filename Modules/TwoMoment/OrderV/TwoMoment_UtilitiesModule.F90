@@ -74,16 +74,15 @@ MODULE TwoMoment_UtilitiesModule
   USE ArrayUtilitiesModule, ONLY: IsFiniteDP
 
 
-  USE TwoMoment_ClosureModule, ONLY: ComputeMinerboTensor_Scalar,ProjectRadiationCone_Scalar
+  USE TwoMoment_ClosureModule, ONLY: ComputeMinerboTensor_Scalar, ProjectRadiationCone_Scalar
   USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
-    ComputeMovingIncrement, ComputeMovingMoments, &
-    RadiationRecoveryInfoType, RadiationRecoveryAnderson, IncomingRadiationType
+    ComputeMovingIncrement, ComputeMovingMoments
 
   IMPLICIT NONE
   PRIVATE
 
   PUBLIC :: RecoverIncoming_TwoMoment
-  PUBLIC :: InitializeIncomingRadiation,FinalizeIncomingRadiation
+  PUBLIC :: InitializeIncomingRadiation
   PUBLIC :: InitializeComputePrimitive_TwoMoment
   PUBLIC :: FinalizeComputePrimitive_TwoMoment
   PUBLIC :: ComputePrimitive_TwoMoment
@@ -118,191 +117,113 @@ MODULE TwoMoment_UtilitiesModule
 CONTAINS
 
 
-  SUBROUTINE InitializeIncomingRadiation(Native, &
-      Estimate, &
-      Beta, &
-      Cap, &
-      UseInteractions, &
-      MaxIterations, &
-      Incoming, &
-      Error, &
-      FailureBin)
+  SUBROUTINE InitializeIncomingRadiation &
+    ( nBins, Native, Estimate, Beta, Cap, UseInteractions, MaxIterations, &
+      IncomingPrimitive, NativeDefect, ExchangeDefect, LimitingNativeIncrement, &
+      TotalIterations, ExchangeFromRecovery, Bypass, Error, FailureBin )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    ! Stage ownership / closurebinding / v2recoverycomparison. This part of
-    ! stage initialization owns the fixed incoming native tuples. It does
-    ! NOT implement a collision Newton solve. Freeze NativeDefect as the
-    ! signed shared-forward-map residual, in native occupation-moment units.
-    ! Native remains unchanged. Current adapter's exchange reference is the
-    ! Anderson result before projection; ExchangeDefect preserves it exactly.
-    ! This source convention is reported through ExchangeFromRecovery.
-    ! Native/Estimate=(number,momentum1:3,bin), orthonormal dimensionless;
-    ! the actual coordinate/metric adapter remains outside this owner.
-    ! Anderson uses its established stopping tolerance. Cache allocations
-    ! are reused on equal extents and never occur in trial collision queries.
-    ! Error1 invalid input;5 allocation; otherwise first selected inverse's
-    ! actual status, with FailureBin. No fallback, I/O, EOS or opacity routines or abort.
-    REAL(DP),INTENT(in) :: Native(:,:), &
-      Estimate(:,:), &
-      Beta(3), &
-      Cap
-    INTEGER,INTENT(in) :: MaxIterations
-    LOGICAL,INTENT(in)::UseInteractions
-    TYPE(IncomingRadiationType),INTENT(inout)::Incoming
-    INTEGER,INTENT(out)::Error,FailureBin
-    REAL(DP) :: Forward(4), &
-      Exchange(4)
-    REAL(DP) ::Recovered(4),Projected(4),ProjectionDerivative(4,4),ProjectionNative(4),ProjectionFrame(4)
-    INTEGER :: nBins,iBin,iField,AllocationError
-    LOGICAL::HaveStorage
-    Incoming%Ready=.FALSE.
-    Incoming%Bypass=.FALSE.
-    Incoming%ExchangeFromRecovery=.FALSE.
-    Error=1
-    FailureBin=0
-    nBins=SIZE(Native,2)
-    IF(nBins<1.OR.SIZE(Native,1)/=4.OR.ANY(SHAPE(Estimate)/=[4,nBins]))RETURN
-    IF((.NOT.(ALL(IsFiniteDP(Native)))).OR.(.NOT.(ALL(IsFiniteDP([Beta,Cap])))))RETURN
-    IF((Cap<=0.0_DP).OR.(Cap>1.0_DP))RETURN
-    HaveStorage=ASSOCIATED(Incoming%LimitingNativeIncrement).AND.ASSOCIATED(Incoming%Native).AND.ASSOCIATED(Incoming%Primitive).AND.ASSOCIATED(Incoming%Recovery).AND.ASSOCIATED(Incoming%NativeDefect).AND.ASSOCIATED(Incoming%ExchangeDefect)
-    IF(HaveStorage)HaveStorage=ALL(SHAPE(Incoming%Native)==[4,nBins]).AND.ALL(SHAPE(Incoming%Primitive)==[4,nBins]) &
-      .AND.SIZE(Incoming%Recovery)==nBins.AND.ALL(SHAPE(Incoming%NativeDefect)==[4,nBins]) &
-      .AND.ALL(SHAPE(Incoming%ExchangeDefect)==[4,nBins])
-    IF(.NOT.(HaveStorage))THEN
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-      CALL FinalizeIncomingRadiation(Incoming)
-      ALLOCATE(Incoming%Native(4,nBins),Incoming%Primitive(4,nBins),Incoming%Recovery(nBins),Incoming%NativeDefect(4,nBins),Incoming%ExchangeDefect(4,nBins),Incoming%LimitingNativeIncrement(4,nBins),STAT=AllocationError)
-      Error=5
-      IF(AllocationError/=0)RETURN
-      Incoming%OwnsStorage=.TRUE.
-#else
-      Error=5
-      RETURN
-#endif
-    END IF
-    Incoming%Native=Native
-    Incoming%Primitive=Estimate
-    Incoming%Beta=Beta
-    Incoming%Cap=Cap
-    Incoming%Method=RadiationRecoveryAnderson
-    Incoming%NativeDefect=0.0_DP
-    Incoming%ExchangeDefect=0.0_DP
-    Incoming%LimitingNativeIncrement=0.0_DP
-    Incoming%Recovery=RadiationRecoveryInfoType()
-    Incoming%Recovery%Method=RadiationRecoveryAnderson
-    IF(.NOT.(UseInteractions))THEN
-      Incoming%Bypass=.TRUE.
-      Incoming%Ready=.TRUE.
-      Error=0
+    ! Recover bounded incoming comoving radiation primitives from authoritative
+    ! native tuples using Thornado's existing scalar Anderson C2P. Tallies any
+    ! entry cone-limiting change separately in LimitingNativeIncrement (never
+    ! transferred to matter) and freezes signed forward-map defects in NativeDefect.
+    INTEGER,  INTENT(in)  :: nBins, MaxIterations
+    REAL(DP), INTENT(in)  :: Native(4,nBins), Estimate(4,nBins), Beta(3), Cap
+    LOGICAL,  INTENT(in)  :: UseInteractions
+    REAL(DP), INTENT(out) :: IncomingPrimitive(4,nBins), NativeDefect(4,nBins)
+    REAL(DP), INTENT(out) :: ExchangeDefect(4,nBins), LimitingNativeIncrement(4,nBins)
+    INTEGER,  INTENT(out) :: TotalIterations, Error, FailureBin
+    LOGICAL,  INTENT(out) :: ExchangeFromRecovery, Bypass
+
+    REAL(DP) :: Forward(4), Exchange(4), ZeroBeta(3)
+    REAL(DP) :: Recovered(4), Projected(4), ProjectionDerivative(4,4)
+    REAL(DP) :: ProjectionNative(4), ProjectionFrame(4)
+    INTEGER  :: iBin, iField, BinIterations, BinError
+
+    Bypass                  = .FALSE.
+    ExchangeFromRecovery    = .FALSE.
+    TotalIterations         = 0
+    Error                   = 1
+    FailureBin              = 0
+    ZeroBeta                = Zero
+
+    IF ( nBins < 1 ) RETURN
+    IF ( .NOT. ALL( IsFiniteDP( Native ) ) .OR. .NOT. ALL( IsFiniteDP( Beta ) ) .OR. .NOT. IsFiniteDP( Cap ) ) RETURN
+    IF ( Cap <= Zero .OR. Cap > One ) RETURN
+
+    IncomingPrimitive       = Estimate
+    NativeDefect            = Zero
+    ExchangeDefect          = Zero
+    LimitingNativeIncrement = Zero
+
+    IF ( .NOT. UseInteractions ) THEN
+      Bypass = .TRUE.
+      Error  = 0
       RETURN
     END IF
-    Error=1
-    IF(.NOT.ALL(IsFiniteDP(Estimate)))RETURN
-    DO iBin=1,nBins
-      CALL RecoverIncoming_TwoMoment(Incoming%Native(:,iBin), &
-      Beta, &
-      Cap, &
-      MaxIterations, &
-      Incoming%Primitive(:,iBin), &
-      Incoming%Recovery(iBin))
-      IF(Incoming%Recovery(iBin)%Error/=0)THEN
-        Error=Incoming%Recovery(iBin)%Error
-        FailureBin=iBin
+    IF ( .NOT. ALL( IsFiniteDP( Estimate ) ) ) RETURN
+
+    DO iBin = 1, nBins
+      CALL RecoverIncoming_TwoMoment( Native(:,iBin), Beta, Cap, MaxIterations, &
+                                      Recovered, BinIterations, BinError )
+      TotalIterations = TotalIterations + BinIterations
+      IF ( BinError /= 0 ) THEN
+        Error      = BinError
+        FailureBin = iBin
         RETURN
       END IF
-      ! A successful Anderson inverse may be outside the occupation cap.
-      ! Select a bounded reference with the existing projection; Native stays
-      ! unchanged. Preserve the pre-projection exchange through ExchangeDefect.
-      Recovered=Incoming%Primitive(:,iBin)
-      CALL ProjectRadiationCone_Scalar(Recovered(1),Recovered(2:4),Cap,Projected(1),Projected(2:4),ProjectionDerivative)
-      Incoming%Primitive(:,iBin)=Projected
-      CALL ComputeMovingIncrement(Recovered(1),Recovered(2:4),Beta, &
-        Projected(1)-Recovered(1),Projected(2:4)-Recovered(2:4),[0.0_DP,0.0_DP,0.0_DP], &
-        ProjectionNative,Incoming%ExchangeDefect(:,iBin),ProjectionFrame,Error)
-      IF(Error /= 0)THEN
-        FailureBin=iBin
+      CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), Cap, &
+                                        Projected(1), Projected(2:4), ProjectionDerivative )
+      IncomingPrimitive(:,iBin) = Projected
+      CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
+                                   Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
+                                   ProjectionNative, ExchangeDefect(:,iBin), ProjectionFrame, Error )
+      IF ( Error /= 0 ) THEN
+        FailureBin = iBin
         RETURN
       END IF
-      Incoming%LimitingNativeIncrement(:,iBin)=ProjectionNative
-      ! Freeze the defect of the actual shared forward map. The selected
-      ! recovery's internal scaled assessment is diagnostic, not replacement
-      ! native data. ExchangeDefect keeps the original Anderson energy/momentum
-      ! reference; family delta_M=J_family*delta_T uses supplied native numbers.
-      CALL ComputeMovingMoments(Incoming%Primitive(1,iBin),Incoming%Primitive(2:4,iBin),Beta, &
-        Forward,Exchange,Error)
-      IF(Error /= 0)THEN
-        FailureBin=iBin
+      LimitingNativeIncrement(:,iBin) = ProjectionNative
+      CALL ComputeMovingMoments( IncomingPrimitive(1,iBin), IncomingPrimitive(2:4,iBin), Beta, &
+                                 Forward, Exchange, Error )
+      IF ( Error /= 0 ) THEN
+        FailureBin = iBin
         RETURN
       END IF
       DO iField = 1, 4
-        Incoming%NativeDefect(iField,iBin) = Forward(iField) - Incoming%Native(iField,iBin)
+        NativeDefect(iField,iBin) = Forward(iField) - Native(iField,iBin)
       END DO
-      Incoming%Recovery(iBin)%NativeDefect=Incoming%NativeDefect(:,iBin)
-      CALL VectorNorm2_Kernel(4,Incoming%NativeDefect(:,iBin),1,Incoming%Recovery(iBin)%ForwardResidualNorm)
     END DO
-    Incoming%ExchangeFromRecovery=.TRUE.
-    Incoming%Ready=.TRUE.
-    Error=0
+
+    ExchangeFromRecovery = .TRUE.
+    Error                = 0
   END SUBROUTINE InitializeIncomingRadiation
 
-  SUBROUTINE FinalizeIncomingRadiation(Incoming)
-    ! sec:v2recoverycomparison: release/reset the private incoming cache.
-    ! Native/Primitive/NativeDefect have (4,nBins) occupation-moment units and
-    ! orthonormal vectors; Recovery has nBins diagnostics. Safe when unallocated.
-    ! No supplied caller array is modified. Used by the incoming initializer and
-    ! component cleanup; no numerical status or recovery is evaluated.
-    TYPE(IncomingRadiationType),INTENT(inout)::Incoming
-    Incoming%Ready=.FALSE.
-    Incoming%Bypass=.FALSE.
-    Incoming%ExchangeFromRecovery=.FALSE.
-    IF(Incoming%OwnsStorage)THEN
-      IF(ASSOCIATED(Incoming%LimitingNativeIncrement))DEALLOCATE(Incoming%LimitingNativeIncrement)
-      IF(ASSOCIATED(Incoming%ExchangeDefect))DEALLOCATE(Incoming%ExchangeDefect)
-      IF(ASSOCIATED(Incoming%NativeDefect))DEALLOCATE(Incoming%NativeDefect)
-      IF(ASSOCIATED(Incoming%Native))DEALLOCATE(Incoming%Native)
-      IF(ASSOCIATED(Incoming%Primitive))DEALLOCATE(Incoming%Primitive)
-      IF(ASSOCIATED(Incoming%Recovery))DEALLOCATE(Incoming%Recovery)
-    END IF
-    NULLIFY(Incoming%LimitingNativeIncrement,Incoming%ExchangeDefect,Incoming%NativeDefect, &
-            Incoming%Native,Incoming%Primitive,Incoming%Recovery)
-    Incoming%OwnsStorage=.FALSE.
-  END SUBROUTINE FinalizeIncomingRadiation
 
   SUBROUTINE RecoverIncoming_TwoMoment &
-    ( Native, Beta, Cap, MaxIterations, Primitive, Recovery )
-
+    ( Native, Beta, Cap, MaxIterations, Primitive, Iterations, Error )
     ! sec:v2recoverycomparison: invoke Thornado's existing scalar Anderson C2P.
     ! Native(4), Primitive(4) are dimensionless orthonormal moments; Beta(3) is
     ! velocity/c. Scaling by NativeScale keeps the Anderson norm away from
     ! underflow without changing the fixed point or tolerance.
-
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-
-    REAL(DP),                        INTENT(in)  :: Native(4), Beta(3), Cap
-    INTEGER,                         INTENT(in)  :: MaxIterations
-    REAL(DP),                        INTENT(out) :: Primitive(4)
-    TYPE(RadiationRecoveryInfoType), INTENT(out) :: Recovery
+    REAL(DP), INTENT(in)  :: Native(4), Beta(3), Cap
+    INTEGER,  INTENT(in)  :: MaxIterations
+    REAL(DP), INTENT(out) :: Primitive(4)
+    INTEGER,  INTENT(out) :: Iterations, Error
 
     INTEGER  :: iComp, nIterations, AndersonError
     REAL(DP) :: NativeScale, ScaledNative(4), ScaledPrimitive(4), BetaNorm
 
-    Recovery%Error               = 1
-    Recovery%Iterations          = 0
-    Recovery%ForwardEvaluations  = 0
-    Recovery%LinearSolves        = 0
-    Recovery%Method              = RadiationRecoveryAnderson
-    Recovery%AndersonIterations  = 0
-    Recovery%AssessmentCalls     = 0
-    Recovery%ForwardResidualNorm = Zero
-    Recovery%NativeDefect        = Zero
-    Primitive                    = Zero
+    Error      = 1
+    Iterations = 0
+    Primitive  = Zero
 
     DO iComp = 1, 4
       IF ( .NOT. IsFiniteDP( Native(iComp) ) ) RETURN
@@ -316,12 +237,12 @@ CONTAINS
     CALL VectorNorm2_Kernel( 3, Beta, 1, BetaNorm )
     IF ( BetaNorm >= One ) RETURN
     IF ( ANY( Native /= Zero ) .AND. Native(1) <= Zero ) THEN
-      Recovery%Error = 6
+      Error = 6
       RETURN
     END IF
     IF ( ALL( Native == Zero ) .OR. ALL( Beta == Zero ) ) THEN
-      Primitive      = Native
-      Recovery%Error = 0
+      Primitive = Native
+      Error     = 0
       RETURN
     END IF
 
@@ -332,12 +253,10 @@ CONTAINS
         ScaledPrimitive(1), ScaledPrimitive(2), ScaledPrimitive(3), ScaledPrimitive(4), &
         Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
         MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
-    Recovery%Error              = AndersonError
-    Recovery%AndersonIterations = nIterations
-    Recovery%Iterations         = nIterations
+    Error      = AndersonError
+    Iterations = nIterations
     IF ( AndersonError /= 0 ) RETURN
     Primitive = ScaledPrimitive * NativeScale
-
   END SUBROUTINE RecoverIncoming_TwoMoment
 
 

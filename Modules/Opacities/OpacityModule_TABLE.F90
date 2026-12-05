@@ -109,7 +109,7 @@ MODULE OpacityModule_TABLE
   REAL(DP), DIMENSION(:), ALLOCATABLE, PUBLIC :: &
     Es_T, Ds_T, Ts_T, Ys_T, Etas_T, MuBs_T, &
     LogEs_T, LogDs_T, LogTs_T, LogEtas_T, &
-    Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T
+    Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T
   REAL(DP), PUBLIC :: EC_dE
   INTEGER, PUBLIC :: EC_nE, EC_iE_max, EC_iNodeE_max
   INTEGER, DIMENSION(:), ALLOCATABLE, PUBLIC :: &
@@ -195,28 +195,8 @@ MODULE OpacityModule_TABLE
   REAL(DP), PARAMETER :: C1_NuT_Bar = ( cv - ca         )**2, C2_NuT_Bar = ( cv + ca - 2.0d0 )**2
 
 #if defined(MICROPHYSICS_WEAKLIB)
-  PUBLIC :: ComputeEmAbIsoTables,ComputeAlignedOpacityTable,FermiScalingInRange
-  PUBLIC :: InitializeNuclearCaptureWorkspace,FinalizeNuclearCaptureWorkspace
+  PUBLIC :: ComputeEmAbIsoTables, ComputeAlignedOpacityTable, FermiScalingInRange
   PUBLIC :: ComputeNuclearCaptureSpectrum
-  PUBLIC :: NuclearCaptureArenaSize, BindNuclearCaptureWorkspace
-
-
-  TYPE, PUBLIC :: NuclearCaptureWorkspaceType
-    ! Caller-owned EC spectral work. All array components are contiguous
-    ! pointers so host workspaces allocate them once and GPU batches bind
-    ! them directly into a flat device arena without deep-copy allocatables.
-    LOGICAL :: OwnsStorage = .FALSE.
-    REAL(DP), POINTER, CONTIGUOUS :: FineValues(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: NodeValues(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: ElementValues(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: LogDensityGrid(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: LogTemperatureGrid(:) => NULL()
-    ! The stage adapter supplies the incoming native T and Ye for the same
-    ! fixed-cell extrapolation as ComputeNeutrinoOpacities_EC_NuE_Nuclei.
-    ! Standalone queries leave UseIncomingReference false and use current T/Ye.
-    LOGICAL :: UseIncomingReference = .FALSE.
-    REAL(DP) :: ReferenceTemperature = 0.0_DP, ReferenceElectronFraction = 0.0_DP
-  END TYPE NuclearCaptureWorkspaceType
 #endif
   PUBLIC :: InitializeOpacities_TABLE
   PUBLIC :: FinalizeOpacities_TABLE
@@ -244,7 +224,7 @@ MODULE OpacityModule_TABLE
     !$OMP DECLARE TARGET &
     !$OMP ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
     !$OMP   LogEtas_T, MuBs_T, UseGeneralNES, &
-    !$OMP   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,             &
+    !$OMP   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
     !$OMP   OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, &
     !$OMP   OS_Pair, OS_Brem,                               &
     !$OMP   EmAb_T, Iso_T, IsoTransport_T, NNS_T, NNS_AT, NES_T, NES_AT, &
@@ -275,7 +255,7 @@ MODULE OpacityModule_TABLE
     !$ACC DECLARE CREATE &
     !$ACC ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
     !$ACC   LogEtas_T, MuBs_T, UseGeneralNES, &
-    !$ACC   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,             &
+    !$ACC   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
     !$ACC   OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, &
     !$ACC   OS_Pair, OS_Brem,                               &
     !$ACC   EmAb_T, Iso_T, IsoTransport_T, NNS_T, NNS_AT, NES_T, NES_AT, &
@@ -764,361 +744,206 @@ CONTAINS
 
 
 #if defined(MICROPHYSICS_WEAKLIB)
-  SUBROUTINE InitializeNuclearCaptureWorkspace( nEnergy, nElements, Work, Error )
-    INTEGER, INTENT(in) :: nEnergy,nElements
-    TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
-    INTEGER, INTENT(out) :: Error
-    INTEGER :: AllocationStatus
-
-    Error=1
-    IF((nEnergy<1).OR.((nElements<1).OR.(EC_nE<2)))RETURN
-    IF((.NOT.(ALLOCATED(Ds_EC_T))).OR.(.NOT.(ALLOCATED(Ts_EC_T))))RETURN
-    CALL FinalizeNuclearCaptureWorkspace(Work)
-    ALLOCATE(Work%FineValues(EC_nE), &
-             Work%NodeValues(nEnergy), &
-             Work%ElementValues(nElements), &
-             Work%LogDensityGrid(SIZE(Ds_EC_T)),Work%LogTemperatureGrid(SIZE(Ts_EC_T)),STAT=AllocationStatus)
-    IF(AllocationStatus/=0)THEN
-      Work%OwnsStorage=.TRUE.
-      CALL FinalizeNuclearCaptureWorkspace(Work)
-      RETURN
-    END IF
-    Work%OwnsStorage=.TRUE.
-    Work%LogDensityGrid=LOG10(Ds_EC_T)
-    Work%LogTemperatureGrid=LOG10(Ts_EC_T)
-    Error=0
-  END SUBROUTINE InitializeNuclearCaptureWorkspace
-
-  PURE INTEGER FUNCTION NuclearCaptureArenaSize( nEnergy, nElements )
-    INTEGER, INTENT(in) :: nEnergy, nElements
-    IF ( ALLOCATED( Ds_EC_T ) .AND. ALLOCATED( Ts_EC_T ) .AND. EC_nE >= 2 ) THEN
-      NuclearCaptureArenaSize = EC_nE + nEnergy + nElements + SIZE( Ds_EC_T ) + SIZE( Ts_EC_T )
-    ELSE
-      NuclearCaptureArenaSize = 0
-    END IF
-  END FUNCTION NuclearCaptureArenaSize
-
-  SUBROUTINE BindNuclearCaptureWorkspace( nEnergy, nElements, RealArena, Pos, Work )
+  SUBROUTINE ComputeNuclearCaptureSpectrum &
+    ( D, T, Ye, RefT, RefYe, UseIncomingRef, Enabled, &
+      NodeEnergies, ElementWidths, NodeWeights, &
+      FineValues, NodeValues, CaptureRate, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,                           INTENT(in)    :: nEnergy, nElements
-    REAL(DP),                          INTENT(inout), TARGET :: RealArena(:)
-    INTEGER,                           INTENT(inout) :: Pos
-    TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
-
-    INTEGER :: nD, nT, i
-
-    Work%OwnsStorage               = .FALSE.
-    Work%UseIncomingReference      = .FALSE.
-    Work%ReferenceTemperature      = 0.0_DP
-    Work%ReferenceElectronFraction = 0.0_DP
-    NULLIFY( Work%FineValues, Work%NodeValues, Work%ElementValues, &
-             Work%LogDensityGrid, Work%LogTemperatureGrid )
-    IF ( .NOT. ( ALLOCATED( Ds_EC_T ) .AND. ALLOCATED( Ts_EC_T ) ) .OR. EC_nE < 2 ) RETURN
-
-    nD = SIZE( Ds_EC_T )
-    nT = SIZE( Ts_EC_T )
-    Work%FineValues(1:EC_nE)          => RealArena(Pos : Pos + EC_nE - 1)
-    Pos = Pos + EC_nE
-    Work%NodeValues(1:nEnergy)        => RealArena(Pos : Pos + nEnergy - 1)
-    Pos = Pos + nEnergy
-    Work%ElementValues(1:nElements)   => RealArena(Pos : Pos + nElements - 1)
-    Pos = Pos + nElements
-    Work%LogDensityGrid(1:nD)         => RealArena(Pos : Pos + nD - 1)
-    Pos = Pos + nD
-    Work%LogTemperatureGrid(1:nT)     => RealArena(Pos : Pos + nT - 1)
-    Pos = Pos + nT
-    DO i = 1, nD
-      Work%LogDensityGrid(i) = LOG10( Ds_EC_T(i) )
-    END DO
-    DO i = 1, nT
-      Work%LogTemperatureGrid(i) = LOG10( Ts_EC_T(i) )
-    END DO
-  END SUBROUTINE BindNuclearCaptureWorkspace
-
-  SUBROUTINE FinalizeNuclearCaptureWorkspace( Work )
-    TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
-    IF ( Work%OwnsStorage ) THEN
-      IF ( ASSOCIATED( Work%FineValues ) )         DEALLOCATE( Work%FineValues )
-      IF ( ASSOCIATED( Work%NodeValues ) )         DEALLOCATE( Work%NodeValues )
-      IF ( ASSOCIATED( Work%ElementValues ) )      DEALLOCATE( Work%ElementValues )
-      IF ( ASSOCIATED( Work%LogDensityGrid ) )     DEALLOCATE( Work%LogDensityGrid )
-      IF ( ASSOCIATED( Work%LogTemperatureGrid ) ) DEALLOCATE( Work%LogTemperatureGrid )
-    END IF
-    NULLIFY( Work%FineValues, Work%NodeValues, Work%ElementValues, &
-             Work%LogDensityGrid, Work%LogTemperatureGrid )
-    Work%OwnsStorage               = .FALSE.
-    Work%UseIncomingReference      = .FALSE.
-    Work%ReferenceTemperature      = 0.0_DP
-    Work%ReferenceElectronFraction = 0.0_DP
-  END SUBROUTINE FinalizeNuclearCaptureWorkspace
-
-  SUBROUTINE ComputeNuclearCaptureSpectrum (D, &
-      T, &
-      Ye, &
-      Enabled, &
-      NodeEnergies, &
-      ElementWidths, &
-      NodeWeights, &
-      Work, &
-      CaptureRate, &
-      Error)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    ! Existing EC table and native-DG spectrum projection. D,T use Thornado
+    ! Existing EC table and native-DG spectrum projection. D, T, RefT use Thornado
     ! units; NodeEnergies/ElementWidths use MeV and NodeWeights sum to one.
-    ! Work%NodeValues is the normalized spectral density divided by E**2,
-    ! with the existing elementwise integral correction; actions differentiate
-    ! BOTH normalizations. All mesh/boundary maps are immutable stage data.
-    ! Nuclear abundance and canonical limited-target coefficient pairing belong
-    ! to the material adapter. This procedure never substitutes a thermal F0.
-    REAL(DP), INTENT(in) :: D,T,Ye,NodeEnergies(:),ElementWidths(:),NodeWeights(:)
-    LOGICAL, INTENT(in) :: Enabled
-    TYPE(NuclearCaptureWorkspaceType), INTENT(inout) :: Work
-    REAL(DP), INTENT(out) :: CaptureRate
-    INTEGER, INTENT(out) :: Error
-    INTEGER :: Primary(3), &
-      iFine, &
-      iElement, &
-      iNode, &
-      iE, &
-      nEnergy, &
-      nNodes
-    REAL(DP) :: Fractions(3), &
-      LogTen
-    REAL(DP) :: ReferenceTemperature,ReferenceElectronFraction,TemperatureInterval,CompositionInterval
-    REAL(DP) :: SpectrumIntegral
-    REAL(DP) :: NodeIntegral
-    REAL(DP) :: WeightValue, &
-      Value
+    ! NodeValues receives the normalized spectral density divided by E**2 with
+    ! the existing elementwise integral correction. FineValues(1:EC_nE) is
+    ! caller-supplied scratch; LogDs_EC_T and LogTs_EC_T are precomputed once
+    ! at InitializeOpacities_TABLE.
+    REAL(DP), INTENT(in)    :: D, T, Ye, RefT, RefYe
+    LOGICAL,  INTENT(in)    :: UseIncomingRef, Enabled
+    REAL(DP), INTENT(in)    :: NodeEnergies(:), ElementWidths(:), NodeWeights(:)
+    REAL(DP), INTENT(inout) :: FineValues(:)
+    REAL(DP), INTENT(out)   :: NodeValues(:), CaptureRate
+    INTEGER,  INTENT(out)   :: Error
 
-    CaptureRate=0.0_DP
-    Error=1
-    IF(.NOT.(ASSOCIATED(Work%NodeValues)))RETURN
-    Work%NodeValues=0.0_DP
-    IF(.NOT.(Enabled))THEN
-      Error=0
-      RETURN
-    END IF
-    IF((.NOT.(ALLOCATED(Ds_EC_T))).OR.((.NOT.(ALLOCATED(Ts_EC_T))).OR.(.NOT.(ALLOCATED(Ys_EC_T)))))RETURN
-    IF((.NOT.(ALLOCATED(EmAb_EC_rate_T))).OR.(.NOT.(ALLOCATED(EmAb_EC_spec_T))))RETURN
-    IF((.NOT.(ALLOCATED(OS_EmAb_EC_rate))).OR.((.NOT.(ALLOCATED(OS_EmAb_EC_spec))).OR.(.NOT.(ALLOCATED(Es_EC_T)))))RETURN
-    IF((.NOT.(ALLOCATED(EC_kfmin))).OR.(.NOT.(ALLOCATED(EC_kfmax))))RETURN
-    IF((.NOT.(ALLOCATED(EC_a))).OR.((.NOT.(ALLOCATED(EC_b))).OR.((.NOT.(ALLOCATED(EC_ak))).OR.(.NOT.(ALLOCATED(EC_bk))))))RETURN
-    nEnergy=SIZE(NodeEnergies)
-    nNodes=SIZE(NodeWeights)
-    IF((nNodes<2).OR.(nEnergy/=nNodes*SIZE(ElementWidths)))RETURN
-    IF ( SIZE( Work%NodeValues ) /= nEnergy .OR. SIZE( Work%FineValues ) /= EC_nE &
-         .OR. SIZE( Work%ElementValues ) /= SIZE( ElementWidths ) ) RETURN
-    IF((EC_iNodeE_max<1).OR.((EC_iNodeE_max>nEnergy).OR.((EC_iE_max<1).OR.(EC_iE_max>SIZE(ElementWidths)))))RETURN
-    IF((ANY(NodeEnergies<=0.0_DP)).OR.((ANY(ElementWidths<=0.0_DP)).OR.(ANY(NodeWeights<=0.0_DP))))RETURN
-    IF((D<=0.0_DP).OR.((T<=0.0_DP).OR.(EC_dE<=0.0_DP)))RETURN
-    LogTen=LOG(10.0_DP)
+    INTEGER  :: Primary(3), iFine, iElement, iNode, iE, nEnergy, nNodes
+    REAL(DP) :: Fractions(3), ReferenceTemperature, ReferenceElectronFraction
+    REAL(DP) :: TemperatureInterval, CompositionInterval
+    REAL(DP) :: SpectrumIntegral, NodeIntegral, ElementValue, WeightValue, InterpVal
 
-    ! Existing logarithmic D/T axes and linear composition axis. No table
-    ! resampling and no finite difference of interpolated quantities.
-      CALL LocateOpacityCoordinate( &
-        Coordinate=LOG10(D/(Gram/Centimeter**3)), &
-        Grid=Work%LogDensityGrid, &
-        Primary=Primary(1), &
-        FractionValue=Fractions(1), &
-        Error=Error)
-    IF(Error/=0)RETURN
-    ReferenceTemperature=T
-    ReferenceElectronFraction=Ye
-    IF(Work%UseIncomingReference)THEN
-      ReferenceTemperature=Work%ReferenceTemperature
-      ReferenceElectronFraction=Work%ReferenceElectronFraction
-    END IF
-    IF(ReferenceTemperature<=0.0_DP)RETURN
-      CALL LocateOpacityCoordinate( &
-        Coordinate=LOG10(ReferenceTemperature/Kelvin), &
-        Grid=Work%LogTemperatureGrid, &
-        Primary=Primary(2), &
-        FractionValue=Fractions(2), &
-        Error=Error)
-    IF(Error/=0)RETURN
-      CALL LocateOpacityCoordinate( &
-        Coordinate=ReferenceElectronFraction, &
-        Grid=Ys_EC_T, &
-        Primary=Primary(3), &
-        FractionValue=Fractions(3), &
-        Error=Error)
-    IF(Error/=0)RETURN
-    ! Reuse the incoming reference cells, including at reference-grid ties.
-    ! The current trial weights may extrapolate, exactly as the original EC
-    ! owner does. Only current T/Ye vary in their analytic actions.
-    TemperatureInterval=LOG10(Ts_EC_T(Primary(2)+1)/Ts_EC_T(Primary(2)))
-    CompositionInterval=Ys_EC_T(Primary(3)+1)-Ys_EC_T(Primary(3))
-    Fractions(2)=LOG10((T/Kelvin)/Ts_EC_T(Primary(2)))/TemperatureInterval
-    Fractions(3)=(Ye-Ys_EC_T(Primary(3)))/CompositionInterval
-      CALL CaptureTableInterpolation( &
-        Primary=Primary, &
-        Fractions=Fractions, &
-        OffsetValue=OS_EmAb_EC_rate(1), &
-        Table=EmAb_EC_rate_T, &
-        Value=CaptureRate)
-    IF(CaptureRate<0.0_DP)THEN
-      Error=4
+    CaptureRate = 0.0_DP
+    NodeValues  = 0.0_DP
+    Error       = 1
+    IF ( .NOT. Enabled ) THEN
+      Error = 0
       RETURN
     END IF
-    DO iFine=1,EC_nE
-        CALL CaptureTableInterpolation( &
-          Primary=Primary, &
-          Fractions=Fractions, &
-          OffsetValue=OS_EmAb_EC_spec(1), &
-          Table=EmAb_EC_spec_T(:,:,:,iFine), &
-          Value=Work%FineValues(iFine))
-    END DO
-    SpectrumIntegral=EC_dE*SUM(Work%FineValues)
-    IF(SpectrumIntegral<=0.0_DP)THEN
-      Error=4
+    IF ( .NOT. ALLOCATED(Ds_EC_T) .OR. .NOT. ALLOCATED(Ts_EC_T) .OR. .NOT. ALLOCATED(Ys_EC_T) ) RETURN
+    IF ( .NOT. ALLOCATED(LogDs_EC_T) .OR. .NOT. ALLOCATED(LogTs_EC_T) ) RETURN
+    IF ( .NOT. ALLOCATED(EmAb_EC_rate_T) .OR. .NOT. ALLOCATED(EmAb_EC_spec_T) ) RETURN
+    IF ( .NOT. ALLOCATED(OS_EmAb_EC_rate) .OR. .NOT. ALLOCATED(OS_EmAb_EC_spec) .OR. .NOT. ALLOCATED(Es_EC_T) ) RETURN
+    IF ( .NOT. ALLOCATED(EC_kfmin) .OR. .NOT. ALLOCATED(EC_kfmax) ) RETURN
+    IF ( .NOT. ALLOCATED(EC_a) .OR. .NOT. ALLOCATED(EC_b) .OR. .NOT. ALLOCATED(EC_ak) .OR. .NOT. ALLOCATED(EC_bk) ) RETURN
+
+    nEnergy = SIZE(NodeEnergies)
+    nNodes  = SIZE(NodeWeights)
+    IF ( nNodes < 2 .OR. nEnergy /= nNodes * SIZE(ElementWidths) ) RETURN
+    IF ( SIZE(NodeValues) /= nEnergy .OR. SIZE(FineValues) < EC_nE .OR. EC_nE < 2 ) RETURN
+    IF ( EC_iNodeE_max < 1 .OR. EC_iNodeE_max > nEnergy .OR. EC_iE_max < 1 .OR. EC_iE_max > SIZE(ElementWidths) ) RETURN
+    IF ( ANY(NodeEnergies <= 0.0_DP) .OR. ANY(ElementWidths <= 0.0_DP) .OR. ANY(NodeWeights <= 0.0_DP) ) RETURN
+    IF ( D <= 0.0_DP .OR. T <= 0.0_DP .OR. EC_dE <= 0.0_DP ) RETURN
+
+    CALL LocateOpacityCoordinate &
+      ( Coordinate=LOG10(D / (Gram / Centimeter**3)), Grid=LogDs_EC_T, &
+        Primary=Primary(1), FractionValue=Fractions(1), Error=Error )
+    IF ( Error /= 0 ) RETURN
+
+    ReferenceTemperature      = T
+    ReferenceElectronFraction = Ye
+    IF ( UseIncomingRef ) THEN
+      ReferenceTemperature      = RefT
+      ReferenceElectronFraction = RefYe
+    END IF
+    IF ( ReferenceTemperature <= 0.0_DP ) RETURN
+
+    CALL LocateOpacityCoordinate &
+      ( Coordinate=LOG10(ReferenceTemperature / Kelvin), Grid=LogTs_EC_T, &
+        Primary=Primary(2), FractionValue=Fractions(2), Error=Error )
+    IF ( Error /= 0 ) RETURN
+
+    CALL LocateOpacityCoordinate &
+      ( Coordinate=ReferenceElectronFraction, Grid=Ys_EC_T, &
+        Primary=Primary(3), FractionValue=Fractions(3), Error=Error )
+    IF ( Error /= 0 ) RETURN
+
+    TemperatureInterval = LOG10(Ts_EC_T(Primary(2)+1) / Ts_EC_T(Primary(2)))
+    CompositionInterval = Ys_EC_T(Primary(3)+1) - Ys_EC_T(Primary(3))
+    Fractions(2)        = LOG10((T / Kelvin) / Ts_EC_T(Primary(2))) / TemperatureInterval
+    Fractions(3)        = (Ye - Ys_EC_T(Primary(3))) / CompositionInterval
+
+    CALL CaptureTableInterpolation &
+      ( Primary=Primary, Fractions=Fractions, OffsetValue=OS_EmAb_EC_rate(1), &
+        Table=EmAb_EC_rate_T, OutVal=CaptureRate )
+    IF ( CaptureRate < 0.0_DP ) THEN
+      Error = 4
       RETURN
     END IF
-    DO iFine=1,EC_nE
-      Value=Work%FineValues(iFine)/SpectrumIntegral
-      Work%FineValues(iFine)=Value
+
+    DO iFine = 1, EC_nE
+      CALL CaptureTableInterpolation &
+        ( Primary=Primary, Fractions=Fractions, OffsetValue=OS_EmAb_EC_spec(1), &
+          Table=EmAb_EC_spec_T(:,:,:,iFine), OutVal=FineValues(iFine) )
     END DO
-    DO iElement=1,EC_iE_max
-      NodeIntegral=0.0_DP
-      DO iNode=1,nNodes
-        iE=(iElement-1)*nNodes+iNode
-        IF(iE>EC_iNodeE_max)CYCLE
-        iFine=FLOOR(NodeEnergies(iE)/EC_dE)+1
-        IF((iFine<1).OR.(iFine>=EC_nE))THEN
-          Error=1
+
+    SpectrumIntegral = EC_dE * SUM(FineValues(1:EC_nE))
+    IF ( SpectrumIntegral <= 0.0_DP ) THEN
+      Error = 4
+      RETURN
+    END IF
+    DO iFine = 1, EC_nE
+      FineValues(iFine) = FineValues(iFine) / SpectrumIntegral
+    END DO
+
+    DO iElement = 1, EC_iE_max
+      NodeIntegral = 0.0_DP
+      DO iNode = 1, nNodes
+        iE = (iElement - 1) * nNodes + iNode
+        IF ( iE > EC_iNodeE_max ) CYCLE
+        iFine = FLOOR(NodeEnergies(iE) / EC_dE) + 1
+        IF ( iFine < 1 .OR. iFine >= EC_nE ) THEN
+          Error = 1
           RETURN
         END IF
-          CALL CaptureFineBoundary( &
-            Energy=NodeEnergies(iE), &
-            Cell=[iFine,iFine+1], &
-            Work=Work, &
-            Value=Value)
-        WeightValue=ElementWidths(iElement)*NodeWeights(iNode)
-        NodeIntegral=NodeIntegral+WeightValue*Value
-        Work%NodeValues(iE)=Value/NodeEnergies(iE)**2
+        CALL CaptureFineBoundary( NodeEnergies(iE), iFine, iFine + 1, FineValues, InterpVal )
+        WeightValue    = ElementWidths(iElement) * NodeWeights(iNode)
+        NodeIntegral   = NodeIntegral + WeightValue * InterpVal
+        NodeValues(iE) = InterpVal / NodeEnergies(iE)**2
       END DO
-        CALL CaptureElementIntegral( &
-          iElement=iElement, &
-          Work=Work, &
-          Value=Value, &
-          Error=Error)
-      IF(Error/=0)RETURN
-      Work%ElementValues(iElement)=Value
-      IF(NodeIntegral<=0.0_DP)THEN
-        Error=4
+
+      CALL CaptureElementIntegral( iElement, FineValues, ElementValue, Error )
+      IF ( Error /= 0 ) RETURN
+      IF ( NodeIntegral <= 0.0_DP ) THEN
+        Error = 4
         RETURN
       END IF
-      DO iNode=1,nNodes
-        iE=(iElement-1)*nNodes+iNode
-        IF(iE>EC_iNodeE_max)CYCLE
-        Value=Work%NodeValues(iE)
-        ! Preserve the original multiply-then-divide value order.
-        Work%NodeValues(iE)=Value*Work%ElementValues(iElement)/NodeIntegral
+      DO iNode = 1, nNodes
+        iE = (iElement - 1) * nNodes + iNode
+        IF ( iE > EC_iNodeE_max ) CYCLE
+        NodeValues(iE) = NodeValues(iE) * ElementValue / NodeIntegral
       END DO
     END DO
-    Error=0
+    Error = 0
   END SUBROUTINE ComputeNuclearCaptureSpectrum
 
-  SUBROUTINE CaptureTableInterpolation (Primary, &
-      Fractions, &
-      OffsetValue, &
-      Table, &
-      Value)
+  SUBROUTINE CaptureTableInterpolation( Primary, Fractions, OffsetValue, Table, OutVal )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,INTENT(in)::Primary(3)
-    REAL(DP),INTENT(in)::Fractions(3),OffsetValue,Table(:,:,:)
-    REAL(DP),INTENT(out)::Value
-      CALL LinearInterp3D_3DArray_Point(Primary(1),Primary(2),Primary(3), &
-                                        Fractions(1),Fractions(2),Fractions(3),OffsetValue,Table,Value)
-      RETURN
+    INTEGER,  INTENT(in)  :: Primary(3)
+    REAL(DP), INTENT(in)  :: Fractions(3), OffsetValue, Table(:,:,:)
+    REAL(DP), INTENT(out) :: OutVal
+    CALL LinearInterp3D_3DArray_Point( Primary(1), Primary(2), Primary(3), &
+                                       Fractions(1), Fractions(2), Fractions(3), OffsetValue, Table, OutVal )
   END SUBROUTINE CaptureTableInterpolation
 
-  SUBROUTINE CaptureFineBoundary(Energy, &
-      Cell, &
-      Work, &
-      Value)
+  SUBROUTINE CaptureFineBoundary( Energy, iCellLo, iCellHi, FineValues, OutVal )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    REAL(DP),INTENT(in)::Energy
-    INTEGER,INTENT(in)::Cell(2)
-    TYPE(NuclearCaptureWorkspaceType),INTENT(in)::Work
-    REAL(DP),INTENT(out)::Value
+    REAL(DP), INTENT(in)  :: Energy, FineValues(:)
+    INTEGER,  INTENT(in)  :: iCellLo, iCellHi
+    REAL(DP), INTENT(out) :: OutVal
     REAL(DP) :: FractionValue
-    FractionValue=(Energy-Es_EC_T(Cell(1)))/(Es_EC_T(Cell(2))-Es_EC_T(Cell(1)))
-    Value=Work%FineValues(Cell(1))+FractionValue*(Work%FineValues(Cell(2))-Work%FineValues(Cell(1)))
-
+    FractionValue = (Energy - Es_EC_T(iCellLo)) / (Es_EC_T(iCellHi) - Es_EC_T(iCellLo))
+    OutVal        = FineValues(iCellLo) + FractionValue * (FineValues(iCellHi) - FineValues(iCellLo))
   END SUBROUTINE CaptureFineBoundary
 
-  SUBROUTINE CaptureElementIntegral(iElement, &
-      Work, &
-      Value, &
-      Error)
+  SUBROUTINE CaptureElementIntegral( iElement, FineValues, OutVal, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,INTENT(in)::iElement
-    TYPE(NuclearCaptureWorkspaceType),INTENT(in)::Work
-    REAL(DP),INTENT(out)::Value
-    INTEGER,INTENT(out)::Error
-    INTEGER::iFine
-    REAL(DP) :: LowerValue, &
-      UpperValue
-    Value=0.0_DP
-    Error=1
-    IF((ANY(EC_ak(iElement,:)<1)).OR.(ANY(EC_ak(iElement,:)>EC_nE)))RETURN
-    IF((ANY(EC_bk(iElement,:)<1)).OR.(ANY(EC_bk(iElement,:)>EC_nE)))RETURN
-    IF((EC_ak(iElement,1)==EC_ak(iElement,2)).OR.(EC_bk(iElement,1)==EC_bk(iElement,2)))RETURN
+    INTEGER,  INTENT(in)  :: iElement
+    REAL(DP), INTENT(in)  :: FineValues(:)
+    REAL(DP), INTENT(out) :: OutVal
+    INTEGER,  INTENT(out) :: Error
 
-      CALL CaptureFineBoundary( &
-        Energy=EC_a(iElement,1), &
-        Cell=EC_ak(iElement,:), &
-        Work=Work, &
-        Value=LowerValue)
-    IF(EC_kfmin(iElement)>=EC_kfmax(iElement))THEN
-        CALL CaptureFineBoundary( &
-          Energy=EC_b(iElement,2), &
-          Cell=EC_bk(iElement,:), &
-          Work=Work, &
-          Value=UpperValue)
-      Value = Value + 0.5_DP * (EC_b(iElement,2) - EC_a(iElement,1)) * (LowerValue + UpperValue)
+    INTEGER  :: iFine
+    REAL(DP) :: LowerValue, UpperValue
+
+    OutVal = 0.0_DP
+    Error  = 1
+    IF ( ANY(EC_ak(iElement,:) < 1) .OR. ANY(EC_ak(iElement,:) > EC_nE) ) RETURN
+    IF ( ANY(EC_bk(iElement,:) < 1) .OR. ANY(EC_bk(iElement,:) > EC_nE) ) RETURN
+    IF ( EC_ak(iElement,1) == EC_ak(iElement,2) .OR. EC_bk(iElement,1) == EC_bk(iElement,2) ) RETURN
+
+    CALL CaptureFineBoundary( EC_a(iElement,1), EC_ak(iElement,1), EC_ak(iElement,2), FineValues, LowerValue )
+    IF ( EC_kfmin(iElement) >= EC_kfmax(iElement) ) THEN
+      CALL CaptureFineBoundary( EC_b(iElement,2), EC_bk(iElement,1), EC_bk(iElement,2), FineValues, UpperValue )
+      OutVal = OutVal + 0.5_DP * (EC_b(iElement,2) - EC_a(iElement,1)) * (LowerValue + UpperValue)
     ELSE
-      iFine=EC_kfmin(iElement)+1
-      IF((iFine<1).OR.(iFine>EC_nE))RETURN
-      UpperValue=Work%FineValues(iFine)
-      Value = Value + 0.5_DP * (EC_b(iElement,1) - EC_a(iElement,1)) * (LowerValue + UpperValue)
-      DO iFine=EC_kfmin(iElement)+1,EC_kfmax(iElement)-1
-        IF((iFine<1).OR.(iFine>=EC_nE))RETURN
-        LowerValue=Work%FineValues(iFine)
-        UpperValue=Work%FineValues(iFine+1)
-        Value = Value + 0.5_DP * EC_dE * (LowerValue + UpperValue)
+      iFine = EC_kfmin(iElement) + 1
+      IF ( iFine < 1 .OR. iFine > EC_nE ) RETURN
+      UpperValue = FineValues(iFine)
+      OutVal     = OutVal + 0.5_DP * (EC_b(iElement,1) - EC_a(iElement,1)) * (LowerValue + UpperValue)
+      DO iFine = EC_kfmin(iElement) + 1, EC_kfmax(iElement) - 1
+        IF ( iFine < 1 .OR. iFine >= EC_nE ) RETURN
+        LowerValue = FineValues(iFine)
+        UpperValue = FineValues(iFine + 1)
+        OutVal     = OutVal + 0.5_DP * EC_dE * (LowerValue + UpperValue)
       END DO
-      iFine=EC_kfmax(iElement)
-      IF((iFine<1).OR.(iFine>EC_nE))RETURN
-      LowerValue=Work%FineValues(iFine)
-        CALL CaptureFineBoundary( &
-          Energy=EC_b(iElement,2), &
-          Cell=EC_bk(iElement,:), &
-          Work=Work, &
-          Value=UpperValue)
-      Value = Value + 0.5_DP * (EC_b(iElement,2) - EC_a(iElement,2)) * (LowerValue + UpperValue)
+      iFine = EC_kfmax(iElement)
+      IF ( iFine < 1 .OR. iFine > EC_nE ) RETURN
+      LowerValue = FineValues(iFine)
+      CALL CaptureFineBoundary( EC_b(iElement,2), EC_bk(iElement,1), EC_bk(iElement,2), FineValues, UpperValue )
+      OutVal = OutVal + 0.5_DP * (EC_b(iElement,2) - EC_a(iElement,2)) * (LowerValue + UpperValue)
     END IF
-    Error=0
+    Error = 0
   END SUBROUTINE CaptureElementIntegral
 #endif
 
@@ -1848,9 +1673,13 @@ CONTAINS
 
       ALLOCATE( Ds_EC_T(OPACITIES % EmAb % EC_Table_nRho) )
       Ds_EC_T = OPACITIES % EmAb % EC_table_rho 
+      ALLOCATE( LogDs_EC_T(OPACITIES % EmAb % EC_Table_nRho) )
+      LogDs_EC_T = LOG10( Ds_EC_T )
     
       ALLOCATE( Ts_EC_T(OPACITIES % EmAb % EC_Table_nT) )
       Ts_EC_T = OPACITIES % EmAb % EC_table_T 
+      ALLOCATE( LogTs_EC_T(OPACITIES % EmAb % EC_Table_nT) )
+      LogTs_EC_T = LOG10( Ts_EC_T )
 
       ALLOCATE( Ys_EC_T(OPACITIES % EmAb % EC_Table_nYe) )
       Ys_EC_T = OPACITIES % EmAb % EC_table_Ye 
@@ -2122,7 +1951,7 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA                           & 
     !$OMP MAP( always, to:                            &
-    !$OMP   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,       &
+    !$OMP   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
     !$OMP   OS_EmAb_EC_rate, OS_EmAb_EC_spec,         &
     !$OMP   EmAb_EC_rate_T, EmAb_EC_spec_T,           &
     !$OMP   EC_nE, EC_dE, EC_iE_max, EC_iNodeE_max,   & 
@@ -2130,7 +1959,7 @@ CONTAINS
     !$OMP   EC_a, EC_b, EC_ak, EC_bk )
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE                               &
-    !$ACC ( Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,       &
+    !$ACC ( Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
     !$ACC   OS_EmAb_EC_rate, OS_EmAb_EC_spec,         &
     !$ACC   EmAb_EC_rate_T, EmAb_EC_spec_T,           &
     !$ACC   EC_nE, EC_dE, EC_iE_max, EC_iNodeE_max,   &
@@ -2415,7 +2244,7 @@ CONTAINS
 
     IF(use_EC_table > 0)THEN
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T,     &
+    !$OMP MAP( release: Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
     !$OMP               OS_EmAb_EC_rate, OS_EmAb_EC_spec,       &
     !$OMP               EmAb_EC_rate_T, EmAb_EC_spec_T,         &
     !$OMP               EC_nE, EC_dE, EC_iE_max, EC_iNodeE_max, &
@@ -2437,7 +2266,7 @@ CONTAINS
     IF(use_EC_table > 0)THEN
       DEALLOCATE( OS_EmAb_EC_spec, OS_EmAb_EC_rate )
       DEALLOCATE( EmAb_EC_rate_T, EmAb_EC_spec_T )
-      DEALLOCATE( Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T )
+      DEALLOCATE( Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T )
       DEALLOCATE( EC_kfmin, EC_kfmax, EC_a, EC_b, EC_ak, EC_bk )
     END IF
 

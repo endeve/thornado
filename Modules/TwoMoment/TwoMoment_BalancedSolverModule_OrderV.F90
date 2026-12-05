@@ -4,13 +4,18 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   ! (authoritative design sec:couplednative, sec:coupledmaterialresponse,
   ! sec:coupledandersonfinitebalance, sec:limitedincoming).
   !
-  ! Independent state coordinates:
-  !   State(1 : 4*nBins)           = before-limiting native radiation increments (dN_nu, dF_1:3)
-  !   State(FamilyOffset+1 : +2)   = matter electron/muon losses (decreases Ye, Ym)
-  !   State(MomentumOffset+1 : +3) = matter orthonormal momentum losses (decreases beta)
+  ! Plain Thornado-style Fortran: zero derived types, zero POINTER descriptors,
+  ! and zero CHARACTER strings inside GPU-callable routines. Per-slot solver,
+  ! rate, incoming-radiation, Anderson, and piecewise-affine lepton scratch arrays
+  ! are allocated and GPU-mapped once via InitializeBalancedSolverStorage.
+  !
+  ! Independent state coordinates per slot:
+  !   Bal_State(1 : 4*nBins, iSlot)          = before-limiting native radiation increments (dN_nu, dF_1:3)
+  !   Bal_State(FamOff+1 : +2, iSlot)        = matter electron/muon losses (decreases Ye, Ym)
+  !   Bal_State(MomOff+1 : +3, iSlot)        = matter orthonormal momentum losses (decreases beta)
   !
   ! Reuses original Thornado Anderson radiation C2P (RecoverIncoming_TwoMoment),
-  ! Minerbo closure, EOS inversion, SolveLS_FP, VectorNorm2_Kernel, and the
+  ! Minerbo closure, EOS inversion, SolveLS_FP_Point, VectorNorm2_Kernel, and the
   ! coefficient/source/acceptance owners. Ordinary REAL(DP) arithmetic only;
   ! zero derivatives, zero hidden fallbacks, zero GOTO statements.
 
@@ -18,10 +23,10 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
     DP, Zero, Half, One, Two, Four
   USE UnitsModule, ONLY: &
     BoltzmannConstant
-  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: INT64
-  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: &
     INT64
+  USE ArrayUtilitiesModule, ONLY: &
+    IsFiniteDP
   USE LinearAlgebraModule, ONLY: &
     VectorNorm2_Kernel, SolveLS_FP_Point
   USE EquationOfStateModule_TABLE, ONLY: &
@@ -29,792 +34,856 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   USE TwoMoment_ClosureModule, ONLY: &
     ComputeMinerboPressure_Scalar, ComputeMinerboPressureIncrement_Real
   USE TwoMoment_UtilitiesModule, ONLY: &
-    InitializeIncomingRadiation, FinalizeIncomingRadiation, RecoverIncoming_TwoMoment
+    InitializeIncomingRadiation, RecoverIncoming_TwoMoment
   USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
-    nC, nMaxStackBins, iProc_NNS, iProc_NES, iProc_Pair, iProc_NuPair, iProc_Brem, iProc_NMS, &
-    iProc_LFE, iProc_LFC, iProc_IMD, nPairProcesses, PairProcessIDOf, &
-    nFlavProcesses, FlavorProcessIDOf, iFlav_IMD, &
-    CollisionStageType, CollisionOptionsType, CollisionStageResultType, &
-    CollisionStatusType, CollisionRequestType, CollisionEvaluationType, &
-    CollisionStateType, CollisionPointType, CollisionRatesType, &
-    IncomingRadiationType, RadiationRecoveryInfoType, CollisionResidualType, &
-    CollisionAcceptanceType, CollisionAcceptanceWorkspaceType, CollisionAcceptanceResultType, &
-    InitializeCollisionRates, FinalizeCollisionRates, CollisionRatesArenaSize, BindCollisionRates, &
-    InitializeCollisionStageResult, ComputeCollisionSources, InSterbenzInterval, &
-    ComputeReactionCurrent, AccumulateFamilySource, AccumulateEmissionFamilySource, &
+    nC, nMaxStackBins, nCollisionProcesses, &
+    iProc_NNS, iProc_NES, iProc_Pair, iProc_NuPair, iProc_Brem, iProc_NMS, &
+    iProc_LFE, iProc_LFC, iProc_IMD, &
+    nPairProcesses, PairProcessIDOf, nFlavProcesses, FlavorProcessIDOf, iFlav_IMD, &
+    iOp_None, iOp_Init, iOp_BalancedStage, &
+    iReason_None, iReason_OK, iReason_InvalidInput, iReason_IncomingRecovery, &
+    iReason_InitialResidual, iReason_InitialAccept, iReason_MapFailed, &
+    iReason_RestrictFailed, iReason_AndersonFailed, iReason_BudgetExhausted, &
+    iReason_DecodeFailed, iReason_ZeroAdvance, iReason_LeptonInvert, &
+    iReason_FlavorInvert, iReason_NumberBlock, iReason_WorkspaceNotReady, &
+    iReason_StageBypass, iReason_Accepted, &
+    ComputeCollisionSources, InSterbenzInterval, ComputeReactionCurrent, &
+    AccumulateFamilySource, AccumulateEmissionFamilySource, &
     AccumulateIMDFamilySource, FinalizeFamilySource, &
-    InitializeAcceptanceWork, FinalizeAcceptanceWork, &
-    InitializeAcceptance_TwoMoment_OrderV, FinalizeAcceptance_TwoMoment_OrderV, &
-    CheckAcceptance_TwoMoment_OrderV, CheckConservation
+    ComputeInitialRadiationNorm, CheckAcceptance_TwoMoment_OrderV, CheckConservation
   USE TwoMoment_CollisionCoefficientsModule, ONLY: &
-    CollisionRateWorkspaceType, EvaluateCoefficients
+    EvaluateCoefficients
 
   IMPLICIT NONE
   PRIVATE
 
-  PUBLIC :: BalancedSolverWorkspaceType
-  PUBLIC :: InitializeBalancedSolver, FinalizeBalancedSolver
-  PUBLIC :: BalancedSolverArenaSizes, BindBalancedSolverWorkspace
-  PUBLIC :: SolveNeutrinoMatterCoupling_Balanced
+  ! Fixed work-counter and host-timer slot indices (match legacy stream header).
+  INTEGER, PARAMETER, PUBLIC :: &
+    iWork_Updates                = 1,  &
+    iWork_CoefficientEvaluations = 2,  &
+    iWork_TargetEvaluations      = 3,  &
+    iWork_RecoverySteps          = 4,  &
+    iWork_CoefficientCalls       = 5,  &
+    iWork_ForwardEOSEvaluations  = 6,  &
+    iWork_SourceEvaluations      = 7,  &
+    iWork_NumberBlockSolves      = 8,  &
+    iWork_AdmissibilityProbes    = 9,  &
+    iWork_AdmissibilityRejections= 10, &
+    nWorkCounts                  = 10
+
+  INTEGER, PARAMETER, PUBLIC :: &
+    iTime_Source        = 1, &
+    iTime_NumberBlock   = 2, &
+    iTime_Admissibility = 3, &
+    iTime_Recovery      = 4, &
+    nWorkTimers         = 4
+
+  INTEGER, PARAMETER :: nNativeMoments    = 4
+  INTEGER, PARAMETER :: nVectorComponents = 3
+  INTEGER, PARAMETER :: nActiveFamilies   = 2
+  INTEGER, PARAMETER :: nTotalFamilies    = 3
+  INTEGER, PARAMETER :: nMaxSpecies       = 6
+  INTEGER, PARAMETER :: nScatSlots        = 3
+  INTEGER, PARAMETER :: nPairSlots        = 3
+  INTEGER, PARAMETER :: nFlavSlots        = 3
+
+  ! Module-level solver dimensions and read-only bin charge sign.
+  LOGICAL :: Bal_Initialized = .FALSE.
+  INTEGER :: Bal_nE = 0, Bal_nS = 0, Bal_nF = 0, Bal_nBins = 0, Bal_nVar = 0
+  INTEGER :: Bal_nHist = 0, Bal_nCol = 0, Bal_nSlots = 0
+  INTEGER :: Bal_FamOff = 0, Bal_MomOff = 0, Bal_MaxFamBins = 0, Bal_nBreak = 0
+  LOGICAL :: Bal_HasDiag = .FALSE.
+
+  REAL(DP), ALLOCATABLE :: Bal_ChargeSign(:)
+
+  ! Per-slot stage radiation I/O buffers (trailing dimension = iSlot).
+  REAL(DP), ALLOCATABLE :: Bal_NativeIn(:,:,:), Bal_PrimEst(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_NumW(:,:), Bal_EnW(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_LimNativeOut(:,:,:)
+
+  ! Per-slot conserved Anderson state, history, and SolveLS_FP_Point scratch.
+  REAL(DP), ALLOCATABLE :: Bal_State(:,:), Bal_MapValue(:,:), Bal_MapChange(:,:), Bal_RowDenom(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_HistValue(:,:,:), Bal_HistChange(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_AdmissibleState(:,:), Bal_CandidateStep(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_AndersonF(:,:,:), Bal_AndersonG(:,:,:), Bal_AndersonA(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_AndersonFm(:,:), Bal_AndersonGm(:,:), Bal_AndersonB(:,:), Bal_AndersonAlpha(:,:)
+
+  ! Per-slot spectral radiation, closure, and map scratch.
+  REAL(DP), ALLOCATABLE :: Bal_NativeChange(:,:,:), Bal_FluxChange(:,:,:), Bal_Source(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_PrimChange(:,:,:), Bal_PrimBefore(:,:,:), Bal_PrimAfter(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_Proposal(:,:,:), Bal_ProposalChange(:,:,:), Bal_ProposalNative(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_PrimStep(:,:,:), Bal_NativeStep(:,:,:), Bal_NativeDensFac(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_ProposalDep(:,:), Bal_NumberFactor(:,:), Bal_PopCorr(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_FluxRatio(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_PressRef(:,:,:,:), Bal_PressChg(:,:,:,:), Bal_PressBefore(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_RecovNativeChg(:,:,:), Bal_CandLimNative(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_Production(:,:), Bal_Relaxation(:,:), Bal_AngularDamp(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_Damping(:,:,:), Bal_RadResidual(:,:,:)
+
+  ! Per-slot incoming radiation state.
+  REAL(DP), ALLOCATABLE :: Bal_IncNative(:,:,:), Bal_IncPrim(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_IncNatDef(:,:,:), Bal_IncExchDef(:,:,:), Bal_IncLimNative(:,:,:)
+
+  ! Per-slot point equilibrium and radiation fields.
+  REAL(DP), ALLOCATABLE :: Bal_Occ(:,:), Bal_ActVac(:,:), Bal_Target(:,:), Bal_Vac(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_Dep(:,:), Bal_Flux(:,:,:), Bal_OccChg(:,:), Bal_FluxChg(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_LogFD(:,:), Bal_LogFDVac(:,:)
+  LOGICAL,  ALLOCATABLE :: Bal_StructZero(:,:)
+
+  ! Per-slot structured collision rate arrays.
+  REAL(DP), ALLOCATABLE :: Bal_Chi(:,:), Bal_Sigma(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_ScatGain(:,:,:,:,:), Bal_ScatLoss(:,:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_PairGain(:,:,:,:,:), Bal_PairLoss(:,:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_FlavGain(:,:,:,:,:), Bal_FlavLoss(:,:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_TotScatGain(:,:,:,:), Bal_TotScatLoss(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_TotPairGain(:,:,:,:), Bal_TotPairLoss(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_TotFlavScatGain(:,:,:,:), Bal_TotFlavScatLoss(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_SigmaByProc(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_SpecSrcByProc(:,:,:,:)
+
+  ! Per-slot number-moment and piecewise-affine lepton-exchange scratch.
+  INTEGER,  ALLOCATABLE :: Bal_FamBin(:,:,:), Bal_BrkBin(:,:,:)
+  LOGICAL,  ALLOCATABLE :: Bal_BrkCap(:,:,:), Bal_InSterbenz(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_BinDir(:,:), Bal_BinNumW(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_CapPop(:,:), Bal_CapDep(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_Dir(:,:), Bal_DensBefore(:,:), Bal_DensChg(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_PopRef(:,:), Bal_PopNext(:,:), Bal_PopDelta(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_FlavDep(:,:), Bal_FlavVac(:,:)
+  REAL(DP), ALLOCATABLE :: Bal_TgtCoeff(:,:,:), Bal_CoeffCorr(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_Brk(:,:,:), Bal_ChgVal(:,:,:), Bal_ChgSlope(:,:,:)
+  REAL(DP), ALLOCATABLE :: Bal_FlavBreaks(:,:)
+
+#if defined(THORNADO_OMP_OL)
+  !$OMP DECLARE TARGET &
+  !$OMP ( Bal_Initialized, Bal_nE, Bal_nS, Bal_nF, Bal_nBins, Bal_nVar, &
+  !$OMP   Bal_nHist, Bal_nCol, Bal_nSlots, Bal_FamOff, Bal_MomOff, &
+  !$OMP   Bal_MaxFamBins, Bal_nBreak, Bal_HasDiag, Bal_ChargeSign, &
+  !$OMP   Bal_NativeIn, Bal_PrimEst, Bal_NumW, Bal_EnW, Bal_LimNativeOut, &
+  !$OMP   Bal_State, Bal_MapValue, Bal_MapChange, Bal_RowDenom, &
+  !$OMP   Bal_HistValue, Bal_HistChange, Bal_AdmissibleState, Bal_CandidateStep, &
+  !$OMP   Bal_AndersonF, Bal_AndersonG, Bal_AndersonA, &
+  !$OMP   Bal_AndersonFm, Bal_AndersonGm, Bal_AndersonB, Bal_AndersonAlpha, &
+  !$OMP   Bal_NativeChange, Bal_FluxChange, Bal_Source, &
+  !$OMP   Bal_PrimChange, Bal_PrimBefore, Bal_PrimAfter, &
+  !$OMP   Bal_Proposal, Bal_ProposalChange, Bal_ProposalNative, &
+  !$OMP   Bal_PrimStep, Bal_NativeStep, Bal_NativeDensFac, &
+  !$OMP   Bal_ProposalDep, Bal_NumberFactor, Bal_PopCorr, Bal_FluxRatio, &
+  !$OMP   Bal_PressRef, Bal_PressChg, Bal_PressBefore, &
+  !$OMP   Bal_RecovNativeChg, Bal_CandLimNative, &
+  !$OMP   Bal_Production, Bal_Relaxation, Bal_AngularDamp, Bal_Damping, Bal_RadResidual, &
+  !$OMP   Bal_IncNative, Bal_IncPrim, Bal_IncNatDef, Bal_IncExchDef, Bal_IncLimNative, &
+  !$OMP   Bal_Occ, Bal_ActVac, Bal_Target, Bal_Vac, &
+  !$OMP   Bal_Dep, Bal_Flux, Bal_OccChg, Bal_FluxChg, Bal_LogFD, Bal_LogFDVac, Bal_StructZero, &
+  !$OMP   Bal_Chi, Bal_Sigma, Bal_ScatGain, Bal_ScatLoss, Bal_PairGain, Bal_PairLoss, &
+  !$OMP   Bal_FlavGain, Bal_FlavLoss, Bal_TotScatGain, Bal_TotScatLoss, &
+  !$OMP   Bal_TotPairGain, Bal_TotPairLoss, Bal_TotFlavScatGain, Bal_TotFlavScatLoss, &
+  !$OMP   Bal_SigmaByProc, Bal_SpecSrcByProc, &
+  !$OMP   Bal_FamBin, Bal_BrkBin, Bal_BrkCap, Bal_InSterbenz, &
+  !$OMP   Bal_BinDir, Bal_BinNumW, Bal_CapPop, Bal_CapDep, &
+  !$OMP   Bal_Dir, Bal_DensBefore, Bal_DensChg, &
+  !$OMP   Bal_PopRef, Bal_PopNext, Bal_PopDelta, Bal_FlavDep, Bal_FlavVac, &
+  !$OMP   Bal_TgtCoeff, Bal_CoeffCorr, Bal_Brk, Bal_ChgVal, Bal_ChgSlope, Bal_FlavBreaks )
+#elif defined(THORNADO_OACC)
+  !$ACC DECLARE CREATE &
+  !$ACC ( Bal_Initialized, Bal_nE, Bal_nS, Bal_nF, Bal_nBins, Bal_nVar, &
+  !$ACC   Bal_nHist, Bal_nCol, Bal_nSlots, Bal_FamOff, Bal_MomOff, &
+  !$ACC   Bal_MaxFamBins, Bal_nBreak, Bal_HasDiag, Bal_ChargeSign, &
+  !$ACC   Bal_NativeIn, Bal_PrimEst, Bal_NumW, Bal_EnW, Bal_LimNativeOut, &
+  !$ACC   Bal_State, Bal_MapValue, Bal_MapChange, Bal_RowDenom, &
+  !$ACC   Bal_HistValue, Bal_HistChange, Bal_AdmissibleState, Bal_CandidateStep, &
+  !$ACC   Bal_AndersonF, Bal_AndersonG, Bal_AndersonA, &
+  !$ACC   Bal_AndersonFm, Bal_AndersonGm, Bal_AndersonB, Bal_AndersonAlpha, &
+  !$ACC   Bal_NativeChange, Bal_FluxChange, Bal_Source, &
+  !$ACC   Bal_PrimChange, Bal_PrimBefore, Bal_PrimAfter, &
+  !$ACC   Bal_Proposal, Bal_ProposalChange, Bal_ProposalNative, &
+  !$ACC   Bal_PrimStep, Bal_NativeStep, Bal_NativeDensFac, &
+  !$ACC   Bal_ProposalDep, Bal_NumberFactor, Bal_PopCorr, Bal_FluxRatio, &
+  !$ACC   Bal_PressRef, Bal_PressChg, Bal_PressBefore, &
+  !$ACC   Bal_RecovNativeChg, Bal_CandLimNative, &
+  !$ACC   Bal_Production, Bal_Relaxation, Bal_AngularDamp, Bal_Damping, Bal_RadResidual, &
+  !$ACC   Bal_IncNative, Bal_IncPrim, Bal_IncNatDef, Bal_IncExchDef, Bal_IncLimNative, &
+  !$ACC   Bal_Occ, Bal_ActVac, Bal_Target, Bal_Vac, &
+  !$ACC   Bal_Dep, Bal_Flux, Bal_OccChg, Bal_FluxChg, Bal_LogFD, Bal_LogFDVac, Bal_StructZero, &
+  !$ACC   Bal_Chi, Bal_Sigma, Bal_ScatGain, Bal_ScatLoss, Bal_PairGain, Bal_PairLoss, &
+  !$ACC   Bal_FlavGain, Bal_FlavLoss, Bal_TotScatGain, Bal_TotScatLoss, &
+  !$ACC   Bal_TotPairGain, Bal_TotPairLoss, Bal_TotFlavScatGain, Bal_TotFlavScatLoss, &
+  !$ACC   Bal_SigmaByProc, Bal_SpecSrcByProc, &
+  !$ACC   Bal_FamBin, Bal_BrkBin, Bal_BrkCap, Bal_InSterbenz, &
+  !$ACC   Bal_BinDir, Bal_BinNumW, Bal_CapPop, Bal_CapDep, &
+  !$ACC   Bal_Dir, Bal_DensBefore, Bal_DensChg, &
+  !$ACC   Bal_PopRef, Bal_PopNext, Bal_PopDelta, Bal_FlavDep, Bal_FlavVac, &
+  !$ACC   Bal_TgtCoeff, Bal_CoeffCorr, Bal_Brk, Bal_ChgVal, Bal_ChgSlope, Bal_FlavBreaks )
+#endif
+
+  PUBLIC :: InitializeBalancedSolverStorage, FinalizeBalancedSolverStorage
+  PUBLIC :: SetBalancedSlotBin, GetBalancedSlotBin, GetBalancedSlotProcessSource
+  PUBLIC :: GetBalancedSlotDiagnostics, ConfigureReactionGroups
+  PUBLIC :: SolveNeutrinoMatterCoupling_Balanced_Point
   PUBLIC :: ComputeCappedRadiationLoss
   PUBLIC :: CorrectSpeciesNumberMoments, CorrectSharedLeptonExchange
-
-  INTEGER, PARAMETER :: nNativeMoments = 4, nVectorComponents = 3
-  INTEGER, PARAMETER :: nActiveFamilies = 2, nTotalFamilies = 3, nMaxSpecies = 6
-
-  TYPE :: BalancedSolverWorkspaceType
-    LOGICAL :: OwnsStorage = .FALSE.
-    LOGICAL :: Ready = .FALSE., InitialEvaluation = .TRUE., HasSelectedTemperature = .FALSE.
-    INTEGER :: nEnergy = 0, nSpecies = 0, nBins = 0, nVariables = 0
-    INTEGER :: HistoryCapacity = 0, nHistory = 0, FamilyOffset = 0, MomentumOffset = 0
-    INTEGER :: LastRecoverySteps = 0, nGroups = 0
-    INTEGER :: SpeciesGroup(nMaxSpecies) = 0, GroupSpeciesCount(nMaxSpecies) = 0
-    INTEGER :: GroupSpecies(nMaxSpecies,nMaxSpecies) = 0
-    LOGICAL :: GroupHasPair(nMaxSpecies) = .FALSE., GroupHasFlavor(nMaxSpecies) = .FALSE.
-
-    TYPE(IncomingRadiationType)            :: Incoming
-    TYPE(CollisionOptionsType)             :: Options
-    TYPE(CollisionEvaluationType)          :: Evaluation
-    TYPE(CollisionStateType)               :: PhysicalState
-    TYPE(CollisionResidualType)            :: Residual
-    TYPE(CollisionAcceptanceType)          :: Acceptance
-    TYPE(CollisionAcceptanceWorkspaceType) :: AcceptanceWork
-    TYPE(CollisionAcceptanceResultType)    :: Metrics
-
-    ! Conserved Anderson state, history, and SolveLS_FP_Point scratch
-    REAL(DP), POINTER, CONTIGUOUS :: State(:) => NULL(), MapValue(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: MapChange(:) => NULL(), RowDenominator(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: HistoryValue(:,:) => NULL(), HistoryChange(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: AdmissibleState(:) => NULL(), CandidateStep(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: AndersonF(:,:) => NULL(), AndersonG(:,:) => NULL(), AndersonA(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: AndersonFm(:) => NULL(), AndersonGm(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: AndersonB(:) => NULL(), AndersonAlpha(:) => NULL()
-
-    ! Spectral radiation/closure/map scratch (allocated once; zero per-call heap malloc)
-    REAL(DP), POINTER, CONTIGUOUS :: NativeChange(:,:) => NULL(), FluxChange(:,:) => NULL(), Source(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: PrimitiveBefore(:,:) => NULL(), PrimitiveAfter(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: Proposal(:,:) => NULL(), ProposalChange(:,:) => NULL(), ProposalNative(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: PrimitiveStep(:,:) => NULL(), NativeStep(:,:) => NULL(), NativeDensityFactor(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: ProposalDeparture(:) => NULL(), NumberFactor(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: PopulationCorrection(:) => NULL(), FluxRatio(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: PressureReference(:,:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: PressureChange(:,:,:) => NULL(), PressureBefore(:,:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: RecoveredNativeChange(:,:) => NULL(), CandidateLimitingNative(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: Production(:) => NULL(), Relaxation(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: AngularDamping(:) => NULL(), Damping(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: SpectralSourceByProcess(:,:,:) => NULL()
-
-    ! Number-moment and piecewise-affine lepton-exchange scratch
-    INTEGER,  POINTER, CONTIGUOUS :: FamilyBin(:,:) => NULL(), BreakpointBin(:,:) => NULL()
-    LOGICAL,  POINTER, CONTIGUOUS :: BreakpointAtCap(:,:) => NULL(), InSterbenz(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: ChargeSign(:) => NULL(), BinDirection(:) => NULL(), BinNumberWeight(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: CappedPopulation(:) => NULL(), CappedDeparture(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: Direction(:) => NULL(), DensityBefore(:) => NULL(), DensityChange(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: PopulationReference(:) => NULL(), PopulationNext(:) => NULL(), PopulationDelta(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: FlavorDep(:) => NULL(), FlavorVac(:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: TargetCoefficients(:,:) => NULL(), CoefficientCorrections(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: Breakpoint(:,:) => NULL(), ChargeValue(:,:) => NULL(), ChargeSlope(:,:) => NULL()
-    REAL(DP), POINTER, CONTIGUOUS :: FlavorBreaks(:) => NULL()
-
-    REAL(DP) :: SelectedTemperature = Zero, CandidateLimitingMoments(7) = Zero
-    REAL(DP) :: SourceByProcess(7,nC) = Zero, MuonDestruction(2) = Zero
-    REAL(DP) :: FamilySource(3) = Zero, NativeSource(7) = Zero
-    REAL(DP) :: SourceInventory(7) = Zero, InitialRadiationNorm(6) = Zero
-  END TYPE BalancedSolverWorkspaceType
 
 CONTAINS
 
 
 
-  SUBROUTINE InitializeBalancedSolver( Stage, HistoryLength, Work, Status )
-    ! Allocate solver, acceptance, lepton-exchange, and SolveLS_FP scratch once per
-    ! mask/extent configuration and build the species reaction-group connectivity.
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    INTEGER,                           INTENT(in)    :: HistoryLength
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    TYPE(CollisionStatusType),         INTENT(out)   :: Status
+  SUBROUTINE InitializeBalancedSolverStorage &
+    ( nEnergy, nSpecies, HistoryLength, nSlots, CollectProcessSources, Error )
+    ! Allocate and GPU-map all per-slot balanced solver scratch arrays once.
+    ! Subsequent calls with matching dimensions and sufficient nSlots are no-ops.
+    INTEGER, INTENT(in)  :: nEnergy, nSpecies, HistoryLength, nSlots
+    LOGICAL, INTENT(in)  :: CollectProcessSources
+    INTEGER, INTENT(out) :: Error
 
-    INTEGER  :: nE, nS, nBins, nVar, nCol, MaxFamBins, iStat, Error
-    INTEGER  :: iBin, iS, iF, gA, gB, gKeep, gDrop, iGrp, GroupMap(nMaxSpecies)
-    LOGICAL  :: SpActive(nMaxSpecies), HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor
+    INTEGER :: nBins, nVar, nCol, nF, MaxFamBins, nBreak, nDiagBins, nDiagSlots
+    INTEGER :: iStat, iBin, iS
+    LOGICAL :: NeedAlloc
 
-    CALL FinalizeBalancedSolver( Work )
-    Status           = CollisionStatusType()
-    Status%Operation = 'balanced solver initialization'
-    Status%Reason    = 'Invalid energy, species, or history extent.'
+    Error = 1
+    IF ( nEnergy < 1 .OR. HistoryLength < 1 .OR. nSlots < 1 ) RETURN
+    IF ( nSpecies /= 2 .AND. nSpecies /= 6 ) RETURN
+    nBins = nEnergy * nSpecies
+    IF ( nBins > nMaxStackBins ) RETURN
 
-    nE    = Stage%nEnergy
-    nS    = Stage%nSpecies
-    nBins = nE * nS
-    IF ( nE < 1 .OR. HistoryLength < 1 .OR. ( nS /= 2 .AND. nS /= 6 ) ) RETURN
+    NeedAlloc = .NOT. Bal_Initialized &
+      .OR. Bal_nE /= nEnergy .OR. Bal_nS /= nSpecies &
+      .OR. Bal_nHist /= HistoryLength .OR. Bal_nSlots < nSlots &
+      .OR. ( CollectProcessSources .AND. .NOT. Bal_HasDiag )
 
+    IF ( .NOT. NeedAlloc ) THEN
+      Error = 0
+      RETURN
+    END IF
+
+    CALL FinalizeBalancedSolverStorage()
+
+    nF         = nSpecies / 2
     nVar       = nNativeMoments * nBins + nActiveFamilies + nVectorComponents
     nCol       = MAX( 1, HistoryLength - 1 )
-    MaxFamBins = 2 * nE
+    MaxFamBins = 2 * nEnergy
+    nBreak     = 2 * MaxFamBins + 1
+    IF ( CollectProcessSources ) THEN
+      nDiagBins  = nBins
+      nDiagSlots = nSlots
+    ELSE
+      nDiagBins  = 1
+      nDiagSlots = 1
+    END IF
 
     ALLOCATE( &
-      Work%State(nVar), Work%MapValue(nVar), Work%MapChange(nVar), Work%RowDenominator(nVar), &
-      Work%HistoryValue(nVar,HistoryLength), Work%HistoryChange(nVar,HistoryLength), &
-      Work%AdmissibleState(nVar), Work%CandidateStep(nVar), &
-      Work%AndersonF(nVar,HistoryLength), Work%AndersonG(nVar,HistoryLength), &
-      Work%AndersonA(nVar,nCol), Work%AndersonFm(nVar), Work%AndersonGm(nVar), &
-      Work%AndersonB(nVar), Work%AndersonAlpha(HistoryLength), &
-      Work%NativeChange(4,nBins), Work%FluxChange(3,nBins), Work%Source(4,nBins), &
-      Work%PhysicalState%Change(4,nBins), Work%PrimitiveBefore(4,nBins), Work%PrimitiveAfter(4,nBins), &
-      Work%Proposal(4,nBins), Work%ProposalChange(4,nBins), Work%ProposalNative(4,nBins), &
-      Work%PrimitiveStep(4,nBins), Work%NativeStep(4,nBins), Work%NativeDensityFactor(4,nBins), &
-      Work%ProposalDeparture(nBins), Work%NumberFactor(nBins), Work%PopulationCorrection(nBins), &
-      Work%FluxRatio(3,nBins), Work%PressureReference(3,3,nBins), Work%PressureChange(3,3,nBins), &
-      Work%PressureBefore(3,3,nBins), Work%RecoveredNativeChange(4,nBins), Work%CandidateLimitingNative(4,nBins), &
-      Work%Production(nBins), Work%Relaxation(nBins), Work%AngularDamping(nBins), &
-      Work%Damping(4,nBins), Work%Residual%Radiation(4,nBins), &
-      Work%FamilyBin(MaxFamBins,nTotalFamilies), Work%BreakpointBin(2*MaxFamBins+1,nTotalFamilies), &
-      Work%BreakpointAtCap(2*MaxFamBins+1,nTotalFamilies), Work%InSterbenz(nBins), &
-      Work%ChargeSign(nBins), Work%BinDirection(nBins), Work%BinNumberWeight(nBins), &
-      Work%CappedPopulation(nBins), Work%CappedDeparture(nBins), &
-      Work%Direction(nBins), Work%DensityBefore(nBins), Work%DensityChange(nBins), &
-      Work%PopulationReference(nBins), Work%PopulationNext(nBins), Work%PopulationDelta(nBins), &
-      Work%FlavorDep(nBins), Work%FlavorVac(nBins), &
-      Work%TargetCoefficients(3,nBins), Work%CoefficientCorrections(3,nBins), &
-      Work%Breakpoint(2*MaxFamBins+1,nTotalFamilies), Work%ChargeValue(2*MaxFamBins+1,nTotalFamilies), &
-      Work%ChargeSlope(2*MaxFamBins+2,nTotalFamilies), &
-      Work%FlavorBreaks(2*(2*MaxFamBins+1)+2), STAT=iStat )
+      Bal_ChargeSign(nBins), &
+      Bal_NativeIn(4,nBins,nSlots), Bal_PrimEst(4,nBins,nSlots), &
+      Bal_NumW(nBins,nSlots), Bal_EnW(nBins,nSlots), Bal_LimNativeOut(4,nBins,nSlots), &
+      Bal_State(nVar,nSlots), Bal_MapValue(nVar,nSlots), Bal_MapChange(nVar,nSlots), Bal_RowDenom(nVar,nSlots), &
+      Bal_HistValue(nVar,HistoryLength,nSlots), Bal_HistChange(nVar,HistoryLength,nSlots), &
+      Bal_AdmissibleState(nVar,nSlots), Bal_CandidateStep(nVar,nSlots), &
+      Bal_AndersonF(nVar,HistoryLength,nSlots), Bal_AndersonG(nVar,HistoryLength,nSlots), &
+      Bal_AndersonA(nVar,nCol,nSlots), Bal_AndersonFm(nVar,nSlots), Bal_AndersonGm(nVar,nSlots), &
+      Bal_AndersonB(nVar,nSlots), Bal_AndersonAlpha(HistoryLength,nSlots), &
+      Bal_NativeChange(4,nBins,nSlots), Bal_FluxChange(3,nBins,nSlots), Bal_Source(4,nBins,nSlots), &
+      Bal_PrimChange(4,nBins,nSlots), Bal_PrimBefore(4,nBins,nSlots), Bal_PrimAfter(4,nBins,nSlots), &
+      Bal_Proposal(4,nBins,nSlots), Bal_ProposalChange(4,nBins,nSlots), Bal_ProposalNative(4,nBins,nSlots), &
+      Bal_PrimStep(4,nBins,nSlots), Bal_NativeStep(4,nBins,nSlots), Bal_NativeDensFac(4,nBins,nSlots), &
+      Bal_ProposalDep(nBins,nSlots), Bal_NumberFactor(nBins,nSlots), Bal_PopCorr(nBins,nSlots), &
+      Bal_FluxRatio(3,nBins,nSlots), &
+      Bal_PressRef(3,3,nBins,nSlots), Bal_PressChg(3,3,nBins,nSlots), Bal_PressBefore(3,3,nBins,nSlots), &
+      Bal_RecovNativeChg(4,nBins,nSlots), Bal_CandLimNative(4,nBins,nSlots), &
+      Bal_Production(nBins,nSlots), Bal_Relaxation(nBins,nSlots), Bal_AngularDamp(nBins,nSlots), &
+      Bal_Damping(4,nBins,nSlots), Bal_RadResidual(4,nBins,nSlots), &
+      Bal_IncNative(4,nBins,nSlots), Bal_IncPrim(4,nBins,nSlots), &
+      Bal_IncNatDef(4,nBins,nSlots), Bal_IncExchDef(4,nBins,nSlots), Bal_IncLimNative(4,nBins,nSlots), &
+      Bal_Occ(nBins,nSlots), Bal_ActVac(nBins,nSlots), Bal_Target(nBins,nSlots), Bal_Vac(nBins,nSlots), &
+      Bal_Dep(nBins,nSlots), Bal_Flux(3,nBins,nSlots), Bal_OccChg(nBins,nSlots), Bal_FluxChg(3,nBins,nSlots), &
+      Bal_LogFD(nBins,nSlots), Bal_LogFDVac(nBins,nSlots), Bal_StructZero(nBins,nSlots), &
+      Bal_Chi(nBins,nSlots), Bal_Sigma(nBins,nSlots), &
+      Bal_ScatGain(nEnergy,nEnergy,nSpecies,nScatSlots,nSlots), &
+      Bal_ScatLoss(nEnergy,nEnergy,nSpecies,nScatSlots,nSlots), &
+      Bal_PairGain(nEnergy,nEnergy,nF,nPairSlots,nSlots), &
+      Bal_PairLoss(nEnergy,nEnergy,nF,nPairSlots,nSlots), &
+      Bal_FlavGain(nEnergy,nEnergy,2,nFlavSlots,nSlots), &
+      Bal_FlavLoss(nEnergy,nEnergy,2,nFlavSlots,nSlots), &
+      Bal_TotScatGain(nEnergy,nEnergy,nSpecies,nSlots), &
+      Bal_TotScatLoss(nEnergy,nEnergy,nSpecies,nSlots), &
+      Bal_TotPairGain(nEnergy,nEnergy,nF,nSlots), &
+      Bal_TotPairLoss(nEnergy,nEnergy,nF,nSlots), &
+      Bal_TotFlavScatGain(nEnergy,nEnergy,2,nSlots), &
+      Bal_TotFlavScatLoss(nEnergy,nEnergy,2,nSlots), &
+      Bal_SigmaByProc(nDiagBins,nC,nDiagSlots), &
+      Bal_SpecSrcByProc(4,nDiagBins,nC,nDiagSlots), &
+      Bal_FamBin(MaxFamBins,nTotalFamilies,nSlots), Bal_BrkBin(nBreak,nTotalFamilies,nSlots), &
+      Bal_BrkCap(nBreak,nTotalFamilies,nSlots), Bal_InSterbenz(nBins,nSlots), &
+      Bal_BinDir(nBins,nSlots), Bal_BinNumW(nBins,nSlots), &
+      Bal_CapPop(nBins,nSlots), Bal_CapDep(nBins,nSlots), &
+      Bal_Dir(nBins,nSlots), Bal_DensBefore(nBins,nSlots), Bal_DensChg(nBins,nSlots), &
+      Bal_PopRef(nBins,nSlots), Bal_PopNext(nBins,nSlots), Bal_PopDelta(nBins,nSlots), &
+      Bal_FlavDep(nBins,nSlots), Bal_FlavVac(nBins,nSlots), &
+      Bal_TgtCoeff(3,nBins,nSlots), Bal_CoeffCorr(3,nBins,nSlots), &
+      Bal_Brk(nBreak,nTotalFamilies,nSlots), Bal_ChgVal(nBreak,nTotalFamilies,nSlots), &
+      Bal_ChgSlope(nBreak+1,nTotalFamilies,nSlots), &
+      Bal_FlavBreaks(2*nBreak+2,nSlots), STAT=iStat )
     IF ( iStat /= 0 ) THEN
-      Status%Code   = 5
-      Status%Reason = 'Could not allocate balanced solver workspace arrays.'
+      Error = 5
       RETURN
     END IF
 
-    ASSOCIATE ( Point => Work%Evaluation%Point )
-      Point%BoundMuonCoefficients = Stage%BoundMuonCoefficients
-      ALLOCATE( Point%Occupations(nBins), Point%ActualVacancies(nBins), &
-                Point%TargetValues(nBins), Point%Vacancies(nBins), Point%Departures(nBins), &
-                Point%Flux(3,nBins), Point%OccupationChanges(nBins), Point%FluxChanges(3,nBins), &
-                Work%Evaluation%StructuralTargetZero(nBins), STAT=iStat )
-    END ASSOCIATE
-    IF ( iStat /= 0 ) THEN
-      Status%Code   = 5
-      Status%Reason = 'Could not allocate physical collision point arrays.'
-      RETURN
-    END IF
-    Work%Evaluation%StructuralTargetZero = .FALSE.
+    DO iBin = 1, nBins
+      iS = ( iBin - 1 ) / nEnergy + 1
+      Bal_ChargeSign(iBin) = MERGE( One, -One, MOD( iS, 2 ) == 1 )
+    END DO
 
-    CALL InitializeCollisionRates( nE, nS, Work%Evaluation%Rates, Error, &
-                                   AllocateDiagnostics_Option=Stage%CollectProcessSources )
-    IF ( Error /= 0 ) THEN
-      Status%Code   = Error
-      Status%Reason = 'Could not allocate structured collision rate arrays.'
-      RETURN
-    END IF
+    Bal_nE          = nEnergy
+    Bal_nS          = nSpecies
+    Bal_nF          = nF
+    Bal_nBins       = nBins
+    Bal_nVar        = nVar
+    Bal_nHist       = HistoryLength
+    Bal_nCol        = nCol
+    Bal_nSlots      = nSlots
+    Bal_FamOff      = nNativeMoments * nBins
+    Bal_MomOff      = Bal_FamOff + nActiveFamilies
+    Bal_MaxFamBins  = MaxFamBins
+    Bal_nBreak      = nBreak
+    Bal_HasDiag     = CollectProcessSources
+    Bal_Initialized = .TRUE.
 
-    IF ( Stage%CollectProcessSources ) THEN
-      ALLOCATE( Work%SpectralSourceByProcess(4,nBins,nC), STAT=iStat )
-      IF ( iStat /= 0 ) THEN
-        Status%Code   = 5
-        Status%Reason = 'Could not allocate process-source diagnostics.'
-        RETURN
-      END IF
-    END IF
-    IF ( Stage%BoundMuonCoefficients ) THEN
-      ALLOCATE( Work%Evaluation%Point%LogFermiDirac(nBins), &
-                Work%Evaluation%Point%LogFermiDiracVacancy(nBins), STAT=iStat )
-      IF ( iStat /= 0 ) THEN
-        Status%Code   = 5
-        Status%Reason = 'Could not allocate bounded muon normalization arrays.'
-        RETURN
-      END IF
-    END IF
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO &
+    !$OMP ( Bal_Initialized, Bal_nE, Bal_nS, Bal_nF, Bal_nBins, Bal_nVar, &
+    !$OMP   Bal_nHist, Bal_nCol, Bal_nSlots, Bal_FamOff, Bal_MomOff, &
+    !$OMP   Bal_MaxFamBins, Bal_nBreak, Bal_HasDiag )
+    !$OMP TARGET ENTER DATA MAP( to: Bal_ChargeSign )
+    !$OMP TARGET ENTER DATA MAP( alloc: &
+    !$OMP   Bal_NativeIn, Bal_PrimEst, Bal_NumW, Bal_EnW, Bal_LimNativeOut, &
+    !$OMP   Bal_State, Bal_MapValue, Bal_MapChange, Bal_RowDenom, &
+    !$OMP   Bal_HistValue, Bal_HistChange, Bal_AdmissibleState, Bal_CandidateStep, &
+    !$OMP   Bal_AndersonF, Bal_AndersonG, Bal_AndersonA, &
+    !$OMP   Bal_AndersonFm, Bal_AndersonGm, Bal_AndersonB, Bal_AndersonAlpha, &
+    !$OMP   Bal_NativeChange, Bal_FluxChange, Bal_Source, &
+    !$OMP   Bal_PrimChange, Bal_PrimBefore, Bal_PrimAfter, &
+    !$OMP   Bal_Proposal, Bal_ProposalChange, Bal_ProposalNative, &
+    !$OMP   Bal_PrimStep, Bal_NativeStep, Bal_NativeDensFac, &
+    !$OMP   Bal_ProposalDep, Bal_NumberFactor, Bal_PopCorr, Bal_FluxRatio, &
+    !$OMP   Bal_PressRef, Bal_PressChg, Bal_PressBefore, &
+    !$OMP   Bal_RecovNativeChg, Bal_CandLimNative, &
+    !$OMP   Bal_Production, Bal_Relaxation, Bal_AngularDamp, Bal_Damping, Bal_RadResidual, &
+    !$OMP   Bal_IncNative, Bal_IncPrim, Bal_IncNatDef, Bal_IncExchDef, Bal_IncLimNative, &
+    !$OMP   Bal_Occ, Bal_ActVac, Bal_Target, Bal_Vac, &
+    !$OMP   Bal_Dep, Bal_Flux, Bal_OccChg, Bal_FluxChg, Bal_LogFD, Bal_LogFDVac, Bal_StructZero, &
+    !$OMP   Bal_Chi, Bal_Sigma, Bal_ScatGain, Bal_ScatLoss, Bal_PairGain, Bal_PairLoss, &
+    !$OMP   Bal_FlavGain, Bal_FlavLoss, Bal_TotScatGain, Bal_TotScatLoss, &
+    !$OMP   Bal_TotPairGain, Bal_TotPairLoss, Bal_TotFlavScatGain, Bal_TotFlavScatLoss, &
+    !$OMP   Bal_SigmaByProc, Bal_SpecSrcByProc, &
+    !$OMP   Bal_FamBin, Bal_BrkBin, Bal_BrkCap, Bal_InSterbenz, &
+    !$OMP   Bal_BinDir, Bal_BinNumW, Bal_CapPop, Bal_CapDep, &
+    !$OMP   Bal_Dir, Bal_DensBefore, Bal_DensChg, &
+    !$OMP   Bal_PopRef, Bal_PopNext, Bal_PopDelta, Bal_FlavDep, Bal_FlavVac, &
+    !$OMP   Bal_TgtCoeff, Bal_CoeffCorr, Bal_Brk, Bal_ChgVal, Bal_ChgSlope, Bal_FlavBreaks )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE &
+    !$ACC ( Bal_Initialized, Bal_nE, Bal_nS, Bal_nF, Bal_nBins, Bal_nVar, &
+    !$ACC   Bal_nHist, Bal_nCol, Bal_nSlots, Bal_FamOff, Bal_MomOff, &
+    !$ACC   Bal_MaxFamBins, Bal_nBreak, Bal_HasDiag )
+    !$ACC ENTER DATA COPYIN( Bal_ChargeSign )
+    !$ACC ENTER DATA CREATE( &
+    !$ACC   Bal_NativeIn, Bal_PrimEst, Bal_NumW, Bal_EnW, Bal_LimNativeOut, &
+    !$ACC   Bal_State, Bal_MapValue, Bal_MapChange, Bal_RowDenom, &
+    !$ACC   Bal_HistValue, Bal_HistChange, Bal_AdmissibleState, Bal_CandidateStep, &
+    !$ACC   Bal_AndersonF, Bal_AndersonG, Bal_AndersonA, &
+    !$ACC   Bal_AndersonFm, Bal_AndersonGm, Bal_AndersonB, Bal_AndersonAlpha, &
+    !$ACC   Bal_NativeChange, Bal_FluxChange, Bal_Source, &
+    !$ACC   Bal_PrimChange, Bal_PrimBefore, Bal_PrimAfter, &
+    !$ACC   Bal_Proposal, Bal_ProposalChange, Bal_ProposalNative, &
+    !$ACC   Bal_PrimStep, Bal_NativeStep, Bal_NativeDensFac, &
+    !$ACC   Bal_ProposalDep, Bal_NumberFactor, Bal_PopCorr, Bal_FluxRatio, &
+    !$ACC   Bal_PressRef, Bal_PressChg, Bal_PressBefore, &
+    !$ACC   Bal_RecovNativeChg, Bal_CandLimNative, &
+    !$ACC   Bal_Production, Bal_Relaxation, Bal_AngularDamp, Bal_Damping, Bal_RadResidual, &
+    !$ACC   Bal_IncNative, Bal_IncPrim, Bal_IncNatDef, Bal_IncExchDef, Bal_IncLimNative, &
+    !$ACC   Bal_Occ, Bal_ActVac, Bal_Target, Bal_Vac, &
+    !$ACC   Bal_Dep, Bal_Flux, Bal_OccChg, Bal_FluxChg, Bal_LogFD, Bal_LogFDVac, Bal_StructZero, &
+    !$ACC   Bal_Chi, Bal_Sigma, Bal_ScatGain, Bal_ScatLoss, Bal_PairGain, Bal_PairLoss, &
+    !$ACC   Bal_FlavGain, Bal_FlavLoss, Bal_TotScatGain, Bal_TotScatLoss, &
+    !$ACC   Bal_TotPairGain, Bal_TotPairLoss, Bal_TotFlavScatGain, Bal_TotFlavScatLoss, &
+    !$ACC   Bal_SigmaByProc, Bal_SpecSrcByProc, &
+    !$ACC   Bal_FamBin, Bal_BrkBin, Bal_BrkCap, Bal_InSterbenz, &
+    !$ACC   Bal_BinDir, Bal_BinNumW, Bal_CapPop, Bal_CapDep, &
+    !$ACC   Bal_Dir, Bal_DensBefore, Bal_DensChg, &
+    !$ACC   Bal_PopRef, Bal_PopNext, Bal_PopDelta, Bal_FlavDep, Bal_FlavVac, &
+    !$ACC   Bal_TgtCoeff, Bal_CoeffCorr, Bal_Brk, Bal_ChgVal, Bal_ChgSlope, Bal_FlavBreaks )
+#endif
 
-    CALL InitializeAcceptanceWork( nE, nS, Work%AcceptanceWork, Error )
-    IF ( Error /= 0 ) THEN
-      Status%Code   = Error
-      Status%Reason = 'Acceptance scratch initialization failed.'
-      RETURN
-    END IF
-
-    ! Pre-allocate per-point incoming-radiation and acceptance storage once here
-    ! so SolveNeutrinoMatterCoupling_Balanced executes zero dynamic allocations.
-    ALLOCATE( Work%Incoming%Native(4,nBins), Work%Incoming%Primitive(4,nBins), &
-              Work%Incoming%Recovery(nBins), Work%Incoming%NativeDefect(4,nBins), &
-              Work%Incoming%ExchangeDefect(4,nBins), Work%Incoming%LimitingNativeIncrement(4,nBins), &
-              Work%Acceptance%InitialRadiationNorm(nS), Work%Acceptance%NumberWeights(nBins), STAT=iStat )
-    IF ( iStat /= 0 ) THEN
-      Status%Code   = 5
-      Status%Reason = 'Could not allocate incoming/acceptance workspace arrays.'
-      RETURN
-    END IF
-
-    Work%OwnsStorage                 = .TRUE.
-    Work%Incoming%OwnsStorage        = .TRUE.
-    Work%Acceptance%OwnsStorage      = .TRUE.
-    Work%Evaluation%Point%OwnsStorage = .TRUE.
-
-    CALL ConfigureReactionGroups( Stage, HistoryLength, Work )
-
-    Work%Ready    = .TRUE.
-    Status%Code   = 0
-    Status%Reason = ''
-  END SUBROUTINE InitializeBalancedSolver
+    Error = 0
+  END SUBROUTINE InitializeBalancedSolverStorage
 
 
-  SUBROUTINE ConfigureReactionGroups( Stage, HistoryLength, Work )
-    ! Populate ChargeSign and reaction-group connectivity for one point workspace.
+  SUBROUTINE FinalizeBalancedSolverStorage()
+    ! Release GPU device mappings and host allocations for balanced solver scratch.
+    IF ( .NOT. Bal_Initialized ) RETURN
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA MAP( release: &
+    !$OMP   Bal_ChargeSign, &
+    !$OMP   Bal_NativeIn, Bal_PrimEst, Bal_NumW, Bal_EnW, Bal_LimNativeOut, &
+    !$OMP   Bal_State, Bal_MapValue, Bal_MapChange, Bal_RowDenom, &
+    !$OMP   Bal_HistValue, Bal_HistChange, Bal_AdmissibleState, Bal_CandidateStep, &
+    !$OMP   Bal_AndersonF, Bal_AndersonG, Bal_AndersonA, &
+    !$OMP   Bal_AndersonFm, Bal_AndersonGm, Bal_AndersonB, Bal_AndersonAlpha, &
+    !$OMP   Bal_NativeChange, Bal_FluxChange, Bal_Source, &
+    !$OMP   Bal_PrimChange, Bal_PrimBefore, Bal_PrimAfter, &
+    !$OMP   Bal_Proposal, Bal_ProposalChange, Bal_ProposalNative, &
+    !$OMP   Bal_PrimStep, Bal_NativeStep, Bal_NativeDensFac, &
+    !$OMP   Bal_ProposalDep, Bal_NumberFactor, Bal_PopCorr, Bal_FluxRatio, &
+    !$OMP   Bal_PressRef, Bal_PressChg, Bal_PressBefore, &
+    !$OMP   Bal_RecovNativeChg, Bal_CandLimNative, &
+    !$OMP   Bal_Production, Bal_Relaxation, Bal_AngularDamp, Bal_Damping, Bal_RadResidual, &
+    !$OMP   Bal_IncNative, Bal_IncPrim, Bal_IncNatDef, Bal_IncExchDef, Bal_IncLimNative, &
+    !$OMP   Bal_Occ, Bal_ActVac, Bal_Target, Bal_Vac, &
+    !$OMP   Bal_Dep, Bal_Flux, Bal_OccChg, Bal_FluxChg, Bal_LogFD, Bal_LogFDVac, Bal_StructZero, &
+    !$OMP   Bal_Chi, Bal_Sigma, Bal_ScatGain, Bal_ScatLoss, Bal_PairGain, Bal_PairLoss, &
+    !$OMP   Bal_FlavGain, Bal_FlavLoss, Bal_TotScatGain, Bal_TotScatLoss, &
+    !$OMP   Bal_TotPairGain, Bal_TotPairLoss, Bal_TotFlavScatGain, Bal_TotFlavScatLoss, &
+    !$OMP   Bal_SigmaByProc, Bal_SpecSrcByProc, &
+    !$OMP   Bal_FamBin, Bal_BrkBin, Bal_BrkCap, Bal_InSterbenz, &
+    !$OMP   Bal_BinDir, Bal_BinNumW, Bal_CapPop, Bal_CapDep, &
+    !$OMP   Bal_Dir, Bal_DensBefore, Bal_DensChg, &
+    !$OMP   Bal_PopRef, Bal_PopNext, Bal_PopDelta, Bal_FlavDep, Bal_FlavVac, &
+    !$OMP   Bal_TgtCoeff, Bal_CoeffCorr, Bal_Brk, Bal_ChgVal, Bal_ChgSlope, Bal_FlavBreaks )
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA DELETE( &
+    !$ACC   Bal_ChargeSign, &
+    !$ACC   Bal_NativeIn, Bal_PrimEst, Bal_NumW, Bal_EnW, Bal_LimNativeOut, &
+    !$ACC   Bal_State, Bal_MapValue, Bal_MapChange, Bal_RowDenom, &
+    !$ACC   Bal_HistValue, Bal_HistChange, Bal_AdmissibleState, Bal_CandidateStep, &
+    !$ACC   Bal_AndersonF, Bal_AndersonG, Bal_AndersonA, &
+    !$ACC   Bal_AndersonFm, Bal_AndersonGm, Bal_AndersonB, Bal_AndersonAlpha, &
+    !$ACC   Bal_NativeChange, Bal_FluxChange, Bal_Source, &
+    !$ACC   Bal_PrimChange, Bal_PrimBefore, Bal_PrimAfter, &
+    !$ACC   Bal_Proposal, Bal_ProposalChange, Bal_ProposalNative, &
+    !$ACC   Bal_PrimStep, Bal_NativeStep, Bal_NativeDensFac, &
+    !$ACC   Bal_ProposalDep, Bal_NumberFactor, Bal_PopCorr, Bal_FluxRatio, &
+    !$ACC   Bal_PressRef, Bal_PressChg, Bal_PressBefore, &
+    !$ACC   Bal_RecovNativeChg, Bal_CandLimNative, &
+    !$ACC   Bal_Production, Bal_Relaxation, Bal_AngularDamp, Bal_Damping, Bal_RadResidual, &
+    !$ACC   Bal_IncNative, Bal_IncPrim, Bal_IncNatDef, Bal_IncExchDef, Bal_IncLimNative, &
+    !$ACC   Bal_Occ, Bal_ActVac, Bal_Target, Bal_Vac, &
+    !$ACC   Bal_Dep, Bal_Flux, Bal_OccChg, Bal_FluxChg, Bal_LogFD, Bal_LogFDVac, Bal_StructZero, &
+    !$ACC   Bal_Chi, Bal_Sigma, Bal_ScatGain, Bal_ScatLoss, Bal_PairGain, Bal_PairLoss, &
+    !$ACC   Bal_FlavGain, Bal_FlavLoss, Bal_TotScatGain, Bal_TotScatLoss, &
+    !$ACC   Bal_TotPairGain, Bal_TotPairLoss, Bal_TotFlavScatGain, Bal_TotFlavScatLoss, &
+    !$ACC   Bal_SigmaByProc, Bal_SpecSrcByProc, &
+    !$ACC   Bal_FamBin, Bal_BrkBin, Bal_BrkCap, Bal_InSterbenz, &
+    !$ACC   Bal_BinDir, Bal_BinNumW, Bal_CapPop, Bal_CapDep, &
+    !$ACC   Bal_Dir, Bal_DensBefore, Bal_DensChg, &
+    !$ACC   Bal_PopRef, Bal_PopNext, Bal_PopDelta, Bal_FlavDep, Bal_FlavVac, &
+    !$ACC   Bal_TgtCoeff, Bal_CoeffCorr, Bal_Brk, Bal_ChgVal, Bal_ChgSlope, Bal_FlavBreaks )
+#endif
+
+    DEALLOCATE( &
+      Bal_ChargeSign, &
+      Bal_NativeIn, Bal_PrimEst, Bal_NumW, Bal_EnW, Bal_LimNativeOut, &
+      Bal_State, Bal_MapValue, Bal_MapChange, Bal_RowDenom, &
+      Bal_HistValue, Bal_HistChange, Bal_AdmissibleState, Bal_CandidateStep, &
+      Bal_AndersonF, Bal_AndersonG, Bal_AndersonA, &
+      Bal_AndersonFm, Bal_AndersonGm, Bal_AndersonB, Bal_AndersonAlpha, &
+      Bal_NativeChange, Bal_FluxChange, Bal_Source, &
+      Bal_PrimChange, Bal_PrimBefore, Bal_PrimAfter, &
+      Bal_Proposal, Bal_ProposalChange, Bal_ProposalNative, &
+      Bal_PrimStep, Bal_NativeStep, Bal_NativeDensFac, &
+      Bal_ProposalDep, Bal_NumberFactor, Bal_PopCorr, Bal_FluxRatio, &
+      Bal_PressRef, Bal_PressChg, Bal_PressBefore, &
+      Bal_RecovNativeChg, Bal_CandLimNative, &
+      Bal_Production, Bal_Relaxation, Bal_AngularDamp, Bal_Damping, Bal_RadResidual, &
+      Bal_IncNative, Bal_IncPrim, Bal_IncNatDef, Bal_IncExchDef, Bal_IncLimNative, &
+      Bal_Occ, Bal_ActVac, Bal_Target, Bal_Vac, &
+      Bal_Dep, Bal_Flux, Bal_OccChg, Bal_FluxChg, Bal_LogFD, Bal_LogFDVac, Bal_StructZero, &
+      Bal_Chi, Bal_Sigma, Bal_ScatGain, Bal_ScatLoss, Bal_PairGain, Bal_PairLoss, &
+      Bal_FlavGain, Bal_FlavLoss, Bal_TotScatGain, Bal_TotScatLoss, &
+      Bal_TotPairGain, Bal_TotPairLoss, Bal_TotFlavScatGain, Bal_TotFlavScatLoss, &
+      Bal_SigmaByProc, Bal_SpecSrcByProc, &
+      Bal_FamBin, Bal_BrkBin, Bal_BrkCap, Bal_InSterbenz, &
+      Bal_BinDir, Bal_BinNumW, Bal_CapPop, Bal_CapDep, &
+      Bal_Dir, Bal_DensBefore, Bal_DensChg, &
+      Bal_PopRef, Bal_PopNext, Bal_PopDelta, Bal_FlavDep, Bal_FlavVac, &
+      Bal_TgtCoeff, Bal_CoeffCorr, Bal_Brk, Bal_ChgVal, Bal_ChgSlope, Bal_FlavBreaks )
+
+    Bal_Initialized = .FALSE.
+    Bal_nE          = 0
+    Bal_nS          = 0
+    Bal_nF          = 0
+    Bal_nBins       = 0
+    Bal_nVar        = 0
+    Bal_nHist       = 0
+    Bal_nCol        = 0
+    Bal_nSlots      = 0
+    Bal_HasDiag     = .FALSE.
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO( Bal_Initialized, Bal_nE, Bal_nS, Bal_nBins, Bal_nSlots, Bal_HasDiag )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE( Bal_Initialized, Bal_nE, Bal_nS, Bal_nBins, Bal_nSlots, Bal_HasDiag )
+#endif
+  END SUBROUTINE FinalizeBalancedSolverStorage
+
+
+  SUBROUTINE SetBalancedSlotBin &
+    ( iSlot, iBin, N_In, F1_Ortho, F2_Ortho, F3_Ortho, &
+      D_Est, I1_Ortho, I2_Ortho, I3_Ortho, NumWeight, EnergyWeight )
+    ! Populate one spectral bin of slot iSlot before calling the balanced solver.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    INTEGER,                           INTENT(in)    :: HistoryLength
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
+    INTEGER,  INTENT(in) :: iSlot, iBin
+    REAL(DP), INTENT(in) :: N_In, F1_Ortho, F2_Ortho, F3_Ortho
+    REAL(DP), INTENT(in) :: D_Est, I1_Ortho, I2_Ortho, I3_Ortho
+    REAL(DP), INTENT(in) :: NumWeight, EnergyWeight
 
-    INTEGER :: nE, nS, nBins, nVar, iBin, iS, iF, gA, gB, gKeep, gDrop, iGrp, GroupMap(nMaxSpecies)
+    Bal_NativeIn(1,iBin,iSlot) = N_In
+    Bal_NativeIn(2,iBin,iSlot) = F1_Ortho
+    Bal_NativeIn(3,iBin,iSlot) = F2_Ortho
+    Bal_NativeIn(4,iBin,iSlot) = F3_Ortho
+    Bal_PrimEst(1,iBin,iSlot)  = D_Est
+    Bal_PrimEst(2,iBin,iSlot)  = I1_Ortho
+    Bal_PrimEst(3,iBin,iSlot)  = I2_Ortho
+    Bal_PrimEst(4,iBin,iSlot)  = I3_Ortho
+    Bal_NumW(iBin,iSlot)       = NumWeight
+    Bal_EnW(iBin,iSlot)        = EnergyWeight
+  END SUBROUTINE SetBalancedSlotBin
+
+
+  SUBROUTINE GetBalancedSlotBin &
+    ( iSlot, iBin, OccOut, FluxOut, DepOut, TotalNativeInc, NativeInOut )
+    ! Read accepted spectral bin outputs for slot iSlot (TotalNativeInc includes
+    ! collision increment plus separately tallied entry/final limiting increments).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: iSlot, iBin
+    REAL(DP), INTENT(out) :: OccOut, FluxOut(3), DepOut, TotalNativeInc(4), NativeInOut(4)
+
+    OccOut         = Bal_Occ(iBin,iSlot)
+    FluxOut(1)     = Bal_Flux(1,iBin,iSlot)
+    FluxOut(2)     = Bal_Flux(2,iBin,iSlot)
+    FluxOut(3)     = Bal_Flux(3,iBin,iSlot)
+    DepOut         = Bal_Dep(iBin,iSlot)
+    TotalNativeInc = Bal_NativeChange(:,iBin,iSlot) + Bal_LimNativeOut(:,iBin,iSlot)
+    NativeInOut    = Bal_NativeIn(:,iBin,iSlot)
+  END SUBROUTINE GetBalancedSlotBin
+
+
+  SUBROUTINE GetBalancedSlotProcessSource( iSlot, iBin, iProc, RadSrc )
+    ! Read accepted per-process comoving spectral radiation source (when collected).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: iSlot, iBin, iProc
+    REAL(DP), INTENT(out) :: RadSrc(4)
+
+    RadSrc(1) = Bal_SpecSrcByProc(1,iBin,iProc,iSlot)
+    RadSrc(2) = Bal_SpecSrcByProc(2,iBin,iProc,iSlot)
+    RadSrc(3) = Bal_SpecSrcByProc(3,iBin,iProc,iSlot)
+    RadSrc(4) = Bal_SpecSrcByProc(4,iBin,iProc,iSlot)
+  END SUBROUTINE GetBalancedSlotProcessSource
+
+
+  SUBROUTINE GetBalancedSlotDiagnostics &
+    ( iSlot, nBins, nHist, nE, nF, PrimBefore, PrimChange, PressBefore, NativeChange, &
+      Production, Relaxation, AngularDamp, RadResidual, IncNative, IncPrim, &
+      TargetValues, Vacancies, Chi, PairGain, PairLoss, AndersonAlpha )
+    ! Host-only diagnostic snapshot of slot iSlot for SandBox replay tools.
+    INTEGER,  INTENT(in)  :: iSlot, nBins, nHist, nE, nF
+    REAL(DP), INTENT(out) :: PrimBefore(4,nBins), PrimChange(4,nBins), PressBefore(3,3,nBins)
+    REAL(DP), INTENT(out) :: NativeChange(4,nBins), Production(nBins), Relaxation(nBins)
+    REAL(DP), INTENT(out) :: AngularDamp(nBins), RadResidual(4,nBins)
+    REAL(DP), INTENT(out) :: IncNative(4,nBins), IncPrim(4,nBins)
+    REAL(DP), INTENT(out) :: TargetValues(nBins), Vacancies(nBins), Chi(nBins)
+    REAL(DP), INTENT(out) :: PairGain(nE,nE,nF,nPairSlots), PairLoss(nE,nE,nF,nPairSlots)
+    REAL(DP), INTENT(out) :: AndersonAlpha(nHist)
+
+    PrimBefore    = Bal_PrimBefore(:,:,iSlot)
+    PrimChange    = Bal_PrimChange(:,:,iSlot)
+    PressBefore   = Bal_PressBefore(:,:,:,iSlot)
+    NativeChange  = Bal_NativeChange(:,:,iSlot)
+    Production    = Bal_Production(:,iSlot)
+    Relaxation    = Bal_Relaxation(:,iSlot)
+    AngularDamp   = Bal_AngularDamp(:,iSlot)
+    RadResidual   = Bal_RadResidual(:,:,iSlot)
+    IncNative     = Bal_IncNative(:,:,iSlot)
+    IncPrim       = Bal_IncPrim(:,:,iSlot)
+    TargetValues  = Bal_Target(:,iSlot)
+    Vacancies     = Bal_Vac(:,iSlot)
+    Chi           = Bal_Chi(:,iSlot)
+    PairGain      = Bal_PairGain(:,:,:,:,iSlot)
+    PairLoss      = Bal_PairLoss(:,:,:,:,iSlot)
+    AndersonAlpha = Bal_AndersonAlpha(:,iSlot)
+  END SUBROUTINE GetBalancedSlotDiagnostics
+
+
+  SUBROUTINE ConfigureReactionGroups &
+    ( nE, nS, Enabled, nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, &
+      GroupHasPair, GroupHasFlavor )
+    ! Build connected species reaction-group topology for one point's process mask.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER, INTENT(in)  :: nE, nS
+    LOGICAL, INTENT(in)  :: Enabled(nCollisionProcesses)
+    INTEGER, INTENT(out) :: nGroups
+    INTEGER, INTENT(out) :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
+    INTEGER, INTENT(out) :: GroupSpecies(nMaxSpecies,nMaxSpecies)
+    LOGICAL, INTENT(out) :: GroupHasPair(nMaxSpecies), GroupHasFlavor(nMaxSpecies)
+
+    INTEGER :: iS, iS2, iF, gA, gB, gKeep, gDrop, iGrp, GroupMap(nMaxSpecies)
     LOGICAL :: SpActive(nMaxSpecies), HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor
 
-    nE    = Stage%nEnergy
-    nS    = Stage%nSpecies
-    nBins = nE * nS
-    nVar  = nNativeMoments * nBins + nActiveFamilies + nVectorComponents
-
-    DO iBin = 1, nBins
-      iS = ( iBin - 1 ) / nE + 1
-      Work%ChargeSign(iBin) = MERGE( One, -One, MOD( iS, 2 ) == 1 )
-    END DO
-
-    HasScat    = ( Stage%Enabled(iProc_NNS) .OR. Stage%Enabled(iProc_NES) &
-                   .OR. Stage%Enabled(iProc_NMS) ) .AND. ( nE > 1 )
-    HasPair    = ANY( Stage%Enabled(iProc_Pair:iProc_Brem) )
-    HasLFE_LFC = Stage%Enabled(iProc_LFE) .OR. Stage%Enabled(iProc_LFC)
-    HasIMD     = Stage%Enabled(iProc_IMD)
+    HasScat    = ( Enabled(iProc_NNS) .OR. Enabled(iProc_NES) .OR. Enabled(iProc_NMS) ) .AND. ( nE > 1 )
+    HasPair    = Enabled(iProc_Pair) .OR. Enabled(iProc_NuPair) .OR. Enabled(iProc_Brem)
+    HasLFE_LFC = Enabled(iProc_LFE) .OR. Enabled(iProc_LFC)
+    HasIMD     = Enabled(iProc_IMD)
     HasFlavor  = HasLFE_LFC .OR. HasIMD
 
-    SpActive = .FALSE.
+    SpActive     = .FALSE.
+    SpeciesGroup = 0
     DO iS = 1, nS
-      Work%SpeciesGroup(iS) = iS
+      SpeciesGroup(iS) = iS
       IF ( HasScat .OR. HasPair ) SpActive(iS) = .TRUE.
     END DO
+
     IF ( HasPair ) THEN
       DO iF = 1, nS / 2
-        gA = Work%SpeciesGroup(2*iF - 1)
-        gB = Work%SpeciesGroup(2*iF)
+        gA = SpeciesGroup(2*iF - 1)
+        gB = SpeciesGroup(2*iF)
         IF ( gA /= gB ) THEN
           gKeep = MIN( gA, gB )
           gDrop = MAX( gA, gB )
-          WHERE ( Work%SpeciesGroup(1:nS) == gDrop ) Work%SpeciesGroup(1:nS) = gKeep
+          DO iS2 = 1, nS
+            IF ( SpeciesGroup(iS2) == gDrop ) SpeciesGroup(iS2) = gKeep
+          END DO
         END IF
       END DO
     END IF
+
     IF ( HasLFE_LFC .AND. nS >= 4 ) THEN
       SpActive(1:4) = .TRUE.
       DO iS = 1, 2
-        gA = Work%SpeciesGroup(iS)
-        gB = Work%SpeciesGroup(iS + 2)
+        gA = SpeciesGroup(iS)
+        gB = SpeciesGroup(iS + 2)
         IF ( gA /= gB ) THEN
           gKeep = MIN( gA, gB )
           gDrop = MAX( gA, gB )
-          WHERE ( Work%SpeciesGroup(1:nS) == gDrop ) Work%SpeciesGroup(1:nS) = gKeep
+          DO iS2 = 1, nS
+            IF ( SpeciesGroup(iS2) == gDrop ) SpeciesGroup(iS2) = gKeep
+          END DO
         END IF
       END DO
     END IF
+
     IF ( HasIMD .AND. nS >= 4 ) THEN
       SpActive(1:4) = .TRUE.
       DO iS = 1, 2
-        gA = Work%SpeciesGroup(iS)
-        gB = Work%SpeciesGroup(5 - iS)
+        gA = SpeciesGroup(iS)
+        gB = SpeciesGroup(5 - iS)
         IF ( gA /= gB ) THEN
           gKeep = MIN( gA, gB )
           gDrop = MAX( gA, gB )
-          WHERE ( Work%SpeciesGroup(1:nS) == gDrop ) Work%SpeciesGroup(1:nS) = gKeep
+          DO iS2 = 1, nS
+            IF ( SpeciesGroup(iS2) == gDrop ) SpeciesGroup(iS2) = gKeep
+          END DO
         END IF
       END DO
     END IF
 
-    GroupMap = 0
-    Work%nGroups = 0
-    Work%GroupSpeciesCount = 0
-    Work%GroupSpecies = 0
-    Work%GroupHasPair = .FALSE.
-    Work%GroupHasFlavor = .FALSE.
+    GroupMap          = 0
+    nGroups           = 0
+    GroupSpeciesCount = 0
+    GroupSpecies      = 0
+    GroupHasPair      = .FALSE.
+    GroupHasFlavor    = .FALSE.
     DO iS = 1, nS
       IF ( .NOT. SpActive(iS) ) THEN
-        Work%SpeciesGroup(iS) = 0
+        SpeciesGroup(iS) = 0
         CYCLE
       END IF
-      gA = Work%SpeciesGroup(iS)
+      gA = SpeciesGroup(iS)
       IF ( GroupMap(gA) == 0 ) THEN
-        Work%nGroups = Work%nGroups + 1
-        GroupMap(gA) = Work%nGroups
+        nGroups      = nGroups + 1
+        GroupMap(gA) = nGroups
       END IF
       iGrp = GroupMap(gA)
-      Work%SpeciesGroup(iS) = iGrp
-      Work%GroupSpeciesCount(iGrp) = Work%GroupSpeciesCount(iGrp) + 1
-      Work%GroupSpecies(Work%GroupSpeciesCount(iGrp), iGrp) = iS
-      IF ( HasPair ) Work%GroupHasPair(iGrp) = .TRUE.
-      IF ( iS <= 4 .AND. HasFlavor ) Work%GroupHasFlavor(iGrp) = .TRUE.
-      IF ( iS <= 4 .AND. HasIMD )    Work%GroupHasPair(iGrp)   = .TRUE.
+      SpeciesGroup(iS) = iGrp
+      GroupSpeciesCount(iGrp) = GroupSpeciesCount(iGrp) + 1
+      GroupSpecies(GroupSpeciesCount(iGrp), iGrp) = iS
+      IF ( HasPair )               GroupHasPair(iGrp)   = .TRUE.
+      IF ( iS <= 4 .AND. HasFlavor ) GroupHasFlavor(iGrp) = .TRUE.
+      IF ( iS <= 4 .AND. HasIMD )    GroupHasPair(iGrp)   = .TRUE.
     END DO
-
-    Work%nEnergy         = nE
-    Work%nSpecies        = nS
-    Work%nBins           = nBins
-    Work%nVariables      = nVar
-    Work%FamilyOffset    = nNativeMoments * nBins
-    Work%MomentumOffset  = Work%FamilyOffset + nActiveFamilies
-    Work%HistoryCapacity = HistoryLength
   END SUBROUTINE ConfigureReactionGroups
 
 
-  PURE SUBROUTINE BalancedSolverArenaSizes &
-    ( nE, nS, HistoryLength, CollectProcessSources, BoundMuon, nReal, nInt, nLog )
-    INTEGER, INTENT(in)  :: nE, nS, HistoryLength
-    LOGICAL, INTENT(in)  :: CollectProcessSources, BoundMuon
-    INTEGER, INTENT(out) :: nReal, nInt, nLog
-
-    INTEGER :: nBins, nVar, nCol, MaxFamBins, nBreak
-
-    nBins      = nE * nS
-    nVar       = nNativeMoments * nBins + nActiveFamilies + nVectorComponents
-    nCol       = MAX( 1, HistoryLength - 1 )
-    MaxFamBins = 2 * nE
-    nBreak     = 2 * MaxFamBins + 1
-
-    nInt = MaxFamBins * nTotalFamilies + nBreak * nTotalFamilies
-    nLog = nBreak * nTotalFamilies + 2 * nBins
-
-    nReal = ( 9 + 4 * HistoryLength + nCol ) * nVar + HistoryLength &
-          + 151 * nBins + 2 * nE + nS &
-          + ( 3 * nBreak + 1 ) * nTotalFamilies + ( 2 * nBreak + 2 ) &
-          + CollisionRatesArenaSize( nE, nS, CollectProcessSources )
-    IF ( CollectProcessSources ) nReal = nReal + 4 * nBins * nC
-    IF ( BoundMuon )             nReal = nReal + 2 * nBins
-  END SUBROUTINE BalancedSolverArenaSizes
-
-
-  SUBROUTINE BindReal1D( Arena, Pos, nLen, Ptr )
+  SUBROUTINE SolveNeutrinoMatterCoupling_Balanced_Point &
+    ( iSlot, nEnergy, nSpecies, dt, Cap, Rtol, SourceTolerance, &
+      D_In, T_In, Ye_In, Ym_In, E_In, V_In, &
+      T_Min, T_Max, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
+      ActiveMatter, Enabled, EmAbECIso, InteractionsEnabled, &
+      BoundMuonCoefficients, CollectProcessSources, &
+      MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, MaxWallTime, &
+      Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, WorkSeconds, &
+      T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
+      LimitingMoments, InitialRadiationNorm, FirstRadiationScale, FamilySource, &
+      SpeciesScale, RadiationNorm, RadiationTest, &
+      ConservationResidual, ConservationScale, ConservationTest, &
+      SourceResidual, SourceScale, SourceTest, SourceByProcess )
+    ! Single conserved-variable Anderson loop (sec:couplednative) on slot iSlot.
+    ! Caller populates Bal_NativeIn, Bal_PrimEst, Bal_NumW, Bal_EnW via SetBalancedSlotBin
+    ! before entry and reads accepted spectral moments via GetBalancedSlotBin after exit.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    REAL(DP), INTENT(inout), TARGET :: Arena(:)
-    INTEGER,  INTENT(inout) :: Pos
-    INTEGER,  INTENT(in)    :: nLen
-    REAL(DP), POINTER, CONTIGUOUS, INTENT(out) :: Ptr(:)
-    Ptr(1:nLen) => Arena(Pos : Pos + nLen - 1)
-    Pos = Pos + nLen
-  END SUBROUTINE BindReal1D
+    INTEGER,  INTENT(in)  :: iSlot, nEnergy, nSpecies
+    REAL(DP), INTENT(in)  :: dt, Cap, Rtol, SourceTolerance
+    REAL(DP), INTENT(in)  :: D_In, T_In, Ye_In, Ym_In, E_In, V_In(3)
+    REAL(DP), INTENT(in)  :: T_Min, T_Max, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
+    LOGICAL,  INTENT(in)  :: ActiveMatter(6), Enabled(nCollisionProcesses), EmAbECIso(4)
+    LOGICAL,  INTENT(in)  :: InteractionsEnabled, BoundMuonCoefficients, CollectProcessSources
+    INTEGER,  INTENT(in)  :: MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations
+    REAL(DP), INTENT(in)  :: MaxWallTime
+    LOGICAL,  INTENT(out) :: Accepted
+    INTEGER,  INTENT(out) :: StatusCode, OpCode, ReasonCode, WorkCounts(nWorkCounts)
+    REAL(DP), INTENT(out) :: WorkSeconds(nWorkTimers)
+    REAL(DP), INTENT(out) :: T_Out, Ye_Out, Ym_Out, E_Out, V_Out(3), MatterTransfer(6)
+    REAL(DP), INTENT(out) :: LimitingMoments(7), InitialRadiationNorm(6), FirstRadiationScale(6), FamilySource(3)
+    REAL(DP), INTENT(out) :: SpeciesScale(6), RadiationNorm(4,6)
+    INTEGER,  INTENT(out) :: RadiationTest(4,6)
+    REAL(DP), INTENT(out) :: ConservationResidual(7), ConservationScale(7)
+    INTEGER,  INTENT(out) :: ConservationTest(7)
+    REAL(DP), INTENT(out) :: SourceResidual(7), SourceScale(7)
+    INTEGER,  INTENT(out) :: SourceTest(7)
+    REAL(DP), INTENT(out) :: SourceByProcess(7,nC)
 
-
-  SUBROUTINE BindReal2D( Arena, Pos, n1, n2, Ptr )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    REAL(DP), INTENT(inout), TARGET :: Arena(:)
-    INTEGER,  INTENT(inout) :: Pos
-    INTEGER,  INTENT(in)    :: n1, n2
-    REAL(DP), POINTER, CONTIGUOUS, INTENT(out) :: Ptr(:,:)
-    INTEGER :: nSz
-    nSz = n1 * n2
-    Ptr(1:n1,1:n2) => Arena(Pos : Pos + nSz - 1)
-    Pos = Pos + nSz
-  END SUBROUTINE BindReal2D
-
-
-  SUBROUTINE BindReal3D( Arena, Pos, n1, n2, n3, Ptr )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    REAL(DP), INTENT(inout), TARGET :: Arena(:)
-    INTEGER,  INTENT(inout) :: Pos
-    INTEGER,  INTENT(in)    :: n1, n2, n3
-    REAL(DP), POINTER, CONTIGUOUS, INTENT(out) :: Ptr(:,:,:)
-    INTEGER :: nSz
-    nSz = n1 * n2 * n3
-    Ptr(1:n1,1:n2,1:n3) => Arena(Pos : Pos + nSz - 1)
-    Pos = Pos + nSz
-  END SUBROUTINE BindReal3D
-
-
-  SUBROUTINE BindBalancedSolverWorkspace &
-    ( Stage, HistoryLength, RealArena, RealPos, IntArena, IntPos, LogArena, LogPos, RecoveryBuf, Work )
-    ! Bind all array pointers of BalancedSolverWorkspaceType into caller-owned flat
-    ! arenas on GPU/CPU (zero dynamic allocations; OwnsStorage = .FALSE.).
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    INTEGER,                           INTENT(in)    :: HistoryLength
-    REAL(DP),                          INTENT(inout), TARGET :: RealArena(:)
-    INTEGER,                           INTENT(inout) :: RealPos
-    INTEGER,                           INTENT(inout), TARGET :: IntArena(:)
-    INTEGER,                           INTENT(inout) :: IntPos
-    LOGICAL,                           INTENT(inout), TARGET :: LogArena(:)
-    INTEGER,                           INTENT(inout) :: LogPos
-    TYPE(RadiationRecoveryInfoType),   INTENT(inout), TARGET :: RecoveryBuf(:)
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-
-    INTEGER :: nE, nS, nBins, nVar, nCol, MaxFamBins, nBreak, nSz
-
-    nE         = Stage%nEnergy
-    nS         = Stage%nSpecies
-    nBins      = nE * nS
-    nVar       = nNativeMoments * nBins + nActiveFamilies + nVectorComponents
-    nCol       = MAX( 1, HistoryLength - 1 )
-    MaxFamBins = 2 * nE
-    nBreak     = 2 * MaxFamBins + 1
-
-    Work%OwnsStorage                  = .FALSE.
-    Work%Incoming%OwnsStorage         = .FALSE.
-    Work%Acceptance%OwnsStorage       = .FALSE.
-    Work%AcceptanceWork%OwnsStorage   = .FALSE.
-    Work%Evaluation%Point%OwnsStorage = .FALSE.
-    Work%Evaluation%Point%BoundMuonCoefficients = Stage%BoundMuonCoefficients
-    NULLIFY( Work%SpectralSourceByProcess, Work%Evaluation%Point%LogFermiDirac, &
-             Work%Evaluation%Point%LogFermiDiracVacancy )
-
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%State )
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%MapValue )
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%MapChange )
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%RowDenominator )
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%AdmissibleState )
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%CandidateStep )
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%AndersonFm )
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%AndersonGm )
-    CALL BindReal1D( RealArena, RealPos, nVar, Work%AndersonB )
-    CALL BindReal2D( RealArena, RealPos, nVar, HistoryLength, Work%HistoryValue )
-    CALL BindReal2D( RealArena, RealPos, nVar, HistoryLength, Work%HistoryChange )
-    CALL BindReal2D( RealArena, RealPos, nVar, HistoryLength, Work%AndersonF )
-    CALL BindReal2D( RealArena, RealPos, nVar, HistoryLength, Work%AndersonG )
-    CALL BindReal2D( RealArena, RealPos, nVar, nCol,          Work%AndersonA )
-    CALL BindReal1D( RealArena, RealPos, HistoryLength,       Work%AndersonAlpha )
-
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%NativeChange )
-    CALL BindReal2D( RealArena, RealPos, 3, nBins, Work%FluxChange )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Source )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%PhysicalState%Change )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%PrimitiveBefore )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%PrimitiveAfter )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Proposal )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%ProposalChange )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%ProposalNative )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%PrimitiveStep )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%NativeStep )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%NativeDensityFactor )
-    CALL BindReal2D( RealArena, RealPos, 3, nBins, Work%FluxRatio )
-    CALL BindReal3D( RealArena, RealPos, 3, 3, nBins, Work%PressureReference )
-    CALL BindReal3D( RealArena, RealPos, 3, 3, nBins, Work%PressureChange )
-    CALL BindReal3D( RealArena, RealPos, 3, 3, nBins, Work%PressureBefore )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%RecoveredNativeChange )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%CandidateLimitingNative )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Damping )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Residual%Radiation )
-
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%ProposalDeparture )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%NumberFactor )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%PopulationCorrection )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Production )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Relaxation )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%AngularDamping )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%ChargeSign )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%BinDirection )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%BinNumberWeight )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%CappedPopulation )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%CappedDeparture )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Direction )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%DensityBefore )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%DensityChange )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%PopulationReference )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%PopulationNext )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%PopulationDelta )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%FlavorDep )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%FlavorVac )
-    CALL BindReal2D( RealArena, RealPos, 3, nBins, Work%TargetCoefficients )
-    CALL BindReal2D( RealArena, RealPos, 3, nBins, Work%CoefficientCorrections )
-
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Evaluation%Point%Occupations )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Evaluation%Point%ActualVacancies )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Evaluation%Point%TargetValues )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Evaluation%Point%Vacancies )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Evaluation%Point%Departures )
-    CALL BindReal2D( RealArena, RealPos, 3, nBins, Work%Evaluation%Point%Flux )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Evaluation%Point%OccupationChanges )
-    CALL BindReal2D( RealArena, RealPos, 3, nBins, Work%Evaluation%Point%FluxChanges )
-
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Incoming%Native )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Incoming%Primitive )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Incoming%NativeDefect )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Incoming%ExchangeDefect )
-    CALL BindReal2D( RealArena, RealPos, 4, nBins, Work%Incoming%LimitingNativeIncrement )
-    Work%Incoming%Recovery(1:nBins) => RecoveryBuf(1:nBins)
-
-    CALL BindReal1D( RealArena, RealPos, nS,    Work%Acceptance%InitialRadiationNorm )
-    CALL BindReal1D( RealArena, RealPos, nBins, Work%Acceptance%NumberWeights )
-    CALL BindReal1D( RealArena, RealPos, nE,    Work%AcceptanceWork%Weighted )
-    CALL BindReal1D( RealArena, RealPos, nE,    Work%AcceptanceWork%UnitValues )
-    Work%AcceptanceWork%UnitValues(:) = One
-
-    CALL BindReal2D( RealArena, RealPos, nBreak,     nTotalFamilies, Work%Breakpoint )
-    CALL BindReal2D( RealArena, RealPos, nBreak,     nTotalFamilies, Work%ChargeValue )
-    CALL BindReal2D( RealArena, RealPos, nBreak + 1, nTotalFamilies, Work%ChargeSlope )
-    CALL BindReal1D( RealArena, RealPos, 2 * nBreak + 2,             Work%FlavorBreaks )
-
-    CALL BindCollisionRates( nE, nS, Stage%CollectProcessSources, RealArena, RealPos, Work%Evaluation%Rates )
-
-    IF ( Stage%CollectProcessSources ) THEN
-      CALL BindReal3D( RealArena, RealPos, 4, nBins, nC, Work%SpectralSourceByProcess )
-    END IF
-    IF ( Stage%BoundMuonCoefficients ) THEN
-      CALL BindReal1D( RealArena, RealPos, nBins, Work%Evaluation%Point%LogFermiDirac )
-      CALL BindReal1D( RealArena, RealPos, nBins, Work%Evaluation%Point%LogFermiDiracVacancy )
-    END IF
-
-    nSz = MaxFamBins * nTotalFamilies
-    Work%FamilyBin(1:MaxFamBins,1:nTotalFamilies) => IntArena(IntPos : IntPos + nSz - 1)
-    IntPos = IntPos + nSz
-    nSz = nBreak * nTotalFamilies
-    Work%BreakpointBin(1:nBreak,1:nTotalFamilies) => IntArena(IntPos : IntPos + nSz - 1)
-    IntPos = IntPos + nSz
-
-    Work%BreakpointAtCap(1:nBreak,1:nTotalFamilies) => LogArena(LogPos : LogPos + nSz - 1)
-    LogPos = LogPos + nSz
-    Work%InSterbenz(1:nBins) => LogArena(LogPos : LogPos + nBins - 1)
-    LogPos = LogPos + nBins
-    Work%Evaluation%StructuralTargetZero(1:nBins) => LogArena(LogPos : LogPos + nBins - 1)
-    LogPos = LogPos + nBins
-    Work%Evaluation%StructuralTargetZero(:) = .FALSE.
-
-    CALL ConfigureReactionGroups( Stage, HistoryLength, Work )
-    Work%Ready = .TRUE.
-  END SUBROUTINE BindBalancedSolverWorkspace
-
-
-  SUBROUTINE FinalizeBalancedSolver( Work )
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-
-    CALL FinalizeIncomingRadiation( Work%Incoming )
-    CALL FinalizeCollisionRates( Work%Evaluation%Rates )
-    CALL FinalizeAcceptanceWork( Work%AcceptanceWork )
-    CALL FinalizeAcceptance_TwoMoment_OrderV( Work%Acceptance )
-
-    IF ( Work%OwnsStorage ) THEN
-      IF ( ASSOCIATED( Work%State ) )                   DEALLOCATE( Work%State )
-      IF ( ASSOCIATED( Work%MapValue ) )                DEALLOCATE( Work%MapValue )
-      IF ( ASSOCIATED( Work%MapChange ) )               DEALLOCATE( Work%MapChange )
-      IF ( ASSOCIATED( Work%RowDenominator ) )          DEALLOCATE( Work%RowDenominator )
-      IF ( ASSOCIATED( Work%HistoryValue ) )            DEALLOCATE( Work%HistoryValue )
-      IF ( ASSOCIATED( Work%HistoryChange ) )           DEALLOCATE( Work%HistoryChange )
-      IF ( ASSOCIATED( Work%AdmissibleState ) )         DEALLOCATE( Work%AdmissibleState )
-      IF ( ASSOCIATED( Work%CandidateStep ) )           DEALLOCATE( Work%CandidateStep )
-      IF ( ASSOCIATED( Work%AndersonF ) )               DEALLOCATE( Work%AndersonF )
-      IF ( ASSOCIATED( Work%AndersonG ) )               DEALLOCATE( Work%AndersonG )
-      IF ( ASSOCIATED( Work%AndersonA ) )               DEALLOCATE( Work%AndersonA )
-      IF ( ASSOCIATED( Work%AndersonFm ) )              DEALLOCATE( Work%AndersonFm )
-      IF ( ASSOCIATED( Work%AndersonGm ) )              DEALLOCATE( Work%AndersonGm )
-      IF ( ASSOCIATED( Work%AndersonB ) )               DEALLOCATE( Work%AndersonB )
-      IF ( ASSOCIATED( Work%AndersonAlpha ) )           DEALLOCATE( Work%AndersonAlpha )
-      IF ( ASSOCIATED( Work%NativeChange ) )            DEALLOCATE( Work%NativeChange )
-      IF ( ASSOCIATED( Work%FluxChange ) )              DEALLOCATE( Work%FluxChange )
-      IF ( ASSOCIATED( Work%Source ) )                  DEALLOCATE( Work%Source )
-      IF ( ASSOCIATED( Work%PhysicalState%Change ) )    DEALLOCATE( Work%PhysicalState%Change )
-      IF ( ASSOCIATED( Work%PrimitiveBefore ) )         DEALLOCATE( Work%PrimitiveBefore )
-      IF ( ASSOCIATED( Work%PrimitiveAfter ) )          DEALLOCATE( Work%PrimitiveAfter )
-      IF ( ASSOCIATED( Work%Proposal ) )                DEALLOCATE( Work%Proposal )
-      IF ( ASSOCIATED( Work%ProposalChange ) )          DEALLOCATE( Work%ProposalChange )
-      IF ( ASSOCIATED( Work%ProposalNative ) )          DEALLOCATE( Work%ProposalNative )
-      IF ( ASSOCIATED( Work%PrimitiveStep ) )           DEALLOCATE( Work%PrimitiveStep )
-      IF ( ASSOCIATED( Work%NativeStep ) )              DEALLOCATE( Work%NativeStep )
-      IF ( ASSOCIATED( Work%NativeDensityFactor ) )     DEALLOCATE( Work%NativeDensityFactor )
-      IF ( ASSOCIATED( Work%ProposalDeparture ) )       DEALLOCATE( Work%ProposalDeparture )
-      IF ( ASSOCIATED( Work%NumberFactor ) )            DEALLOCATE( Work%NumberFactor )
-      IF ( ASSOCIATED( Work%PopulationCorrection ) )    DEALLOCATE( Work%PopulationCorrection )
-      IF ( ASSOCIATED( Work%FluxRatio ) )               DEALLOCATE( Work%FluxRatio )
-      IF ( ASSOCIATED( Work%PressureReference ) )       DEALLOCATE( Work%PressureReference )
-      IF ( ASSOCIATED( Work%PressureChange ) )          DEALLOCATE( Work%PressureChange )
-      IF ( ASSOCIATED( Work%PressureBefore ) )          DEALLOCATE( Work%PressureBefore )
-      IF ( ASSOCIATED( Work%RecoveredNativeChange ) )   DEALLOCATE( Work%RecoveredNativeChange )
-      IF ( ASSOCIATED( Work%CandidateLimitingNative ) ) DEALLOCATE( Work%CandidateLimitingNative )
-      IF ( ASSOCIATED( Work%Production ) )              DEALLOCATE( Work%Production )
-      IF ( ASSOCIATED( Work%Relaxation ) )              DEALLOCATE( Work%Relaxation )
-      IF ( ASSOCIATED( Work%AngularDamping ) )          DEALLOCATE( Work%AngularDamping )
-      IF ( ASSOCIATED( Work%Damping ) )                 DEALLOCATE( Work%Damping )
-      IF ( ASSOCIATED( Work%Residual%Radiation ) )      DEALLOCATE( Work%Residual%Radiation )
-      IF ( ASSOCIATED( Work%SpectralSourceByProcess ) ) DEALLOCATE( Work%SpectralSourceByProcess )
-      IF ( ASSOCIATED( Work%FamilyBin ) )               DEALLOCATE( Work%FamilyBin )
-      IF ( ASSOCIATED( Work%BreakpointBin ) )           DEALLOCATE( Work%BreakpointBin )
-      IF ( ASSOCIATED( Work%BreakpointAtCap ) )         DEALLOCATE( Work%BreakpointAtCap )
-      IF ( ASSOCIATED( Work%InSterbenz ) )              DEALLOCATE( Work%InSterbenz )
-      IF ( ASSOCIATED( Work%ChargeSign ) )              DEALLOCATE( Work%ChargeSign )
-      IF ( ASSOCIATED( Work%BinDirection ) )            DEALLOCATE( Work%BinDirection )
-      IF ( ASSOCIATED( Work%BinNumberWeight ) )         DEALLOCATE( Work%BinNumberWeight )
-      IF ( ASSOCIATED( Work%CappedPopulation ) )        DEALLOCATE( Work%CappedPopulation )
-      IF ( ASSOCIATED( Work%CappedDeparture ) )         DEALLOCATE( Work%CappedDeparture )
-      IF ( ASSOCIATED( Work%Direction ) )               DEALLOCATE( Work%Direction )
-      IF ( ASSOCIATED( Work%DensityBefore ) )           DEALLOCATE( Work%DensityBefore )
-      IF ( ASSOCIATED( Work%DensityChange ) )           DEALLOCATE( Work%DensityChange )
-      IF ( ASSOCIATED( Work%PopulationReference ) )     DEALLOCATE( Work%PopulationReference )
-      IF ( ASSOCIATED( Work%PopulationNext ) )          DEALLOCATE( Work%PopulationNext )
-      IF ( ASSOCIATED( Work%PopulationDelta ) )         DEALLOCATE( Work%PopulationDelta )
-      IF ( ASSOCIATED( Work%FlavorDep ) )               DEALLOCATE( Work%FlavorDep )
-      IF ( ASSOCIATED( Work%FlavorVac ) )               DEALLOCATE( Work%FlavorVac )
-      IF ( ASSOCIATED( Work%TargetCoefficients ) )      DEALLOCATE( Work%TargetCoefficients )
-      IF ( ASSOCIATED( Work%CoefficientCorrections ) )  DEALLOCATE( Work%CoefficientCorrections )
-      IF ( ASSOCIATED( Work%Breakpoint ) )              DEALLOCATE( Work%Breakpoint )
-      IF ( ASSOCIATED( Work%ChargeValue ) )             DEALLOCATE( Work%ChargeValue )
-      IF ( ASSOCIATED( Work%ChargeSlope ) )             DEALLOCATE( Work%ChargeSlope )
-      IF ( ASSOCIATED( Work%FlavorBreaks ) )            DEALLOCATE( Work%FlavorBreaks )
-      IF ( ASSOCIATED( Work%Evaluation%Point%Occupations ) )          DEALLOCATE( Work%Evaluation%Point%Occupations )
-      IF ( ASSOCIATED( Work%Evaluation%Point%ActualVacancies ) )      DEALLOCATE( Work%Evaluation%Point%ActualVacancies )
-      IF ( ASSOCIATED( Work%Evaluation%Point%TargetValues ) )         DEALLOCATE( Work%Evaluation%Point%TargetValues )
-      IF ( ASSOCIATED( Work%Evaluation%Point%Vacancies ) )            DEALLOCATE( Work%Evaluation%Point%Vacancies )
-      IF ( ASSOCIATED( Work%Evaluation%Point%Departures ) )           DEALLOCATE( Work%Evaluation%Point%Departures )
-      IF ( ASSOCIATED( Work%Evaluation%Point%Flux ) )                 DEALLOCATE( Work%Evaluation%Point%Flux )
-      IF ( ASSOCIATED( Work%Evaluation%Point%OccupationChanges ) )    DEALLOCATE( Work%Evaluation%Point%OccupationChanges )
-      IF ( ASSOCIATED( Work%Evaluation%Point%FluxChanges ) )          DEALLOCATE( Work%Evaluation%Point%FluxChanges )
-      IF ( ASSOCIATED( Work%Evaluation%Point%LogFermiDirac ) )        DEALLOCATE( Work%Evaluation%Point%LogFermiDirac )
-      IF ( ASSOCIATED( Work%Evaluation%Point%LogFermiDiracVacancy ) ) DEALLOCATE( Work%Evaluation%Point%LogFermiDiracVacancy )
-      IF ( ASSOCIATED( Work%Evaluation%StructuralTargetZero ) )       DEALLOCATE( Work%Evaluation%StructuralTargetZero )
-    END IF
-
-    NULLIFY( Work%State, Work%MapValue, Work%MapChange, Work%RowDenominator, &
-             Work%HistoryValue, Work%HistoryChange, Work%AdmissibleState, Work%CandidateStep, &
-             Work%AndersonF, Work%AndersonG, Work%AndersonA, Work%AndersonFm, Work%AndersonGm, &
-             Work%AndersonB, Work%AndersonAlpha, Work%NativeChange, Work%FluxChange, Work%Source, &
-             Work%PhysicalState%Change, Work%PrimitiveBefore, Work%PrimitiveAfter, Work%Proposal, &
-             Work%ProposalChange, Work%ProposalNative, Work%PrimitiveStep, Work%NativeStep, &
-             Work%NativeDensityFactor, Work%ProposalDeparture, Work%NumberFactor, &
-             Work%PopulationCorrection, Work%FluxRatio, Work%PressureReference, Work%PressureChange, &
-             Work%PressureBefore, Work%RecoveredNativeChange, Work%CandidateLimitingNative, &
-             Work%Production, Work%Relaxation, Work%AngularDamping, Work%Damping, &
-             Work%Residual%Radiation, Work%SpectralSourceByProcess, Work%FamilyBin, &
-             Work%BreakpointBin, Work%BreakpointAtCap, Work%InSterbenz, Work%ChargeSign, &
-             Work%BinDirection, Work%BinNumberWeight, Work%CappedPopulation, Work%CappedDeparture, &
-             Work%Direction, Work%DensityBefore, Work%DensityChange, Work%PopulationReference, &
-             Work%PopulationNext, Work%PopulationDelta, Work%FlavorDep, Work%FlavorVac, &
-             Work%TargetCoefficients, Work%CoefficientCorrections, Work%Breakpoint, &
-             Work%ChargeValue, Work%ChargeSlope, Work%FlavorBreaks, Work%Evaluation%Point%Occupations, &
-             Work%Evaluation%Point%ActualVacancies, Work%Evaluation%Point%TargetValues, &
-             Work%Evaluation%Point%Vacancies, Work%Evaluation%Point%Departures, &
-             Work%Evaluation%Point%Flux, Work%Evaluation%Point%OccupationChanges, &
-             Work%Evaluation%Point%FluxChanges, Work%Evaluation%Point%LogFermiDirac, &
-             Work%Evaluation%Point%LogFermiDiracVacancy, Work%Evaluation%StructuralTargetZero )
-    Work%OwnsStorage = .FALSE.
-    Work%Ready       = .FALSE.
-    Work%nEnergy     = 0
-    Work%nSpecies    = 0
-    Work%nBins       = 0
-    Work%nVariables  = 0
-  END SUBROUTINE FinalizeBalancedSolver
-
-
-  SUBROUTINE SolveNeutrinoMatterCoupling_Balanced( Stage, Options, RateWork, Work, Result, Status )
-    ! Single conserved-variable Anderson loop (sec:couplednative).
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(CollisionOptionsType),        INTENT(in)    :: Options
-    TYPE(CollisionRateWorkspaceType),  INTENT(inout) :: RateWork
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    TYPE(CollisionStageResultType),    INTENT(inout) :: Result
-    TYPE(CollisionStatusType),         INTENT(out)   :: Status
-
-    TYPE(CollisionRequestType) :: Request
-    TYPE(CollisionStatusType)  :: EvalStatus
-    INTEGER        :: Error, FailureBin, iBin, iIter, iSpecies, iFamily
-    REAL(DP)       :: CandidateT, ForwardRef(4), LastCoeffT, LastCoeffYe, LastCoeffYm
-    LOGICAL        :: HaveCoeffState, HaveResultStorage
-    CHARACTER(192) :: DecodeReason, UpdateReason
+    INTEGER  :: Error, FailureBin, iBin, iIter, iSpecies, iFamily, RecIters, iDiagSlot
+    INTEGER  :: nBins, nHist, nGroups, EvalOp, EvalReason
+    INTEGER  :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
+    INTEGER  :: GroupSpecies(nMaxSpecies,nMaxSpecies)
+    LOGICAL  :: GroupHasPair(nMaxSpecies), GroupHasFlavor(nMaxSpecies)
+    LOGICAL  :: InitialEval, HasSelectedT, HaveCoeffState, AcceptReady, BypassFlag, ExchFromRec
+    LOGICAL  :: RecoverT, NeedEq, NeedMicro
+    LOGICAL  :: PreserveIMDProd, HasCombined, HasAnyScat, HasAnyPair, HasAnyFlavScat
+    LOGICAL  :: ValuesReady, EquilibriumReady, RatesReady, ActualCoeffs, MetricAccepted
+    REAL(DP) :: PhysT, PhysYe, PhysYm, PhysE, PhysV(3), SelectedT, CandidateT
+    REAL(DP) :: RecoveredT, MuE, MuM, ThermalE, MuonZeroCap
+    REAL(DP) :: LastCoeffT, LastCoeffYe, LastCoeffYm, ForwardRef(4)
+    REAL(DP) :: CandLimMoments(7), MuonDestruction(2), NativeSource(7), SourceInventory(7)
+    REAL(DP) :: ResConservation(6), ResTauCons, ResMatterSource(6)
+    REAL(DP) :: ResConsInv(7), ResMatSrcInv(7), CompOut(2), CompIn(2)
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
     INTEGER(INT64) :: StartTick, TickRate, CurTick, SecTick
 #endif
 
-    Status            = CollisionStatusType()
-    Status%PointIndex = Stage%PointIndex
-    Status%Operation  = 'balanced coupled Anderson stage'
-    Status%Reason     = 'A matching initialized balanced solver workspace is required.'
-    Result%Accepted                     = .FALSE.
-    Result%IncomingExchangeFromRecovery = .FALSE.
-    Result%LimitingMoments              = Zero
-    Result%InitialRadiationNorm         = Zero
-    Result%FirstRadiationScale          = Zero
-    Result%FamilySource                 = Zero
-    Result%SourceByProcess              = Zero
-    Result%Metrics                      = CollisionAcceptanceResultType()
-    IF ( .NOT. Work%Ready .OR. Work%nBins /= Stage%nEnergy * Stage%nSpecies ) RETURN
-    IF ( Stage%dt < Zero .OR. Options%MaxUpdates < 0 ) RETURN
+    Accepted             = .FALSE.
+    StatusCode           = 1
+    OpCode               = iOp_BalancedStage
+    ReasonCode           = iReason_WorkspaceNotReady
+    WorkCounts           = 0
+    WorkSeconds          = Zero
+    T_Out                = T_In
+    Ye_Out               = Ye_In
+    Ym_Out               = Ym_In
+    E_Out                = E_In
+    V_Out                = V_In
+    MatterTransfer       = Zero
+    LimitingMoments      = Zero
+    InitialRadiationNorm = Zero
+    FirstRadiationScale  = Zero
+    FamilySource         = Zero
+    SpeciesScale         = Zero
+    RadiationNorm        = Zero
+    RadiationTest        = 0
+    ConservationResidual = Zero
+    ConservationScale    = Zero
+    ConservationTest     = 0
+    SourceResidual       = Zero
+    SourceScale          = Zero
+    SourceTest           = 0
+    SourceByProcess      = Zero
 
-    HaveResultStorage = ASSOCIATED( Result%NativeIncrement ) .AND. ASSOCIATED( Result%LimitingNativeIncrement ) &
-                        .AND. ASSOCIATED( Result%State%Change ) .AND. ASSOCIATED( Result%Radiation%Occupations ) &
-                        .AND. ASSOCIATED( Result%Radiation%Flux ) .AND. ASSOCIATED( Result%Radiation%Departures )
-    IF ( HaveResultStorage ) THEN
-      HaveResultStorage = ALL( SHAPE( Result%NativeIncrement ) == [ 4, Work%nBins ] ) &
-                          .AND. ALL( SHAPE( Result%LimitingNativeIncrement ) == [ 4, Work%nBins ] ) &
-                          .AND. ( .NOT. Stage%CollectProcessSources .OR. ASSOCIATED( Result%SpectralSourceByProcess ) )
-    END IF
-    IF ( .NOT. HaveResultStorage ) THEN
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-      CALL InitializeCollisionStageResult( Stage%nEnergy, Stage%nSpecies, Stage%CollectProcessSources, Result, Error )
-      IF ( Error /= 0 ) THEN
-        Status%Code   = Error
-        Status%Reason = 'Could not allocate balanced solver result buffers.'
-        RETURN
-      END IF
-#else
-      Status%Code   = 5
-      Status%Reason = 'Pre-allocated result buffers are required on device.'
+    nBins = nEnergy * nSpecies
+    IF ( .NOT. Bal_Initialized .OR. iSlot < 1 .OR. iSlot > Bal_nSlots ) RETURN
+    IF ( Bal_nE /= nEnergy .OR. Bal_nS /= nSpecies .OR. Bal_nBins /= nBins ) RETURN
+    IF ( CollectProcessSources .AND. .NOT. Bal_HasDiag ) RETURN
+    IF ( dt < Zero .OR. MaxUpdates < 0 ) THEN
+      ReasonCode = iReason_InvalidInput
       RETURN
-#endif
     END IF
-    Result%NativeIncrement         = Zero
-    Result%LimitingNativeIncrement = Zero
-    Result%IncomingNativeDefect    = Zero
-    Result%State%Change            = Zero
-    IF ( Stage%CollectProcessSources ) Result%SpectralSourceByProcess = Zero
 
-    Work%Options = Options
-    HaveCoeffState = .FALSE.
-    Work%State = Zero
-    Work%MapValue = Zero
-    Work%MapChange = Zero
-    Work%nHistory = 0
-    Work%InitialEvaluation = .TRUE.
-    Work%HasSelectedTemperature = .FALSE.
+    CALL ConfigureReactionGroups &
+      ( nEnergy, nSpecies, Enabled, nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, &
+        GroupHasPair, GroupHasFlavor )
 
-    Work%Acceptance%Ready             = .FALSE.
-    Work%Metrics                      = CollisionAcceptanceResultType()
-    Work%InitialRadiationNorm         = Zero
-    Work%PhysicalState%T              = Stage%T_In
-    Work%PhysicalState%Ye             = Stage%Ye_In
-    Work%PhysicalState%Ym             = Stage%Ym_In
-    Work%PhysicalState%V              = Stage%V_In
-    Work%PhysicalState%E              = Stage%E_In
-    Work%PhysicalState%MatterTransfer = Zero
-    Work%PhysicalState%Change         = Zero
+    Bal_NativeChange(:,:,iSlot)   = Zero
+    Bal_FluxChange(:,:,iSlot)     = Zero
+    Bal_LimNativeOut(:,:,iSlot)   = Zero
+    Bal_PrimChange(:,:,iSlot)     = Zero
+    Bal_State(:,iSlot)            = Zero
+    Bal_MapValue(:,iSlot)         = Zero
+    Bal_MapChange(:,iSlot)        = Zero
+    Bal_AndersonAlpha(:,iSlot)    = Zero
+    Bal_StructZero(:,iSlot)       = .FALSE.
+    IF ( CollectProcessSources ) Bal_SpecSrcByProc(:,:,:,iSlot) = Zero
 
-    IF ( Stage%dt == Zero .OR. .NOT. Stage%InteractionsEnabled ) THEN
-      Result%State%T                = Work%PhysicalState%T
-      Result%State%Ye               = Work%PhysicalState%Ye
-      Result%State%Ym               = Work%PhysicalState%Ym
-      Result%State%E                = Work%PhysicalState%E
-      Result%State%V                = Work%PhysicalState%V
-      Result%State%MatterTransfer   = Zero
-      Result%State%NativeChange     = Zero
-      Result%State%FrameMoment      = Zero
-      Result%State%Change(:,:)      = Zero
-      Result%NativeIncrement(:,:)   = Zero
-      Result%Radiation%Occupations(:) = Stage%PrimitiveEstimate(1,:)
-      Result%Radiation%Flux(:,:)      = Stage%PrimitiveEstimate(2:4,:)
-      Result%Accepted               = .TRUE.
-      Status%Code                   = 0
-      Status%Reason                 = 'Exact zero conserved collision increment.'
+    nHist            = 0
+    InitialEval      = .TRUE.
+    HasSelectedT     = .FALSE.
+    HaveCoeffState   = .FALSE.
+    AcceptReady      = .FALSE.
+    ValuesReady      = .FALSE.
+    EquilibriumReady = .FALSE.
+    RatesReady       = .FALSE.
+    ActualCoeffs     = .FALSE.
+    PreserveIMDProd  = .FALSE.
+    HasCombined      = .FALSE.
+    HasAnyScat       = .FALSE.
+    HasAnyPair       = .FALSE.
+    HasAnyFlavScat   = .FALSE.
+    PhysT            = T_In
+    PhysYe           = Ye_In
+    PhysYm           = Ym_In
+    PhysE            = E_In
+    PhysV            = V_In
+    SelectedT        = T_In
+    RecoveredT       = T_In
+    MuE              = Zero
+    MuM              = Zero
+    ThermalE         = Zero
+    MuonZeroCap      = Zero
+    LastCoeffT       = Zero
+    LastCoeffYe      = Zero
+    LastCoeffYm      = Zero
+    CandLimMoments   = Zero
+    MuonDestruction  = Zero
+    NativeSource     = Zero
+    SourceInventory  = Zero
+    ResConservation  = Zero
+    ResTauCons       = Zero
+    ResMatterSource  = Zero
+    ResConsInv       = Zero
+    ResMatSrcInv     = Zero
+
+    IF ( dt == Zero .OR. .NOT. InteractionsEnabled ) THEN
+      Bal_Occ(:,iSlot)    = Bal_PrimEst(1,:,iSlot)
+      Bal_Flux(:,:,iSlot) = Bal_PrimEst(2:4,:,iSlot)
+      Bal_Dep(:,iSlot)    = Zero
+      Accepted            = .TRUE.
+      StatusCode          = 0
+      OpCode              = iOp_BalancedStage
+      ReasonCode          = iReason_StageBypass
       RETURN
     END IF
 
@@ -822,280 +891,318 @@ CONTAINS
     CALL SYSTEM_CLOCK( StartTick, TickRate )
     SecTick = StartTick
 #endif
-    CALL InitializeIncomingRadiation( Stage%Native, Stage%PrimitiveEstimate, Stage%V_In, Stage%Cap, &
-                                      Stage%InteractionsEnabled, Options%MaxRecoveryIterations, Work%Incoming, &
-                                      Error, FailureBin )
+    CALL InitializeIncomingRadiation &
+      ( nBins, Bal_NativeIn(:,:,iSlot), Bal_PrimEst(:,:,iSlot), V_In, Cap, &
+        InteractionsEnabled, MaxRecoveryIterations, &
+        Bal_IncPrim(:,:,iSlot), Bal_IncNatDef(:,:,iSlot), Bal_IncExchDef(:,:,iSlot), &
+        Bal_IncLimNative(:,:,iSlot), RecIters, ExchFromRec, BypassFlag, Error, FailureBin )
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
     CALL SYSTEM_CLOCK( CurTick )
-    IF ( TickRate > 0_INT64 ) Status%RecoverySeconds = REAL( CurTick - SecTick, DP ) / REAL( TickRate, DP )
+    IF ( TickRate > 0_INT64 ) WorkSeconds(iTime_Recovery) = REAL( CurTick - SecTick, DP ) / REAL( TickRate, DP )
 #endif
     IF ( Error /= 0 ) THEN
-      Status%Code      = Error
-      Status%Operation = 'incoming Anderson recovery'
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-      WRITE(Status%Reason,'(A,I0)') 'Incoming Anderson C2P failed in energy/species bin ', FailureBin
-#else
-      Status%Reason = 'Incoming Anderson C2P failed.'
-#endif
+      StatusCode = Error
+      OpCode     = iOp_BalancedStage
+      ReasonCode = iReason_IncomingRecovery
       RETURN
     END IF
 
-    Status%RecoverySteps = SUM( Work%Incoming%Recovery%Iterations )
+    WorkCounts(iWork_RecoverySteps) = RecIters
 
     ! sec:limitedincoming: tally entry limiting separately; never transfer to matter.
-    Result%LimitingNativeIncrement(:,:) = Work%Incoming%LimitingNativeIncrement(:,:)
-    DO iBin = 1, Work%nBins
-      iSpecies = ( iBin - 1 ) / Stage%nEnergy + 1
+    Bal_LimNativeOut(:,:,iSlot) = Bal_IncLimNative(:,:,iSlot)
+    DO iBin = 1, nBins
+      iSpecies = ( iBin - 1 ) / nEnergy + 1
       iFamily  = ( iSpecies + 1 ) / 2
-      Result%LimitingMoments(iFamily) = Result%LimitingMoments(iFamily) &
-        + Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) * Result%LimitingNativeIncrement(1,iBin)
-      Result%LimitingMoments(4:7) = Result%LimitingMoments(4:7) &
-        + Stage%EnergyWeights(iBin) * Work%Incoming%ExchangeDefect(:,iBin)
+      LimitingMoments(iFamily) = LimitingMoments(iFamily) &
+        + Bal_ChargeSign(iBin) * Bal_NumW(iBin,iSlot) * Bal_LimNativeOut(1,iBin,iSlot)
+      LimitingMoments(4:7) = LimitingMoments(4:7) &
+        + Bal_EnW(iBin,iSlot) * Bal_IncExchDef(:,iBin,iSlot)
     END DO
-    Work%Incoming%Native                = Work%Incoming%Native + Work%Incoming%LimitingNativeIncrement
-    Work%Incoming%ExchangeDefect        = Zero
-    Work%Incoming%ExchangeFromRecovery  = .FALSE.
-    Work%PrimitiveBefore                = Work%Incoming%Primitive
-    Work%PrimitiveAfter                 = Work%Incoming%Primitive
-    Work%CandidateLimitingNative        = Zero
-    Work%CandidateLimitingMoments       = Zero
-    Result%IncomingExchangeFromRecovery = .FALSE.
+    Bal_IncNative(:,:,iSlot)   = Bal_NativeIn(:,:,iSlot) + Bal_IncLimNative(:,:,iSlot)
+    Bal_IncExchDef(:,:,iSlot)  = Zero
+    Bal_PrimBefore(:,:,iSlot)  = Bal_IncPrim(:,:,iSlot)
+    Bal_PrimAfter(:,:,iSlot)   = Bal_IncPrim(:,:,iSlot)
+    Bal_CandLimNative(:,:,iSlot) = Zero
+    CandLimMoments             = Zero
 
-    DO iBin = 1, Work%nBins
-      CALL ComputeMinerboPressure_Scalar( Work%Incoming%Primitive(1,iBin), Work%Incoming%Primitive(2:4,iBin), &
-                                          Work%PressureReference(:,:,iBin), Error )
+    DO iBin = 1, nBins
+      CALL ComputeMinerboPressure_Scalar( Bal_IncPrim(1,iBin,iSlot), Bal_IncPrim(2:4,iBin,iSlot), &
+                                          Bal_PressRef(:,:,iBin,iSlot), Error )
       IF ( Error /= 0 ) THEN
-        Status%Code = Error
-        Status%Operation = 'incoming closure'
-        Status%Reason = 'Reference Minerbo pressure calculation failed.'
+        StatusCode = Error
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_IncomingRecovery
         RETURN
       END IF
-      ForwardRef(1)   = Work%Incoming%Primitive(1,iBin) + DOT_PRODUCT( Stage%V_In, Work%Incoming%Primitive(2:4,iBin) )
-      ForwardRef(2:4) = Work%Incoming%Primitive(2:4,iBin) + MATMUL( Work%PressureReference(:,:,iBin), Stage%V_In )
-      Work%Incoming%NativeDefect(:,iBin) = ForwardRef - Work%Incoming%Native(:,iBin)
+      ForwardRef(1)   = Bal_IncPrim(1,iBin,iSlot) + DOT_PRODUCT( V_In, Bal_IncPrim(2:4,iBin,iSlot) )
+      ForwardRef(2:4) = Bal_IncPrim(2:4,iBin,iSlot) + MATMUL( Bal_PressRef(:,:,iBin,iSlot), V_In )
+      Bal_IncNatDef(:,iBin,iSlot) = ForwardRef - Bal_IncNative(:,iBin,iSlot)
     END DO
-    Result%IncomingNativeDefect = Work%Incoming%NativeDefect
 
-    Work%PhysicalState%Change(1,:)       = -Work%Incoming%NativeDefect(1,:)
-    Work%PhysicalState%MatterTransfer(3) = -DOT_PRODUCT( Stage%EnergyWeights, Work%Incoming%NativeDefect(1,:) )
-    Work%PhysicalState%E                 = Stage%E_In - Work%PhysicalState%MatterTransfer(3)
+    Bal_PrimChange(1,:,iSlot) = -Bal_IncNatDef(1,:,iSlot)
+    MatterTransfer(3)         = -DOT_PRODUCT( Bal_EnW(:,iSlot), Bal_IncNatDef(1,:,iSlot) )
+    PhysE                     = E_In - MatterTransfer(3)
 
-    DO iIter = 0, Options%MaxUpdates
-      IF ( Work%InitialEvaluation ) THEN
-        Work%NativeChange = Zero
-        Work%FluxChange   = Zero
-      ELSE IF ( .NOT. Work%HasSelectedTemperature ) THEN
-        CALL DecodeConservedState( Stage, Work, Error, DecodeReason )
+    DO iIter = 0, MaxUpdates
+      IF ( InitialEval ) THEN
+        Bal_NativeChange(:,:,iSlot) = Zero
+        Bal_FluxChange(:,:,iSlot)   = Zero
+      ELSE IF ( .NOT. HasSelectedT ) THEN
+        CALL DecodeConservedState &
+          ( iSlot, nEnergy, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+            Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+            PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandLimMoments, RecIters, Error )
         IF ( Error /= 0 ) THEN
-          Status%Code = Error
-          Status%Operation = 'conserved momentum/energy conversion'
-          Status%Reason = DecodeReason
+          StatusCode = Error
+          OpCode     = iOp_BalancedStage
+          ReasonCode = iReason_DecodeFailed
           EXIT
         END IF
       END IF
 
-      Request                    = CollisionRequestType()
-      Request%RecoverTemperature = ( .NOT. Work%InitialEvaluation ) .AND. ( .NOT. Work%HasSelectedTemperature )
-      IF ( Work%InitialEvaluation ) Request%RecoverTemperature = ( Work%PhysicalState%E /= Stage%E_In )
-      IF ( Work%HasSelectedTemperature ) Work%PhysicalState%T = Work%SelectedTemperature
-      Request%SpecificEnergy = Work%PhysicalState%E
+      NeedEq    = .TRUE.
+      NeedMicro = .TRUE.
+      RecoverT  = ( .NOT. InitialEval ) .AND. ( .NOT. HasSelectedT )
+      IF ( InitialEval ) RecoverT = ( PhysE /= E_In )
+      IF ( HasSelectedT ) PhysT = SelectedT
 
-      IF ( HaveCoeffState .AND. .NOT. Request%RecoverTemperature ) THEN
-        IF ( Work%PhysicalState%T == LastCoeffT .AND. Work%PhysicalState%Ye == LastCoeffYe &
-             .AND. Work%PhysicalState%Ym == LastCoeffYm ) THEN
-          Request%NeedEquilibrium  = .FALSE.
-          Request%NeedMicrophysics = .FALSE.
+      IF ( HaveCoeffState .AND. .NOT. RecoverT ) THEN
+        IF ( PhysT == LastCoeffT .AND. PhysYe == LastCoeffYe .AND. PhysYm == LastCoeffYm ) THEN
+          NeedEq    = .FALSE.
+          NeedMicro = .FALSE.
         END IF
       END IF
 
-      IF ( Request%NeedMicrophysics .AND. Status%CoefficientEvaluations >= Options%MaxCoefficientEvaluations ) THEN
-        Status%Code = 7
-        Status%Operation = 'opacity evaluation limit'
-        Status%Reason = 'The supplied opacity-call limit was reached.'
+      IF ( NeedMicro .AND. WorkCounts(iWork_CoefficientEvaluations) >= MaxCoefficientEvaluations ) THEN
+        StatusCode = 7
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_BudgetExhausted
         EXIT
       END IF
 
-      CALL EvaluateCoefficients( Stage, Work%PhysicalState%T, Work%PhysicalState%Ye, Work%PhysicalState%Ym, &
-                                 Work%PhysicalState%V, Request, RateWork, Work%Evaluation, EvalStatus, &
-                                 HaveCachedState_Option=HaveCoeffState, LastT_Option=LastCoeffT, &
-                                 LastYe_Option=LastCoeffYe, LastYm_Option=LastCoeffYm )
-      Status%CoefficientCalls       = Status%CoefficientCalls + 1
-      Status%CoefficientEvaluations = Status%CoefficientEvaluations + EvalStatus%CoefficientEvaluations
-      Status%TargetEvaluations      = Status%TargetEvaluations + EvalStatus%TargetEvaluations
-      Status%ForwardEOSEvaluations  = Status%ForwardEOSEvaluations + EvalStatus%ForwardEOSEvaluations
-      IF ( EvalStatus%Code /= 0 ) THEN
-        Status%Code = EvalStatus%Code
-        Status%Operation = EvalStatus%Operation
-        Status%Reason = EvalStatus%Reason
+      iDiagSlot = MERGE( iSlot, 1, Bal_HasDiag )
+      CALL EvaluateCoefficients &
+        ( iSlot, D_In, T_In, Ye_In, PhysT, PhysYe, PhysYm, PhysV, Cap, PhysE, &
+          RecoverT, NeedEq, NeedMicro, BoundMuonCoefficients, CollectProcessSources, &
+          ActiveMatter(1), ActiveMatter(2), EmAbECIso, Enabled, Bal_NumW(:,iSlot), &
+          HaveCoeffState, LastCoeffT, LastCoeffYe, LastCoeffYm, &
+          RecoveredT, MuE, MuM, ThermalE, MuonZeroCap, &
+          Bal_Target(:,iSlot), Bal_Vac(:,iSlot), Bal_LogFD(:,iSlot), Bal_LogFDVac(:,iSlot), &
+          Bal_StructZero(:,iSlot), Bal_Chi(:,iSlot), Bal_Sigma(:,iSlot), &
+          Bal_ScatGain(:,:,:,:,iSlot), Bal_ScatLoss(:,:,:,:,iSlot), &
+          Bal_PairGain(:,:,:,:,iSlot), Bal_PairLoss(:,:,:,:,iSlot), &
+          Bal_FlavGain(:,:,:,:,iSlot), Bal_FlavLoss(:,:,:,:,iSlot), &
+          Bal_TotScatGain(:,:,:,iSlot), Bal_TotScatLoss(:,:,:,iSlot), &
+          Bal_TotPairGain(:,:,:,iSlot), Bal_TotPairLoss(:,:,:,iSlot), &
+          Bal_TotFlavScatGain(:,:,:,iSlot), Bal_TotFlavScatLoss(:,:,:,iSlot), &
+          Bal_SigmaByProc(:,:,iDiagSlot), &
+          PreserveIMDProd, HasCombined, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
+          ValuesReady, EquilibriumReady, RatesReady, ActualCoeffs, &
+          WorkCounts(iWork_TargetEvaluations), WorkCounts(iWork_CoefficientEvaluations), &
+          Error, EvalOp, EvalReason )
+      WorkCounts(iWork_CoefficientCalls) = WorkCounts(iWork_CoefficientCalls) + 1
+      IF ( Error /= 0 ) THEN
+        StatusCode = Error
+        OpCode     = EvalOp
+        ReasonCode = EvalReason
         EXIT
       END IF
 
-      Work%PhysicalState%T        = Work%Evaluation%RecoveredTemperature
-      LastCoeffT                  = Work%PhysicalState%T
-      LastCoeffYe                 = Work%PhysicalState%Ye
-      LastCoeffYm                 = Work%PhysicalState%Ym
-      HaveCoeffState              = .TRUE.
-      Work%HasSelectedTemperature = .FALSE.
+      PhysT          = RecoveredT
+      LastCoeffT     = PhysT
+      LastCoeffYe    = PhysYe
+      LastCoeffYm    = PhysYm
+      HaveCoeffState = .TRUE.
+      HasSelectedT   = .FALSE.
 
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
       CALL SYSTEM_CLOCK( SecTick )
 #endif
-      CALL EvaluateConservedResidual( Stage, Work, Error )
+      CALL EvaluateConservedResidual &
+        ( iSlot, nEnergy, nSpecies, dt, Cap, Enabled, ActiveMatter, &
+          PreserveIMDProd, HasCombined, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
+          PhysV, MatterTransfer, FamilySource, NativeSource, SourceInventory, MuonDestruction, &
+          ResConservation, ResTauCons, ResMatterSource, ResConsInv, ResMatSrcInv, Error )
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
       CALL SYSTEM_CLOCK( CurTick )
       IF ( TickRate > 0_INT64 ) &
-        Status%SourceSeconds = Status%SourceSeconds + REAL( CurTick - SecTick, DP ) / REAL( TickRate, DP )
+        WorkSeconds(iTime_Source) = WorkSeconds(iTime_Source) + REAL( CurTick - SecTick, DP ) / REAL( TickRate, DP )
 #endif
-      Status%SourceEvaluations = Status%SourceEvaluations + 1
+      WorkCounts(iWork_SourceEvaluations) = WorkCounts(iWork_SourceEvaluations) + 1
       IF ( Error /= 0 ) THEN
-        Status%Code = Error
-        Status%Operation = 'physical collision residual'
-        Status%Reason = 'Current, closure, or residual calculation failed.'
+        StatusCode = Error
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_InitialResidual
         EXIT
       END IF
 
-      IF ( .NOT. Work%Acceptance%Ready ) THEN
-        CALL InitializeAcceptance_TwoMoment_OrderV( Stage%nEnergy, Stage%nSpecies, Stage%NumberWeights, Stage%Cap, &
-                                                    Work%Residual%Radiation, Work%Damping, Work%Acceptance, Error )
+      IF ( .NOT. AcceptReady ) THEN
+        CALL ComputeInitialRadiationNorm &
+          ( nEnergy, nSpecies, Bal_NumW(:,iSlot), Bal_RadResidual(:,:,iSlot), &
+            Bal_Damping(:,:,iSlot), InitialRadiationNorm, Error )
         IF ( Error /= 0 ) THEN
-          Status%Code = Error
-          Status%Operation = 'physical acceptance initialization'
-          Status%Reason = 'Initial radiation norm calculation failed.'
+          StatusCode = Error
+          OpCode     = iOp_BalancedStage
+          ReasonCode = iReason_InitialAccept
           EXIT
         END IF
-        Work%InitialRadiationNorm = Zero
-        Work%InitialRadiationNorm(1:Stage%nSpecies) = Work%Acceptance%InitialRadiationNorm
+        AcceptReady = .TRUE.
       END IF
 
+      CompOut(1) = PhysYe
+      CompOut(2) = PhysYm
+      CompIn(1)  = Ye_In
+      CompIn(2)  = Ym_In
       CALL CheckAcceptance_TwoMoment_OrderV &
-        ( Work%Acceptance, Work%Evaluation%Point, Work%PhysicalState%V, &
-          [Work%PhysicalState%Ye, Work%PhysicalState%Ym], [Stage%Ye_In, Stage%Ym_In], Stage%ActiveMatter(1:2), &
-          Work%Residual, Work%Damping, Stage%Rtol, Stage%SourceTolerance, Work%AcceptanceWork, Work%Metrics, Error )
+        ( nEnergy, nSpecies, Cap, Bal_NumW(:,iSlot), InitialRadiationNorm, &
+          Bal_Occ(:,iSlot), Bal_Flux(:,:,iSlot), PhysV, CompOut, CompIn, ActiveMatter(1:2), &
+          Bal_RadResidual(:,:,iSlot), ResConservation, ResTauCons, ResMatterSource, &
+          ResConsInv, ResMatSrcInv, Bal_Damping(:,:,iSlot), Rtol, SourceTolerance, &
+          MetricAccepted, RadiationTest, ConservationTest, SourceTest, &
+          RadiationNorm, SpeciesScale, ConservationResidual, ConservationScale, &
+          SourceResidual, SourceScale, Error )
       IF ( Error /= 0 ) THEN
-        Status%Code = Error
-        Status%Operation = 'physical acceptance'
-        Status%Reason = 'Physical acceptance calculation failed.'
+        StatusCode = Error
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_InitialAccept
         EXIT
       END IF
 
-      IF ( Work%InitialEvaluation ) Result%FirstRadiationScale = Work%Metrics%SpeciesScale
-      IF ( Work%Metrics%Accepted .AND. NativeConsistencyPasses( Stage, Work ) ) THEN
-        Result%Accepted  = .TRUE.
-        Status%Code      = 0
-        Status%Operation = 'balanced coupled Anderson accepted'
-        Status%Reason    = 'Conserved radiation, closure, roundoff balance and direct source tests pass.'
+      IF ( InitialEval ) FirstRadiationScale = SpeciesScale
+      IF ( MetricAccepted .AND. NativeConsistencyPasses( iSlot, nEnergy, nSpecies, Rtol, SpeciesScale ) ) THEN
+        Accepted   = .TRUE.
+        StatusCode = 0
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_Accepted
         EXIT
       END IF
-      IF ( iIter == Options%MaxUpdates ) THEN
-        Status%Code = 7
-        Status%Operation = 'balanced coupled Anderson iteration limit'
-        Status%Reason = 'Actual physical tests have not converged.'
+      IF ( iIter == MaxUpdates ) THEN
+        StatusCode = 7
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_BudgetExhausted
         EXIT
       END IF
 
-      Work%AdmissibleState = Work%State
+      Bal_AdmissibleState(:,iSlot) = Bal_State(:,iSlot)
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
       CALL SYSTEM_CLOCK( SecTick )
 #endif
-      CALL FormConservedMap( Stage, Work, Error, UpdateReason )
+      CALL FormConservedMap &
+        ( iSlot, nEnergy, nSpecies, dt, Cap, Enabled, ActiveMatter, &
+          nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
+          PreserveIMDProd, HasCombined, HasAnyPair, HasAnyFlavScat, &
+          PhysT, PhysYm, PhysV, MuM, MuonZeroCap, MuonDestruction, ResConservation, Error, EvalReason )
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
       CALL SYSTEM_CLOCK( CurTick )
       IF ( TickRate > 0_INT64 ) &
-        Status%NumberBlockSeconds = Status%NumberBlockSeconds + REAL( CurTick - SecTick, DP ) / REAL( TickRate, DP )
+        WorkSeconds(iTime_NumberBlock) = WorkSeconds(iTime_NumberBlock) + REAL( CurTick - SecTick, DP ) / REAL( TickRate, DP )
 #endif
-      Status%NumberBlockSolves = Status%NumberBlockSolves + 1
+      WorkCounts(iWork_NumberBlockSolves) = WorkCounts(iWork_NumberBlockSolves) + 1
       IF ( Error /= 0 ) THEN
-        Status%Code = Error
-        Status%Operation = 'capped loss and shared lepton correction'
-        Status%Reason = UpdateReason
+        StatusCode = Error
+        OpCode     = iOp_BalancedStage
+        ReasonCode = EvalReason
         EXIT
       END IF
-      IF ( ALL( Work%MapChange == Zero ) ) THEN
-        Status%Code = 7
-        Status%Operation = 'primary collision-map stagnation'
-        Status%Reason = 'Zero map change with failed physical acceptance.'
+      IF ( ALL( Bal_MapChange(:,iSlot) == Zero ) ) THEN
+        StatusCode = 7
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_ZeroAdvance
         EXIT
       END IF
 
-      Work%CandidateStep = Work%MapChange
-      CandidateT         = Work%PhysicalState%T
-      CALL RestrictPrimaryCandidate( Stage, Work, CandidateT, Status, Error, UpdateReason, UseRawMap_Option=.TRUE. )
+      Bal_CandidateStep(:,iSlot) = Bal_MapChange(:,iSlot)
+      CandidateT                 = PhysT
+      CALL RestrictPrimaryCandidate &
+        ( iSlot, nEnergy, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+          Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+          CandidateT, .FALSE., .TRUE., &
+          PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandLimMoments, &
+          SelectedT, HasSelectedT, WorkCounts, WorkSeconds, Error )
       IF ( Error /= 0 ) THEN
-        Status%Code = Error
-        Status%Operation = 'primary collision-map admissibility'
-        Status%Reason = UpdateReason
+        StatusCode = Error
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_RestrictFailed
         EXIT
       END IF
 
-      Work%MapValue  = Work%State
-      Work%MapChange = Work%CandidateStep
-      Work%State     = Work%AdmissibleState
+      Bal_MapValue(:,iSlot)  = Bal_State(:,iSlot)
+      Bal_MapChange(:,iSlot) = Bal_CandidateStep(:,iSlot)
+      Bal_State(:,iSlot)     = Bal_AdmissibleState(:,iSlot)
 
-      CALL AdvanceConstrainedAnderson( Stage, Work, Status, Error, UpdateReason )
+      CALL AdvanceConstrainedAnderson &
+        ( iSlot, nEnergy, nSpecies, dt, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+          Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+          nHist, SpeciesScale, SourceScale, ResConsInv, &
+          PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandLimMoments, &
+          SelectedT, HasSelectedT, WorkCounts, WorkSeconds, Error )
       IF ( Error /= 0 ) THEN
-        Status%Code = Error
-        Status%Operation = 'Anderson history update'
-        Status%Reason = UpdateReason
+        StatusCode = Error
+        OpCode     = iOp_BalancedStage
+        ReasonCode = iReason_AndersonFailed
         EXIT
       END IF
 
-      Work%InitialEvaluation = .FALSE.
-      Status%Updates         = Status%Updates + 1
+      InitialEval                 = .FALSE.
+      WorkCounts(iWork_Updates)   = WorkCounts(iWork_Updates) + 1
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
       CALL SYSTEM_CLOCK( CurTick )
-      IF ( TickRate > 0_INT64 .AND. Options%MaxWallTime > Zero ) THEN
-        IF ( REAL( CurTick - StartTick, DP ) / REAL( TickRate, DP ) > Options%MaxWallTime ) THEN
-          Status%Code = 7
-          Status%Operation = 'balanced coupled Anderson time limit'
-          Status%Reason = 'The supplied stage time limit was reached.'
+      IF ( TickRate > 0_INT64 .AND. MaxWallTime > Zero ) THEN
+        IF ( REAL( CurTick - StartTick, DP ) / REAL( TickRate, DP ) > MaxWallTime ) THEN
+          StatusCode = 7
+          OpCode     = iOp_BalancedStage
+          ReasonCode = iReason_BudgetExhausted
           EXIT
         END IF
       END IF
 #endif
     END DO
 
-    Result%State%T                    = Work%PhysicalState%T
-    Result%State%Ye                   = Work%PhysicalState%Ye
-    Result%State%Ym                   = Work%PhysicalState%Ym
-    Result%State%E                    = Work%PhysicalState%E
-    Result%State%V                    = Work%PhysicalState%V
-    Result%State%MatterTransfer       = Work%PhysicalState%MatterTransfer
-    Result%State%NativeChange         = Work%PhysicalState%NativeChange
-    Result%State%FrameMoment          = Work%PhysicalState%FrameMoment
-    Result%State%Change(:,:)          = Work%PhysicalState%Change(:,:)
-    Result%Radiation%Occupations(:)     = Work%Evaluation%Point%Occupations(:)
-    Result%Radiation%ActualVacancies(:) = Work%Evaluation%Point%ActualVacancies(:)
-    Result%Radiation%TargetValues(:)    = Work%Evaluation%Point%TargetValues(:)
-    Result%Radiation%Vacancies(:)       = Work%Evaluation%Point%Vacancies(:)
-    Result%Radiation%Departures(:)      = Work%Evaluation%Point%Departures(:)
-    Result%Radiation%Flux(:,:)          = Work%Evaluation%Point%Flux(:,:)
-    Result%NativeIncrement(:,:)       = Work%NativeChange(:,:)
-    Result%Metrics                    = Work%Metrics
-    Result%InitialRadiationNorm       = Work%InitialRadiationNorm
-    Result%FamilySource               = Work%FamilySource
-    IF ( Stage%CollectProcessSources ) THEN
-      Work%SourceByProcess = Zero
-      Work%SpectralSourceByProcess = Zero
-      IF ( Work%Evaluation%RatesReady .AND. Work%Evaluation%ValuesReady ) THEN
-        CALL ComputeCollisionSources( Stage%nEnergy, Stage%nSpecies, Stage%Enabled, Stage%NumberWeights, &
-          Work%Evaluation%Point, Work%Evaluation%Rates, Work%Source(1,:), Work%Source(2:4,:), Error, &
-          FamilySource_Option=Work%FamilySource, EnergyWeights_Option=Stage%EnergyWeights, &
-          SourceByProcess_Option=Work%SourceByProcess, SpectralSourceByProcess_Option=Work%SpectralSourceByProcess )
+    T_Out  = PhysT
+    Ye_Out = PhysYe
+    Ym_Out = PhysYm
+    E_Out  = PhysE
+    V_Out  = PhysV
+
+    IF ( CollectProcessSources ) THEN
+      SourceByProcess              = Zero
+      Bal_SpecSrcByProc(:,:,:,iSlot) = Zero
+      IF ( RatesReady .AND. ValuesReady ) THEN
+        CALL ComputeCollisionSources &
+          ( nEnergy, nSpecies, Enabled, Bal_NumW(:,iSlot), Bal_EnW(:,iSlot), &
+            Bal_Target(:,iSlot), Bal_Vac(:,iSlot), Bal_Dep(:,iSlot), Bal_Flux(:,:,iSlot), &
+            Bal_Occ(:,iSlot), Bal_ActVac(:,iSlot), &
+            Bal_Chi(:,iSlot), Bal_Sigma(:,iSlot), &
+            Bal_ScatGain(:,:,:,:,iSlot), Bal_ScatLoss(:,:,:,:,iSlot), &
+            Bal_PairGain(:,:,:,:,iSlot), Bal_PairLoss(:,:,:,:,iSlot), &
+            Bal_FlavGain(:,:,:,:,iSlot), Bal_FlavLoss(:,:,:,:,iSlot), &
+            Bal_TotScatGain(:,:,:,iSlot), Bal_TotScatLoss(:,:,:,iSlot), &
+            Bal_TotPairGain(:,:,:,iSlot), Bal_TotPairLoss(:,:,:,iSlot), &
+            Bal_TotFlavScatGain(:,:,:,iSlot), Bal_TotFlavScatLoss(:,:,:,iSlot), &
+            Bal_SigmaByProc(:,:,iSlot), &
+            PreserveIMDProd, HasCombined, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
+            .TRUE., .FALSE., .FALSE., .FALSE., .FALSE., .TRUE., &
+            Bal_Source(1,:,iSlot), Bal_Source(2:4,:,iSlot), FamilySource, &
+            Bal_Production(:,iSlot), Bal_Relaxation(:,iSlot), Bal_AngularDamp(:,iSlot), &
+            SourceInventory, NativeSource, MuonDestruction, SourceByProcess, &
+            Bal_SpecSrcByProc(:,:,:,iSlot), Error )
       END IF
-      Result%SourceByProcess(:,:)            = Work%SourceByProcess(:,:)
-      Result%SpectralSourceByProcess(:,:,:)  = Work%SpectralSourceByProcess(:,:,:)
     END IF
-    IF ( Result%Accepted ) THEN
-      Result%LimitingNativeIncrement(:,:) = Result%LimitingNativeIncrement(:,:) + Work%CandidateLimitingNative(:,:)
-      Result%LimitingMoments              = Result%LimitingMoments + Work%CandidateLimitingMoments
+
+    IF ( Accepted ) THEN
+      Bal_LimNativeOut(:,:,iSlot) = Bal_LimNativeOut(:,:,iSlot) + Bal_CandLimNative(:,:,iSlot)
+      LimitingMoments             = LimitingMoments + CandLimMoments
     END IF
-  END SUBROUTINE SolveNeutrinoMatterCoupling_Balanced
+  END SUBROUTINE SolveNeutrinoMatterCoupling_Balanced_Point
 
 
   SUBROUTINE DecodeConservedCandidate &
-    ( Stage, Options, Incoming, NativeChange, FamilyChange, MomentumChange, T_Guess, &
-      PrimitiveBefore, PrimitiveAfter, PrimitiveChange, MatterChange, T_Out, Ye_Out, Ym_Out, V_Out, E_Out, &
-      LimitingNativeChange, LimitingMoments, RecoveryIterations, Error, FailureBin, Reason )
+    ( iSlot, nEnergy, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+      Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+      FamilyChange, MomentumChange, T_Guess, &
+      MatterChange, T_Out, Ye_Out, Ym_Out, V_Out, E_Out, &
+      LimitingMoments, RecoveryIterations, Error )
     ! Decode independent conserved increments via original Anderson C2P, finite
     ! energy conservation, and EOS temperature inversion (sec:couplednative).
 #if defined(THORNADO_OMP_OL)
@@ -1103,374 +1210,388 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),    INTENT(in)  :: Stage
-    TYPE(CollisionOptionsType),  INTENT(in)  :: Options
-    TYPE(IncomingRadiationType), INTENT(in)  :: Incoming
-    REAL(DP),                    INTENT(in)  :: NativeChange(:,:), FamilyChange(2), MomentumChange(3), T_Guess
-    REAL(DP),                    INTENT(out) :: PrimitiveBefore(:,:), PrimitiveAfter(:,:), PrimitiveChange(:,:)
-    REAL(DP),                    INTENT(out) :: MatterChange(6), T_Out, Ye_Out, Ym_Out, V_Out(3), E_Out
-    REAL(DP),                    INTENT(out) :: LimitingNativeChange(:,:), LimitingMoments(7)
-    INTEGER,                     INTENT(out) :: RecoveryIterations, Error, FailureBin
-    CHARACTER(*),                INTENT(out) :: Reason
+    INTEGER,  INTENT(in)  :: iSlot, nEnergy, nSpecies, MaxRecoveryIterations
+    REAL(DP), INTENT(in)  :: Cap, D_In, Ye_In, Ym_In, E_In, V_In(3)
+    REAL(DP), INTENT(in)  :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
+    REAL(DP), INTENT(in)  :: FamilyChange(2), MomentumChange(3), T_Guess
+    REAL(DP), INTENT(out) :: MatterChange(6), T_Out, Ye_Out, Ym_Out, V_Out(3), E_Out
+    REAL(DP), INTENT(out) :: LimitingMoments(7)
+    INTEGER,  INTENT(out) :: RecoveryIterations, Error
 
-    TYPE(RadiationRecoveryInfoType) :: Recovery
-    INTEGER  :: iBin, iSpecies, iFamily, nBins
+    INTEGER  :: iBin, iSpecies, iFamily, nBins, BinIters, BinErr
     REAL(DP) :: NativeCand(4), Beta(3), BetaNorm, FluxNorm, CapFrac, EnergyChg, CompSum, ChargeSign
     REAL(DP) :: PBefore(3,3), PLoss(3,3), PrimLoss(4), LimExch(4)
 
-    Error = 1
-    FailureBin = 0
-    RecoveryIterations = 0
-    MatterChange = Zero
-    T_Out = Zero
-    Ye_Out = Zero
-    Ym_Out = Zero
-    V_Out = Zero
-    E_Out = Zero
-    LimitingMoments = Zero
-    LimitingNativeChange = Zero
-    Reason = 'Invalid coupled native candidate extent.'
-    nBins  = Stage%nEnergy * Stage%nSpecies
-    IF ( SIZE( NativeChange, 1 ) /= 4 .OR. SIZE( NativeChange, 2 ) /= nBins ) RETURN
-    IF ( ANY( SHAPE( PrimitiveBefore ) /= [4, nBins] ) .OR. ANY( SHAPE( PrimitiveAfter ) /= [4, nBins] ) &
-         .OR. ANY( SHAPE( PrimitiveChange ) /= [4, nBins] ) .OR. ANY( SHAPE( LimitingNativeChange ) /= [4, nBins] ) ) RETURN
+    Error                        = 1
+    RecoveryIterations           = 0
+    MatterChange                 = Zero
+    T_Out                        = Zero
+    Ye_Out                       = Zero
+    Ym_Out                       = Zero
+    V_Out                        = Zero
+    E_Out                        = Zero
+    LimitingMoments              = Zero
+    Bal_CandLimNative(:,:,iSlot) = Zero
+    nBins                        = nEnergy * nSpecies
 
     MatterChange(1:2) = FamilyChange
     MatterChange(4:6) = MomentumChange
-    Ye_Out            = Stage%Ye_In - FamilyChange(1)
-    Ym_Out            = Stage%Ym_In - FamilyChange(2)
-    Beta              = Stage%V_In  - MomentumChange
+    Ye_Out            = Ye_In - FamilyChange(1)
+    Ym_Out            = Ym_In - FamilyChange(2)
+    Beta              = V_In  - MomentumChange
     V_Out             = Beta
 
     CompSum = Ye_Out + Ym_Out
-    Reason  = 'Coupled candidate composition is outside the supplied EOS domain.'
-    IF ( Ye_Out < Stage%Ye_Min .OR. Ye_Out > Stage%Ye_Max &
-         .OR. Ym_Out < Stage%Ym_Min .OR. Ym_Out > Stage%Ym_Max &
-         .OR. CompSum < Stage%Yp_Min .OR. CompSum > Stage%Yp_Max ) RETURN
+    IF ( Ye_Out < Ye_Min .OR. Ye_Out > Ye_Max &
+         .OR. Ym_Out < Ym_Min .OR. Ym_Out > Ym_Max &
+         .OR. CompSum < Yp_Min .OR. CompSum > Yp_Max ) RETURN
 
     CALL VectorNorm2_Kernel( 3, Beta, 1, BetaNorm )
-    Reason = 'Coupled candidate velocity is outside the supplied physical domain.'
-    IF ( .NOT. ( BetaNorm <= Stage%V_Max .AND. BetaNorm < One ) ) RETURN
+    IF ( .NOT. ( BetaNorm <= V_Max .AND. BetaNorm < One ) ) RETURN
 
     DO iBin = 1, nBins
-      FailureBin = iBin
-      NativeCand = Incoming%Native(:,iBin) + NativeChange(:,iBin)
+      NativeCand = Bal_IncNative(:,iBin,iSlot) + Bal_NativeChange(:,iBin,iSlot)
       CALL VectorNorm2_Kernel( 3, NativeCand(2:4), 1, FluxNorm )
-      Error  = 2
-      Reason = 'Coupled candidate native radiation is outside the lower cone.'
+      Error = 2
       IF ( .NOT. ( NativeCand(1) >= FluxNorm ) ) RETURN
 
-      CALL RecoverIncoming_TwoMoment( NativeCand, Beta, Stage%Cap, Options%MaxRecoveryIterations, &
-                                      PrimitiveBefore(:,iBin), Recovery )
-      RecoveryIterations = RecoveryIterations + Recovery%Iterations
-      Error  = Recovery%Error
-      Reason = 'Existing Anderson radiation C2P rejected the coupled native candidate.'
+      CALL RecoverIncoming_TwoMoment( NativeCand, Beta, Cap, MaxRecoveryIterations, &
+                                      Bal_PrimBefore(:,iBin,iSlot), BinIters, BinErr )
+      RecoveryIterations = RecoveryIterations + BinIters
+      Error = BinErr
       IF ( Error /= 0 ) RETURN
 
-      CALL VectorNorm2_Kernel( 3, PrimitiveBefore(2:4,iBin), 1, FluxNorm )
-      Error  = 2
-      Reason = 'Recovered coupled candidate radiation is outside the lower cone.'
-      IF ( .NOT. ( PrimitiveBefore(1,iBin) >= FluxNorm ) ) RETURN
+      CALL VectorNorm2_Kernel( 3, Bal_PrimBefore(2:4,iBin,iSlot), 1, FluxNorm )
+      Error = 2
+      IF ( .NOT. ( Bal_PrimBefore(1,iBin,iSlot) >= FluxNorm ) ) RETURN
 
-      PrimitiveChange(2:4,iBin) = PrimitiveBefore(2:4,iBin) - Incoming%Primitive(2:4,iBin)
-      PrimitiveChange(1,iBin)   = NativeChange(1,iBin) - Incoming%NativeDefect(1,iBin) &
-        - DOT_PRODUCT( Beta, PrimitiveChange(2:4,iBin) ) + DOT_PRODUCT( MomentumChange, Incoming%Primitive(2:4,iBin) )
+      Bal_PrimChange(2:4,iBin,iSlot) = Bal_PrimBefore(2:4,iBin,iSlot) - Bal_IncPrim(2:4,iBin,iSlot)
+      Bal_PrimChange(1,iBin,iSlot)   = Bal_NativeChange(1,iBin,iSlot) - Bal_IncNatDef(1,iBin,iSlot) &
+        - DOT_PRODUCT( Beta, Bal_PrimChange(2:4,iBin,iSlot) ) &
+        + DOT_PRODUCT( MomentumChange, Bal_IncPrim(2:4,iBin,iSlot) )
 
-      EnergyChg = NativeChange(1,iBin) - Incoming%NativeDefect(1,iBin) &
-        + DOT_PRODUCT( Beta, PrimitiveChange(2:4,iBin) ) - DOT_PRODUCT( MomentumChange, Incoming%Primitive(2:4,iBin) ) &
-        + Incoming%ExchangeDefect(1,iBin)
-      MatterChange(3) = MatterChange(3) + Stage%EnergyWeights(iBin) * EnergyChg
+      EnergyChg = Bal_NativeChange(1,iBin,iSlot) - Bal_IncNatDef(1,iBin,iSlot) &
+        + DOT_PRODUCT( Beta, Bal_PrimChange(2:4,iBin,iSlot) ) &
+        - DOT_PRODUCT( MomentumChange, Bal_IncPrim(2:4,iBin,iSlot) ) &
+        + Bal_IncExchDef(1,iBin,iSlot)
+      MatterChange(3) = MatterChange(3) + Bal_EnW(iBin,iSlot) * EnergyChg
 
-      PrimitiveAfter(:,iBin) = PrimitiveBefore(:,iBin)
-      IF ( PrimitiveBefore(1,iBin) <= Stage%Cap ) CYCLE
+      Bal_PrimAfter(:,iBin,iSlot) = Bal_PrimBefore(:,iBin,iSlot)
+      IF ( Bal_PrimBefore(1,iBin,iSlot) <= Cap ) CYCLE
 
-      CapFrac                  = Stage%Cap / PrimitiveBefore(1,iBin)
-      PrimitiveAfter(1,iBin)   = Stage%Cap
-      PrimitiveAfter(2:4,iBin) = CapFrac * PrimitiveBefore(2:4,iBin)
-      PrimLoss(1)              = Stage%Cap - PrimitiveBefore(1,iBin)
-      PrimLoss(2:4)            = ( PrimLoss(1) / PrimitiveBefore(1,iBin) ) * PrimitiveBefore(2:4,iBin)
+      CapFrac                        = Cap / Bal_PrimBefore(1,iBin,iSlot)
+      Bal_PrimAfter(1,iBin,iSlot)    = Cap
+      Bal_PrimAfter(2:4,iBin,iSlot)  = CapFrac * Bal_PrimBefore(2:4,iBin,iSlot)
+      PrimLoss(1)                    = Cap - Bal_PrimBefore(1,iBin,iSlot)
+      PrimLoss(2:4)                  = ( PrimLoss(1) / Bal_PrimBefore(1,iBin,iSlot) ) * Bal_PrimBefore(2:4,iBin,iSlot)
 
-      CALL ComputeMinerboPressure_Scalar( PrimitiveBefore(1,iBin), PrimitiveBefore(2:4,iBin), PBefore, Error )
-      Reason = 'Existing Minerbo pressure calculation failed for a capped candidate.'
+      CALL ComputeMinerboPressure_Scalar( Bal_PrimBefore(1,iBin,iSlot), Bal_PrimBefore(2:4,iBin,iSlot), PBefore, Error )
       IF ( Error /= 0 ) RETURN
 
-      PLoss                        = ( PrimLoss(1) / PrimitiveBefore(1,iBin) ) * PBefore
-      LimitingNativeChange(1,iBin)   = PrimLoss(1) + DOT_PRODUCT( Beta, PrimLoss(2:4) )
-      LimitingNativeChange(2:4,iBin) = PrimLoss(2:4) + MATMUL( PLoss, Beta )
-      LimExch(1)                     = PrimLoss(1) + Two * DOT_PRODUCT( Beta, PrimLoss(2:4) )
-      LimExch(2:4)                   = PrimLoss(2:4) + Beta * PrimLoss(1) + MATMUL( PLoss, Beta )
+      PLoss                              = ( PrimLoss(1) / Bal_PrimBefore(1,iBin,iSlot) ) * PBefore
+      Bal_CandLimNative(1,iBin,iSlot)    = PrimLoss(1) + DOT_PRODUCT( Beta, PrimLoss(2:4) )
+      Bal_CandLimNative(2:4,iBin,iSlot)  = PrimLoss(2:4) + MATMUL( PLoss, Beta )
+      LimExch(1)                         = PrimLoss(1) + Two * DOT_PRODUCT( Beta, PrimLoss(2:4) )
+      LimExch(2:4)                       = PrimLoss(2:4) + Beta * PrimLoss(1) + MATMUL( PLoss, Beta )
 
-      iSpecies   = ( iBin - 1 ) / Stage%nEnergy + 1
+      iSpecies   = ( iBin - 1 ) / nEnergy + 1
       iFamily    = ( iSpecies + 1 ) / 2
-      ChargeSign = MERGE( One, -One, MOD( iSpecies, 2 ) == 1 )
+      ChargeSign = Bal_ChargeSign(iBin)
       LimitingMoments(iFamily) = LimitingMoments(iFamily) &
-        + ChargeSign * Stage%NumberWeights(iBin) * LimitingNativeChange(1,iBin)
-      LimitingMoments(4:7) = LimitingMoments(4:7) + Stage%EnergyWeights(iBin) * LimExch
+        + ChargeSign * Bal_NumW(iBin,iSlot) * Bal_CandLimNative(1,iBin,iSlot)
+      LimitingMoments(4:7) = LimitingMoments(4:7) + Bal_EnW(iBin,iSlot) * LimExch
     END DO
 
-    FailureBin = 0
-    E_Out      = Stage%E_In - MatterChange(3) &
-      + DOT_PRODUCT( Stage%V_In, MomentumChange ) - Half * DOT_PRODUCT( MomentumChange, MomentumChange )
+    E_Out = E_In - MatterChange(3) &
+      + DOT_PRODUCT( V_In, MomentumChange ) - Half * DOT_PRODUCT( MomentumChange, MomentumChange )
     CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
-      ( Stage%D_In, E_Out, Ye_Out, Ym_Out, T_Out, T_Guess, Error )
-    Reason = 'Existing EOS inversion rejected the coupled native candidate.'
-    IF ( Error /= 0 ) RETURN
-    Reason = ''
+      ( D_In, E_Out, Ye_Out, Ym_Out, T_Out, T_Guess, Error )
   END SUBROUTINE DecodeConservedCandidate
 
 
-  SUBROUTINE DecodeConservedState( Stage, Work, Error, Reason )
+  SUBROUTINE DecodeConservedState &
+    ( iSlot, nEnergy, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+      Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+      PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandLimMoments, LastRecoverySteps, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    INTEGER,                           INTENT(out)   :: Error
-    CHARACTER(*),                      INTENT(out)   :: Reason
+    INTEGER,  INTENT(in)    :: iSlot, nEnergy, nSpecies, MaxRecoveryIterations
+    REAL(DP), INTENT(in)    :: Cap, D_In, Ye_In, Ym_In, E_In, V_In(3)
+    REAL(DP), INTENT(in)    :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
+    REAL(DP), INTENT(inout) :: PhysT
+    REAL(DP), INTENT(out)   :: PhysYe, PhysYm, PhysV(3), PhysE, MatterTransfer(6), CandLimMoments(7)
+    INTEGER,  INTENT(out)   :: LastRecoverySteps, Error
 
-    INTEGER        :: FailureBin
-    REAL(DP)       :: T_Guess
-    CHARACTER(192) :: LocalReason
+    INTEGER  :: iBin, iRow0, nBins
+    REAL(DP) :: T_Guess, FamChg(2), MomChg(3)
 
-    Work%NativeChange = RESHAPE( Work%State(1:Work%FamilyOffset), [4, Work%nBins] )
-    T_Guess           = Work%PhysicalState%T
+    nBins = nEnergy * nSpecies
+    DO iBin = 1, nBins
+      iRow0 = nNativeMoments * ( iBin - 1 )
+      Bal_NativeChange(1,iBin,iSlot) = Bal_State(iRow0 + 1, iSlot)
+      Bal_NativeChange(2,iBin,iSlot) = Bal_State(iRow0 + 2, iSlot)
+      Bal_NativeChange(3,iBin,iSlot) = Bal_State(iRow0 + 3, iSlot)
+      Bal_NativeChange(4,iBin,iSlot) = Bal_State(iRow0 + 4, iSlot)
+    END DO
+
+    FamChg(1) = Bal_State(Bal_FamOff + 1, iSlot)
+    FamChg(2) = Bal_State(Bal_FamOff + 2, iSlot)
+    MomChg(1) = Bal_State(Bal_MomOff + 1, iSlot)
+    MomChg(2) = Bal_State(Bal_MomOff + 2, iSlot)
+    MomChg(3) = Bal_State(Bal_MomOff + 3, iSlot)
+    T_Guess   = PhysT
+
     CALL DecodeConservedCandidate &
-      ( Stage, Work%Options, Work%Incoming, Work%NativeChange, &
-        Work%State(Work%FamilyOffset+1:Work%MomentumOffset), &
-        Work%State(Work%MomentumOffset+1:Work%nVariables), &
-        T_Guess, Work%PrimitiveBefore, Work%PrimitiveAfter, &
-        Work%PhysicalState%Change, Work%PhysicalState%MatterTransfer, &
-        Work%PhysicalState%T, Work%PhysicalState%Ye, Work%PhysicalState%Ym, &
-        Work%PhysicalState%V, Work%PhysicalState%E, &
-        Work%CandidateLimitingNative, Work%CandidateLimitingMoments, &
-        Work%LastRecoverySteps, Error, FailureBin, LocalReason )
-    Reason = LocalReason
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-    IF ( Error /= 0 .AND. FailureBin /= 0 ) WRITE(Reason,'(A,A,I0)') TRIM(LocalReason), ' Bin ', FailureBin
-#endif
-    IF ( Error == 0 ) Work%FluxChange = Work%PhysicalState%Change(2:4,:)
+      ( iSlot, nEnergy, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+        Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+        FamChg, MomChg, T_Guess, &
+        MatterTransfer, PhysT, PhysYe, PhysYm, PhysV, PhysE, &
+        CandLimMoments, LastRecoverySteps, Error )
+    IF ( Error == 0 ) Bal_FluxChange(:,:,iSlot) = Bal_PrimChange(2:4,:,iSlot)
   END SUBROUTINE DecodeConservedState
 
 
-  SUBROUTINE EvaluateConservedResidual( Stage, Work, Error )
+  SUBROUTINE EvaluateConservedResidual &
+    ( iSlot, nEnergy, nSpecies, dt, Cap, Enabled, ActiveMatter, &
+      PreserveIMDProd, HasCombined, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
+      PhysV, MatterTransfer, FamilySource, NativeSource, SourceInventory, MuonDestruction, &
+      ResConservation, ResTauCons, ResMatterSource, ResConsInv, ResMatSrcInv, Error )
     ! Assemble actual native R, H, G, physical inventories, and closure consistency.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    INTEGER,                           INTENT(out)   :: Error
+    INTEGER,  INTENT(in)  :: iSlot, nEnergy, nSpecies
+    REAL(DP), INTENT(in)  :: dt, Cap
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), ActiveMatter(6)
+    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasCombined, HasAnyScat, HasAnyPair, HasAnyFlavScat
+    REAL(DP), INTENT(in)  :: PhysV(3), MatterTransfer(6)
+    REAL(DP), INTENT(out) :: FamilySource(3), NativeSource(7), SourceInventory(7), MuonDestruction(2)
+    REAL(DP), INTENT(out) :: ResConservation(6), ResTauCons, ResMatterSource(6)
+    REAL(DP), INTENT(out) :: ResConsInv(7), ResMatSrcInv(7)
+    INTEGER,  INTENT(out) :: Error
 
-    INTEGER  :: iBin, iComp
+    INTEGER  :: iBin, iComp, nBins, iDiagSlot
     REAL(DP) :: Beta(3), BetaChg(3), AlphaVal, ExchInc(4), FrameRem(4), IntChg(6), IntFrame(4)
     REAL(DP) :: MovingSrc(6), NumFrameInv, EnergyInv, MomInv(3), FrameInv(4), LimChg, LimFlux(3)
-    REAL(DP) :: LeptonRes(3), LeptonInv(3)
+    REAL(DP) :: LeptonRes(3), LeptonInv(3), DummySrcByProc(7,nC), ExchInv(4)
 
-    Beta    = Work%PhysicalState%V
-    BetaChg = -Work%PhysicalState%MatterTransfer(4:6)
+    nBins     = nEnergy * nSpecies
+    iDiagSlot = MERGE( iSlot, 1, Bal_HasDiag )
+    Beta      = PhysV
+    BetaChg   = -MatterTransfer(4:6)
 
-    ASSOCIATE ( Point => Work%Evaluation%Point )
-      Point%Occupations       = Work%PrimitiveAfter(1,:)
-      Point%Flux              = Work%PrimitiveAfter(2:4,:)
-      Point%ActualVacancies   = One - Point%Occupations
-      Point%Departures        = ( Work%Incoming%Primitive(1,:) - Point%TargetValues ) &
-        + Work%PhysicalState%Change(1,:) + ( Work%PrimitiveAfter(1,:) - Work%PrimitiveBefore(1,:) )
-      Point%OccupationChanges = Work%PhysicalState%Change(1,:) + ( Work%PrimitiveAfter(1,:) - Work%PrimitiveBefore(1,:) )
-      Point%FluxChanges       = Work%PhysicalState%Change(2:4,:) + ( Work%PrimitiveAfter(2:4,:) - Work%PrimitiveBefore(2:4,:) )
+    DO iBin = 1, nBins
+      Bal_Occ(iBin,iSlot)       = Bal_PrimAfter(1,iBin,iSlot)
+      Bal_Flux(:,iBin,iSlot)    = Bal_PrimAfter(2:4,iBin,iSlot)
+      Bal_ActVac(iBin,iSlot)    = One - Bal_Occ(iBin,iSlot)
+      Bal_Dep(iBin,iSlot)       = ( Bal_IncPrim(1,iBin,iSlot) - Bal_Target(iBin,iSlot) ) &
+        + Bal_PrimChange(1,iBin,iSlot) + ( Bal_PrimAfter(1,iBin,iSlot) - Bal_PrimBefore(1,iBin,iSlot) )
+      Bal_OccChg(iBin,iSlot)    = Bal_PrimChange(1,iBin,iSlot) &
+        + ( Bal_PrimAfter(1,iBin,iSlot) - Bal_PrimBefore(1,iBin,iSlot) )
+      Bal_FluxChg(:,iBin,iSlot) = Bal_PrimChange(2:4,iBin,iSlot) &
+        + ( Bal_PrimAfter(2:4,iBin,iSlot) - Bal_PrimBefore(2:4,iBin,iSlot) )
 
-      DO iBin = 1, Work%nBins
-        IF ( Work%PrimitiveBefore(1,iBin) == Zero ) THEN
-          Point%Departures(iBin)        = -Point%TargetValues(iBin)
-          Point%OccupationChanges(iBin) = -Work%Incoming%Primitive(1,iBin)
-        END IF
-        IF ( Work%PrimitiveBefore(1,iBin) <= Stage%Cap ) CYCLE
-        Point%Departures(iBin)        = Stage%Cap - Point%TargetValues(iBin)
-        Point%OccupationChanges(iBin) = Stage%Cap - Work%Incoming%Primitive(1,iBin)
-        LimChg                        = Stage%Cap - Work%PrimitiveBefore(1,iBin)
-        LimFlux                       = ( LimChg / Work%PrimitiveBefore(1,iBin) ) * Work%PrimitiveBefore(2:4,iBin)
-        Point%FluxChanges(:,iBin)     = Work%PhysicalState%Change(2:4,iBin) + LimFlux
-      END DO
-
-      Work%MuonDestruction = Zero
-      IF ( Stage%ActiveMatter(2) ) THEN
-        CALL ComputeCollisionSources( Stage%nEnergy, Stage%nSpecies, Stage%Enabled, Stage%NumberWeights, &
-          Point, Work%Evaluation%Rates, Work%Source(1,:), Work%Source(2:4,:), Error, &
-          FamilySource_Option=Work%FamilySource, Production_Option=Work%Production, &
-          Relaxation_Option=Work%Relaxation, AngularDamping_Option=Work%AngularDamping, &
-          EnergyWeights_Option=Stage%EnergyWeights, SourceInventory_Option=Work%SourceInventory, &
-          NativeSource_Option=Work%NativeSource, MuonDestruction_Option=Work%MuonDestruction )
-      ELSE
-        CALL ComputeCollisionSources( Stage%nEnergy, Stage%nSpecies, Stage%Enabled, Stage%NumberWeights, &
-          Point, Work%Evaluation%Rates, Work%Source(1,:), Work%Source(2:4,:), Error, &
-          FamilySource_Option=Work%FamilySource, Production_Option=Work%Production, &
-          Relaxation_Option=Work%Relaxation, AngularDamping_Option=Work%AngularDamping, &
-          EnergyWeights_Option=Stage%EnergyWeights, SourceInventory_Option=Work%SourceInventory, &
-          NativeSource_Option=Work%NativeSource )
+      IF ( Bal_PrimBefore(1,iBin,iSlot) == Zero ) THEN
+        Bal_Dep(iBin,iSlot)    = -Bal_Target(iBin,iSlot)
+        Bal_OccChg(iBin,iSlot) = -Bal_IncPrim(1,iBin,iSlot)
       END IF
+      IF ( Bal_PrimBefore(1,iBin,iSlot) <= Cap ) CYCLE
+      Bal_Dep(iBin,iSlot)       = Cap - Bal_Target(iBin,iSlot)
+      Bal_OccChg(iBin,iSlot)    = Cap - Bal_IncPrim(1,iBin,iSlot)
+      LimChg                    = Cap - Bal_PrimBefore(1,iBin,iSlot)
+      LimFlux                   = ( LimChg / Bal_PrimBefore(1,iBin,iSlot) ) * Bal_PrimBefore(2:4,iBin,iSlot)
+      Bal_FluxChg(:,iBin,iSlot) = Bal_PrimChange(2:4,iBin,iSlot) + LimFlux
+    END DO
+
+    MuonDestruction = Zero
+    CALL ComputeCollisionSources &
+      ( nEnergy, nSpecies, Enabled, Bal_NumW(:,iSlot), Bal_EnW(:,iSlot), &
+        Bal_Target(:,iSlot), Bal_Vac(:,iSlot), Bal_Dep(:,iSlot), Bal_Flux(:,:,iSlot), &
+        Bal_Occ(:,iSlot), Bal_ActVac(:,iSlot), &
+        Bal_Chi(:,iSlot), Bal_Sigma(:,iSlot), &
+        Bal_ScatGain(:,:,:,:,iSlot), Bal_ScatLoss(:,:,:,:,iSlot), &
+        Bal_PairGain(:,:,:,:,iSlot), Bal_PairLoss(:,:,:,:,iSlot), &
+        Bal_FlavGain(:,:,:,:,iSlot), Bal_FlavLoss(:,:,:,:,iSlot), &
+        Bal_TotScatGain(:,:,:,iSlot), Bal_TotScatLoss(:,:,:,iSlot), &
+        Bal_TotPairGain(:,:,:,iSlot), Bal_TotPairLoss(:,:,:,iSlot), &
+        Bal_TotFlavScatGain(:,:,:,iSlot), Bal_TotFlavScatLoss(:,:,:,iSlot), &
+        Bal_SigmaByProc(:,:,iDiagSlot), &
+        PreserveIMDProd, HasCombined, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
+        .TRUE., .TRUE., .TRUE., .TRUE., ActiveMatter(2), .FALSE., &
+        Bal_Source(1,:,iSlot), Bal_Source(2:4,:,iSlot), FamilySource, &
+        Bal_Production(:,iSlot), Bal_Relaxation(:,iSlot), Bal_AngularDamp(:,iSlot), &
+        SourceInventory, NativeSource, MuonDestruction, DummySrcByProc, &
+        Bal_SpecSrcByProc(:,:,:,iDiagSlot), Error )
+    IF ( Error /= 0 ) RETURN
+
+    Bal_RadResidual(:,:,iSlot) = Bal_NativeChange(:,:,iSlot) - dt * Bal_Source(:,:,iSlot)
+    Bal_Damping(1,:,iSlot)     = One + dt * Bal_Relaxation(:,iSlot)
+    DO iComp = 2, 4
+      Bal_Damping(iComp,:,iSlot) = One + dt * Bal_AngularDamp(:,iSlot)
+    END DO
+
+    IntChg          = Zero
+    IntFrame        = Zero
+    ResConsInv(1)   = ABS( MatterTransfer(1) )
+    ResConsInv(2)   = ABS( MatterTransfer(2) )
+    ResConsInv(3)   = Zero
+    ResConsInv(4:7) = ABS( MatterTransfer(3:6) )
+    ResMatSrcInv    = ResConsInv
+    ResTauCons      = Zero
+
+    DO iBin = 1, nBins
+      AlphaVal = DOT_PRODUCT( Beta, Bal_FluxChange(:,iBin,iSlot) ) &
+               + DOT_PRODUCT( BetaChg, Bal_IncPrim(2:4,iBin,iSlot) )
+      CALL ComputeMinerboPressureIncrement_Real &
+        ( Bal_IncPrim(1,iBin,iSlot), Bal_IncPrim(2:4,iBin,iSlot), &
+          Bal_PrimChange(1,iBin,iSlot), Bal_FluxChange(:,iBin,iSlot), Bal_PressChg(:,:,iBin,iSlot), Error, &
+          DnuNew_Option=Bal_PrimBefore(1,iBin,iSlot), InuNew_Ortho_Option=Bal_PrimBefore(2:4,iBin,iSlot) )
+      IF ( Error /= 0 ) RETURN
+      CALL ComputeMinerboPressure_Scalar &
+        ( Bal_PrimBefore(1,iBin,iSlot), Bal_PrimBefore(2:4,iBin,iSlot), Bal_PressBefore(:,:,iBin,iSlot), Error )
       IF ( Error /= 0 ) RETURN
 
-      Work%Residual%Radiation = Work%NativeChange - Stage%dt * Work%Source
-      Work%Damping(1,:)       = One + Stage%dt * Work%Relaxation
-      DO iComp = 2, 4
-        Work%Damping(iComp,:) = One + Stage%dt * Work%AngularDamping
-      END DO
+      Bal_RecovNativeChg(1,iBin,iSlot) = ( Bal_PrimBefore(1,iBin,iSlot) - Bal_IncPrim(1,iBin,iSlot) ) &
+        + AlphaVal + Bal_IncNatDef(1,iBin,iSlot)
+      Bal_RecovNativeChg(2:4,iBin,iSlot) = Bal_FluxChange(:,iBin,iSlot) &
+        + MATMUL( Bal_PressChg(:,:,iBin,iSlot), Beta ) &
+        + MATMUL( Bal_PressRef(:,:,iBin,iSlot), BetaChg ) + Bal_IncNatDef(2:4,iBin,iSlot)
 
-      IntChg = Zero
-      IntFrame = Zero
-      Work%Residual%ConservationInventory = [ ABS( Work%PhysicalState%MatterTransfer(1:2) ), Zero, &
-                                              ABS( Work%PhysicalState%MatterTransfer(3:6) ) ]
-      Work%Residual%MatterSourceInventory = Work%Residual%ConservationInventory
-      Work%Residual%TauConservation       = Zero
+      ExchInc(1)   = Bal_NativeChange(1,iBin,iSlot) + AlphaVal &
+        + Bal_IncExchDef(1,iBin,iSlot) - Bal_IncNatDef(1,iBin,iSlot)
+      ExchInc(2:4) = Bal_NativeChange(2:4,iBin,iSlot) + Beta * Bal_PrimChange(1,iBin,iSlot) &
+        + BetaChg * Bal_IncPrim(1,iBin,iSlot) &
+        + Bal_IncExchDef(2:4,iBin,iSlot) - Bal_IncNatDef(2:4,iBin,iSlot)
 
-      DO iBin = 1, Work%nBins
-        AlphaVal = DOT_PRODUCT( Beta, Work%FluxChange(:,iBin) ) + DOT_PRODUCT( BetaChg, Work%Incoming%Primitive(2:4,iBin) )
-        CALL ComputeMinerboPressureIncrement_Real( Work%Incoming%Primitive(1,iBin), Work%Incoming%Primitive(2:4,iBin), &
-          Work%PhysicalState%Change(1,iBin), Work%FluxChange(:,iBin), Work%PressureChange(:,:,iBin), Error, &
-          DnuNew_Option=Work%PrimitiveBefore(1,iBin), InuNew_Ortho_Option=Work%PrimitiveBefore(2:4,iBin) )
-        IF ( Error /= 0 ) RETURN
-        CALL ComputeMinerboPressure_Scalar( Work%PrimitiveBefore(1,iBin), Work%PrimitiveBefore(2:4,iBin), &
-                                            Work%PressureBefore(:,:,iBin), Error )
-        IF ( Error /= 0 ) RETURN
+      FrameRem(1) = DOT_PRODUCT( BetaChg, Bal_IncPrim(2:4,iBin,iSlot) ) &
+        + DOT_PRODUCT( Beta, Bal_FluxChange(:,iBin,iSlot) - Bal_NativeChange(2:4,iBin,iSlot) ) &
+        + Bal_IncExchDef(1,iBin,iSlot) - Bal_IncNatDef(1,iBin,iSlot)
+      FrameRem(2:4) = BetaChg * Bal_IncPrim(1,iBin,iSlot) &
+        + Beta * ( Bal_PrimChange(1,iBin,iSlot) - Bal_NativeChange(1,iBin,iSlot) ) &
+        + Bal_IncExchDef(2:4,iBin,iSlot) - Bal_IncNatDef(2:4,iBin,iSlot)
 
-        Work%RecoveredNativeChange(1,iBin) = ( Work%PrimitiveBefore(1,iBin) - Work%Incoming%Primitive(1,iBin) ) &
-          + AlphaVal + Work%Incoming%NativeDefect(1,iBin)
-        Work%RecoveredNativeChange(2:4,iBin) = Work%FluxChange(:,iBin) + MATMUL( Work%PressureChange(:,:,iBin), Beta ) &
-          + MATMUL( Work%PressureReference(:,:,iBin), BetaChg ) + Work%Incoming%NativeDefect(2:4,iBin)
+      IntChg(3:6) = IntChg(3:6) + Bal_EnW(iBin,iSlot) * ExchInc
+      IntFrame    = IntFrame    + Bal_EnW(iBin,iSlot) * FrameRem
 
-        ExchInc(1)   = Work%NativeChange(1,iBin) + AlphaVal &
-          + Work%Incoming%ExchangeDefect(1,iBin) - Work%Incoming%NativeDefect(1,iBin)
-        ExchInc(2:4) = Work%NativeChange(2:4,iBin) + Beta * Work%PhysicalState%Change(1,iBin) &
-          + BetaChg * Work%Incoming%Primitive(1,iBin) &
-          + Work%Incoming%ExchangeDefect(2:4,iBin) - Work%Incoming%NativeDefect(2:4,iBin)
+      NumFrameInv = DOT_PRODUCT( ABS( Beta ), ABS( Bal_FluxChange(:,iBin,iSlot) ) ) &
+        + DOT_PRODUCT( ABS( BetaChg ), ABS( Bal_IncPrim(2:4,iBin,iSlot) ) )
+      EnergyInv = ABS( Bal_NativeChange(1,iBin,iSlot) ) + NumFrameInv &
+        + ABS( Bal_IncExchDef(1,iBin,iSlot) ) + ABS( Bal_IncNatDef(1,iBin,iSlot) )
+      MomInv = ABS( Bal_NativeChange(2:4,iBin,iSlot) ) + ABS( Beta ) * ABS( Bal_PrimChange(1,iBin,iSlot) ) &
+        + ABS( BetaChg ) * ABS( Bal_IncPrim(1,iBin,iSlot) ) &
+        + ABS( Bal_IncExchDef(2:4,iBin,iSlot) ) + ABS( Bal_IncNatDef(2:4,iBin,iSlot) )
+      ExchInv(1)   = EnergyInv
+      ExchInv(2:4) = MomInv
+      ResConsInv(4:7) = ResConsInv(4:7) + Bal_EnW(iBin,iSlot) * ExchInv
 
-        FrameRem(1) = DOT_PRODUCT( BetaChg, Work%Incoming%Primitive(2:4,iBin) ) &
-          + DOT_PRODUCT( Beta, Work%FluxChange(:,iBin) - Work%NativeChange(2:4,iBin) ) &
-          + Work%Incoming%ExchangeDefect(1,iBin) - Work%Incoming%NativeDefect(1,iBin)
-        FrameRem(2:4) = BetaChg * Work%Incoming%Primitive(1,iBin) &
-          + Beta * ( Work%PhysicalState%Change(1,iBin) - Work%NativeChange(1,iBin) ) &
-          + Work%Incoming%ExchangeDefect(2:4,iBin) - Work%Incoming%NativeDefect(2:4,iBin)
+      FrameInv(1) = DOT_PRODUCT( ABS( BetaChg ), ABS( Bal_IncPrim(2:4,iBin,iSlot) ) ) &
+        + DOT_PRODUCT( ABS( Beta ), ABS( Bal_FluxChange(:,iBin,iSlot) ) ) &
+        + DOT_PRODUCT( ABS( Beta ), ABS( Bal_NativeChange(2:4,iBin,iSlot) ) ) &
+        + ABS( Bal_IncExchDef(1,iBin,iSlot) ) + ABS( Bal_IncNatDef(1,iBin,iSlot) )
+      FrameInv(2:4) = ABS( BetaChg ) * ABS( Bal_IncPrim(1,iBin,iSlot) ) &
+        + ABS( Beta ) * ( ABS( Bal_PrimChange(1,iBin,iSlot) ) + ABS( Bal_NativeChange(1,iBin,iSlot) ) ) &
+        + ABS( Bal_IncExchDef(2:4,iBin,iSlot) ) + ABS( Bal_IncNatDef(2:4,iBin,iSlot) )
+      ResMatSrcInv(4:7) = ResMatSrcInv(4:7) + Bal_EnW(iBin,iSlot) * FrameInv
+    END DO
 
-        IntChg(3:6) = IntChg(3:6) + Stage%EnergyWeights(iBin) * ExchInc
-        IntFrame    = IntFrame    + Stage%EnergyWeights(iBin) * FrameRem
+    ResConservation = MatterTransfer - IntChg
+    CALL ComputeLeptonConservation( nEnergy, nSpecies, Bal_NumW(:,iSlot), Bal_State(:,iSlot), LeptonRes, LeptonInv )
+    ResConservation(1:2) = LeptonRes(1:2)
+    ResTauCons           = LeptonRes(3)
+    ResConsInv(1:3)      = LeptonInv
 
-        NumFrameInv = DOT_PRODUCT( ABS( Beta ), ABS( Work%FluxChange(:,iBin) ) ) &
-          + DOT_PRODUCT( ABS( BetaChg ), ABS( Work%Incoming%Primitive(2:4,iBin) ) )
-        EnergyInv = ABS( Work%NativeChange(1,iBin) ) + NumFrameInv &
-          + ABS( Work%Incoming%ExchangeDefect(1,iBin) ) + ABS( Work%Incoming%NativeDefect(1,iBin) )
-        MomInv = ABS( Work%NativeChange(2:4,iBin) ) + ABS( Beta ) * ABS( Work%PhysicalState%Change(1,iBin) ) &
-          + ABS( BetaChg ) * ABS( Work%Incoming%Primitive(1,iBin) ) &
-          + ABS( Work%Incoming%ExchangeDefect(2:4,iBin) ) + ABS( Work%Incoming%NativeDefect(2:4,iBin) )
-        Work%Residual%ConservationInventory(4:7) = Work%Residual%ConservationInventory(4:7) &
-          + Stage%EnergyWeights(iBin) * [ EnergyInv, MomInv ]
+    MovingSrc(1:2) = FamilySource(1:2)
+    MovingSrc(3)   = NativeSource(4) + DOT_PRODUCT( Beta, NativeSource(5:7) )
+    MovingSrc(4:6) = NativeSource(5:7) + Beta * NativeSource(4)
 
-        FrameInv(1) = DOT_PRODUCT( ABS( BetaChg ), ABS( Work%Incoming%Primitive(2:4,iBin) ) ) &
-          + DOT_PRODUCT( ABS( Beta ), ABS( Work%FluxChange(:,iBin) ) ) &
-          + DOT_PRODUCT( ABS( Beta ), ABS( Work%NativeChange(2:4,iBin) ) ) &
-          + ABS( Work%Incoming%ExchangeDefect(1,iBin) ) + ABS( Work%Incoming%NativeDefect(1,iBin) )
-        FrameInv(2:4) = ABS( BetaChg ) * ABS( Work%Incoming%Primitive(1,iBin) ) &
-          + ABS( Beta ) * ( ABS( Work%PhysicalState%Change(1,iBin) ) + ABS( Work%NativeChange(1,iBin) ) ) &
-          + ABS( Work%Incoming%ExchangeDefect(2:4,iBin) ) + ABS( Work%Incoming%NativeDefect(2:4,iBin) )
-        Work%Residual%MatterSourceInventory(4:7) = Work%Residual%MatterSourceInventory(4:7) &
-          + Stage%EnergyWeights(iBin) * FrameInv
-      END DO
-    END ASSOCIATE
+    ResMatterSource      = MatterTransfer - dt * MovingSrc
+    ResMatterSource(3:6) = ResMatterSource(3:6) - IntFrame
 
-    Work%Residual%Conservation = Work%PhysicalState%MatterTransfer - IntChg
-    CALL ComputeLeptonConservation( Stage, Work%State, LeptonRes, LeptonInv )
-    Work%Residual%Conservation(1:2)          = LeptonRes(1:2)
-    Work%Residual%TauConservation            = LeptonRes(3)
-    Work%Residual%ConservationInventory(1:3) = LeptonInv
-
-    MovingSrc(1:2) = Work%FamilySource(1:2)
-    MovingSrc(3)   = Work%NativeSource(4) + DOT_PRODUCT( Beta, Work%NativeSource(5:7) )
-    MovingSrc(4:6) = Work%NativeSource(5:7) + Beta * Work%NativeSource(4)
-
-    Work%Residual%MatterSource      = Work%PhysicalState%MatterTransfer - Stage%dt * MovingSrc
-    Work%Residual%MatterSource(3:6) = Work%Residual%MatterSource(3:6) - IntFrame
-
-    Work%Residual%MatterSourceInventory(1:3) = Work%Residual%MatterSourceInventory(1:3) + Stage%dt * Work%SourceInventory(1:3)
-    Work%Residual%MatterSourceInventory(4)   = Work%Residual%MatterSourceInventory(4) &
-      + Stage%dt * ( Work%SourceInventory(4) + DOT_PRODUCT( ABS( Beta ), Work%SourceInventory(5:7) ) )
-    Work%Residual%MatterSourceInventory(5:7) = Work%Residual%MatterSourceInventory(5:7) &
-      + Stage%dt * ( Work%SourceInventory(5:7) + ABS( Beta ) * Work%SourceInventory(4) )
-
-    Work%Residual%FamilySource             = Work%FamilySource
-    Work%Residual%NativeSource             = Work%NativeSource
-    Work%Residual%SourceInventory          = Work%SourceInventory
-    Work%Residual%HasNativeSource          = .TRUE.
-    Work%Residual%HasSourceInventory       = .TRUE.
-    Work%Residual%HasConservationInventory = .TRUE.
+    ResMatSrcInv(1:3) = ResMatSrcInv(1:3) + dt * SourceInventory(1:3)
+    ResMatSrcInv(4)   = ResMatSrcInv(4) &
+      + dt * ( SourceInventory(4) + DOT_PRODUCT( ABS( Beta ), SourceInventory(5:7) ) )
+    ResMatSrcInv(5:7) = ResMatSrcInv(5:7) &
+      + dt * ( SourceInventory(5:7) + ABS( Beta ) * SourceInventory(4) )
     Error = 0
   END SUBROUTINE EvaluateConservedResidual
 
 
-  LOGICAL FUNCTION NativeConsistencyPasses( Stage, Work )
-    ! Verify recovered vs independent native moments with species scale and Stage%Rtol.
+  LOGICAL FUNCTION NativeConsistencyPasses( iSlot, nEnergy, nSpecies, Rtol, SpeciesScale )
+    ! Verify recovered vs independent native moments with species scale and Rtol.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),          INTENT(in) :: Stage
-    TYPE(BalancedSolverWorkspaceType), INTENT(in) :: Work
+    INTEGER,  INTENT(in) :: iSlot, nEnergy, nSpecies
+    REAL(DP), INTENT(in) :: Rtol, SpeciesScale(6)
+
     INTEGER  :: iS, iComp, iFirst, iLast
-    REAL(DP) :: Values(nMaxStackBins), NormVal
+    REAL(DP) :: WeightedDiff(nMaxStackBins), NormVal
 
     NativeConsistencyPasses = .FALSE.
-    IF ( Stage%nEnergy > nMaxStackBins ) RETURN
-    DO iS = 1, Stage%nSpecies
-      iFirst = ( iS - 1 ) * Stage%nEnergy + 1
-      iLast  = iS * Stage%nEnergy
+    IF ( nEnergy > nMaxStackBins ) RETURN
+    DO iS = 1, nSpecies
+      iFirst = ( iS - 1 ) * nEnergy + 1
+      iLast  = iS * nEnergy
       DO iComp = 1, nNativeMoments
-        Values(1:Stage%nEnergy) = SQRT( Stage%NumberWeights(iFirst:iLast) ) &
-          * ( Work%RecoveredNativeChange(iComp,iFirst:iLast) - Work%NativeChange(iComp,iFirst:iLast) )
-        CALL VectorNorm2_Kernel( Stage%nEnergy, Values(1:Stage%nEnergy), 1, NormVal )
-        IF ( .NOT. ( NormVal <= Stage%Rtol * Work%Metrics%SpeciesScale(iS) ) ) RETURN
+        WeightedDiff(1:nEnergy) = SQRT( Bal_NumW(iFirst:iLast,iSlot) ) &
+          * ( Bal_RecovNativeChg(iComp,iFirst:iLast,iSlot) - Bal_NativeChange(iComp,iFirst:iLast,iSlot) )
+        CALL VectorNorm2_Kernel( nEnergy, WeightedDiff(1:nEnergy), 1, NormVal )
+        IF ( .NOT. ( NormVal <= Rtol * SpeciesScale(iS) ) ) RETURN
       END DO
     END DO
     NativeConsistencyPasses = .TRUE.
   END FUNCTION NativeConsistencyPasses
 
 
-  SUBROUTINE ComputeLeptonConservation( Stage, State, LeptonResidual, LeptonInventory )
+  SUBROUTINE ComputeLeptonConservation( nEnergy, nSpecies, NumberWeights, StateVec, LeptonResidual, LeptonInventory )
     ! Native lepton family contraction (sec:coupledandersonfinitebalance).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType), INTENT(in)  :: Stage
-    REAL(DP),                 INTENT(in)  :: State(:)
-    REAL(DP),                 INTENT(out) :: LeptonResidual(3), LeptonInventory(3)
+    INTEGER,  INTENT(in)  :: nEnergy, nSpecies
+    REAL(DP), INTENT(in)  :: NumberWeights(:), StateVec(:)
+    REAL(DP), INTENT(out) :: LeptonResidual(3), LeptonInventory(3)
+
     INTEGER  :: iBin, iS, iF, FamOff
     REAL(DP) :: IntChg(2), ChargeSign, dN
 
-    FamOff          = nNativeMoments * Stage%nEnergy * Stage%nSpecies
-    IntChg          = Zero
-    LeptonResidual  = Zero
-    LeptonInventory = [ ABS( State(FamOff+1) ), ABS( State(FamOff+2) ), Zero ]
+    FamOff             = nNativeMoments * nEnergy * nSpecies
+    IntChg             = Zero
+    LeptonResidual     = Zero
+    LeptonInventory(1) = ABS( StateVec(FamOff + 1) )
+    LeptonInventory(2) = ABS( StateVec(FamOff + 2) )
+    LeptonInventory(3) = Zero
 
-    DO iBin = 1, Stage%nEnergy * Stage%nSpecies
-      iS         = ( iBin - 1 ) / Stage%nEnergy + 1
+    DO iBin = 1, nEnergy * nSpecies
+      iS         = ( iBin - 1 ) / nEnergy + 1
       iF         = ( iS + 1 ) / 2
-      ChargeSign = MERGE( One, -One, MOD( iS, 2 ) == 1 )
-      dN         = State( nNativeMoments * ( iBin - 1 ) + 1 )
+      ChargeSign = Bal_ChargeSign(iBin)
+      dN         = StateVec( nNativeMoments * ( iBin - 1 ) + 1 )
       IF ( iF <= nActiveFamilies ) THEN
-        IntChg(iF) = IntChg(iF) + ChargeSign * Stage%NumberWeights(iBin) * dN
+        IntChg(iF) = IntChg(iF) + ChargeSign * NumberWeights(iBin) * dN
       ELSE
-        LeptonResidual(3) = LeptonResidual(3) - ChargeSign * Stage%NumberWeights(iBin) * dN
+        LeptonResidual(3) = LeptonResidual(3) - ChargeSign * NumberWeights(iBin) * dN
       END IF
-      LeptonInventory(iF) = LeptonInventory(iF) + Stage%NumberWeights(iBin) * ABS( dN )
+      LeptonInventory(iF) = LeptonInventory(iF) + NumberWeights(iBin) * ABS( dN )
     END DO
-    LeptonResidual(1:2) = State(FamOff+1:FamOff+2) - IntChg
+    LeptonResidual(1:2) = StateVec(FamOff+1:FamOff+2) - IntChg
   END SUBROUTINE ComputeLeptonConservation
 
 
-  SUBROUTINE FormConservedMap( Stage, Work, Error, Reason )
+  SUBROUTINE FormConservedMap &
+    ( iSlot, nEnergy, nSpecies, dt, Cap, Enabled, ActiveMatter, &
+      nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
+      PreserveIMDProd, HasCombined, HasAnyPair, HasAnyFlavScat, &
+      PhysT, PhysYm, PhysV, MuM, MuonZeroCap, MuonDestruction, ResConservation, Error, ReasonCode )
     ! Frozen-coefficient single coupled map: capped loss -> number-moment ->
     ! piecewise-affine lepton exchange -> finite momentum balance.
 #if defined(THORNADO_OMP_OL)
@@ -1478,171 +1599,182 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    INTEGER,                           INTENT(out)   :: Error
-    CHARACTER(*),                      INTENT(out)   :: Reason
+    INTEGER,  INTENT(in)  :: iSlot, nEnergy, nSpecies, nGroups
+    INTEGER,  INTENT(in)  :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
+    INTEGER,  INTENT(in)  :: GroupSpecies(nMaxSpecies,nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), ActiveMatter(6)
+    LOGICAL,  INTENT(in)  :: GroupHasPair(nMaxSpecies), GroupHasFlavor(nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasCombined, HasAnyPair, HasAnyFlavScat
+    REAL(DP), INTENT(in)  :: dt, Cap, PhysT, PhysYm, PhysV(3), MuM, MuonZeroCap
+    REAL(DP), INTENT(in)  :: MuonDestruction(2), ResConservation(6)
+    INTEGER,  INTENT(out) :: Error, ReasonCode
 
-    INTEGER  :: iBin, iComp
+    INTEGER  :: iBin, iComp, iRow0, nBins
     LOGICAL  :: MovingFrame
     REAL(DP) :: Beta(3), FamilyChg(3), PressureInc(3,3), UnitP(3,3), NativeMom(3), DensChg, DensAfter
     REAL(DP) :: NativeCorr(4), MuonResp(2), MuonCap, MuonDeg
 
-    MuonResp = Zero
-    IF ( Stage%ActiveMatter(2) ) THEN
-      MuonCap = Work%Evaluation%MuonZeroCapacity
-      IF ( Work%PhysicalState%Ym /= Zero .AND. Work%Evaluation%MuonChemicalPotential /= Zero ) THEN
-        MuonDeg = ABS( Work%Evaluation%MuonChemicalPotential ) / ( BoltzmannConstant * Work%PhysicalState%T )
-        IF ( MuonDeg > Zero ) MuonCap = ABS( Work%PhysicalState%Ym ) / TANH( MuonDeg )
+    nBins      = nEnergy * nSpecies
+    ReasonCode = iReason_MapFailed
+    MuonResp   = Zero
+    IF ( ActiveMatter(2) ) THEN
+      MuonCap = MuonZeroCap
+      IF ( PhysYm /= Zero .AND. MuM /= Zero ) THEN
+        MuonDeg = ABS( MuM ) / ( BoltzmannConstant * PhysT )
+        IF ( MuonDeg > Zero ) MuonCap = ABS( PhysYm ) / TANH( MuonDeg )
       END IF
       IF ( MuonCap > Zero ) THEN
-        MuonResp = Stage%dt * Work%MuonDestruction / MuonCap
-      ELSE IF ( ANY( Work%MuonDestruction > Zero ) ) THEN
-        Error  = 3
-        Reason = 'Muon fluid response has positive destruction but unresolved zero capacity.'
+        MuonResp = dt * MuonDestruction / MuonCap
+      ELSE IF ( ANY( MuonDestruction > Zero ) ) THEN
+        Error      = 3
+        ReasonCode = iReason_MapFailed
         RETURN
       END IF
     END IF
 
-    Beta        = Work%PhysicalState%V
+    Beta        = PhysV
     MovingFrame = ANY( Beta /= Zero )
 
-    DO iBin = 1, Work%nBins
+    DO iBin = 1, nBins
       CALL ComputeCappedRadiationLoss &
-        ( Work%Incoming%Native(:,iBin), Work%PrimitiveBefore(1,iBin), Work%PrimitiveBefore(2:4,iBin), &
-          Work%PressureBefore(:,:,iBin), Beta, Stage%dt, Stage%Cap, Work%Production(iBin), &
-          Work%Relaxation(iBin), Work%AngularDamping(iBin), Work%Proposal(1,iBin), Work%Proposal(2:4,iBin), &
-          Error, NativeResidual_Option=Work%Residual%Radiation(:,iBin), PrimitiveChange_Option=Work%PrimitiveStep(:,iBin) )
+        ( Bal_IncNative(:,iBin,iSlot), Bal_PrimBefore(1,iBin,iSlot), Bal_PrimBefore(2:4,iBin,iSlot), &
+          Bal_PressBefore(:,:,iBin,iSlot), Beta, dt, Cap, Bal_Production(iBin,iSlot), &
+          Bal_Relaxation(iBin,iSlot), Bal_AngularDamp(iBin,iSlot), &
+          Bal_RadResidual(:,iBin,iSlot), &
+          Bal_Proposal(1,iBin,iSlot), Bal_Proposal(2:4,iBin,iSlot), Bal_PrimStep(:,iBin,iSlot), Error )
       IF ( Error /= 0 ) THEN
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-        WRITE(Reason,'(A,I0)') 'Capped moving radiation loss update failed in bin ', iBin
-#else
-        Reason = 'Capped moving radiation loss update failed.'
-#endif
+        ReasonCode = iReason_MapFailed
         RETURN
       END IF
 
-      Work%ProposalChange(:,iBin)  = Work%PhysicalState%Change(:,iBin) + Work%PrimitiveStep(:,iBin)
-      Work%ProposalDeparture(iBin) = ( Work%Incoming%Primitive(1,iBin) - Work%Evaluation%Point%TargetValues(iBin) ) &
-                                     + Work%ProposalChange(1,iBin)
-      Work%FluxRatio(:,iBin)       = Zero
-      IF ( Work%Proposal(1,iBin) > Zero ) Work%FluxRatio(:,iBin) = Work%Proposal(2:4,iBin) / Work%Proposal(1,iBin)
+      Bal_ProposalChange(:,iBin,iSlot) = Bal_PrimChange(:,iBin,iSlot) + Bal_PrimStep(:,iBin,iSlot)
+      Bal_ProposalDep(iBin,iSlot)      = ( Bal_IncPrim(1,iBin,iSlot) - Bal_Target(iBin,iSlot) ) &
+                                         + Bal_ProposalChange(1,iBin,iSlot)
+      Bal_FluxRatio(:,iBin,iSlot)      = Zero
+      IF ( Bal_Proposal(1,iBin,iSlot) > Zero ) &
+        Bal_FluxRatio(:,iBin,iSlot) = Bal_Proposal(2:4,iBin,iSlot) / Bal_Proposal(1,iBin,iSlot)
 
       IF ( MovingFrame ) THEN
-        Work%NumberFactor(iBin) = One + DOT_PRODUCT( Beta, Work%FluxRatio(:,iBin) )
-        CALL ComputeMinerboPressure_Scalar( One, Work%FluxRatio(:,iBin), UnitP, Error )
-        IF ( Error /= 0 ) THEN
-          Reason = 'Unit-occupation proposal Minerbo pressure failed.'
-          RETURN
-        END IF
-        Work%NativeDensityFactor(1,iBin)   = Work%NumberFactor(iBin)
-        Work%NativeDensityFactor(2:4,iBin) = Work%FluxRatio(:,iBin) + MATMUL( UnitP, Beta )
+        Bal_NumberFactor(iBin,iSlot) = One + DOT_PRODUCT( Beta, Bal_FluxRatio(:,iBin,iSlot) )
+        CALL ComputeMinerboPressure_Scalar( One, Bal_FluxRatio(:,iBin,iSlot), UnitP, Error )
+        IF ( Error /= 0 ) RETURN
+        Bal_NativeDensFac(1,iBin,iSlot)   = Bal_NumberFactor(iBin,iSlot)
+        Bal_NativeDensFac(2:4,iBin,iSlot) = Bal_FluxRatio(:,iBin,iSlot) + MATMUL( UnitP, Beta )
         CALL ComputeMinerboPressureIncrement_Real &
-          ( Work%PrimitiveBefore(1,iBin), Work%PrimitiveBefore(2:4,iBin), &
-            Work%PrimitiveStep(1,iBin), Work%PrimitiveStep(2:4,iBin), PressureInc, Error, &
-            DnuNew_Option=Work%Proposal(1,iBin), InuNew_Ortho_Option=Work%Proposal(2:4,iBin) )
-        IF ( Error /= 0 ) THEN
-          Reason = 'Proposal Minerbo pressure-increment calculation failed.'
-          RETURN
-        END IF
-        Work%NativeStep(1,iBin)   = Work%PrimitiveStep(1,iBin) + DOT_PRODUCT( Beta, Work%PrimitiveStep(2:4,iBin) )
-        Work%NativeStep(2:4,iBin) = Work%PrimitiveStep(2:4,iBin) + MATMUL( PressureInc, Beta )
+          ( Bal_PrimBefore(1,iBin,iSlot), Bal_PrimBefore(2:4,iBin,iSlot), &
+            Bal_PrimStep(1,iBin,iSlot), Bal_PrimStep(2:4,iBin,iSlot), PressureInc, Error, &
+            DnuNew_Option=Bal_Proposal(1,iBin,iSlot), InuNew_Ortho_Option=Bal_Proposal(2:4,iBin,iSlot) )
+        IF ( Error /= 0 ) RETURN
+        Bal_NativeStep(1,iBin,iSlot)   = Bal_PrimStep(1,iBin,iSlot) + DOT_PRODUCT( Beta, Bal_PrimStep(2:4,iBin,iSlot) )
+        Bal_NativeStep(2:4,iBin,iSlot) = Bal_PrimStep(2:4,iBin,iSlot) + MATMUL( PressureInc, Beta )
       ELSE
-        Work%NumberFactor(iBin)            = One
-        Work%NativeDensityFactor(1,iBin)   = One
-        Work%NativeDensityFactor(2:4,iBin) = Work%FluxRatio(:,iBin)
-        Work%NativeStep(:,iBin)            = Work%PrimitiveStep(:,iBin)
+        Bal_NumberFactor(iBin,iSlot)      = One
+        Bal_NativeDensFac(1,iBin,iSlot)   = One
+        Bal_NativeDensFac(2:4,iBin,iSlot) = Bal_FluxRatio(:,iBin,iSlot)
+        Bal_NativeStep(:,iBin,iSlot)      = Bal_PrimStep(:,iBin,iSlot)
       END IF
-      Work%ProposalNative(:,iBin) = Work%NativeChange(:,iBin) + Work%NativeStep(:,iBin)
+      Bal_ProposalNative(:,iBin,iSlot) = Bal_NativeChange(:,iBin,iSlot) + Bal_NativeStep(:,iBin,iSlot)
     END DO
 
-    Work%PopulationCorrection = Zero
+    Bal_PopCorr(:,iSlot) = Zero
     CALL CorrectSpeciesNumberMoments &
-      ( Stage, Work%Evaluation%Rates, Work%Evaluation%Point, Stage%dt, Stage%Cap, Work%NumberFactor, &
-        Work%Relaxation, Work%Proposal(1,:), Work%ProposalNative(1,:), Work%ProposalDeparture, &
-        Work, Work%PopulationCorrection, Error, Reason )
-    IF ( Error /= 0 ) RETURN
+      ( iSlot, nEnergy, nSpecies, Enabled, dt, Cap, &
+        nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
+        HasCombined, HasAnyPair, HasAnyFlavScat, &
+        Bal_NumW(:,iSlot), Bal_NumberFactor(:,iSlot), Bal_Relaxation(:,iSlot), &
+        Bal_Proposal(1,:,iSlot), Bal_ProposalNative(1,:,iSlot), Bal_ProposalDep(:,iSlot), &
+        Bal_PopCorr(:,iSlot), Error )
+    IF ( Error /= 0 ) THEN
+      ReasonCode = iReason_NumberBlock
+      RETURN
+    END IF
 
-    DO iBin = 1, Work%nBins
-      IF ( Work%PopulationCorrection(iBin) == Zero ) CYCLE
-      Work%PrimitiveStep(1,iBin)   = Work%PrimitiveStep(1,iBin)   + Work%PopulationCorrection(iBin)
-      Work%PrimitiveStep(2:4,iBin) = Work%PrimitiveStep(2:4,iBin) + Work%FluxRatio(:,iBin) * Work%PopulationCorrection(iBin)
-      Work%Proposal(1,iBin)        = Work%Proposal(1,iBin)        + Work%PopulationCorrection(iBin)
-      Work%Proposal(2:4,iBin)      = Work%Proposal(2:4,iBin)      + Work%FluxRatio(:,iBin) * Work%PopulationCorrection(iBin)
-      Work%ProposalDeparture(iBin) = Work%ProposalDeparture(iBin) + Work%PopulationCorrection(iBin)
-      NativeCorr                   = Work%NativeDensityFactor(:,iBin) * Work%PopulationCorrection(iBin)
-      Work%NativeStep(:,iBin)      = Work%NativeStep(:,iBin)      + NativeCorr
-      Work%ProposalNative(:,iBin)  = Work%ProposalNative(:,iBin)  + NativeCorr
-      IF ( Work%Proposal(1,iBin) == Zero ) THEN
-        Work%Proposal(2:4,iBin)     = Zero
-        Work%PrimitiveStep(:,iBin)  = -Work%PrimitiveBefore(:,iBin)
-        Work%ProposalNative(:,iBin) = -Work%Incoming%Native(:,iBin)
-        Work%NativeStep(:,iBin)     = Work%ProposalNative(:,iBin) - Work%NativeChange(:,iBin)
+    DO iBin = 1, nBins
+      IF ( Bal_PopCorr(iBin,iSlot) == Zero ) CYCLE
+      Bal_PrimStep(1,iBin,iSlot)      = Bal_PrimStep(1,iBin,iSlot)      + Bal_PopCorr(iBin,iSlot)
+      Bal_PrimStep(2:4,iBin,iSlot)    = Bal_PrimStep(2:4,iBin,iSlot)    + Bal_FluxRatio(:,iBin,iSlot) * Bal_PopCorr(iBin,iSlot)
+      Bal_Proposal(1,iBin,iSlot)      = Bal_Proposal(1,iBin,iSlot)      + Bal_PopCorr(iBin,iSlot)
+      Bal_Proposal(2:4,iBin,iSlot)    = Bal_Proposal(2:4,iBin,iSlot)    + Bal_FluxRatio(:,iBin,iSlot) * Bal_PopCorr(iBin,iSlot)
+      Bal_ProposalDep(iBin,iSlot)     = Bal_ProposalDep(iBin,iSlot)     + Bal_PopCorr(iBin,iSlot)
+      NativeCorr                      = Bal_NativeDensFac(:,iBin,iSlot) * Bal_PopCorr(iBin,iSlot)
+      Bal_NativeStep(:,iBin,iSlot)    = Bal_NativeStep(:,iBin,iSlot)    + NativeCorr
+      Bal_ProposalNative(:,iBin,iSlot)= Bal_ProposalNative(:,iBin,iSlot)+ NativeCorr
+      IF ( Bal_Proposal(1,iBin,iSlot) == Zero ) THEN
+        Bal_Proposal(2:4,iBin,iSlot)     = Zero
+        Bal_PrimStep(:,iBin,iSlot)       = -Bal_PrimBefore(:,iBin,iSlot)
+        Bal_ProposalNative(:,iBin,iSlot) = -Bal_IncNative(:,iBin,iSlot)
+        Bal_NativeStep(:,iBin,iSlot)     = Bal_ProposalNative(:,iBin,iSlot) - Bal_NativeChange(:,iBin,iSlot)
       END IF
-      Work%ProposalChange(:,iBin) = Work%PhysicalState%Change(:,iBin) + Work%PrimitiveStep(:,iBin)
+      Bal_ProposalChange(:,iBin,iSlot) = Bal_PrimChange(:,iBin,iSlot) + Bal_PrimStep(:,iBin,iSlot)
     END DO
 
     CALL CorrectSharedLeptonExchange &
-      ( Stage, Work%Evaluation%Rates, Work%Evaluation%Point, Stage%dt, Stage%Cap, Work%NumberFactor, &
-        Work%Residual%Radiation(1,:), Work%Proposal(1,:), Work%ProposalNative(1,:), Work%ProposalDeparture, &
-        Work, Work%PopulationCorrection, FamilyChg, Error, Reason, &
-        MuonResponse_Option=MuonResp, MuonChange_Option=Work%State(Work%FamilyOffset+2) )
+      ( iSlot, nEnergy, nSpecies, Enabled, dt, Cap, &
+        nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasFlavor, &
+        PreserveIMDProd, HasCombined, HasAnyFlavScat, &
+        Bal_NumW(:,iSlot), Bal_NumberFactor(:,iSlot), Bal_RadResidual(1,:,iSlot), &
+        Bal_Proposal(1,:,iSlot), Bal_ProposalNative(1,:,iSlot), Bal_ProposalDep(:,iSlot), &
+        MuonResp, Bal_State(Bal_FamOff + 2, iSlot), &
+        Bal_PopCorr(:,iSlot), FamilyChg, Error, ReasonCode )
     IF ( Error /= 0 ) RETURN
 
     NativeMom = Zero
-    DensChg = Zero
+    DensChg   = Zero
     DensAfter = Zero
-    DO iBin = 1, Work%nBins
-      NativeCorr                  = Work%NativeDensityFactor(:,iBin) * Work%PopulationCorrection(iBin)
-      Work%ProposalNative(:,iBin) = Work%ProposalNative(:,iBin) + NativeCorr
-      Work%NativeStep(:,iBin)     = Work%NativeStep(:,iBin)     + NativeCorr
-      IF ( Work%Proposal(1,iBin) + Work%PopulationCorrection(iBin) == Zero ) THEN
-        Work%ProposalNative(:,iBin) = -Work%Incoming%Native(:,iBin)
-        Work%NativeStep(2:4,iBin)   = Work%ProposalNative(2:4,iBin) - Work%NativeChange(2:4,iBin)
+    DO iBin = 1, nBins
+      NativeCorr                       = Bal_NativeDensFac(:,iBin,iSlot) * Bal_PopCorr(iBin,iSlot)
+      Bal_ProposalNative(:,iBin,iSlot) = Bal_ProposalNative(:,iBin,iSlot) + NativeCorr
+      Bal_NativeStep(:,iBin,iSlot)     = Bal_NativeStep(:,iBin,iSlot)     + NativeCorr
+      IF ( Bal_Proposal(1,iBin,iSlot) + Bal_PopCorr(iBin,iSlot) == Zero ) THEN
+        Bal_ProposalNative(:,iBin,iSlot) = -Bal_IncNative(:,iBin,iSlot)
+        Bal_NativeStep(2:4,iBin,iSlot)   = Bal_ProposalNative(2:4,iBin,iSlot) - Bal_NativeChange(2:4,iBin,iSlot)
       END IF
-      DensChg   = DensChg   + Stage%EnergyWeights(iBin) * ( Work%PrimitiveStep(1,iBin) + Work%PopulationCorrection(iBin) )
-      DensAfter = DensAfter + Stage%EnergyWeights(iBin) * ( Work%Proposal(1,iBin)      + Work%PopulationCorrection(iBin) )
-      NativeMom = NativeMom + Stage%EnergyWeights(iBin) * Work%NativeStep(2:4,iBin)
+      DensChg   = DensChg   + Bal_EnW(iBin,iSlot) * ( Bal_PrimStep(1,iBin,iSlot) + Bal_PopCorr(iBin,iSlot) )
+      DensAfter = DensAfter + Bal_EnW(iBin,iSlot) * ( Bal_Proposal(1,iBin,iSlot) + Bal_PopCorr(iBin,iSlot) )
+      NativeMom = NativeMom + Bal_EnW(iBin,iSlot) * Bal_NativeStep(2:4,iBin,iSlot)
+
+      iRow0 = nNativeMoments * ( iBin - 1 )
+      Bal_MapValue(iRow0 + 1, iSlot) = Bal_ProposalNative(1,iBin,iSlot)
+      Bal_MapValue(iRow0 + 2, iSlot) = Bal_ProposalNative(2,iBin,iSlot)
+      Bal_MapValue(iRow0 + 3, iSlot) = Bal_ProposalNative(3,iBin,iSlot)
+      Bal_MapValue(iRow0 + 4, iSlot) = Bal_ProposalNative(4,iBin,iSlot)
     END DO
 
-    Work%MapValue(1:Work%FamilyOffset)                    = RESHAPE( Work%ProposalNative, [Work%FamilyOffset] )
-    Work%MapValue(Work%FamilyOffset+1:Work%MomentumOffset)= FamilyChg(1:2)
-    Work%MapValue(Work%MomentumOffset+1:Work%nVariables)  = Work%State(Work%MomentumOffset+1:Work%nVariables) &
-      + ( NativeMom + Beta * DensChg - Work%Residual%Conservation(4:6) ) / ( One + DensAfter )
+    Bal_MapValue(Bal_FamOff+1:Bal_MomOff, iSlot) = FamilyChg(1:2)
+    Bal_MapValue(Bal_MomOff+1:Bal_nVar, iSlot)   = Bal_State(Bal_MomOff+1:Bal_nVar, iSlot) &
+      + ( NativeMom + Beta * DensChg - ResConservation(4:6) ) / ( One + DensAfter )
     DO iComp = 1, 3
-      IF ( .NOT. Stage%ActiveMatter(iComp+3) ) Work%MapValue(Work%MomentumOffset+iComp) = Zero
+      IF ( .NOT. ActiveMatter(iComp + 3) ) Bal_MapValue(Bal_MomOff + iComp, iSlot) = Zero
     END DO
-    Work%MapChange = Work%MapValue - Work%State
-    Error = 0
-    Reason = ''
+    Bal_MapChange(:,iSlot) = Bal_MapValue(:,iSlot) - Bal_State(:,iSlot)
+    Error      = 0
+    ReasonCode = iReason_OK
   END SUBROUTINE FormConservedMap
 
 
   SUBROUTINE ComputeCappedRadiationLoss &
     ( NativeIncoming, DnuBefore, InuBefore, PressureBefore, Beta, TimeStep, DnuMax, &
-      Production, NumberLoss, FluxLoss, DnuProposal, InuProposal, Error, &
-      NativeResidual_Option, PrimitiveChange_Option )
+      Production, NumberLoss, FluxLoss, NativeResidual, &
+      DnuProposal, InuProposal, PrimitiveChange, Error )
     ! Frozen-coefficient positive capped-loss update (sec:couplednative).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    REAL(DP), INTENT(in)            :: NativeIncoming(4), DnuBefore, InuBefore(3), PressureBefore(3,3), Beta(3)
-    REAL(DP), INTENT(in)            :: TimeStep, DnuMax, Production, NumberLoss, FluxLoss
-    REAL(DP), INTENT(out)           :: DnuProposal, InuProposal(3)
-    INTEGER,  INTENT(out)           :: Error
-    REAL(DP), INTENT(in),  OPTIONAL :: NativeResidual_Option(4)
-    REAL(DP), INTENT(out), OPTIONAL :: PrimitiveChange_Option(4)
+    REAL(DP), INTENT(in)  :: NativeIncoming(4), DnuBefore, InuBefore(3), PressureBefore(3,3), Beta(3)
+    REAL(DP), INTENT(in)  :: TimeStep, DnuMax, Production, NumberLoss, FluxLoss, NativeResidual(4)
+    REAL(DP), INTENT(out) :: DnuProposal, InuProposal(3), PrimitiveChange(4)
+    INTEGER,  INTENT(out) :: Error
 
     INTEGER  :: iComp
     REAL(DP) :: BetaNorm, FluxNorm, VelRel, NumRHS, FluxRHS(3), ImpNumLoss, ImpFluxLoss
     REAL(DP) :: CapFrac, CapFracChg, DensChg, NumChgRHS, CapDist
 
-    Error = 1
-    DnuProposal = Zero
-    InuProposal = Zero
-    IF ( PRESENT( NativeResidual_Option ) .NEQV. PRESENT( PrimitiveChange_Option ) ) RETURN
+    Error           = 1
+    DnuProposal     = Zero
+    InuProposal     = Zero
+    PrimitiveChange = Zero
     IF ( .NOT. ( TimeStep >= Zero .AND. DnuMax > Zero .AND. DnuMax <= One ) ) RETURN
     IF ( .NOT. ( Production >= Zero .AND. NumberLoss >= Zero .AND. FluxLoss >= NumberLoss ) ) RETURN
     CALL VectorNorm2_Kernel( 3, Beta, 1, BetaNorm )
@@ -1654,9 +1786,11 @@ CONTAINS
     CALL VectorNorm2_Kernel( 3, InuBefore, 1, FluxNorm )
     IF ( .NOT. ( DnuBefore >= FluxNorm ) ) RETURN
 
-    VelRel  = One / ( One + BetaNorm )
-    NumRHS  = ( One - VelRel ) * DnuBefore + VelRel * ( NativeIncoming(1) - DOT_PRODUCT( Beta, InuBefore ) + TimeStep * Production )
-    FluxRHS = ( One - VelRel ) * InuBefore + VelRel * ( NativeIncoming(2:4) - MATMUL( PressureBefore, Beta ) )
+    VelRel      = One / ( One + BetaNorm )
+    NumRHS      = ( One - VelRel ) * DnuBefore &
+                  + VelRel * ( NativeIncoming(1) - DOT_PRODUCT( Beta, InuBefore ) + TimeStep * Production )
+    FluxRHS     = ( One - VelRel ) * InuBefore &
+                  + VelRel * ( NativeIncoming(2:4) - MATMUL( PressureBefore, Beta ) )
     ImpNumLoss  = VelRel * TimeStep * NumberLoss
     ImpFluxLoss = VelRel * TimeStep * FluxLoss
 
@@ -1677,38 +1811,36 @@ CONTAINS
     CALL VectorNorm2_Kernel( 3, InuProposal, 1, FluxNorm )
     IF ( .NOT. ( DnuProposal >= FluxNorm ) ) RETURN
 
-    IF ( PRESENT( NativeResidual_Option ) ) THEN
-      NumChgRHS = -VelRel * NativeResidual_Option(1)
-      CapDist   = DnuMax - DnuBefore
-      IF ( DnuBefore <= DnuMax ) THEN
-        DensChg = NumChgRHS / ( One + ImpNumLoss )
-        IF ( DensChg > CapDist ) DensChg = CapDist + ( NumChgRHS - ( One + ImpNumLoss ) * CapDist )
-      ELSE
-        DensChg = NumChgRHS
-        IF ( DensChg < CapDist ) DensChg = CapDist + ( NumChgRHS - CapDist ) / ( One + ImpNumLoss )
-      END IF
-
-      CapFracChg = Zero
-      CapFrac = One
-      IF ( DnuBefore > DnuMax ) THEN
-        IF ( DensChg >= CapDist ) THEN
-          CapFrac    = DnuMax / ( DnuBefore + DensChg )
-          CapFracChg = -( DensChg / ( DnuBefore + DensChg ) ) * ( DnuMax / DnuBefore )
-        ELSE
-          CapFracChg = ( DnuBefore - DnuMax ) / DnuBefore
-        END IF
-      ELSE IF ( DensChg > CapDist ) THEN
-        CapFrac    = DnuMax / ( DnuMax + ( DensChg - CapDist ) )
-        CapFracChg = -( DensChg - CapDist ) / ( DnuMax + ( DensChg - CapDist ) )
-      END IF
-
-      PrimitiveChange_Option(1)   = DensChg
-      PrimitiveChange_Option(2:4) = -VelRel * ( NativeResidual_Option(2:4) + TimeStep * FluxLoss * CapFracChg * InuBefore ) &
-                                    / ( One + ImpFluxLoss * CapFrac )
-      DO iComp = 1, 4
-        IF ( .NOT. IsFiniteDP( PrimitiveChange_Option(iComp) ) ) RETURN
-      END DO
+    NumChgRHS = -VelRel * NativeResidual(1)
+    CapDist   = DnuMax - DnuBefore
+    IF ( DnuBefore <= DnuMax ) THEN
+      DensChg = NumChgRHS / ( One + ImpNumLoss )
+      IF ( DensChg > CapDist ) DensChg = CapDist + ( NumChgRHS - ( One + ImpNumLoss ) * CapDist )
+    ELSE
+      DensChg = NumChgRHS
+      IF ( DensChg < CapDist ) DensChg = CapDist + ( NumChgRHS - CapDist ) / ( One + ImpNumLoss )
     END IF
+
+    CapFracChg = Zero
+    CapFrac    = One
+    IF ( DnuBefore > DnuMax ) THEN
+      IF ( DensChg >= CapDist ) THEN
+        CapFrac    = DnuMax / ( DnuBefore + DensChg )
+        CapFracChg = -( DensChg / ( DnuBefore + DensChg ) ) * ( DnuMax / DnuBefore )
+      ELSE
+        CapFracChg = ( DnuBefore - DnuMax ) / DnuBefore
+      END IF
+    ELSE IF ( DensChg > CapDist ) THEN
+      CapFrac    = DnuMax / ( DnuMax + ( DensChg - CapDist ) )
+      CapFracChg = -( DensChg - CapDist ) / ( DnuMax + ( DensChg - CapDist ) )
+    END IF
+
+    PrimitiveChange(1)   = DensChg
+    PrimitiveChange(2:4) = -VelRel * ( NativeResidual(2:4) + TimeStep * FluxLoss * CapFracChg * InuBefore ) &
+                           / ( One + ImpFluxLoss * CapFrac )
+    DO iComp = 1, 4
+      IF ( .NOT. IsFiniteDP( PrimitiveChange(iComp) ) ) RETURN
+    END DO
     Error = 0
   END SUBROUTINE ComputeCappedRadiationLoss
 
@@ -1735,9 +1867,9 @@ CONTAINS
       RETURN
     END IF
 
-    LocC = ConstantValue
-    LocL = LinearValue
-    LocQ = QuadraticValue
+    LocC   = ConstantValue
+    LocL   = LinearValue
+    LocQ   = QuadraticValue
     ScaleC = MAX( ABS( LocC ), ABS( LocL ), ABS( LocQ ) )
     IF ( ScaleC < TINY( One ) ) THEN
       LocC = LocC / ScaleC
@@ -1755,9 +1887,9 @@ CONTAINS
       RootFraction = ( CMag / RScale ) / ( Half * ( LocL / RScale ) + HYPOT( ( Half * LocL ) / RScale, GMean / RScale ) )
     ELSE IF ( LocQ < Zero ) THEN
       IF ( CMag > LocL .OR. -LocQ > LocL - CMag ) RETURN
-      LocC = LocC / LocL
-      LocQ = LocQ / LocL
-      Disc = One - Four * LocQ * LocC
+      LocC  = LocC / LocL
+      LocQ  = LocQ / LocL
+      Disc  = One - Four * LocQ * LocC
       Error = 2
       IF ( Disc < Zero ) RETURN
       RootFraction = ( -Two * LocC ) / ( One + SQRT( Disc ) )
@@ -1773,67 +1905,71 @@ CONTAINS
 
 
   SUBROUTINE BuildLeptonChargePath &
-    ( nBins, ChargeSign, NumberWeights, NumberFactor, DnuProposal, NativeNumberChange, &
-      Chi, Dnu_0, BinNumberWeight, TimeStep, DnuMax, Breakpoint, ChargeValue, ChargeSlope, &
-      BreakpointBin, BreakpointAtCap, Error, Departure_Option, MaterialResponse_Option, MaterialChange_Option )
-    ! Build sorted piecewise-affine lepton-charge constraint Q(lambda) for one family.
+    ( nFamBins, FamBins, ChargeSign, NumberWeights, NumberFactor, DnuProposal, NativeNumberChange, &
+      Chi, TargetValues, BinNumberWeight, ProposalDeparture, TimeStep, DnuMax, &
+      UseMaterialResponse, MaterialResponse, MaterialChange, &
+      Breakpoint, ChargeValue, ChargeSlope, BreakpointBin, BreakpointAtCap, Error )
+    ! Build sorted piecewise-affine lepton-charge constraint Q(lambda) for one family
+    ! indexed by FamBins(1:nFamBins) with zero vector-subscript temporaries.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)           :: nBins
-    REAL(DP), INTENT(in)           :: ChargeSign(nBins), NumberWeights(nBins), NumberFactor(nBins)
-    REAL(DP), INTENT(in)           :: DnuProposal(nBins), NativeNumberChange(nBins), Chi(nBins), Dnu_0(nBins)
-    REAL(DP), INTENT(in)           :: BinNumberWeight(nBins), TimeStep, DnuMax
-    REAL(DP), INTENT(out)          :: Breakpoint(2*nBins+1), ChargeValue(2*nBins+1), ChargeSlope(2*nBins+2)
-    INTEGER,  INTENT(out)          :: BreakpointBin(2*nBins+1)
-    LOGICAL,  INTENT(out)          :: BreakpointAtCap(2*nBins+1)
-    INTEGER,  INTENT(out)          :: Error
-    REAL(DP), INTENT(in), OPTIONAL :: Departure_Option(nBins), MaterialResponse_Option, MaterialChange_Option
+    INTEGER,  INTENT(in)  :: nFamBins, FamBins(nFamBins)
+    REAL(DP), INTENT(in)  :: ChargeSign(:), NumberWeights(:), NumberFactor(:)
+    REAL(DP), INTENT(in)  :: DnuProposal(:), NativeNumberChange(:), Chi(:), TargetValues(:)
+    REAL(DP), INTENT(in)  :: BinNumberWeight(:), ProposalDeparture(:), TimeStep, DnuMax
+    LOGICAL,  INTENT(in)  :: UseMaterialResponse
+    REAL(DP), INTENT(in)  :: MaterialResponse, MaterialChange
+    REAL(DP), INTENT(out) :: Breakpoint(2*nFamBins+1), ChargeValue(2*nFamBins+1), ChargeSlope(2*nFamBins+2)
+    INTEGER,  INTENT(out) :: BreakpointBin(2*nFamBins+1)
+    LOGICAL,  INTENT(out) :: BreakpointAtCap(2*nFamBins+1)
+    INTEGER,  INTENT(out) :: Error
 
-    INTEGER  :: nBreaks, iBin, iBreak, RefBreak
+    INTEGER  :: nBreaks, iLoc, iBin, iBreak, RefBreak
     REAL(DP) :: PopDir(nMaxStackBins), ActiveSlope(nMaxStackBins), PopBefore, PopAfter, PopChg, PopDep
     REAL(DP) :: ChgTerm, LossSlope, MinAbs, MatResp, ChgW, MatW
 
     Error   = 1
-    nBreaks = 2 * nBins + 1
-    IF ( nBins < 1 .OR. nBins > nMaxStackBins .OR. .NOT. ( TimeStep >= Zero .AND. DnuMax > Zero .AND. DnuMax <= One ) ) RETURN
-    DO iBin = 1, nBins
+    nBreaks = 2 * nFamBins + 1
+    IF ( nFamBins < 1 .OR. nFamBins > nMaxStackBins .OR. .NOT. ( TimeStep >= Zero .AND. DnuMax > Zero .AND. DnuMax <= One ) ) RETURN
+    DO iLoc = 1, nFamBins
+      iBin = FamBins(iLoc)
       IF ( ABS( ChargeSign(iBin) ) /= One .OR. NumberWeights(iBin) <= Zero .OR. NumberFactor(iBin) <= Zero ) RETURN
       IF ( BinNumberWeight(iBin) < Zero .OR. DnuProposal(iBin) < Zero .OR. Chi(iBin) < Zero ) RETURN
     END DO
 
     MatResp = Zero
-    ChgW = One
-    MatW = Zero
-    IF ( PRESENT( MaterialResponse_Option ) .NEQV. PRESENT( MaterialChange_Option ) ) RETURN
-    IF ( PRESENT( MaterialResponse_Option ) ) THEN
-      IF ( MaterialResponse_Option < Zero ) RETURN
-      MatResp = MaterialResponse_Option
+    ChgW    = One
+    MatW    = Zero
+    IF ( UseMaterialResponse ) THEN
+      IF ( MaterialResponse < Zero ) RETURN
+      MatResp = MaterialResponse
       ChgW    = One / ( One + MatResp )
       MatW    = MatResp / ( One + MatResp )
     END IF
 
     Error = 3
-    DO iBin = 1, nBins
+    DO iLoc = 1, nFamBins
+      iBin = FamBins(iLoc)
       IF ( BinNumberWeight(iBin) == Zero ) THEN
-        PopDir(iBin) = Zero
-        Breakpoint(2*iBin-1:2*iBin) = Zero
-        BreakpointBin(2*iBin-1:2*iBin) = 0
-        BreakpointAtCap(2*iBin-1:2*iBin) = .FALSE.
+        PopDir(iLoc)                     = Zero
+        Breakpoint(2*iLoc-1:2*iLoc)      = Zero
+        BreakpointBin(2*iLoc-1:2*iLoc)   = 0
+        BreakpointAtCap(2*iLoc-1:2*iLoc) = .FALSE.
         CYCLE
       END IF
-      PopDir(iBin) = ChargeSign(iBin) * ( BinNumberWeight(iBin) / NumberWeights(iBin) ) / NumberFactor(iBin)
-      IF ( .NOT. IsFiniteDP( PopDir(iBin) ) .OR. PopDir(iBin) == Zero ) RETURN
-      Breakpoint(2*iBin-1) = -DnuProposal(iBin) / PopDir(iBin)
-      Breakpoint(2*iBin)   = ( DnuMax - DnuProposal(iBin) ) / PopDir(iBin)
-      BreakpointBin(2*iBin-1:2*iBin) = iBin
-      BreakpointAtCap(2*iBin-1) = .FALSE.
-      BreakpointAtCap(2*iBin) = .TRUE.
+      PopDir(iLoc) = ChargeSign(iBin) * ( BinNumberWeight(iBin) / NumberWeights(iBin) ) / NumberFactor(iBin)
+      IF ( .NOT. IsFiniteDP( PopDir(iLoc) ) .OR. PopDir(iLoc) == Zero ) RETURN
+      Breakpoint(2*iLoc-1)             = -DnuProposal(iBin) / PopDir(iLoc)
+      Breakpoint(2*iLoc)               = ( DnuMax - DnuProposal(iBin) ) / PopDir(iLoc)
+      BreakpointBin(2*iLoc-1:2*iLoc)   = iLoc
+      BreakpointAtCap(2*iLoc-1)        = .FALSE.
+      BreakpointAtCap(2*iLoc)          = .TRUE.
     END DO
-    Breakpoint(nBreaks) = Zero
-    BreakpointBin(nBreaks) = 0
+    Breakpoint(nBreaks)      = Zero
+    BreakpointBin(nBreaks)   = 0
     BreakpointAtCap(nBreaks) = .FALSE.
     DO iBreak = 1, nBreaks
       IF ( .NOT. IsFiniteDP( Breakpoint(iBreak) ) ) RETURN
@@ -1841,45 +1977,46 @@ CONTAINS
 
     CALL SortBreakpoints( nBreaks, Breakpoint, BreakpointBin, BreakpointAtCap )
 
-    ActiveSlope(1:nBins) = Zero
-    DO iBin = 1, nBins
-      IF ( ChargeSign(iBin) < Zero ) ActiveSlope(iBin) = BinNumberWeight(iBin)
+    ActiveSlope(1:nFamBins) = Zero
+    DO iLoc = 1, nFamBins
+      iBin = FamBins(iLoc)
+      IF ( ChargeSign(iBin) < Zero ) ActiveSlope(iLoc) = BinNumberWeight(iBin)
     END DO
-    ChargeSlope(1) = SUM( ActiveSlope(1:nBins) )
+    ChargeSlope(1) = SUM( ActiveSlope(1:nFamBins) )
     DO iBreak = 1, nBreaks
-      iBin = BreakpointBin(iBreak)
-      IF ( iBin == 0 ) THEN
+      iLoc = BreakpointBin(iBreak)
+      IF ( iLoc == 0 ) THEN
         ChargeSlope(iBreak+1) = ChargeSlope(iBreak)
         CYCLE
       END IF
+      iBin      = FamBins(iLoc)
       LossSlope = TimeStep * Chi(iBin) * ( BinNumberWeight(iBin) / NumberFactor(iBin) )
       IF ( MatResp > Zero ) LossSlope = ChgW * LossSlope
       IF ( BreakpointAtCap(iBreak) ) THEN
-        ActiveSlope(iBin) = BinNumberWeight(iBin) + MERGE( LossSlope, Zero, ChargeSign(iBin) < Zero )
+        ActiveSlope(iLoc) = BinNumberWeight(iBin) + MERGE( LossSlope, Zero, ChargeSign(iBin) < Zero )
       ELSE
-        ActiveSlope(iBin) = MERGE( BinNumberWeight(iBin) + LossSlope, Zero, ChargeSign(iBin) > Zero )
+        ActiveSlope(iLoc) = MERGE( BinNumberWeight(iBin) + LossSlope, Zero, ChargeSign(iBin) > Zero )
       END IF
-      ChargeSlope(iBreak+1) = SUM( ActiveSlope(1:nBins) )
+      ChargeSlope(iBreak+1) = SUM( ActiveSlope(1:nFamBins) )
     END DO
 
     RefBreak = 1
-    MinAbs = ABS( Breakpoint(1) )
+    MinAbs   = ABS( Breakpoint(1) )
     DO iBreak = 2, nBreaks
       IF ( ABS( Breakpoint(iBreak) ) < MinAbs ) THEN
-        MinAbs = ABS( Breakpoint(iBreak) )
+        MinAbs   = ABS( Breakpoint(iBreak) )
         RefBreak = iBreak
       END IF
     END DO
 
     ChargeValue(RefBreak) = Zero
-    DO iBin = 1, nBins
-      PopChg    = MAX( -DnuProposal(iBin), PopDir(iBin) * Breakpoint(RefBreak) )
+    DO iLoc = 1, nFamBins
+      iBin      = FamBins(iLoc)
+      PopChg    = MAX( -DnuProposal(iBin), PopDir(iLoc) * Breakpoint(RefBreak) )
       PopBefore = DnuProposal(iBin) + PopChg
       PopAfter  = MIN( DnuMax, PopBefore )
-      PopDep    = PopAfter - Dnu_0(iBin)
-      IF ( PRESENT( Departure_Option ) ) THEN
-        IF ( PopBefore > Zero .AND. PopBefore < DnuMax ) PopDep = Departure_Option(iBin) + PopChg
-      END IF
+      PopDep    = PopAfter - TargetValues(iBin)
+      IF ( PopBefore > Zero .AND. PopBefore < DnuMax ) PopDep = ProposalDeparture(iBin) + PopChg
       IF ( MatResp > Zero ) THEN
         ChgTerm = NativeNumberChange(iBin) + NumberFactor(iBin) * PopChg + ChgW * ( TimeStep * Chi(iBin) * PopDep )
       ELSE
@@ -1887,7 +2024,7 @@ CONTAINS
       END IF
       ChargeValue(RefBreak) = ChargeValue(RefBreak) + ChargeSign(iBin) * NumberWeights(iBin) * ChgTerm
     END DO
-    IF ( MatResp > Zero ) ChargeValue(RefBreak) = ChargeValue(RefBreak) - MatW * MaterialChange_Option
+    IF ( MatResp > Zero ) ChargeValue(RefBreak) = ChargeValue(RefBreak) - MatW * MaterialChange
 
     DO iBreak = RefBreak + 1, nBreaks
       ChargeValue(iBreak) = ChargeValue(iBreak-1) + ChargeSlope(iBreak) * ( Breakpoint(iBreak) - Breakpoint(iBreak-1) )
@@ -1924,88 +2061,85 @@ CONTAINS
 
     DO iStart = nBreaks / 2, 1, -1
       Parent = iStart
-      PVal = Breakpoint(Parent)
-      PBin = BreakpointBin(Parent)
-      PCap = BreakpointAtCap(Parent)
+      PVal   = Breakpoint(Parent)
+      PBin   = BreakpointBin(Parent)
+      PCap   = BreakpointAtCap(Parent)
       DO WHILE ( 2 * Parent <= nBreaks )
         Child = 2 * Parent
         IF ( Child < nBreaks ) THEN
           IF ( Breakpoint(Child) < Breakpoint(Child+1) ) Child = Child + 1
         END IF
         IF ( PVal >= Breakpoint(Child) ) EXIT
-        Breakpoint(Parent) = Breakpoint(Child)
-        BreakpointBin(Parent) = BreakpointBin(Child)
+        Breakpoint(Parent)      = Breakpoint(Child)
+        BreakpointBin(Parent)   = BreakpointBin(Child)
         BreakpointAtCap(Parent) = BreakpointAtCap(Child)
         Parent = Child
       END DO
-      Breakpoint(Parent) = PVal
-      BreakpointBin(Parent) = PBin
+      Breakpoint(Parent)      = PVal
+      BreakpointBin(Parent)   = PBin
       BreakpointAtCap(Parent) = PCap
     END DO
 
     DO iEnd = nBreaks, 2, -1
-      SwapVal = Breakpoint(1)
-      SwapBin = BreakpointBin(1)
-      SwapCap = BreakpointAtCap(1)
-      Breakpoint(1) = Breakpoint(iEnd)
-      BreakpointBin(1) = BreakpointBin(iEnd)
-      BreakpointAtCap(1) = BreakpointAtCap(iEnd)
-      Breakpoint(iEnd) = SwapVal
-      BreakpointBin(iEnd) = SwapBin
-      BreakpointAtCap(iEnd) = SwapCap
+      SwapVal                 = Breakpoint(1)
+      SwapBin                 = BreakpointBin(1)
+      SwapCap                 = BreakpointAtCap(1)
+      Breakpoint(1)           = Breakpoint(iEnd)
+      BreakpointBin(1)        = BreakpointBin(iEnd)
+      BreakpointAtCap(1)      = BreakpointAtCap(iEnd)
+      Breakpoint(iEnd)        = SwapVal
+      BreakpointBin(iEnd)     = SwapBin
+      BreakpointAtCap(iEnd)   = SwapCap
       Parent = 1
-      PVal = Breakpoint(1)
-      PBin = BreakpointBin(1)
-      PCap = BreakpointAtCap(1)
+      PVal   = Breakpoint(1)
+      PBin   = BreakpointBin(1)
+      PCap   = BreakpointAtCap(1)
       DO WHILE ( 2 * Parent <= iEnd - 1 )
         Child = 2 * Parent
         IF ( Child < iEnd - 1 ) THEN
           IF ( Breakpoint(Child) < Breakpoint(Child+1) ) Child = Child + 1
         END IF
         IF ( PVal >= Breakpoint(Child) ) EXIT
-        Breakpoint(Parent) = Breakpoint(Child)
-        BreakpointBin(Parent) = BreakpointBin(Child)
+        Breakpoint(Parent)      = Breakpoint(Child)
+        BreakpointBin(Parent)   = BreakpointBin(Child)
         BreakpointAtCap(Parent) = BreakpointAtCap(Child)
         Parent = Child
       END DO
-      Breakpoint(Parent) = PVal
-      BreakpointBin(Parent) = PBin
+      Breakpoint(Parent)      = PVal
+      BreakpointBin(Parent)   = PBin
       BreakpointAtCap(Parent) = PCap
     END DO
   END SUBROUTINE SortBreakpoints
 
 
   SUBROUTINE InvertLeptonChargePath &
-    ( nBreaks, Breakpoint, ChargeValue, ChargeSlope, RequestedCharge, &
-      ChargeParameter, InverseSlope, Piece, Error, Increasing_Option )
+    ( nBreaks, Breakpoint, ChargeValue, ChargeSlope, RequestedCharge, Increasing, &
+      ChargeParameter, InverseSlope, Piece, Error )
     ! Algebraic inversion of monotone piecewise-affine charge path Q(lambda).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)           :: nBreaks
-    REAL(DP), INTENT(in)           :: Breakpoint(nBreaks), ChargeValue(nBreaks), ChargeSlope(nBreaks+1), RequestedCharge
-    REAL(DP), INTENT(out)          :: ChargeParameter, InverseSlope
-    INTEGER,  INTENT(out)          :: Piece, Error
-    LOGICAL,  INTENT(in), OPTIONAL :: Increasing_Option
+    INTEGER,  INTENT(in)  :: nBreaks
+    REAL(DP), INTENT(in)  :: Breakpoint(nBreaks), ChargeValue(nBreaks), ChargeSlope(nBreaks+1), RequestedCharge
+    LOGICAL,  INTENT(in)  :: Increasing
+    REAL(DP), INTENT(out) :: ChargeParameter, InverseSlope
+    INTEGER,  INTENT(out) :: Piece, Error
 
-    LOGICAL :: Incr
     INTEGER :: Lo, Hi, Mid, RefBreak
 
-    Error = 1
-    Piece = 0
+    Error           = 1
+    Piece           = 0
     ChargeParameter = Zero
-    InverseSlope = Zero
+    InverseSlope    = Zero
     IF ( nBreaks < 1 ) RETURN
-    Incr = .TRUE.
-    IF ( PRESENT( Increasing_Option ) ) Incr = Increasing_Option
 
     Lo = 0
     Hi = nBreaks + 1
     DO WHILE ( Hi - Lo > 1 )
       Mid = Lo + ( Hi - Lo ) / 2
-      IF ( ChargeValue(Mid) < RequestedCharge .OR. ( Incr .AND. ChargeValue(Mid) == RequestedCharge ) ) THEN
+      IF ( ChargeValue(Mid) < RequestedCharge .OR. ( Increasing .AND. ChargeValue(Mid) == RequestedCharge ) ) THEN
         Lo = Mid
       ELSE
         Hi = Mid
@@ -2033,26 +2167,30 @@ CONTAINS
 
 
   SUBROUTINE CorrectSpeciesNumberMoments &
-    ( Stage, Rates, Point, TimeStep, DnuMax, NumberFactor, NumberLoss, &
-      DnuProposal, NativeNumberChange, ProposalDeparture, Work, PopulationCorrection, Error, Reason )
+    ( iSlot, nEnergy, nSpecies, Enabled, TimeStep, DnuMax, &
+      nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
+      HasCombined, HasAnyPair, HasAnyFlavScat, &
+      NumberWeights, NumberFactor, NumberLoss, DnuProposal, NativeNumberChange, ProposalDeparture, &
+      PopulationCorrection, Error )
     ! Bounded species-resolved 2x2 / EmAb-free quadratic number-moment correction.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(CollisionRatesType),          INTENT(in)    :: Rates
-    TYPE(CollisionPointType),          INTENT(in)    :: Point
-    REAL(DP),                          INTENT(in)    :: TimeStep, DnuMax
-    REAL(DP),                          INTENT(in)    :: NumberFactor(:), NumberLoss(:), DnuProposal(:)
-    REAL(DP),                          INTENT(in)    :: NativeNumberChange(:), ProposalDeparture(:)
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    REAL(DP),                          INTENT(inout) :: PopulationCorrection(:)
-    INTEGER,                           INTENT(out)   :: Error
-    CHARACTER(*),                      INTENT(out)   :: Reason
+    INTEGER,  INTENT(in)    :: iSlot, nEnergy, nSpecies, nGroups
+    INTEGER,  INTENT(in)    :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
+    INTEGER,  INTENT(in)    :: GroupSpecies(nMaxSpecies,nMaxSpecies)
+    LOGICAL,  INTENT(in)    :: Enabled(nCollisionProcesses)
+    LOGICAL,  INTENT(in)    :: GroupHasPair(nMaxSpecies), GroupHasFlavor(nMaxSpecies)
+    LOGICAL,  INTENT(in)    :: HasCombined, HasAnyPair, HasAnyFlavScat
+    REAL(DP), INTENT(in)    :: TimeStep, DnuMax
+    REAL(DP), INTENT(in)    :: NumberWeights(:), NumberFactor(:), NumberLoss(:)
+    REAL(DP), INTENT(in)    :: DnuProposal(:), NativeNumberChange(:), ProposalDeparture(:)
+    REAL(DP), INTENT(inout) :: PopulationCorrection(:)
+    INTEGER,  INTENT(out)   :: Error
 
-    INTEGER  :: iGrp, iLoc, iBin, iS, iPart, iPair, iFlav, iCh, iF, iSlot
+    INTEGER  :: iGrp, iLoc, iBin, iS, iPart, iPair, iFlav, iCh, iF, iSpSlot
     INTEGER  :: nE, nS, iFirst, iLast, iE1, iE2, iS1, iS2, iA, iB, SpIdx(2), LocSlot
     LOGICAL  :: StiffLoss, HaveDir, HasEmAb, HasFlav, StiffFam, HasFamPair, StB
     REAL(DP) :: RelWeight(nMaxSpecies), NumConst, NumLin, NumQuad
@@ -2063,164 +2201,165 @@ CONTAINS
     REAL(DP) :: BaseSlope(2), ColScale(2), BaseFrac(2), PairFrac(2), ScaledDet, SpStep(2)
 
     Error = 0
-    Reason = ''
-    nE = Stage%nEnergy
-    nS = Stage%nSpecies
+    nE    = nEnergy
+    nS    = nSpecies
 
-    DO iGrp = 1, Work%nGroups
-      IF ( .NOT. Work%GroupHasPair(iGrp) ) CYCLE
+    DO iGrp = 1, nGroups
+      IF ( .NOT. GroupHasPair(iGrp) ) CYCLE
       StiffLoss = .FALSE.
-      HasEmAb = .FALSE.
-      HasFlav = Work%GroupHasFlavor(iGrp)
+      HasEmAb   = .FALSE.
+      HasFlav   = GroupHasFlavor(iGrp)
 
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
           IF ( TimeStep * NumberLoss(iBin) > One ) StiffLoss = .TRUE.
-          IF ( Rates%Chi(iBin) > Zero ) HasEmAb = .TRUE.
+          IF ( Bal_Chi(iBin,iSlot) > Zero ) HasEmAb = .TRUE.
         END DO
       END DO
       IF ( .NOT. StiffLoss ) CYCLE
 
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
-          Work%DensityBefore(iBin)    = DnuProposal(iBin) + PopulationCorrection(iBin)
-          Work%CappedPopulation(iBin) = MIN( DnuMax, Work%DensityBefore(iBin) )
-          Work%CappedDeparture(iBin)  = ProposalDeparture(iBin) + PopulationCorrection(iBin)
-          IF ( Work%DensityBefore(iBin) <= Zero )   Work%CappedDeparture(iBin) = -Point%TargetValues(iBin)
-          IF ( Work%DensityBefore(iBin) >= DnuMax ) Work%CappedDeparture(iBin) = DnuMax - Point%TargetValues(iBin)
-          Work%InSterbenz(iBin) = InSterbenzInterval( Work%CappedPopulation(iBin), Point%TargetValues(iBin) )
+          Bal_DensBefore(iBin,iSlot) = DnuProposal(iBin) + PopulationCorrection(iBin)
+          Bal_CapPop(iBin,iSlot)     = MIN( DnuMax, Bal_DensBefore(iBin,iSlot) )
+          Bal_CapDep(iBin,iSlot)     = ProposalDeparture(iBin) + PopulationCorrection(iBin)
+          IF ( Bal_DensBefore(iBin,iSlot) <= Zero )   Bal_CapDep(iBin,iSlot) = -Bal_Target(iBin,iSlot)
+          IF ( Bal_DensBefore(iBin,iSlot) >= DnuMax ) Bal_CapDep(iBin,iSlot) = DnuMax - Bal_Target(iBin,iSlot)
+          Bal_InSterbenz(iBin,iSlot) = InSterbenzInterval( Bal_CapPop(iBin,iSlot), Bal_Target(iBin,iSlot) )
         END DO
       END DO
 
       IF ( HasEmAb .OR. HasFlav ) THEN
         DO iF = 1, nS / 2
-          SpIdx = [ 2 * iF - 1, 2 * iF ]
+          SpIdx(1) = 2 * iF - 1
+          SpIdx(2) = 2 * iF
           StiffFam = .FALSE.
-          FamW = Zero
-          DO iSlot = 1, 2
-            IF ( Work%SpeciesGroup(SpIdx(iSlot)) /= iGrp ) CYCLE
-            DO iBin = (SpIdx(iSlot) - 1) * nE + 1, SpIdx(iSlot) * nE
+          FamW     = Zero
+          DO iSpSlot = 1, 2
+            IF ( SpeciesGroup(SpIdx(iSpSlot)) /= iGrp ) CYCLE
+            DO iBin = (SpIdx(iSpSlot) - 1) * nE + 1, SpIdx(iSpSlot) * nE
               IF ( TimeStep * NumberLoss(iBin) > One ) StiffFam = .TRUE.
-              Work%Direction(iBin) = Zero
-              IF ( Work%DensityBefore(iBin) > Zero .AND. Work%DensityBefore(iBin) < DnuMax ) &
-                Work%Direction(iBin) = Work%DensityBefore(iBin) * ( DnuMax - Work%DensityBefore(iBin) )
-              FamW(iSlot) = FamW(iSlot) + Stage%NumberWeights(iBin) * NumberFactor(iBin) * Work%Direction(iBin)
+              Bal_Dir(iBin,iSlot) = Zero
+              IF ( Bal_DensBefore(iBin,iSlot) > Zero .AND. Bal_DensBefore(iBin,iSlot) < DnuMax ) &
+                Bal_Dir(iBin,iSlot) = Bal_DensBefore(iBin,iSlot) * ( DnuMax - Bal_DensBefore(iBin,iSlot) )
+              FamW(iSpSlot) = FamW(iSpSlot) + NumberWeights(iBin) * NumberFactor(iBin) * Bal_Dir(iBin,iSlot)
             END DO
           END DO
           IF ( .NOT. StiffFam .OR. ALL( FamW <= Zero ) ) CYCLE
 
-          SpRes = Zero
-          NatSlope = Zero
+          SpRes     = Zero
+          NatSlope  = Zero
           EmAbSlope = Zero
           PairSlope = Zero
           FlavSlope = Zero
-          DO iSlot = 1, 2
-            IF ( Work%SpeciesGroup(SpIdx(iSlot)) /= iGrp ) CYCLE
-            DO iBin = (SpIdx(iSlot) - 1) * nE + 1, SpIdx(iSlot) * nE
-              IF ( FamW(iSlot) > Zero ) THEN
-                Work%Direction(iBin) = Work%Direction(iBin) / FamW(iSlot)
+          DO iSpSlot = 1, 2
+            IF ( SpeciesGroup(SpIdx(iSpSlot)) /= iGrp ) CYCLE
+            DO iBin = (SpIdx(iSpSlot) - 1) * nE + 1, SpIdx(iSpSlot) * nE
+              IF ( FamW(iSpSlot) > Zero ) THEN
+                Bal_Dir(iBin,iSlot) = Bal_Dir(iBin,iSlot) / FamW(iSpSlot)
               ELSE
-                Work%Direction(iBin) = Zero
+                Bal_Dir(iBin,iSlot) = Zero
               END IF
-              SpRes(iSlot) = SpRes(iSlot) + Stage%NumberWeights(iBin) * ( NativeNumberChange(iBin) &
-                + NumberFactor(iBin) * PopulationCorrection(iBin) + TimeStep * Rates%Chi(iBin) * Work%CappedDeparture(iBin) )
-              NatSlope(iSlot)  = NatSlope(iSlot)  + Stage%NumberWeights(iBin) * NumberFactor(iBin) * Work%Direction(iBin)
-              EmAbSlope(iSlot) = EmAbSlope(iSlot) + Stage%NumberWeights(iBin) * TimeStep * Rates%Chi(iBin) * Work%Direction(iBin)
+              SpRes(iSpSlot) = SpRes(iSpSlot) + NumberWeights(iBin) * ( NativeNumberChange(iBin) &
+                + NumberFactor(iBin) * PopulationCorrection(iBin) + TimeStep * Bal_Chi(iBin,iSlot) * Bal_CapDep(iBin,iSlot) )
+              NatSlope(iSpSlot)  = NatSlope(iSpSlot)  + NumberWeights(iBin) * NumberFactor(iBin) * Bal_Dir(iBin,iSlot)
+              EmAbSlope(iSpSlot) = EmAbSlope(iSpSlot) + NumberWeights(iBin) * TimeStep * Bal_Chi(iBin,iSlot) * Bal_Dir(iBin,iSlot)
             END DO
           END DO
 
           HasFamPair = .FALSE.
-          IF ( Work%SpeciesGroup(SpIdx(1)) == iGrp ) THEN
+          IF ( SpeciesGroup(SpIdx(1)) == iGrp ) THEN
             iS1 = SpIdx(1)
             iS2 = SpIdx(2)
-            IF ( Rates%HasCombinedRates ) THEN
-              IF ( Rates%HasAnyPair ) THEN
+            IF ( HasCombined ) THEN
+              IF ( HasAnyPair ) THEN
                 HasFamPair = .TRUE.
                 DO iE2 = 1, nE
-                  iB = (iS2 - 1) * nE + iE2
-                  PopB = Work%CappedPopulation(iB)
+                  iB   = (iS2 - 1) * nE + iE2
+                  PopB = Bal_CapPop(iB,iSlot)
                   VacB = One - PopB
-                  TB = Point%TargetValues(iB)
-                  VB = Point%Vacancies(iB)
-                  DepB = Work%CappedDeparture(iB)
-                  StB = Work%InSterbenz(iB)
+                  TB   = Bal_Target(iB,iSlot)
+                  VB   = Bal_Vac(iB,iSlot)
+                  DepB = Bal_CapDep(iB,iSlot)
+                  StB  = Bal_InSterbenz(iB,iSlot)
                   DO iE1 = 1, nE
-                    iA = (iS1 - 1) * nE + iE1
-                    PopA = Work%CappedPopulation(iA)
+                    iA   = (iS1 - 1) * nE + iE1
+                    PopA = Bal_CapPop(iA,iSlot)
                     VacA = One - PopA
-                    Gain = Rates%TotalPairGain(iE1,iE2,iF)
-                    Loss = Rates%TotalPairLoss(iE1,iE2,iF)
-                    Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
-                      Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
-                      Work%CappedDeparture(iA), DepB )
+                    Gain = Bal_TotPairGain(iE1,iE2,iF,iSlot)
+                    Loss = Bal_TotPairLoss(iE1,iE2,iF,iSlot)
+                    Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
+                      Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                      Bal_CapDep(iA,iSlot), DepB )
                     SpRes(1)     = SpRes(1)     - TimeStep * Curr
                     SpRes(2)     = SpRes(2)     - TimeStep * Curr
-                    PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Work%Direction(iA)
-                    PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                    PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Bal_Dir(iA,iSlot)
+                    PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
                   END DO
                 END DO
               END IF
             ELSE
               DO iPair = 1, nPairProcesses
-                IF ( .NOT. Stage%Enabled(PairProcessIDOf(iPair)) ) CYCLE
+                IF ( .NOT. Enabled(PairProcessIDOf(iPair)) ) CYCLE
                 HasFamPair = .TRUE.
                 DO iE2 = 1, nE
-                  iB = (iS2 - 1) * nE + iE2
-                  PopB = Work%CappedPopulation(iB)
+                  iB   = (iS2 - 1) * nE + iE2
+                  PopB = Bal_CapPop(iB,iSlot)
                   VacB = One - PopB
-                  TB = Point%TargetValues(iB)
-                  VB = Point%Vacancies(iB)
-                  DepB = Work%CappedDeparture(iB)
-                  StB = Work%InSterbenz(iB)
+                  TB   = Bal_Target(iB,iSlot)
+                  VB   = Bal_Vac(iB,iSlot)
+                  DepB = Bal_CapDep(iB,iSlot)
+                  StB  = Bal_InSterbenz(iB,iSlot)
                   DO iE1 = 1, nE
-                    iA = (iS1 - 1) * nE + iE1
-                    PopA = Work%CappedPopulation(iA)
+                    iA   = (iS1 - 1) * nE + iE1
+                    PopA = Bal_CapPop(iA,iSlot)
                     VacA = One - PopA
-                    Gain = Rates%PairGain(iE1,iE2,iF,iPair)
-                    Loss = Rates%PairLoss(iE1,iE2,iF,iPair)
-                    Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
-                      Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
-                      Work%CappedDeparture(iA), DepB )
+                    Gain = Bal_PairGain(iE1,iE2,iF,iPair,iSlot)
+                    Loss = Bal_PairLoss(iE1,iE2,iF,iPair,iSlot)
+                    Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
+                      Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                      Bal_CapDep(iA,iSlot), DepB )
                     SpRes(1)     = SpRes(1)     - TimeStep * Curr
                     SpRes(2)     = SpRes(2)     - TimeStep * Curr
-                    PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Work%Direction(iA)
-                    PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                    PairSlope(1) = PairSlope(1) + TimeStep * ( Gain * VacB + Loss * PopB ) * Bal_Dir(iA,iSlot)
+                    PairSlope(2) = PairSlope(2) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
                   END DO
                 END DO
               END DO
             END IF
           END IF
 
-          IF ( Stage%Enabled(iProc_IMD) .AND. iF <= 2 ) THEN
+          IF ( Enabled(iProc_IMD) .AND. iF <= 2 ) THEN
             DO iCh = 1, 2
               iS1 = iCh
               iS2 = 5 - iCh
-              IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+              IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
               HasFamPair = .TRUE.
               LocSlot    = MERGE( iCh, 3 - iCh, iF == 1 )
               DO iE2 = 1, nE
-                iB = (iS2 - 1) * nE + iE2
-                PopB = Work%CappedPopulation(iB)
+                iB   = (iS2 - 1) * nE + iE2
+                PopB = Bal_CapPop(iB,iSlot)
                 VacB = One - PopB
-                TB = Point%TargetValues(iB)
-                VB = Point%Vacancies(iB)
-                DepB = Work%CappedDeparture(iB)
-                StB = Work%InSterbenz(iB)
+                TB   = Bal_Target(iB,iSlot)
+                VB   = Bal_Vac(iB,iSlot)
+                DepB = Bal_CapDep(iB,iSlot)
+                StB  = Bal_InSterbenz(iB,iSlot)
                 DO iE1 = 1, nE
-                  iA = (iS1 - 1) * nE + iE1
-                  PopA = Work%CappedPopulation(iA)
+                  iA   = (iS1 - 1) * nE + iE1
+                  PopA = Bal_CapPop(iA,iSlot)
                   VacA = One - PopA
-                  Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD)
-                  Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD)
-                  Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
-                    Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, Work%CappedDeparture(iA), DepB )
+                  Gain = Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot)
+                  Loss = Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot)
+                  Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
+                    Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                    Bal_CapDep(iA,iSlot), DepB )
                   SpRes(LocSlot) = SpRes(LocSlot) - TimeStep * Curr
                   IF ( iF == 1 ) THEN
-                    FlavSlope(LocSlot) = FlavSlope(LocSlot) + TimeStep * ( Gain * VacB + Loss * PopB ) * Work%Direction(iA)
+                    FlavSlope(LocSlot) = FlavSlope(LocSlot) + TimeStep * ( Gain * VacB + Loss * PopB ) * Bal_Dir(iA,iSlot)
                   ELSE
-                    FlavSlope(LocSlot) = FlavSlope(LocSlot) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                    FlavSlope(LocSlot) = FlavSlope(LocSlot) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
                   END IF
                 END DO
               END DO
@@ -2229,35 +2368,35 @@ CONTAINS
           IF ( .NOT. HasFamPair ) CYCLE
 
           IF ( iF <= 2 ) THEN
-            IF ( Rates%HasCombinedRates ) THEN
-              IF ( Rates%HasAnyFlavScat ) THEN
+            IF ( HasCombined ) THEN
+              IF ( HasAnyFlavScat ) THEN
                 DO iCh = 1, 2
                   iS1 = iCh
                   iS2 = iCh + 2
-                  IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+                  IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
                   DO iE2 = 1, nE
-                    iB = (iS2 - 1) * nE + iE2
-                    PopB = Work%CappedPopulation(iB)
+                    iB   = (iS2 - 1) * nE + iE2
+                    PopB = Bal_CapPop(iB,iSlot)
                     VacB = One - PopB
-                    TB = Point%TargetValues(iB)
-                    VB = Point%Vacancies(iB)
-                    DepB = Work%CappedDeparture(iB)
-                    StB = Work%InSterbenz(iB)
+                    TB   = Bal_Target(iB,iSlot)
+                    VB   = Bal_Vac(iB,iSlot)
+                    DepB = Bal_CapDep(iB,iSlot)
+                    StB  = Bal_InSterbenz(iB,iSlot)
                     DO iE1 = 1, nE
-                      iA = (iS1 - 1) * nE + iE1
-                      PopA = Work%CappedPopulation(iA)
+                      iA   = (iS1 - 1) * nE + iE1
+                      PopA = Bal_CapPop(iA,iSlot)
                       VacA = One - PopA
-                      Gain = Rates%TotalFlavScatGain(iE1,iE2,iCh)
-                      Loss = Rates%TotalFlavScatLoss(iE1,iE2,iCh)
-                      Curr = ComputeReactionCurrent( .FALSE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
-                        Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
-                        Work%CappedDeparture(iA), DepB )
+                      Gain = Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot)
+                      Loss = Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot)
+                      Curr = ComputeReactionCurrent( .FALSE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
+                        Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                        Bal_CapDep(iA,iSlot), DepB )
                       IF ( iF == 1 ) THEN
                         SpRes(iCh)     = SpRes(iCh)     - TimeStep * Curr
-                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Work%Direction(iA)
+                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Bal_Dir(iA,iSlot)
                       ELSE
                         SpRes(iCh)     = SpRes(iCh)     + TimeStep * Curr
-                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
                       END IF
                     END DO
                   END DO
@@ -2265,34 +2404,34 @@ CONTAINS
               END IF
             ELSE
               DO iFlav = 1, 2
-                IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
+                IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
                 DO iCh = 1, 2
                   iS1 = iCh
                   iS2 = iCh + 2
-                  IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+                  IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
                   DO iE2 = 1, nE
-                    iB = (iS2 - 1) * nE + iE2
-                    PopB = Work%CappedPopulation(iB)
+                    iB   = (iS2 - 1) * nE + iE2
+                    PopB = Bal_CapPop(iB,iSlot)
                     VacB = One - PopB
-                    TB = Point%TargetValues(iB)
-                    VB = Point%Vacancies(iB)
-                    DepB = Work%CappedDeparture(iB)
-                    StB = Work%InSterbenz(iB)
+                    TB   = Bal_Target(iB,iSlot)
+                    VB   = Bal_Vac(iB,iSlot)
+                    DepB = Bal_CapDep(iB,iSlot)
+                    StB  = Bal_InSterbenz(iB,iSlot)
                     DO iE1 = 1, nE
-                      iA = (iS1 - 1) * nE + iE1
-                      PopA = Work%CappedPopulation(iA)
+                      iA   = (iS1 - 1) * nE + iE1
+                      PopA = Bal_CapPop(iA,iSlot)
                       VacA = One - PopA
-                      Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
-                      Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
-                      Curr = ComputeReactionCurrent( .FALSE., Work%InSterbenz(iA) .AND. StB, Gain, Loss, &
-                        Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
-                        Work%CappedDeparture(iA), DepB )
+                      Gain = Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot)
+                      Loss = Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot)
+                      Curr = ComputeReactionCurrent( .FALSE., Bal_InSterbenz(iA,iSlot) .AND. StB, Gain, Loss, &
+                        Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                        Bal_CapDep(iA,iSlot), DepB )
                       IF ( iF == 1 ) THEN
                         SpRes(iCh)     = SpRes(iCh)     - TimeStep * Curr
-                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Work%Direction(iA)
+                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * PopB + Loss * VacB ) * Bal_Dir(iA,iSlot)
                       ELSE
                         SpRes(iCh)     = SpRes(iCh)     + TimeStep * Curr
-                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Work%Direction(iB)
+                        FlavSlope(iCh) = FlavSlope(iCh) + TimeStep * ( Gain * VacA + Loss * PopA ) * Bal_Dir(iB,iSlot)
                       END IF
                     END DO
                   END DO
@@ -2301,50 +2440,50 @@ CONTAINS
             END IF
           END IF
 
-          DO iSlot = 1, 2
-            IF ( FamW(iSlot) <= Zero ) THEN
-              BaseSlope(iSlot) = One
-              PairSlope(iSlot) = Zero
-              SpRes(iSlot) = Zero
+          DO iSpSlot = 1, 2
+            IF ( FamW(iSpSlot) <= Zero ) THEN
+              BaseSlope(iSpSlot) = One
+              PairSlope(iSpSlot) = Zero
+              SpRes(iSpSlot)     = Zero
             ELSE
-              BaseSlope(iSlot) = NatSlope(iSlot) + EmAbSlope(iSlot) + FlavSlope(iSlot)
+              BaseSlope(iSpSlot) = NatSlope(iSpSlot) + EmAbSlope(iSpSlot) + FlavSlope(iSpSlot)
             END IF
           END DO
 
           ColScale = BaseSlope + PairSlope
-          Error = 2
-          Reason = 'Invalid species-resolved number moment system.'
+          Error    = 2
           IF ( .NOT. ALL( IsFiniteDP( ColScale ) ) .OR. ANY( ColScale <= Zero ) &
                .OR. .NOT. ALL( IsFiniteDP( SpRes ) ) ) RETURN
           BaseFrac  = BaseSlope / ColScale
-          PairFrac = PairSlope / ColScale
+          PairFrac  = PairSlope / ColScale
           ScaledDet = BaseFrac(1) * BaseFrac(2) + BaseFrac(1) * PairFrac(2) + BaseFrac(2) * PairFrac(1)
           IF ( .NOT. IsFiniteDP( ScaledDet ) .OR. ScaledDet <= Zero ) RETURN
           SpStep(1) = ( ( -SpRes(1) + PairFrac(2) * SpRes(2) ) / ScaledDet ) / ColScale(1)
           SpStep(2) = ( ( -SpRes(2) + PairFrac(1) * SpRes(1) ) / ScaledDet ) / ColScale(2)
           IF ( .NOT. ALL( IsFiniteDP( SpStep ) ) ) RETURN
 
-          DO iSlot = 1, 2
-            IF ( FamW(iSlot) <= Zero .OR. SpStep(iSlot) == Zero ) CYCLE
-            StepSign = MERGE( -One, One, SpStep(iSlot) < Zero )
-            MaxChg   = ABS( SpStep(iSlot) )
-            iFirst   = (SpIdx(iSlot) - 1) * nE + 1
-            iLast = SpIdx(iSlot) * nE
+          DO iSpSlot = 1, 2
+            IF ( FamW(iSpSlot) <= Zero .OR. SpStep(iSpSlot) == Zero ) CYCLE
+            StepSign = MERGE( -One, One, SpStep(iSpSlot) < Zero )
+            MaxChg   = ABS( SpStep(iSpSlot) )
+            iFirst   = (SpIdx(iSpSlot) - 1) * nE + 1
+            iLast    = SpIdx(iSpSlot) * nE
             DO iBin = iFirst, iLast
-              IF ( Work%Direction(iBin) > Zero ) THEN
-                BoundDist = MERGE( Work%DensityBefore(iBin), DnuMax - Work%DensityBefore(iBin), StepSign < Zero )
-                IF ( BoundDist / HUGE( One ) <= Work%Direction(iBin) ) MaxChg = MIN( MaxChg, BoundDist / Work%Direction(iBin) )
+              IF ( Bal_Dir(iBin,iSlot) > Zero ) THEN
+                BoundDist = MERGE( Bal_DensBefore(iBin,iSlot), DnuMax - Bal_DensBefore(iBin,iSlot), StepSign < Zero )
+                IF ( BoundDist / HUGE( One ) <= Bal_Dir(iBin,iSlot) ) &
+                  MaxChg = MIN( MaxChg, BoundDist / Bal_Dir(iBin,iSlot) )
               END IF
             END DO
             IF ( MaxChg == Zero ) CYCLE
-            SpStep(iSlot) = StepSign * MaxChg
+            SpStep(iSpSlot) = StepSign * MaxChg
             DO iBin = iFirst, iLast
-              IF ( Work%Direction(iBin) > Zero ) THEN
-                Work%DensityChange(iBin) = SpStep(iSlot) * Work%Direction(iBin)
-                UpdDens                  = Work%DensityBefore(iBin) + Work%DensityChange(iBin)
-                IF ( UpdDens <= Zero )   Work%DensityChange(iBin) = -Work%DensityBefore(iBin)
-                IF ( UpdDens >= DnuMax ) Work%DensityChange(iBin) = DnuMax - Work%DensityBefore(iBin)
-                PopulationCorrection(iBin) = PopulationCorrection(iBin) + Work%DensityChange(iBin)
+              IF ( Bal_Dir(iBin,iSlot) > Zero ) THEN
+                Bal_DensChg(iBin,iSlot) = SpStep(iSpSlot) * Bal_Dir(iBin,iSlot)
+                UpdDens                 = Bal_DensBefore(iBin,iSlot) + Bal_DensChg(iBin,iSlot)
+                IF ( UpdDens <= Zero )   Bal_DensChg(iBin,iSlot) = -Bal_DensBefore(iBin,iSlot)
+                IF ( UpdDens >= DnuMax ) Bal_DensChg(iBin,iSlot) = DnuMax - Bal_DensBefore(iBin,iSlot)
+                PopulationCorrection(iBin) = PopulationCorrection(iBin) + Bal_DensChg(iBin,iSlot)
               END IF
             END DO
           END DO
@@ -2355,84 +2494,84 @@ CONTAINS
 
       ! EmAb-free, flavor-isolated group: charge-neutral bounded quadratic.
       RelWeight = Zero
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
-          Work%Direction(iBin) = Zero
-          IF ( Work%DensityBefore(iBin) > Zero .AND. Work%DensityBefore(iBin) < DnuMax ) &
-            Work%Direction(iBin) = Work%DensityBefore(iBin) * ( DnuMax - Work%DensityBefore(iBin) )
-          RelWeight(iS) = RelWeight(iS) + Stage%NumberWeights(iBin) * NumberFactor(iBin) * Work%Direction(iBin)
+          Bal_Dir(iBin,iSlot) = Zero
+          IF ( Bal_DensBefore(iBin,iSlot) > Zero .AND. Bal_DensBefore(iBin,iSlot) < DnuMax ) &
+            Bal_Dir(iBin,iSlot) = Bal_DensBefore(iBin,iSlot) * ( DnuMax - Bal_DensBefore(iBin,iSlot) )
+          RelWeight(iS) = RelWeight(iS) + NumberWeights(iBin) * NumberFactor(iBin) * Bal_Dir(iBin,iSlot)
         END DO
       END DO
 
       HaveDir = .FALSE.
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS    = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS    = GroupSpecies(iLoc, iGrp)
         iPart = MERGE( iS - 1, iS + 1, MOD( iS, 2 ) == 0 )
         DO iBin = (iS - 1) * nE + 1, iS * nE
           IF ( RelWeight(iS) > Zero .AND. RelWeight(iPart) > Zero ) THEN
-            Work%Direction(iBin) = Work%Direction(iBin) / RelWeight(iS)
+            Bal_Dir(iBin,iSlot) = Bal_Dir(iBin,iSlot) / RelWeight(iS)
           ELSE
-            Work%Direction(iBin) = Zero
+            Bal_Dir(iBin,iSlot) = Zero
           END IF
-          IF ( Work%Direction(iBin) > Zero ) HaveDir = .TRUE.
+          IF ( Bal_Dir(iBin,iSlot) > Zero ) HaveDir = .TRUE.
         END DO
       END DO
       IF ( .NOT. HaveDir ) CYCLE
 
       NumConst = Zero
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
-          NumConst = NumConst + Stage%NumberWeights(iBin) * ( NativeNumberChange(iBin) &
-            + NumberFactor(iBin) * PopulationCorrection(iBin) + TimeStep * Rates%Chi(iBin) * Work%CappedDeparture(iBin) )
+          NumConst = NumConst + NumberWeights(iBin) * ( NativeNumberChange(iBin) &
+            + NumberFactor(iBin) * PopulationCorrection(iBin) + TimeStep * Bal_Chi(iBin,iSlot) * Bal_CapDep(iBin,iSlot) )
         END DO
       END DO
 
       DO iF = 1, nS / 2
         iS1 = 2 * iF - 1
         iS2 = 2 * iF
-        IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
-        IF ( Rates%HasCombinedRates ) THEN
-          IF ( .NOT. Rates%HasAnyPair ) CYCLE
+        IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+        IF ( HasCombined ) THEN
+          IF ( .NOT. HasAnyPair ) CYCLE
           DO iE2 = 1, nE
-            iB = (iS2 - 1) * nE + iE2
-            PopB = Work%CappedPopulation(iB)
+            iB   = (iS2 - 1) * nE + iE2
+            PopB = Bal_CapPop(iB,iSlot)
             VacB = One - PopB
-            TB = Point%TargetValues(iB)
-            VB = Point%Vacancies(iB)
-            DepB = Work%CappedDeparture(iB)
-            StB = Work%InSterbenz(iB)
+            TB   = Bal_Target(iB,iSlot)
+            VB   = Bal_Vac(iB,iSlot)
+            DepB = Bal_CapDep(iB,iSlot)
+            StB  = Bal_InSterbenz(iB,iSlot)
             DO iE1 = 1, nE
-              iA = (iS1 - 1) * nE + iE1
-              PopA = Work%CappedPopulation(iA)
+              iA   = (iS1 - 1) * nE + iE1
+              PopA = Bal_CapPop(iA,iSlot)
               VacA = One - PopA
-              Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, &
-                Rates%TotalPairGain(iE1,iE2,iF), Rates%TotalPairLoss(iE1,iE2,iF), &
-                Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
-                Work%CappedDeparture(iA), DepB )
+              Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, &
+                Bal_TotPairGain(iE1,iE2,iF,iSlot), Bal_TotPairLoss(iE1,iE2,iF,iSlot), &
+                Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                Bal_CapDep(iA,iSlot), DepB )
               NumConst = NumConst - Two * TimeStep * Curr
             END DO
           END DO
         ELSE
           DO iPair = 1, nPairProcesses
-            IF ( .NOT. Stage%Enabled(PairProcessIDOf(iPair)) ) CYCLE
+            IF ( .NOT. Enabled(PairProcessIDOf(iPair)) ) CYCLE
             DO iE2 = 1, nE
-              iB = (iS2 - 1) * nE + iE2
-              PopB = Work%CappedPopulation(iB)
+              iB   = (iS2 - 1) * nE + iE2
+              PopB = Bal_CapPop(iB,iSlot)
               VacB = One - PopB
-              TB = Point%TargetValues(iB)
-              VB = Point%Vacancies(iB)
-              DepB = Work%CappedDeparture(iB)
-              StB = Work%InSterbenz(iB)
+              TB   = Bal_Target(iB,iSlot)
+              VB   = Bal_Vac(iB,iSlot)
+              DepB = Bal_CapDep(iB,iSlot)
+              StB  = Bal_InSterbenz(iB,iSlot)
               DO iE1 = 1, nE
-                iA = (iS1 - 1) * nE + iE1
-                PopA = Work%CappedPopulation(iA)
+                iA   = (iS1 - 1) * nE + iE1
+                PopA = Bal_CapPop(iA,iSlot)
                 VacA = One - PopA
-                Curr = ComputeReactionCurrent( .TRUE., Work%InSterbenz(iA) .AND. StB, &
-                  Rates%PairGain(iE1,iE2,iF,iPair), Rates%PairLoss(iE1,iE2,iF,iPair), &
-                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
-                  Work%CappedDeparture(iA), DepB )
+                Curr = ComputeReactionCurrent( .TRUE., Bal_InSterbenz(iA,iSlot) .AND. StB, &
+                  Bal_PairGain(iE1,iE2,iF,iPair,iSlot), Bal_PairLoss(iE1,iE2,iF,iPair,iSlot), &
+                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                  Bal_CapDep(iA,iSlot), DepB )
                 NumConst = NumConst - Two * TimeStep * Curr
               END DO
             END DO
@@ -2443,24 +2582,25 @@ CONTAINS
 
       StepSign = MERGE( -One, One, NumConst > Zero )
       MaxChg   = HUGE( One )
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
-          IF ( Work%Direction(iBin) > Zero ) THEN
-            BoundDist = MERGE( Work%DensityBefore(iBin), DnuMax - Work%DensityBefore(iBin), StepSign < Zero )
-            IF ( BoundDist / HUGE( One ) <= Work%Direction(iBin) ) MaxChg = MIN( MaxChg, BoundDist / Work%Direction(iBin) )
+          IF ( Bal_Dir(iBin,iSlot) > Zero ) THEN
+            BoundDist = MERGE( Bal_DensBefore(iBin,iSlot), DnuMax - Bal_DensBefore(iBin,iSlot), StepSign < Zero )
+            IF ( BoundDist / HUGE( One ) <= Bal_Dir(iBin,iSlot) ) &
+              MaxChg = MIN( MaxChg, BoundDist / Bal_Dir(iBin,iSlot) )
           END IF
         END DO
       END DO
       IF ( MaxChg == HUGE( One ) .OR. MaxChg == Zero ) CYCLE
 
       NumLin = Zero
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
-          Work%DensityChange(iBin) = StepSign * MaxChg * Work%Direction(iBin)
-          NumLin = NumLin + Stage%NumberWeights(iBin) * ( NumberFactor(iBin) + TimeStep * Rates%Chi(iBin) ) &
-            * Work%DensityChange(iBin)
+          Bal_DensChg(iBin,iSlot) = StepSign * MaxChg * Bal_Dir(iBin,iSlot)
+          NumLin = NumLin + NumberWeights(iBin) * ( NumberFactor(iBin) + TimeStep * Bal_Chi(iBin,iSlot) ) &
+            * Bal_DensChg(iBin,iSlot)
         END DO
       END DO
 
@@ -2468,21 +2608,21 @@ CONTAINS
       DO iF = 1, nS / 2
         iS1 = 2 * iF - 1
         iS2 = 2 * iF
-        IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
-        IF ( Rates%HasCombinedRates ) THEN
-          IF ( .NOT. Rates%HasAnyPair ) CYCLE
+        IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
+        IF ( HasCombined ) THEN
+          IF ( .NOT. HasAnyPair ) CYCLE
           DO iE2 = 1, nE
-            iB = (iS2 - 1) * nE + iE2
-            PopB = Work%CappedPopulation(iB)
+            iB   = (iS2 - 1) * nE + iE2
+            PopB = Bal_CapPop(iB,iSlot)
             VacB = One - PopB
-            ChgB = Work%DensityChange(iB)
+            ChgB = Bal_DensChg(iB,iSlot)
             DO iE1 = 1, nE
-              iA = (iS1 - 1) * nE + iE1
-              PopA = Work%CappedPopulation(iA)
-              VacA = One - PopA
-              ChgA = Work%DensityChange(iA)
-              Gain = Rates%TotalPairGain(iE1,iE2,iF)
-              Loss = Rates%TotalPairLoss(iE1,iE2,iF)
+              iA       = (iS1 - 1) * nE + iE1
+              PopA     = Bal_CapPop(iA,iSlot)
+              VacA     = One - PopA
+              ChgA     = Bal_DensChg(iA,iSlot)
+              Gain     = Bal_TotPairGain(iE1,iE2,iF,iSlot)
+              Loss     = Bal_TotPairLoss(iE1,iE2,iF,iSlot)
               LinCurr  = -( Gain * VacB + Loss * PopB ) * ChgA - ( Gain * VacA + Loss * PopA ) * ChgB
               QuadCurr = ( Gain - Loss ) * ChgA * ChgB
               NumLin   = NumLin  - Two * TimeStep * LinCurr
@@ -2491,19 +2631,19 @@ CONTAINS
           END DO
         ELSE
           DO iPair = 1, nPairProcesses
-            IF ( .NOT. Stage%Enabled(PairProcessIDOf(iPair)) ) CYCLE
+            IF ( .NOT. Enabled(PairProcessIDOf(iPair)) ) CYCLE
             DO iE2 = 1, nE
-              iB = (iS2 - 1) * nE + iE2
-              PopB = Work%CappedPopulation(iB)
+              iB   = (iS2 - 1) * nE + iE2
+              PopB = Bal_CapPop(iB,iSlot)
               VacB = One - PopB
-              ChgB = Work%DensityChange(iB)
+              ChgB = Bal_DensChg(iB,iSlot)
               DO iE1 = 1, nE
-                iA = (iS1 - 1) * nE + iE1
-                PopA = Work%CappedPopulation(iA)
-                VacA = One - PopA
-                ChgA = Work%DensityChange(iA)
-                Gain = Rates%PairGain(iE1,iE2,iF,iPair)
-                Loss = Rates%PairLoss(iE1,iE2,iF,iPair)
+                iA       = (iS1 - 1) * nE + iE1
+                PopA     = Bal_CapPop(iA,iSlot)
+                VacA     = One - PopA
+                ChgA     = Bal_DensChg(iA,iSlot)
+                Gain     = Bal_PairGain(iE1,iE2,iF,iPair,iSlot)
+                Loss     = Bal_PairLoss(iE1,iE2,iF,iPair,iSlot)
                 LinCurr  = -( Gain * VacB + Loss * PopB ) * ChgA - ( Gain * VacA + Loss * PopA ) * ChgB
                 QuadCurr = ( Gain - Loss ) * ChgA * ChgB
                 NumLin   = NumLin  - Two * TimeStep * LinCurr
@@ -2515,68 +2655,65 @@ CONTAINS
       END DO
 
       ConstV = StepSign * NumConst
-      LinV = StepSign * NumLin
-      QuadV = StepSign * NumQuad
-      Error = 2
-      Reason = 'Invalid bounded total-number moment polynomial.'
+      LinV   = StepSign * NumLin
+      QuadV  = StepSign * NumQuad
+      Error  = 2
       IF ( .NOT. IsFiniteDP( ConstV ) .OR. .NOT. IsFiniteDP( LinV ) .OR. .NOT. IsFiniteDP( QuadV ) ) RETURN
       IF ( ConstV > Zero .OR. LinV <= Zero ) RETURN
 
       NextConstr = ConstV + LinV + QuadV
-      RootFrac = One
+      RootFrac   = One
       IF ( NextConstr > Zero ) THEN
         CALL SolveMonotoneChargeQuadratic( ConstV, LinV, QuadV, RootFrac, Error )
-        IF ( Error /= 0 ) THEN
-          Reason = 'Total-number quadratic failed its bounded physical interval.'
-          RETURN
-        END IF
+        IF ( Error /= 0 ) RETURN
       END IF
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
-          Work%DensityChange(iBin) = RootFrac * Work%DensityChange(iBin)
-          IF ( Work%Direction(iBin) > Zero ) THEN
-            UpdDens = Work%DensityBefore(iBin) + Work%DensityChange(iBin)
-            IF ( UpdDens <= Zero )   Work%DensityChange(iBin) = -Work%DensityBefore(iBin)
-            IF ( UpdDens >= DnuMax ) Work%DensityChange(iBin) = DnuMax - Work%DensityBefore(iBin)
+          Bal_DensChg(iBin,iSlot) = RootFrac * Bal_DensChg(iBin,iSlot)
+          IF ( Bal_Dir(iBin,iSlot) > Zero ) THEN
+            UpdDens = Bal_DensBefore(iBin,iSlot) + Bal_DensChg(iBin,iSlot)
+            IF ( UpdDens <= Zero )   Bal_DensChg(iBin,iSlot) = -Bal_DensBefore(iBin,iSlot)
+            IF ( UpdDens >= DnuMax ) Bal_DensChg(iBin,iSlot) = DnuMax - Bal_DensBefore(iBin,iSlot)
           END IF
-          PopulationCorrection(iBin) = PopulationCorrection(iBin) + Work%DensityChange(iBin)
+          PopulationCorrection(iBin) = PopulationCorrection(iBin) + Bal_DensChg(iBin,iSlot)
         END DO
       END DO
       Error = 0
     END DO
-    Reason = ''
   END SUBROUTINE CorrectSpeciesNumberMoments
 
 
   SUBROUTINE CorrectSharedLeptonExchange &
-    ( Stage, Rates, Point, TimeStep, DnuMax, NumberFactor, NumberResidual, &
-      DnuProposal, NativeNumberChange, ProposalDeparture, Work, PopulationCorrection, &
-      FamilyChange, Error, Reason, MuonResponse_Option, MuonChange_Option )
+    ( iSlot, nEnergy, nSpecies, Enabled, TimeStep, DnuMax, &
+      nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasFlavor, &
+      PreserveIMDProd, HasCombined, HasAnyFlavScat, &
+      NumberWeights, NumberFactor, NumberResidual, DnuProposal, NativeNumberChange, ProposalDeparture, &
+      MuonResponse, MuonChange, PopulationCorrection, FamilyChange, Error, ReasonCode )
     ! Enforce frozen family lepton-charge balance across all reaction groups and
+    ! uncoupled EmAb-only bins via piecewise-affine/quadratic algebraic inversion.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    ! uncoupled EmAb-only bins via piecewise-affine/quadratic algebraic inversion.
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(CollisionRatesType),          INTENT(in)    :: Rates
-    TYPE(CollisionPointType),          INTENT(in)    :: Point
-    REAL(DP),                          INTENT(in)    :: TimeStep, DnuMax
-    REAL(DP),                          INTENT(in)    :: NumberFactor(:), NumberResidual(:), DnuProposal(:)
-    REAL(DP),                          INTENT(in)    :: NativeNumberChange(:), ProposalDeparture(:)
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    REAL(DP),                          INTENT(out)   :: PopulationCorrection(:), FamilyChange(3)
-    INTEGER,                           INTENT(out)   :: Error
-    CHARACTER(*),                      INTENT(out)   :: Reason
-    REAL(DP), OPTIONAL,                INTENT(in)    :: MuonResponse_Option(2), MuonChange_Option
+    INTEGER,  INTENT(in)  :: iSlot, nEnergy, nSpecies, nGroups
+    INTEGER,  INTENT(in)  :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
+    INTEGER,  INTENT(in)  :: GroupSpecies(nMaxSpecies,nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), GroupHasFlavor(nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasCombined, HasAnyFlavScat
+    REAL(DP), INTENT(in)  :: TimeStep, DnuMax
+    REAL(DP), INTENT(in)  :: NumberWeights(:), NumberFactor(:), NumberResidual(:)
+    REAL(DP), INTENT(in)  :: DnuProposal(:), NativeNumberChange(:), ProposalDeparture(:)
+    REAL(DP), INTENT(in)  :: MuonResponse(2), MuonChange
+    REAL(DP), INTENT(out) :: PopulationCorrection(:), FamilyChange(3)
+    INTEGER,  INTENT(out) :: Error, ReasonCode
 
     INTEGER  :: nE, nBins, iGrp, iLoc, iS, iBin, iF, iFlav, iCh, iE1, iE2, nBreaks, Piece
-    INTEGER  :: FamCnt(nTotalFamilies), SingleBreakBin(3)
+    INTEGER  :: FamCnt(nTotalFamilies), SingleBreakBin(3), SingleFamBin(1)
     INTEGER  :: nB1, nB2, i1, i2, s1, s2, nCandBrk, nFinBrk, iLo, iHi, iMid
-    LOGICAL  :: HasFlav, FoundRoot, FlavOvfl, SingleBreakCap(3), Have1, Have2, Pick1
-    REAL(DP) :: MuonResp(2), MuonChg, TotMuonResp, MuonChgFac, FlavSrcW, MuonSrcW
+    LOGICAL  :: HasFlav, FoundRoot, FlavOvfl, SingleBreakCap(3), Have1, Have2, Pick1, UseMatResp
+    REAL(DP) :: TotMuonResp, MuonChgFac, FlavSrcW, MuonSrcW
     REAL(DP) :: MuonSrcRef, MuonSrcNext, MuonDiffStep, MuonCorr, MuonPropChg
     REAL(DP) :: CompSrc(3), Defect(3), ChgParam(3), GrpRes, GrpPopMeas, PopFrac
     REAL(DP) :: InvSlope, FlavBound, ExchLo, ExchHi, BndTerm, Lambda(2), LambdaSlope(2), RefLambda(2)
@@ -2585,138 +2722,120 @@ CONTAINS
     REAL(DP) :: UnbRef, UnbNext, RootFrac, NextExch, ExchW, ConstV, LinV, QuadV, SelExch, BefVal
     REAL(DP) :: SingleBreak(3), SingleVal(3), SingleSlope(4), SingleDep
 
-    Error = 1
-    Reason = 'Balanced lepton exchange requires matching initialized workspace.'
-    MuonResp = Zero
-    MuonChg = Zero
-    IF ( PRESENT( MuonResponse_Option ) .NEQV. PRESENT( MuonChange_Option ) ) RETURN
-    IF ( PRESENT( MuonResponse_Option ) ) THEN
-      IF ( ANY( MuonResponse_Option < Zero ) .OR. .NOT. ALL( IsFiniteDP( MuonResponse_Option ) ) ) RETURN
-      MuonResp = MuonResponse_Option
-      MuonChg = MuonChange_Option
-    END IF
+    Error      = 1
+    ReasonCode = iReason_LeptonInvert
+    IF ( ANY( MuonResponse < Zero ) .OR. .NOT. ALL( IsFiniteDP( MuonResponse ) ) ) RETURN
 
-    nE = Stage%nEnergy
-    nBins = nE * Stage%nSpecies
-    IF ( Work%nBins /= nBins ) RETURN
+    nE    = nEnergy
+    nBins = nE * nSpecies
+    IF ( Bal_nBins /= nBins ) RETURN
 
-    TotMuonResp = MuonResp(1) + MuonResp(2)
-    MuonChgFac  = One + MuonResp(1)
-    FlavSrcW    = MuonChgFac  / ( One + TotMuonResp )
-    MuonSrcW    = MuonResp(2) / ( One + TotMuonResp )
+    TotMuonResp          = MuonResponse(1) + MuonResponse(2)
+    MuonChgFac           = One + MuonResponse(1)
+    FlavSrcW             = MuonChgFac      / ( One + TotMuonResp )
+    MuonSrcW             = MuonResponse(2) / ( One + TotMuonResp )
     PopulationCorrection = Zero
-    FamilyChange = Zero
+    FamilyChange         = Zero
 
     ! 1. Coupled species groups
-    DO iGrp = 1, Work%nGroups
+    DO iGrp = 1, nGroups
       FamCnt = 0
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         iF = ( iS + 1 ) / 2
         DO iBin = (iS - 1) * nE + 1, iS * nE
-          FamCnt(iF) = FamCnt(iF) + 1
-          Work%FamilyBin(FamCnt(iF), iF) = iBin
-          Work%CappedPopulation(iBin)    = MIN( DnuMax, DnuProposal(iBin) )
-          Work%CappedDeparture(iBin)     = ProposalDeparture(iBin)
-          IF ( DnuProposal(iBin) >= DnuMax ) Work%CappedDeparture(iBin) = DnuMax - Point%TargetValues(iBin)
-          IF ( DnuProposal(iBin) == Zero )   Work%CappedDeparture(iBin) = -Point%TargetValues(iBin)
+          FamCnt(iF)                     = FamCnt(iF) + 1
+          Bal_FamBin(FamCnt(iF),iF,iSlot)= iBin
+          Bal_CapPop(iBin,iSlot)         = MIN( DnuMax, DnuProposal(iBin) )
+          Bal_CapDep(iBin,iSlot)         = ProposalDeparture(iBin)
+          IF ( DnuProposal(iBin) >= DnuMax ) Bal_CapDep(iBin,iSlot) = DnuMax - Bal_Target(iBin,iSlot)
+          IF ( DnuProposal(iBin) == Zero )   Bal_CapDep(iBin,iSlot) = -Bal_Target(iBin,iSlot)
         END DO
       END DO
 
-      IF ( ANY( MuonResp > Zero ) .AND. FamCnt(2) > 0 ) THEN
+      IF ( ANY( MuonResponse > Zero ) .AND. FamCnt(2) > 0 ) THEN
         Error = 2
-        Reason = 'Matter response requires a complete muon family in one reaction group.'
         IF ( FamCnt(2) /= 2 * nE ) RETURN
       END IF
 
-      CALL ComputeSharedFamilySources( iGrp, Stage, Rates, Point, Work, CompSrc, Error, Reason )
-      IF ( Error /= 0 ) RETURN
+      CALL ComputeSharedFamilySources &
+        ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, GroupHasFlavor(iGrp), &
+          PreserveIMDProd, HasCombined, HasAnyFlavScat, NumberWeights, CompSrc )
 
-      Defect = -TimeStep * CompSrc
-      GrpRes = Zero
+      Defect     = -TimeStep * CompSrc
+      GrpRes     = Zero
       GrpPopMeas = Zero
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         iF = ( iS + 1 ) / 2
         DO iBin = (iS - 1) * nE + 1, iS * nE
-          Defect(iF) = Defect(iF) + Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) * NativeNumberChange(iBin)
-          GrpRes     = GrpRes     + Stage%NumberWeights(iBin) * ABS( NumberResidual(iBin) )
-          GrpPopMeas = GrpPopMeas + Stage%NumberWeights(iBin) * NumberFactor(iBin) * Work%CappedPopulation(iBin)
+          Defect(iF) = Defect(iF) + Bal_ChargeSign(iBin) * NumberWeights(iBin) * NativeNumberChange(iBin)
+          GrpRes     = GrpRes     + NumberWeights(iBin) * ABS( NumberResidual(iBin) )
+          GrpPopMeas = GrpPopMeas + NumberWeights(iBin) * NumberFactor(iBin) * Bal_CapPop(iBin,iSlot)
         END DO
       END DO
 
-      IF ( ALL( Defect == Zero ) .AND. .NOT. ANY( MuonResp > Zero ) ) THEN
+      IF ( ALL( Defect == Zero ) .AND. .NOT. ANY( MuonResponse > Zero ) ) THEN
         FamilyChange = FamilyChange + TimeStep * CompSrc
         CYCLE
       END IF
 
       GrpRes = MAX( GrpRes, MAXVAL( ABS( Defect ) ) )
-      DO iLoc = 1, Work%GroupSpeciesCount(iGrp)
-        iS = Work%GroupSpecies(iLoc, iGrp)
+      DO iLoc = 1, GroupSpeciesCount(iGrp)
+        iS = GroupSpecies(iLoc, iGrp)
         DO iBin = (iS - 1) * nE + 1, iS * nE
           PopFrac = Zero
           IF ( GrpPopMeas > Zero ) THEN
-            PopFrac = Stage%NumberWeights(iBin) * NumberFactor(iBin) * Work%CappedPopulation(iBin) / GrpPopMeas
+            PopFrac = NumberWeights(iBin) * NumberFactor(iBin) * Bal_CapPop(iBin,iSlot) / GrpPopMeas
           END IF
-          Work%BinNumberWeight(iBin) = Stage%NumberWeights(iBin) * NumberFactor(iBin) &
-            * Point%Occupations(iBin) * ( One - Point%Occupations(iBin) ) + GrpRes * PopFrac
-          Work%BinDirection(iBin) = Work%ChargeSign(iBin) &
-            * ( Work%BinNumberWeight(iBin) / Stage%NumberWeights(iBin) ) / NumberFactor(iBin)
+          Bal_BinNumW(iBin,iSlot) = NumberWeights(iBin) * NumberFactor(iBin) &
+            * Bal_Occ(iBin,iSlot) * ( One - Bal_Occ(iBin,iSlot) ) + GrpRes * PopFrac
+          Bal_BinDir(iBin,iSlot)  = Bal_ChargeSign(iBin) &
+            * ( Bal_BinNumW(iBin,iSlot) / NumberWeights(iBin) ) / NumberFactor(iBin)
         END DO
       END DO
 
       DO iF = 1, nTotalFamilies
         iLoc = FamCnt(iF)
         IF ( iLoc == 0 ) CYCLE
-        ASSOCIATE ( Bins => Work%FamilyBin(1:iLoc, iF) )
-          IF ( iF == 2 .AND. MuonResp(1) > Zero ) THEN
-            CALL BuildLeptonChargePath( iLoc, Work%ChargeSign(Bins), Stage%NumberWeights(Bins), NumberFactor(Bins), &
-              DnuProposal(Bins), NativeNumberChange(Bins), Rates%Chi(Bins), Point%TargetValues(Bins), &
-              Work%BinNumberWeight(Bins), TimeStep, DnuMax, Work%Breakpoint(1:2*iLoc+1,iF), &
-              Work%ChargeValue(1:2*iLoc+1,iF), Work%ChargeSlope(1:2*iLoc+2,iF), Work%BreakpointBin(1:2*iLoc+1,iF), &
-              Work%BreakpointAtCap(1:2*iLoc+1,iF), Error, Departure_Option=ProposalDeparture(Bins), &
-              MaterialResponse_Option=MuonResp(1), MaterialChange_Option=MuonChg )
-          ELSE
-            CALL BuildLeptonChargePath( iLoc, Work%ChargeSign(Bins), Stage%NumberWeights(Bins), NumberFactor(Bins), &
-              DnuProposal(Bins), NativeNumberChange(Bins), Rates%Chi(Bins), Point%TargetValues(Bins), &
-              Work%BinNumberWeight(Bins), TimeStep, DnuMax, Work%Breakpoint(1:2*iLoc+1,iF), &
-              Work%ChargeValue(1:2*iLoc+1,iF), Work%ChargeSlope(1:2*iLoc+2,iF), Work%BreakpointBin(1:2*iLoc+1,iF), &
-              Work%BreakpointAtCap(1:2*iLoc+1,iF), Error, Departure_Option=ProposalDeparture(Bins) )
-          END IF
-        END ASSOCIATE
+        UseMatResp = ( iF == 2 .AND. MuonResponse(1) > Zero )
+        CALL BuildLeptonChargePath &
+          ( iLoc, Bal_FamBin(1:iLoc,iF,iSlot), Bal_ChargeSign, NumberWeights, NumberFactor, &
+            DnuProposal, NativeNumberChange, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
+            Bal_BinNumW(:,iSlot), ProposalDeparture, TimeStep, DnuMax, &
+            UseMatResp, MuonResponse(1), MuonChange, &
+            Bal_Brk(1:2*iLoc+1,iF,iSlot), Bal_ChgVal(1:2*iLoc+1,iF,iSlot), &
+            Bal_ChgSlope(1:2*iLoc+2,iF,iSlot), Bal_BrkBin(1:2*iLoc+1,iF,iSlot), &
+            Bal_BrkCap(1:2*iLoc+1,iF,iSlot), Error )
         IF ( Error /= 0 ) THEN
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-          WRITE(Reason,'(A,I0,A,I0)') 'Charge-path construction failed in group ', iGrp, ', family ', iF
-#else
-          Reason = 'Charge-path construction failed.'
-#endif
+          ReasonCode = iReason_LeptonInvert
           RETURN
         END IF
       END DO
 
-      HasFlav = Work%GroupHasFlavor(iGrp)
+      HasFlav   = GroupHasFlavor(iGrp)
       FlavBound = Zero
-      FlavOvfl = .FALSE.
+      FlavOvfl  = .FALSE.
       IF ( HasFlav ) THEN
         DO iFlav = 1, nFlavProcesses
-          IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) .OR. FlavOvfl ) CYCLE
+          IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) .OR. FlavOvfl ) CYCLE
           DO iCh = 1, 2
-            IF ( Work%SpeciesGroup(iCh) /= iGrp .OR. FlavOvfl ) CYCLE
+            IF ( SpeciesGroup(iCh) /= iGrp .OR. FlavOvfl ) CYCLE
             DO iE2 = 1, nE
               IF ( FlavOvfl ) EXIT
               DO iE1 = 1, nE
-                BndTerm = MAX( Rates%FlavorGain(iE1,iE2,iCh,iFlav), Rates%FlavorLoss(iE1,iE2,iCh,iFlav) )
+                BndTerm = MAX( Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot), Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot) )
                 IF ( TimeStep > One ) THEN
                   IF ( BndTerm > HUGE( One ) / TimeStep ) THEN
                     FlavBound = HUGE( One )
-                    FlavOvfl = .TRUE.
+                    FlavOvfl  = .TRUE.
                     EXIT
                   END IF
                 END IF
                 BndTerm = TimeStep * BndTerm
                 IF ( BndTerm > HUGE( One ) - FlavBound ) THEN
                   FlavBound = HUGE( One )
-                  FlavOvfl = .TRUE.
+                  FlavOvfl  = .TRUE.
                   EXIT
                 END IF
                 FlavBound = FlavBound + BndTerm
@@ -2728,40 +2847,41 @@ CONTAINS
 
       ChgParam = Zero
       IF ( HasFlav ) THEN
-        ExchLo = MERGE( -HUGE( One ), -FlavBound, MuonResp(2) > Zero )
-        ExchHi = MERGE(  HUGE( One ),  FlavBound, MuonResp(2) > Zero )
-        Error = 2
-        Reason = 'Nonrepresentable shared flavor-current interval.'
+        ReasonCode = iReason_FlavorInvert
+        ExchLo = MERGE( -HUGE( One ), -FlavBound, MuonResponse(2) > Zero )
+        ExchHi = MERGE(  HUGE( One ),  FlavBound, MuonResponse(2) > Zero )
+        Error  = 2
         IF ( .NOT. IsFiniteDP( ExchLo ) .OR. .NOT. IsFiniteDP( ExchHi ) ) RETURN
 
         DO iF = 1, 2
           nBreaks = 2 * FamCnt(iF) + 1
           IF ( FamCnt(iF) == 0 ) RETURN
-          IF ( Work%ChargeSlope(1,iF) == Zero ) THEN
-            IF ( iF == 1 ) ExchLo = MAX( ExchLo, Work%ChargeValue(1,iF) )
-            IF ( iF == 2 ) ExchHi = MIN( ExchHi, -MuonChgFac * Work%ChargeValue(1,iF) )
+          IF ( Bal_ChgSlope(1,iF,iSlot) == Zero ) THEN
+            IF ( iF == 1 ) ExchLo = MAX( ExchLo, Bal_ChgVal(1,iF,iSlot) )
+            IF ( iF == 2 ) ExchHi = MIN( ExchHi, -MuonChgFac * Bal_ChgVal(1,iF,iSlot) )
           END IF
-          IF ( Work%ChargeSlope(nBreaks+1,iF) == Zero ) THEN
-            IF ( iF == 1 ) ExchHi = MIN( ExchHi, Work%ChargeValue(nBreaks,iF) )
-            IF ( iF == 2 ) ExchLo = MAX( ExchLo, -MuonChgFac * Work%ChargeValue(nBreaks,iF) )
+          IF ( Bal_ChgSlope(nBreaks+1,iF,iSlot) == Zero ) THEN
+            IF ( iF == 1 ) ExchHi = MIN( ExchHi, Bal_ChgVal(nBreaks,iF,iSlot) )
+            IF ( iF == 2 ) ExchLo = MAX( ExchLo, -MuonChgFac * Bal_ChgVal(nBreaks,iF,iSlot) )
           END IF
         END DO
-        Reason = 'Empty feasible shared flavor-current interval.'
         IF ( ExchLo > ExchHi ) RETURN
 
         CurExch = MAX( ExchLo, MIN( Zero, ExchHi ) )
-        CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                      MuonChgFac, CurExch, .TRUE., Lambda, LambdaSlope, Error, Reason )
+        CALL InvertFlavorChargePaths &
+          ( FamCnt, Bal_Brk(:,:,iSlot), Bal_ChgVal(:,:,iSlot), Bal_ChgSlope(:,:,iSlot), &
+            MuonChgFac, CurExch, .TRUE., Lambda, LambdaSlope, Error )
         IF ( Error /= 0 ) RETURN
-        CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
-          Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
-          TimeStep, DnuMax, Lambda, Work%PopulationReference, MuonResp(2) > Zero, MuonSrcRef )
-        CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
-                                    Work, Work%PopulationReference, Lambda, CurVal, Error, Reason )
-        IF ( Error /= 0 ) RETURN
+        CALL EvaluateFlavorPopulations &
+          ( nBins, FamCnt, Bal_FamBin(:,:,iSlot), DnuProposal, ProposalDeparture, &
+            Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
+            TimeStep, DnuMax, Lambda, Bal_PopRef(:,iSlot), MuonResponse(2) > Zero, MuonSrcRef )
+        CALL EvaluateFlavorCurrent &
+          ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+            DnuProposal, ProposalDeparture, DnuMax, Bal_PopRef(:,iSlot), Lambda, CurVal )
 
-        IF ( MuonResp(2) > Zero ) THEN
-          ConstV = CurExch - FlavSrcW * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChg )
+        IF ( MuonResponse(2) > Zero ) THEN
+          ConstV = CurExch - FlavSrcW * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChange )
         ELSE
           ConstV = CurExch - TimeStep * CurVal
         END IF
@@ -2771,8 +2891,8 @@ CONTAINS
 
         IF ( .NOT. FoundRoot ) THEN
           EndExch = MERGE( ExchLo, ExchHi, ExchDir < Zero )
-          nB1 = 2 * FamCnt(1) + 1
-          nB2 = 2 * FamCnt(2) + 1
+          nB1     = 2 * FamCnt(1) + 1
+          nB2     = 2 * FamCnt(2) + 1
           IF ( ExchDir > Zero ) THEN
             i1 = 1
             s1 = 1
@@ -2786,12 +2906,12 @@ CONTAINS
           END IF
 
           ! Merge the two monotone family breakpoint lists in O(nE) strictly inside (CurExch, EndExch).
-          nCandBrk = 1
-          Work%FlavorBreaks(1) = CurExch
+          nCandBrk                  = 1
+          Bal_FlavBreaks(1,iSlot)   = CurExch
           DO
             Have1 = .FALSE.
             DO WHILE ( i1 >= 1 .AND. i1 <= nB1 )
-              Val1 = Work%ChargeValue(i1, 1)
+              Val1 = Bal_ChgVal(i1,1,iSlot)
               IF ( ExchDir > Zero ) THEN
                 IF ( Val1 <= CurExch ) THEN
                   i1 = i1 + s1
@@ -2815,7 +2935,7 @@ CONTAINS
 
             Have2 = .FALSE.
             DO WHILE ( i2 >= 1 .AND. i2 <= nB2 )
-              Val2 = -MuonChgFac * Work%ChargeValue(i2, 2)
+              Val2 = -MuonChgFac * Bal_ChgVal(i2,2,iSlot)
               IF ( ExchDir > Zero ) THEN
                 IF ( Val2 <= CurExch ) THEN
                   i2 = i2 + s2
@@ -2845,48 +2965,48 @@ CONTAINS
             END IF
             IF ( Pick1 ) THEN
               BrkExch = Val1
-              i1 = i1 + s1
+              i1      = i1 + s1
             ELSE
               BrkExch = Val2
-              i2 = i2 + s2
+              i2      = i2 + s2
             END IF
-            IF ( ( ExchDir > Zero .AND. BrkExch > Work%FlavorBreaks(nCandBrk) ) &
-                 .OR. ( ExchDir < Zero .AND. BrkExch < Work%FlavorBreaks(nCandBrk) ) ) THEN
-              nCandBrk = nCandBrk + 1
-              Work%FlavorBreaks(nCandBrk) = BrkExch
+            IF ( ( ExchDir > Zero .AND. BrkExch > Bal_FlavBreaks(nCandBrk,iSlot) ) &
+                 .OR. ( ExchDir < Zero .AND. BrkExch < Bal_FlavBreaks(nCandBrk,iSlot) ) ) THEN
+              nCandBrk                      = nCandBrk + 1
+              Bal_FlavBreaks(nCandBrk,iSlot) = BrkExch
             END IF
           END DO
-          IF ( ( ExchDir > Zero .AND. EndExch > Work%FlavorBreaks(nCandBrk) ) &
-               .OR. ( ExchDir < Zero .AND. EndExch < Work%FlavorBreaks(nCandBrk) ) ) THEN
-            nCandBrk = nCandBrk + 1
-            Work%FlavorBreaks(nCandBrk) = EndExch
+          IF ( ( ExchDir > Zero .AND. EndExch > Bal_FlavBreaks(nCandBrk,iSlot) ) &
+               .OR. ( ExchDir < Zero .AND. EndExch < Bal_FlavBreaks(nCandBrk,iSlot) ) ) THEN
+            nCandBrk                      = nCandBrk + 1
+            Bal_FlavBreaks(nCandBrk,iSlot) = EndExch
           END IF
 
-          Error  = 2
-          Reason = 'No distinct interval in shared flavor constraint.'
+          Error = 2
           IF ( nCandBrk < 2 ) RETURN
 
           ! Locate the unique bracketed piece [iLo, iHi] using fast-path piece 1
-          ! followed by O(log nE) monotone binary search (EvaluateFlavorCurrent only).
-          iLo = 1
-          iHi = 2
-          NextExch = Work%FlavorBreaks(2)
-          CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                        MuonChgFac, NextExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
+          ! followed by O(log nE) monotone binary search.
+          iLo      = 1
+          iHi      = 2
+          NextExch = Bal_FlavBreaks(2,iSlot)
+          CALL InvertFlavorChargePaths &
+            ( FamCnt, Bal_Brk(:,:,iSlot), Bal_ChgVal(:,:,iSlot), Bal_ChgSlope(:,:,iSlot), &
+              MuonChgFac, NextExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error )
           IF ( Error /= 0 ) RETURN
-          CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
-            Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
-            TimeStep, DnuMax, Lambda, Work%PopulationNext, MuonResp(2) > Zero, MuonSrcNext )
-          CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
-                                      Work, Work%PopulationNext, Lambda, NextCur, Error, Reason )
-          IF ( Error /= 0 ) RETURN
-          IF ( MuonResp(2) > Zero ) THEN
-            NextConstr = ExchDir * ( NextExch - FlavSrcW * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext - MuonChg ) )
+          CALL EvaluateFlavorPopulations &
+            ( nBins, FamCnt, Bal_FamBin(:,:,iSlot), DnuProposal, ProposalDeparture, &
+              Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
+              TimeStep, DnuMax, Lambda, Bal_PopNext(:,iSlot), MuonResponse(2) > Zero, MuonSrcNext )
+          CALL EvaluateFlavorCurrent &
+            ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+              DnuProposal, ProposalDeparture, DnuMax, Bal_PopNext(:,iSlot), Lambda, NextCur )
+          IF ( MuonResponse(2) > Zero ) THEN
+            NextConstr = ExchDir * ( NextExch - FlavSrcW * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext - MuonChange ) )
           ELSE
             NextConstr = ExchDir * ( NextExch - TimeStep * NextCur )
           END IF
-          Error  = 2
-          Reason = 'Invalid local shared flavor polynomial.'
+          Error = 2
           IF ( .NOT. IsFiniteDP( NextConstr ) ) RETURN
 
           IF ( NextConstr < Zero ) THEN
@@ -2894,27 +3014,27 @@ CONTAINS
               FoundRoot = .FALSE.
             ELSE
               nFinBrk = nCandBrk
-              IF ( ABS( Work%FlavorBreaks(nCandBrk) ) == HUGE( One ) .AND. nCandBrk >= 3 ) nFinBrk = nCandBrk - 1
+              IF ( ABS( Bal_FlavBreaks(nCandBrk,iSlot) ) == HUGE( One ) .AND. nCandBrk >= 3 ) nFinBrk = nCandBrk - 1
 
-              ! Check upper finite endpoint before binary searching [2, nFinBrk].
               IF ( nFinBrk > 2 ) THEN
-                MidExch = Work%FlavorBreaks(nFinBrk)
-                CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                              MuonChgFac, MidExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
+                MidExch = Bal_FlavBreaks(nFinBrk,iSlot)
+                CALL InvertFlavorChargePaths &
+                  ( FamCnt, Bal_Brk(:,:,iSlot), Bal_ChgVal(:,:,iSlot), Bal_ChgSlope(:,:,iSlot), &
+                    MuonChgFac, MidExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error )
                 IF ( Error /= 0 ) RETURN
-                CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
-                  Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
-                  TimeStep, DnuMax, Lambda, Work%PopulationNext, MuonResp(2) > Zero, MuonSrcMid )
-                CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
-                                            Work, Work%PopulationNext, Lambda, MidCur, Error, Reason )
-                IF ( Error /= 0 ) RETURN
-                IF ( MuonResp(2) > Zero ) THEN
-                  MidConstr = ExchDir * ( MidExch - FlavSrcW * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid - MuonChg ) )
+                CALL EvaluateFlavorPopulations &
+                  ( nBins, FamCnt, Bal_FamBin(:,:,iSlot), DnuProposal, ProposalDeparture, &
+                    Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
+                    TimeStep, DnuMax, Lambda, Bal_PopNext(:,iSlot), MuonResponse(2) > Zero, MuonSrcMid )
+                CALL EvaluateFlavorCurrent &
+                  ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                    DnuProposal, ProposalDeparture, DnuMax, Bal_PopNext(:,iSlot), Lambda, MidCur )
+                IF ( MuonResponse(2) > Zero ) THEN
+                  MidConstr = ExchDir * ( MidExch - FlavSrcW * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid - MuonChange ) )
                 ELSE
                   MidConstr = ExchDir * ( MidExch - TimeStep * MidCur )
                 END IF
-                Error  = 2
-                Reason = 'Invalid local shared flavor polynomial.'
+                Error = 2
                 IF ( .NOT. IsFiniteDP( MidConstr ) ) RETURN
               ELSE
                 MidConstr = NextConstr
@@ -2925,23 +3045,24 @@ CONTAINS
                 iHi = nFinBrk
                 DO WHILE ( iHi - iLo > 1 )
                   iMid    = ( iLo + iHi ) / 2
-                  MidExch = Work%FlavorBreaks(iMid)
-                  CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                                MuonChgFac, MidExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
+                  MidExch = Bal_FlavBreaks(iMid,iSlot)
+                  CALL InvertFlavorChargePaths &
+                    ( FamCnt, Bal_Brk(:,:,iSlot), Bal_ChgVal(:,:,iSlot), Bal_ChgSlope(:,:,iSlot), &
+                      MuonChgFac, MidExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error )
                   IF ( Error /= 0 ) RETURN
-                  CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
-                    Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
-                    TimeStep, DnuMax, Lambda, Work%PopulationNext, MuonResp(2) > Zero, MuonSrcMid )
-                  CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
-                                              Work, Work%PopulationNext, Lambda, MidCur, Error, Reason )
-                  IF ( Error /= 0 ) RETURN
-                  IF ( MuonResp(2) > Zero ) THEN
-                    MidConstr = ExchDir * ( MidExch - FlavSrcW * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid - MuonChg ) )
+                  CALL EvaluateFlavorPopulations &
+                    ( nBins, FamCnt, Bal_FamBin(:,:,iSlot), DnuProposal, ProposalDeparture, &
+                      Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
+                      TimeStep, DnuMax, Lambda, Bal_PopNext(:,iSlot), MuonResponse(2) > Zero, MuonSrcMid )
+                  CALL EvaluateFlavorCurrent &
+                    ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                      DnuProposal, ProposalDeparture, DnuMax, Bal_PopNext(:,iSlot), Lambda, MidCur )
+                  IF ( MuonResponse(2) > Zero ) THEN
+                    MidConstr = ExchDir * ( MidExch - FlavSrcW * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid - MuonChange ) )
                   ELSE
                     MidConstr = ExchDir * ( MidExch - TimeStep * MidCur )
                   END IF
-                  Error  = 2
-                  Reason = 'Invalid local shared flavor polynomial.'
+                  Error = 2
                   IF ( .NOT. IsFiniteDP( MidConstr ) ) RETURN
                   IF ( MidConstr >= Zero ) THEN
                     iHi = iMid
@@ -2951,7 +3072,6 @@ CONTAINS
                 END DO
                 FoundRoot = .TRUE.
               ELSE IF ( nFinBrk < nCandBrk ) THEN
-                ! Root lies on the outer unbounded ray [nFinBrk, nCandBrk].
                 iLo       = nFinBrk
                 iHi       = nCandBrk
                 FoundRoot = .TRUE.
@@ -2964,59 +3084,66 @@ CONTAINS
           END IF
 
           IF ( FoundRoot ) THEN
-            CurExch  = Work%FlavorBreaks(iLo)
-            NextExch = Work%FlavorBreaks(iHi)
-            CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                          MuonChgFac, CurExch, ( ExchDir > Zero ), RefLambda, LambdaSlope, Error, Reason )
+            CurExch  = Bal_FlavBreaks(iLo,iSlot)
+            NextExch = Bal_FlavBreaks(iHi,iSlot)
+            CALL InvertFlavorChargePaths &
+              ( FamCnt, Bal_Brk(:,:,iSlot), Bal_ChgVal(:,:,iSlot), Bal_ChgSlope(:,:,iSlot), &
+                MuonChgFac, CurExch, ( ExchDir > Zero ), RefLambda, LambdaSlope, Error )
             IF ( Error /= 0 ) RETURN
             IF ( iLo > 1 ) THEN
-              CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
-                Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
-                TimeStep, DnuMax, RefLambda, Work%PopulationReference, MuonResp(2) > Zero, MuonSrcRef )
-              CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
-                                          Work, Work%PopulationReference, RefLambda, CurVal, Error, Reason )
+              CALL EvaluateFlavorPopulations &
+                ( nBins, FamCnt, Bal_FamBin(:,:,iSlot), DnuProposal, ProposalDeparture, &
+                  Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
+                  TimeStep, DnuMax, RefLambda, Bal_PopRef(:,iSlot), MuonResponse(2) > Zero, MuonSrcRef )
+              CALL EvaluateFlavorCurrent &
+                ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                  DnuProposal, ProposalDeparture, DnuMax, Bal_PopRef(:,iSlot), RefLambda, CurVal )
+              CALL InvertFlavorChargePaths &
+                ( FamCnt, Bal_Brk(:,:,iSlot), Bal_ChgVal(:,:,iSlot), Bal_ChgSlope(:,:,iSlot), &
+                  MuonChgFac, NextExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error )
               IF ( Error /= 0 ) RETURN
-              CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                            MuonChgFac, NextExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error, Reason )
-              IF ( Error /= 0 ) RETURN
-              CALL EvaluateFlavorPopulations( nBins, FamCnt, Work%FamilyBin, DnuProposal, ProposalDeparture, &
-                Work%BinDirection, Work%ChargeSign, Stage%NumberWeights, Rates%Chi, Point%TargetValues, &
-                TimeStep, DnuMax, Lambda, Work%PopulationNext, MuonResp(2) > Zero, MuonSrcNext )
-              CALL EvaluateFlavorCurrent( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
-                                          Work, Work%PopulationNext, Lambda, NextCur, Error, Reason )
-              IF ( Error /= 0 ) RETURN
+              CALL EvaluateFlavorPopulations &
+                ( nBins, FamCnt, Bal_FamBin(:,:,iSlot), DnuProposal, ProposalDeparture, &
+                  Bal_BinDir(:,iSlot), Bal_ChargeSign, NumberWeights, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
+                  TimeStep, DnuMax, Lambda, Bal_PopNext(:,iSlot), MuonResponse(2) > Zero, MuonSrcNext )
+              CALL EvaluateFlavorCurrent &
+                ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                  DnuProposal, ProposalDeparture, DnuMax, Bal_PopNext(:,iSlot), Lambda, NextCur )
             END IF
 
-            Work%PopulationDelta = Zero
+            Bal_PopDelta(:,iSlot) = Zero
             DO iF = 1, 2
               DO iLoc = 1, FamCnt(iF)
-                iBin    = Work%FamilyBin(iLoc, iF)
-                UnbRef  = DnuProposal(iBin) + Work%BinDirection(iBin) * RefLambda(iF)
-                UnbNext = DnuProposal(iBin) + Work%BinDirection(iBin) * Lambda(iF)
-                Work%PopulationDelta(iBin) = Work%PopulationNext(iBin) - Work%PopulationReference(iBin)
+                iBin    = Bal_FamBin(iLoc,iF,iSlot)
+                UnbRef  = DnuProposal(iBin) + Bal_BinDir(iBin,iSlot) * RefLambda(iF)
+                UnbNext = DnuProposal(iBin) + Bal_BinDir(iBin,iSlot) * Lambda(iF)
+                Bal_PopDelta(iBin,iSlot) = Bal_PopNext(iBin,iSlot) - Bal_PopRef(iBin,iSlot)
                 IF ( UnbRef >= Zero .AND. UnbRef <= DnuMax .AND. UnbNext >= Zero .AND. UnbNext <= DnuMax ) &
-                  Work%PopulationDelta(iBin) = Work%BinDirection(iBin) * ( Lambda(iF) - RefLambda(iF) )
+                  Bal_PopDelta(iBin,iSlot) = Bal_BinDir(iBin,iSlot) * ( Lambda(iF) - RefLambda(iF) )
               END DO
             END DO
 
-            CALL EvaluateFlavorFinitePolynomial( iGrp, Stage, Rates, Work, Work%PopulationReference, &
-                                                 Work%PopulationDelta, LinCur, QuadCur )
+            CALL EvaluateFlavorFinitePolynomial &
+              ( iSlot, iGrp, nEnergy, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+                Bal_PopRef(:,iSlot), Bal_PopDelta(:,iSlot), LinCur, QuadCur )
 
-            ExchW = NextExch - CurExch
+            ExchW        = NextExch - CurExch
             MuonDiffStep = Zero
-            IF ( MuonResp(2) > Zero ) THEN
+            IF ( MuonResponse(2) > Zero ) THEN
               DO iLoc = 1, FamCnt(2)
-                iBin    = Work%FamilyBin(iLoc, 2)
-                UnbRef  = DnuProposal(iBin) + Work%BinDirection(iBin) * RefLambda(2)
-                UnbNext = DnuProposal(iBin) + Work%BinDirection(iBin) * Lambda(2)
+                iBin    = Bal_FamBin(iLoc,2,iSlot)
+                UnbRef  = DnuProposal(iBin) + Bal_BinDir(iBin,iSlot) * RefLambda(2)
+                UnbNext = DnuProposal(iBin) + Bal_BinDir(iBin,iSlot) * Lambda(2)
                 BefVal  = MAX( Zero, UnbNext ) - MAX( Zero, UnbRef )
-                IF ( UnbRef >= Zero .AND. UnbNext >= Zero ) BefVal = Work%BinDirection(iBin) * ( Lambda(2) - RefLambda(2) )
-                MuonDiffStep = MuonDiffStep + Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) * NumberFactor(iBin) * BefVal
+                IF ( UnbRef >= Zero .AND. UnbNext >= Zero ) &
+                  BefVal = Bal_BinDir(iBin,iSlot) * ( Lambda(2) - RefLambda(2) )
+                MuonDiffStep = MuonDiffStep + Bal_ChargeSign(iBin) * NumberWeights(iBin) * NumberFactor(iBin) * BefVal
               END DO
-              ConstV     = ExchDir * ( CurExch - FlavSrcW * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChg ) )
-              LinV       = ExchDir * FlavSrcW * ( ExchW - TimeStep * LinCur ) - ExchDir * ( FlavSrcW * MuonResp(2) ) * MuonDiffStep
+              ConstV     = ExchDir * ( CurExch - FlavSrcW * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChange ) )
+              LinV       = ExchDir * FlavSrcW * ( ExchW - TimeStep * LinCur ) &
+                         - ExchDir * ( FlavSrcW * MuonResponse(2) ) * MuonDiffStep
               QuadV      = -ExchDir * FlavSrcW * TimeStep * QuadCur
-              NextConstr = ExchDir * ( NextExch - FlavSrcW * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext - MuonChg ) )
+              NextConstr = ExchDir * ( NextExch - FlavSrcW * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext - MuonChange ) )
             ELSE
               ConstV     = ExchDir * ( CurExch - TimeStep * CurVal )
               LinV       = ExchDir * ( ExchW - TimeStep * LinCur )
@@ -3024,8 +3151,7 @@ CONTAINS
               NextConstr = ExchDir * ( NextExch - TimeStep * NextCur )
             END IF
 
-            Error  = 2
-            Reason = 'Invalid local shared flavor polynomial.'
+            Error = 2
             IF ( .NOT. IsFiniteDP( ConstV ) .OR. .NOT. IsFiniteDP( LinV ) &
                  .OR. .NOT. IsFiniteDP( QuadV ) .OR. .NOT. IsFiniteDP( NextConstr ) ) RETURN
             IF ( ConstV > Zero .OR. LinV <= Zero ) RETURN
@@ -3036,21 +3162,18 @@ CONTAINS
                 RootFrac = One
               ELSE
                 CALL SolveMonotoneChargeQuadratic( ConstV, LinV, QuadV, RootFrac, Error )
-                IF ( Error /= 0 ) THEN
-                  Reason = 'Local shared flavor quadratic failed its unit-interval contract.'
-                  RETURN
-                END IF
+                IF ( Error /= 0 ) RETURN
               END IF
               SelExch = CurExch + RootFrac * ExchW
-              CALL InvertFlavorChargePaths( FamCnt, Work%Breakpoint, Work%ChargeValue, Work%ChargeSlope, &
-                                            MuonChgFac, SelExch, .TRUE., Lambda, LambdaSlope, Error, Reason )
+              CALL InvertFlavorChargePaths &
+                ( FamCnt, Bal_Brk(:,:,iSlot), Bal_ChgVal(:,:,iSlot), Bal_ChgSlope(:,:,iSlot), &
+                  MuonChgFac, SelExch, .TRUE., Lambda, LambdaSlope, Error )
               IF ( Error /= 0 ) RETURN
               ChgParam(1:2) = Lambda
             END IF
           END IF
         END IF
         Error = 2
-        Reason = 'Shared flavor constraint has no bracketed polynomial root.'
         IF ( .NOT. FoundRoot ) RETURN
       END IF
 
@@ -3058,34 +3181,36 @@ CONTAINS
         nBreaks = 2 * FamCnt(iF) + 1
         IF ( FamCnt(iF) == 0 ) CYCLE
         IF ( .NOT. HasFlav .OR. iF == 3 ) THEN
-          CALL InvertLeptonChargePath( nBreaks, Work%Breakpoint(1:nBreaks,iF), Work%ChargeValue(1:nBreaks,iF), &
-                                       Work%ChargeSlope(1:nBreaks+1,iF), Zero, ChgParam(iF), InvSlope, Piece, Error )
+          CALL InvertLeptonChargePath &
+            ( nBreaks, Bal_Brk(1:nBreaks,iF,iSlot), Bal_ChgVal(1:nBreaks,iF,iSlot), &
+              Bal_ChgSlope(1:nBreaks+1,iF,iSlot), Zero, .TRUE., ChgParam(iF), InvSlope, Piece, Error )
           IF ( Error /= 0 ) THEN
-            Reason = 'Neutral/charged-current family constraint cannot be inverted.'
+            ReasonCode = iReason_LeptonInvert
             RETURN
           END IF
         END IF
         DO iLoc = 1, FamCnt(iF)
-          iBin                       = Work%FamilyBin(iLoc, iF)
-          PopulationCorrection(iBin) = Work%BinDirection(iBin) * ChgParam(iF)
+          iBin                       = Bal_FamBin(iLoc,iF,iSlot)
+          PopulationCorrection(iBin) = Bal_BinDir(iBin,iSlot) * ChgParam(iF)
           BefVal                     = DnuProposal(iBin) + PopulationCorrection(iBin)
           IF ( BefVal < Zero ) THEN
             PopulationCorrection(iBin) = -DnuProposal(iBin)
-            BefVal = Zero
+            BefVal                     = Zero
           END IF
-          Work%CappedPopulation(iBin) = MIN( DnuMax, BefVal )
-          Work%CappedDeparture(iBin)  = ProposalDeparture(iBin) + PopulationCorrection(iBin)
-          IF ( BefVal >= DnuMax ) Work%CappedDeparture(iBin) = DnuMax - Point%TargetValues(iBin)
-          IF ( BefVal == Zero )   Work%CappedDeparture(iBin) = -Point%TargetValues(iBin)
+          Bal_CapPop(iBin,iSlot) = MIN( DnuMax, BefVal )
+          Bal_CapDep(iBin,iSlot) = ProposalDeparture(iBin) + PopulationCorrection(iBin)
+          IF ( BefVal >= DnuMax ) Bal_CapDep(iBin,iSlot) = DnuMax - Bal_Target(iBin,iSlot)
+          IF ( BefVal == Zero )   Bal_CapDep(iBin,iSlot) = -Bal_Target(iBin,iSlot)
         END DO
       END DO
 
-      CALL ComputeSharedFamilySources( iGrp, Stage, Rates, Point, Work, CompSrc, Error, Reason )
-      IF ( Error /= 0 ) RETURN
+      CALL ComputeSharedFamilySources &
+        ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, GroupHasFlavor(iGrp), &
+          PreserveIMDProd, HasCombined, HasAnyFlavScat, NumberWeights, CompSrc )
       IF ( TotMuonResp > Zero .AND. FamCnt(2) > 0 ) THEN
-        MuonCorr        = ( TimeStep * CompSrc(2) - MuonChg ) / ( One + TotMuonResp )
-        MuonPropChg     = MuonChg + MuonCorr
-        FamilyChange(1) = FamilyChange(1) + TimeStep * CompSrc(1) + MuonResp(2) * MuonCorr
+        MuonCorr        = ( TimeStep * CompSrc(2) - MuonChange ) / ( One + TotMuonResp )
+        MuonPropChg     = MuonChange + MuonCorr
+        FamilyChange(1) = FamilyChange(1) + TimeStep * CompSrc(1) + MuonResponse(2) * MuonCorr
         FamilyChange(2) = FamilyChange(2) + MuonPropChg
         FamilyChange(3) = FamilyChange(3) + TimeStep * CompSrc(3)
       ELSE
@@ -3094,138 +3219,136 @@ CONTAINS
     END DO
 
     ! 2. Reaction-free (EmAb-only) species bin by bin
-    DO iS = 1, Stage%nSpecies
-      IF ( Work%SpeciesGroup(iS) /= 0 ) CYCLE
+    DO iS = 1, nSpecies
+      IF ( SpeciesGroup(iS) /= 0 ) CYCLE
       iF = ( iS + 1 ) / 2
-      IF ( iF == 2 .AND. ANY( MuonResp > Zero ) ) THEN
-        Error = 2
-        Reason = 'Matter response requires a complete muon family in one reaction group.'
+      IF ( iF == 2 .AND. ANY( MuonResponse > Zero ) ) THEN
+        Error      = 2
+        ReasonCode = iReason_LeptonInvert
         RETURN
       END IF
       DO iBin = (iS - 1) * nE + 1, iS * nE
-        Work%CappedPopulation(iBin) = MIN( DnuMax, DnuProposal(iBin) )
-        SingleDep = ProposalDeparture(iBin)
-        IF ( DnuProposal(iBin) >= DnuMax ) SingleDep = DnuMax - Point%TargetValues(iBin)
-        IF ( DnuProposal(iBin) == Zero )   SingleDep = -Point%TargetValues(iBin)
-        CompSrc(1) = -Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) * Rates%Chi(iBin) * SingleDep
-        Defect(1)  = Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) * NativeNumberChange(iBin) - TimeStep * CompSrc(1)
+        Bal_CapPop(iBin,iSlot) = MIN( DnuMax, DnuProposal(iBin) )
+        SingleDep              = ProposalDeparture(iBin)
+        IF ( DnuProposal(iBin) >= DnuMax ) SingleDep = DnuMax - Bal_Target(iBin,iSlot)
+        IF ( DnuProposal(iBin) == Zero )   SingleDep = -Bal_Target(iBin,iSlot)
+        CompSrc(1) = -Bal_ChargeSign(iBin) * NumberWeights(iBin) * Bal_Chi(iBin,iSlot) * SingleDep
+        Defect(1)  = Bal_ChargeSign(iBin) * NumberWeights(iBin) * NativeNumberChange(iBin) - TimeStep * CompSrc(1)
         IF ( Defect(1) == Zero ) THEN
           FamilyChange(iF) = FamilyChange(iF) + TimeStep * CompSrc(1)
           CYCLE
         END IF
-        GrpRes  = MAX( Stage%NumberWeights(iBin) * ABS( NumberResidual(iBin) ), ABS( Defect(1) ) )
-        PopFrac = MERGE( One, Zero, Work%CappedPopulation(iBin) > Zero )
-        Work%BinNumberWeight(iBin) = Stage%NumberWeights(iBin) * NumberFactor(iBin) &
-          * Point%Occupations(iBin) * ( One - Point%Occupations(iBin) ) + GrpRes * PopFrac
-        Work%BinDirection(iBin) = Work%ChargeSign(iBin) &
-          * ( Work%BinNumberWeight(iBin) / Stage%NumberWeights(iBin) ) / NumberFactor(iBin)
+        GrpRes  = MAX( NumberWeights(iBin) * ABS( NumberResidual(iBin) ), ABS( Defect(1) ) )
+        PopFrac = MERGE( One, Zero, Bal_CapPop(iBin,iSlot) > Zero )
+        Bal_BinNumW(iBin,iSlot) = NumberWeights(iBin) * NumberFactor(iBin) &
+          * Bal_Occ(iBin,iSlot) * ( One - Bal_Occ(iBin,iSlot) ) + GrpRes * PopFrac
+        Bal_BinDir(iBin,iSlot)  = Bal_ChargeSign(iBin) &
+          * ( Bal_BinNumW(iBin,iSlot) / NumberWeights(iBin) ) / NumberFactor(iBin)
 
-        CALL BuildLeptonChargePath( 1, Work%ChargeSign(iBin:iBin), Stage%NumberWeights(iBin:iBin), &
-          NumberFactor(iBin:iBin), DnuProposal(iBin:iBin), NativeNumberChange(iBin:iBin), &
-          Rates%Chi(iBin:iBin), Point%TargetValues(iBin:iBin), Work%BinNumberWeight(iBin:iBin), &
-          TimeStep, DnuMax, SingleBreak, SingleVal, SingleSlope, SingleBreakBin, SingleBreakCap, &
-          Error, Departure_Option=ProposalDeparture(iBin:iBin) )
+        SingleFamBin(1) = iBin
+        CALL BuildLeptonChargePath &
+          ( 1, SingleFamBin, Bal_ChargeSign, NumberWeights, NumberFactor, &
+            DnuProposal, NativeNumberChange, Bal_Chi(:,iSlot), Bal_Target(:,iSlot), &
+            Bal_BinNumW(:,iSlot), ProposalDeparture, TimeStep, DnuMax, &
+            .FALSE., Zero, Zero, &
+            SingleBreak, SingleVal, SingleSlope, SingleBreakBin, SingleBreakCap, Error )
         IF ( Error /= 0 ) THEN
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-          WRITE(Reason,'(A,I0)') 'Single-bin charge path failed in bin ', iBin
-#else
-          Reason = 'Single-bin charge path failed.'
-#endif
+          ReasonCode = iReason_LeptonInvert
           RETURN
         END IF
-        CALL InvertLeptonChargePath( 3, SingleBreak, SingleVal, SingleSlope, Zero, ChgParam(1), InvSlope, Piece, Error )
+        CALL InvertLeptonChargePath( 3, SingleBreak, SingleVal, SingleSlope, Zero, .TRUE., &
+                                     ChgParam(1), InvSlope, Piece, Error )
         IF ( Error /= 0 ) THEN
-          Reason = 'Single-bin EmAb family constraint cannot be inverted.'
+          ReasonCode = iReason_LeptonInvert
           RETURN
         END IF
-        PopulationCorrection(iBin) = Work%BinDirection(iBin) * ChgParam(1)
-        BefVal = DnuProposal(iBin) + PopulationCorrection(iBin)
+        PopulationCorrection(iBin) = Bal_BinDir(iBin,iSlot) * ChgParam(1)
+        BefVal                     = DnuProposal(iBin) + PopulationCorrection(iBin)
         IF ( BefVal < Zero ) THEN
           PopulationCorrection(iBin) = -DnuProposal(iBin)
-          BefVal = Zero
+          BefVal                     = Zero
         END IF
         SingleDep = ProposalDeparture(iBin) + PopulationCorrection(iBin)
-        IF ( BefVal >= DnuMax ) SingleDep = DnuMax - Point%TargetValues(iBin)
-        IF ( BefVal == Zero )   SingleDep = -Point%TargetValues(iBin)
+        IF ( BefVal >= DnuMax ) SingleDep = DnuMax - Bal_Target(iBin,iSlot)
+        IF ( BefVal == Zero )   SingleDep = -Bal_Target(iBin,iSlot)
         FamilyChange(iF) = FamilyChange(iF) &
-          - TimeStep * Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) * Rates%Chi(iBin) * SingleDep
+          - TimeStep * Bal_ChargeSign(iBin) * NumberWeights(iBin) * Bal_Chi(iBin,iSlot) * SingleDep
       END DO
     END DO
-    Error = 0
-    Reason = ''
+
+    Error      = 0
+    ReasonCode = iReason_OK
   END SUBROUTINE CorrectSharedLeptonExchange
 
 
-  SUBROUTINE ComputeSharedFamilySources( iGrp, Stage, Rates, Point, Work, FamilySource, Error, Reason )
-    ! Sum EmAb and shared-flavor family sources for iGrp using Work scratch (zero malloc).
+  SUBROUTINE ComputeSharedFamilySources &
+    ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, GrpHasFlavor, &
+      PreserveIMDProd, HasCombined, HasAnyFlavScat, NumberWeights, FamilySource )
+    ! Sum EmAb and shared-flavor family sources for iGrp using slot scratch.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,                           INTENT(in)    :: iGrp
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(CollisionRatesType),          INTENT(in)    :: Rates
-    TYPE(CollisionPointType),          INTENT(in)    :: Point
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    REAL(DP),                          INTENT(out)   :: FamilySource(3)
-    INTEGER,                           INTENT(out)   :: Error
-    CHARACTER(*),                      INTENT(out)   :: Reason
+    INTEGER,  INTENT(in)  :: iSlot, iGrp, nEnergy, nBins, SpeciesGroup(nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), GrpHasFlavor
+    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasCombined, HasAnyFlavScat
+    REAL(DP), INTENT(in)  :: NumberWeights(:)
+    REAL(DP), INTENT(out) :: FamilySource(3)
 
     INTEGER  :: nE, iBin, iS, iF, iFlav, iCh, iS1, iS2, iE1, iE2, iA, iB
     REAL(DP) :: Val, ChargeSign, PopA, PopB, VacA, VacB, TB, VB, DepB, SrcCorr(3)
     LOGICAL  :: GroupTarget, IsPair, StB, UseDep
 
-    Error = 0
-    Reason = ''
-    nE = Stage%nEnergy
+    nE           = nEnergy
     FamilySource = Zero
-    SrcCorr = Zero
-    GroupTarget  = Stage%Enabled(iProc_IMD)
+    SrcCorr      = Zero
+    GroupTarget  = Enabled(iProc_IMD)
     IF ( GroupTarget ) THEN
-      Work%TargetCoefficients     = Zero
-      Work%CoefficientCorrections = Zero
+      Bal_TgtCoeff(:,:,iSlot)  = Zero
+      Bal_CoeffCorr(:,:,iSlot) = Zero
     END IF
 
-    DO iBin = 1, Work%nBins
+    DO iBin = 1, nBins
       iS = ( iBin - 1 ) / nE + 1
-      IF ( Work%SpeciesGroup(iS) /= iGrp ) CYCLE
+      IF ( SpeciesGroup(iS) /= iGrp ) CYCLE
       iF = ( iS + 1 ) / 2
-      Work%InSterbenz(iBin) = InSterbenzInterval( Work%CappedPopulation(iBin), Point%TargetValues(iBin) )
+      Bal_InSterbenz(iBin,iSlot) = InSterbenzInterval( Bal_CapPop(iBin,iSlot), Bal_Target(iBin,iSlot) )
       IF ( GroupTarget ) THEN
-        CALL AccumulateEmissionFamilySource( iBin, iF, Work%ChargeSign(iBin) * Stage%NumberWeights(iBin), &
-          Rates%Chi(iBin), Point%TargetValues(iBin), Work%CappedPopulation(iBin), Work%CappedDeparture(iBin), &
-          Work%TargetCoefficients, Work%CoefficientCorrections, FamilySource, SrcCorr )
+        CALL AccumulateEmissionFamilySource &
+          ( iBin, iF, Bal_ChargeSign(iBin) * NumberWeights(iBin), &
+            Bal_Chi(iBin,iSlot), Bal_Target(iBin,iSlot), Bal_CapPop(iBin,iSlot), Bal_CapDep(iBin,iSlot), &
+            Bal_TgtCoeff(:,:,iSlot), Bal_CoeffCorr(:,:,iSlot), FamilySource, SrcCorr )
       ELSE
-        FamilySource(iF) = FamilySource(iF) - Work%ChargeSign(iBin) * Stage%NumberWeights(iBin) &
-          * Rates%Chi(iBin) * Work%CappedDeparture(iBin)
+        FamilySource(iF) = FamilySource(iF) - Bal_ChargeSign(iBin) * NumberWeights(iBin) &
+          * Bal_Chi(iBin,iSlot) * Bal_CapDep(iBin,iSlot)
       END IF
     END DO
 
-    IF ( Work%GroupHasFlavor(iGrp) ) THEN
-      IF ( Rates%HasCombinedRates ) THEN
-        IF ( Rates%HasAnyFlavScat ) THEN
+    IF ( GrpHasFlavor ) THEN
+      IF ( HasCombined ) THEN
+        IF ( HasAnyFlavScat ) THEN
           DO iCh = 1, 2
             iS1 = iCh
-            IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+            IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
             iS2        = iCh + 2
             ChargeSign = REAL( 3 - 2 * iCh, DP )
             DO iE2 = 1, nE
-              iB = (iS2 - 1) * nE + iE2
-              PopB = Work%CappedPopulation(iB)
+              iB   = (iS2 - 1) * nE + iE2
+              PopB = Bal_CapPop(iB,iSlot)
               VacB = One - PopB
-              TB = Point%TargetValues(iB)
-              VB = Point%Vacancies(iB)
-              DepB = Work%CappedDeparture(iB)
-              StB = Work%InSterbenz(iB)
+              TB   = Bal_Target(iB,iSlot)
+              VB   = Bal_Vac(iB,iSlot)
+              DepB = Bal_CapDep(iB,iSlot)
+              StB  = Bal_InSterbenz(iB,iSlot)
               DO iE1 = 1, nE
-                iA = (iS1 - 1) * nE + iE1
-                PopA = Work%CappedPopulation(iA)
+                iA   = (iS1 - 1) * nE + iE1
+                PopA = Bal_CapPop(iA,iSlot)
                 VacA = One - PopA
-                Val = ComputeReactionCurrent( .FALSE., Work%InSterbenz(iA) .AND. StB, &
-                  Rates%TotalFlavScatGain(iE1,iE2,iCh), Rates%TotalFlavScatLoss(iE1,iE2,iCh), &
-                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
-                  Work%CappedDeparture(iA), DepB )
+                Val  = ComputeReactionCurrent( .FALSE., Bal_InSterbenz(iA,iSlot) .AND. StB, &
+                  Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot), Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot), &
+                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                  Bal_CapDep(iA,iSlot), DepB )
                 IF ( GroupTarget ) THEN
                   CALL AccumulateFamilySource(  ChargeSign * Val, FamilySource(1), SrcCorr(1) )
                   CALL AccumulateFamilySource( -ChargeSign * Val, FamilySource(2), SrcCorr(2) )
@@ -3237,32 +3360,32 @@ CONTAINS
             END DO
           END DO
         END IF
-        IF ( Stage%Enabled(iProc_IMD) ) THEN
+        IF ( Enabled(iProc_IMD) ) THEN
           DO iCh = 1, 2
             iS1 = iCh
-            IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+            IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
             iS2        = 5 - iCh
             ChargeSign = REAL( 3 - 2 * iCh, DP )
             DO iE2 = 1, nE
-              iB = (iS2 - 1) * nE + iE2
-              PopB = Work%CappedPopulation(iB)
+              iB   = (iS2 - 1) * nE + iE2
+              PopB = Bal_CapPop(iB,iSlot)
               VacB = One - PopB
-              TB = Point%TargetValues(iB)
-              VB = Point%Vacancies(iB)
-              DepB = Work%CappedDeparture(iB)
-              StB = Work%InSterbenz(iB)
+              TB   = Bal_Target(iB,iSlot)
+              VB   = Bal_Vac(iB,iSlot)
+              DepB = Bal_CapDep(iB,iSlot)
+              StB  = Bal_InSterbenz(iB,iSlot)
               DO iE1 = 1, nE
-                iA = (iS1 - 1) * nE + iE1
-                PopA = Work%CappedPopulation(iA)
-                VacA = One - PopA
-                UseDep = Work%InSterbenz(iA) .AND. StB
-                Val = ComputeReactionCurrent( .TRUE., UseDep, &
-                  Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD), Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD), &
-                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, &
-                  Work%CappedDeparture(iA), DepB )
-                CALL AccumulateIMDFamilySource( iB, ChargeSign, Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD), &
-                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, UseDep, &
-                  Val, Rates%PreserveIMDProduction, Work%TargetCoefficients, Work%CoefficientCorrections, &
+                iA     = (iS1 - 1) * nE + iE1
+                PopA   = Bal_CapPop(iA,iSlot)
+                VacA   = One - PopA
+                UseDep = Bal_InSterbenz(iA,iSlot) .AND. StB
+                Val    = ComputeReactionCurrent( .TRUE., UseDep, &
+                  Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot), Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot), &
+                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, &
+                  Bal_CapDep(iA,iSlot), DepB )
+                CALL AccumulateIMDFamilySource( iB, ChargeSign, Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot), &
+                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, UseDep, &
+                  Val, PreserveIMDProd, Bal_TgtCoeff(:,:,iSlot), Bal_CoeffCorr(:,:,iSlot), &
                   FamilySource, SrcCorr )
               END DO
             END DO
@@ -3270,34 +3393,34 @@ CONTAINS
         END IF
       ELSE
         DO iFlav = 1, nFlavProcesses
-          IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
+          IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
           IsPair = ( iFlav == iFlav_IMD )
           DO iCh = 1, 2
             iS1 = iCh
-            IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+            IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
             iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
             ChargeSign = REAL( 3 - 2 * iCh, DP )
             DO iE2 = 1, nE
-              iB = (iS2 - 1) * nE + iE2
-              PopB = Work%CappedPopulation(iB)
+              iB   = (iS2 - 1) * nE + iE2
+              PopB = Bal_CapPop(iB,iSlot)
               VacB = One - PopB
-              TB = Point%TargetValues(iB)
-              VB = Point%Vacancies(iB)
-              DepB = Work%CappedDeparture(iB)
-              StB = Work%InSterbenz(iB)
+              TB   = Bal_Target(iB,iSlot)
+              VB   = Bal_Vac(iB,iSlot)
+              DepB = Bal_CapDep(iB,iSlot)
+              StB  = Bal_InSterbenz(iB,iSlot)
               DO iE1 = 1, nE
-                iA = (iS1 - 1) * nE + iE1
-                PopA = Work%CappedPopulation(iA)
-                VacA = One - PopA
-                UseDep = Work%InSterbenz(iA) .AND. StB
-                Val = ComputeReactionCurrent( IsPair, UseDep, Rates%FlavorGain(iE1,iE2,iCh,iFlav), &
-                  Rates%FlavorLoss(iE1,iE2,iCh,iFlav), Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, &
-                  PopA, PopB, VacA, VacB, Work%CappedDeparture(iA), DepB )
+                iA     = (iS1 - 1) * nE + iE1
+                PopA   = Bal_CapPop(iA,iSlot)
+                VacA   = One - PopA
+                UseDep = Bal_InSterbenz(iA,iSlot) .AND. StB
+                Val    = ComputeReactionCurrent( IsPair, UseDep, Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot), &
+                  Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot), Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, &
+                  PopA, PopB, VacA, VacB, Bal_CapDep(iA,iSlot), DepB )
                 IF ( GroupTarget ) THEN
                   IF ( IsPair ) THEN
-                    CALL AccumulateIMDFamilySource( iB, ChargeSign, Rates%FlavorLoss(iE1,iE2,iCh,iFlav), &
-                      Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, PopA, PopB, VacA, VacB, UseDep, &
-                      Val, Rates%PreserveIMDProduction, Work%TargetCoefficients, Work%CoefficientCorrections, &
+                    CALL AccumulateIMDFamilySource( iB, ChargeSign, Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot), &
+                      Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, PopA, PopB, VacA, VacB, UseDep, &
+                      Val, PreserveIMDProd, Bal_TgtCoeff(:,:,iSlot), Bal_CoeffCorr(:,:,iSlot), &
                       FamilySource, SrcCorr )
                   ELSE
                     CALL AccumulateFamilySource(  ChargeSign * Val, FamilySource(1), SrcCorr(1) )
@@ -3315,24 +3438,24 @@ CONTAINS
     END IF
 
     IF ( GroupTarget ) THEN
-      CALL FinalizeFamilySource( Point%TargetValues, Work%TargetCoefficients, Work%CoefficientCorrections, FamilySource, SrcCorr )
+      CALL FinalizeFamilySource( Bal_Target(:,iSlot), Bal_TgtCoeff(:,:,iSlot), &
+                                 Bal_CoeffCorr(:,:,iSlot), FamilySource, SrcCorr )
     END IF
   END SUBROUTINE ComputeSharedFamilySources
 
 
   SUBROUTINE InvertFlavorChargePaths &
-    ( FamCnt, Breakpoint, ChargeValue, ChargeSlope, MuonChgFac, Exchange, IncrExch, Lambda, LambdaSlope, Error, Reason )
+    ( FamCnt, Breakpoint, ChargeValue, ChargeSlope, MuonChgFac, Exchange, IncrExch, Lambda, LambdaSlope, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,      INTENT(in)  :: FamCnt(nTotalFamilies)
-    REAL(DP),     INTENT(in)  :: Breakpoint(:,:), ChargeValue(:,:), ChargeSlope(:,:), MuonChgFac, Exchange
-    LOGICAL,      INTENT(in)  :: IncrExch
-    REAL(DP),     INTENT(out) :: Lambda(2), LambdaSlope(2)
-    INTEGER,      INTENT(out) :: Error
-    CHARACTER(*), INTENT(out) :: Reason
+    INTEGER,  INTENT(in)  :: FamCnt(nTotalFamilies)
+    REAL(DP), INTENT(in)  :: Breakpoint(:,:), ChargeValue(:,:), ChargeSlope(:,:), MuonChgFac, Exchange
+    LOGICAL,  INTENT(in)  :: IncrExch
+    REAL(DP), INTENT(out) :: Lambda(2), LambdaSlope(2)
+    INTEGER,  INTENT(out) :: Error
 
     LOGICAL  :: IncrChg
     INTEGER  :: iF, nBreaks, LocPiece
@@ -3342,13 +3465,10 @@ CONTAINS
       IncrChg = MERGE( .NOT. IncrExch, IncrExch, iF == 2 )
       nBreaks = 2 * FamCnt(iF) + 1
       ReqChg  = MERGE( -Exchange / MuonChgFac, Exchange, iF == 2 )
-      CALL InvertLeptonChargePath( nBreaks, Breakpoint(1:nBreaks,iF), ChargeValue(1:nBreaks,iF), &
-                                   ChargeSlope(1:nBreaks+1,iF), ReqChg, Lambda(iF), ChgDeriv, LocPiece, Error, &
-                                   Increasing_Option=IncrChg )
-      IF ( Error /= 0 ) THEN
-        Reason = 'Shared flavor charge lies outside its family path.'
-        RETURN
-      END IF
+      CALL InvertLeptonChargePath &
+        ( nBreaks, Breakpoint(1:nBreaks,iF), ChargeValue(1:nBreaks,iF), &
+          ChargeSlope(1:nBreaks+1,iF), ReqChg, IncrChg, Lambda(iF), ChgDeriv, LocPiece, Error )
+      IF ( Error /= 0 ) RETURN
       LambdaSlope(iF) = MERGE( -ChgDeriv / MuonChgFac, ChgDeriv, iF == 2 )
     END DO
   END SUBROUTINE InvertFlavorChargePaths
@@ -3391,108 +3511,101 @@ CONTAINS
 
 
   SUBROUTINE EvaluateFlavorCurrent &
-    ( iGrp, Stage, Rates, Point, DnuProposal, ProposalDeparture, DnuMax, &
-      Work, PopulationValues, Parameters, ExchangeValue, Error, Reason )
+    ( iSlot, iGrp, nEnergy, nBins, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+      DnuProposal, ProposalDeparture, DnuMax, PopulationValues, Parameters, ExchangeValue )
     ! Evaluate shared electron-muon flavor current; hoists per-bin departures,
-    ! vacancies, and Sterbenz flags ONCE across the 4*nE bins.
+    ! vacancies, and Sterbenz flags once across the 4*nE bins.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,                           INTENT(in)    :: iGrp
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(CollisionRatesType),          INTENT(in)    :: Rates
-    TYPE(CollisionPointType),          INTENT(in)    :: Point
-    REAL(DP),                          INTENT(in)    :: DnuProposal(:), ProposalDeparture(:), DnuMax
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    REAL(DP),                          INTENT(in)    :: PopulationValues(:), Parameters(2)
-    REAL(DP),                          INTENT(out)   :: ExchangeValue
-    INTEGER,                           INTENT(out)   :: Error
-    CHARACTER(*),                      INTENT(out)   :: Reason
+    INTEGER,  INTENT(in)  :: iSlot, iGrp, nEnergy, nBins, SpeciesGroup(nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), HasCombined, HasAnyFlavScat
+    REAL(DP), INTENT(in)  :: DnuProposal(:), ProposalDeparture(:), DnuMax
+    REAL(DP), INTENT(in)  :: PopulationValues(:), Parameters(2)
+    REAL(DP), INTENT(out) :: ExchangeValue
 
     INTEGER  :: nE, iBin, iF, iFlav, iCh, iS1, iS2, iE1, iE2, iA, iB
     LOGICAL  :: IsPair, StB
     REAL(DP) :: Unb, ChargeSign, LocalSum, PopB, VacB, TB, VB, DepB
 
-    Error = 0
-    Reason = ''
     ExchangeValue = Zero
-    nE = Stage%nEnergy
+    nE            = nEnergy
 
-    DO iBin = 1, MIN( 4 * nE, Work%nBins )
+    DO iBin = 1, MIN( 4 * nE, nBins )
       iF  = ( (iBin - 1) / nE + 2 ) / 2
-      Unb = DnuProposal(iBin) + Work%BinDirection(iBin) * Parameters(iF)
+      Unb = DnuProposal(iBin) + Bal_BinDir(iBin,iSlot) * Parameters(iF)
       IF ( Unb > Zero .AND. Unb < DnuMax ) THEN
-        Work%FlavorDep(iBin) = ProposalDeparture(iBin) + Work%BinDirection(iBin) * Parameters(iF)
+        Bal_FlavDep(iBin,iSlot) = ProposalDeparture(iBin) + Bal_BinDir(iBin,iSlot) * Parameters(iF)
       ELSE
-        Work%FlavorDep(iBin) = PopulationValues(iBin) - Point%TargetValues(iBin)
+        Bal_FlavDep(iBin,iSlot) = PopulationValues(iBin) - Bal_Target(iBin,iSlot)
       END IF
-      Work%FlavorVac(iBin)  = One - PopulationValues(iBin)
-      Work%InSterbenz(iBin) = InSterbenzInterval( PopulationValues(iBin), Point%TargetValues(iBin) )
+      Bal_FlavVac(iBin,iSlot)    = One - PopulationValues(iBin)
+      Bal_InSterbenz(iBin,iSlot) = InSterbenzInterval( PopulationValues(iBin), Bal_Target(iBin,iSlot) )
     END DO
 
-    IF ( Rates%HasCombinedRates ) THEN
-      IF ( Rates%HasAnyFlavScat ) THEN
+    IF ( HasCombined ) THEN
+      IF ( HasAnyFlavScat ) THEN
         DO iCh = 1, 2
           iS1 = iCh
-          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
           iS2        = iCh + 2
           ChargeSign = REAL( 3 - 2 * iCh, DP )
           LocalSum   = Zero
           DO iE2 = 1, nE
             iB   = (iS2 - 1) * nE + iE2
             PopB = PopulationValues(iB)
-            VacB = Work%FlavorVac(iB)
-            TB   = Point%TargetValues(iB)
-            VB   = Point%Vacancies(iB)
-            DepB = Work%FlavorDep(iB)
-            StB  = Work%InSterbenz(iB)
+            VacB = Bal_FlavVac(iB,iSlot)
+            TB   = Bal_Target(iB,iSlot)
+            VB   = Bal_Vac(iB,iSlot)
+            DepB = Bal_FlavDep(iB,iSlot)
+            StB  = Bal_InSterbenz(iB,iSlot)
             DO iE1 = 1, nE
               iA = (iS1 - 1) * nE + iE1
-              IF ( Work%InSterbenz(iA) .AND. StB ) THEN
-                LocalSum = LocalSum + ( ( Rates%TotalFlavScatGain(iE1,iE2,iCh) * Point%Vacancies(iA) * DepB &
-                                        + Rates%TotalFlavScatLoss(iE1,iE2,iCh) * Point%TargetValues(iA) * DepB ) &
-                                      + ( -( Rates%TotalFlavScatGain(iE1,iE2,iCh) * TB * Work%FlavorDep(iA) ) &
-                                        - ( Rates%TotalFlavScatLoss(iE1,iE2,iCh) * VB * Work%FlavorDep(iA) ) ) ) &
-                                      + ( -( Rates%TotalFlavScatGain(iE1,iE2,iCh) * Work%FlavorDep(iA) * DepB ) &
-                                        + Rates%TotalFlavScatLoss(iE1,iE2,iCh) * Work%FlavorDep(iA) * DepB )
+              IF ( Bal_InSterbenz(iA,iSlot) .AND. StB ) THEN
+                LocalSum = LocalSum + ( ( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * Bal_Vac(iA,iSlot) * DepB &
+                                        + Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * Bal_Target(iA,iSlot) * DepB ) &
+                                      + ( -( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * TB * Bal_FlavDep(iA,iSlot) ) &
+                                        - ( Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * VB * Bal_FlavDep(iA,iSlot) ) ) ) &
+                                      + ( -( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * Bal_FlavDep(iA,iSlot) * DepB ) &
+                                        + Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * Bal_FlavDep(iA,iSlot) * DepB )
               ELSE
-                LocalSum = LocalSum + ( Rates%TotalFlavScatGain(iE1,iE2,iCh) * PopB ) * Work%FlavorVac(iA) &
-                                    + ( -Rates%TotalFlavScatLoss(iE1,iE2,iCh) * PopulationValues(iA) ) * VacB
+                LocalSum = LocalSum + ( Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot) * PopB ) * Bal_FlavVac(iA,iSlot) &
+                                    + ( -Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot) * PopulationValues(iA) ) * VacB
               END IF
             END DO
           END DO
           ExchangeValue = ExchangeValue + ChargeSign * LocalSum
         END DO
       END IF
-      IF ( Stage%Enabled(iProc_IMD) ) THEN
+      IF ( Enabled(iProc_IMD) ) THEN
         DO iCh = 1, 2
           iS1 = iCh
-          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
           iS2        = 5 - iCh
           ChargeSign = REAL( 3 - 2 * iCh, DP )
           LocalSum   = Zero
           DO iE2 = 1, nE
             iB   = (iS2 - 1) * nE + iE2
             PopB = PopulationValues(iB)
-            VacB = Work%FlavorVac(iB)
-            TB   = Point%TargetValues(iB)
-            VB   = Point%Vacancies(iB)
-            DepB = Work%FlavorDep(iB)
-            StB  = Work%InSterbenz(iB)
+            VacB = Bal_FlavVac(iB,iSlot)
+            TB   = Bal_Target(iB,iSlot)
+            VB   = Bal_Vac(iB,iSlot)
+            DepB = Bal_FlavDep(iB,iSlot)
+            StB  = Bal_InSterbenz(iB,iSlot)
             DO iE1 = 1, nE
               iA = (iS1 - 1) * nE + iE1
-              IF ( Work%InSterbenz(iA) .AND. StB ) THEN
-                LocalSum = LocalSum + ( ( -( Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) * VB * Work%FlavorDep(iA) ) &
-                                        - ( Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) * TB * Work%FlavorDep(iA) ) ) &
-                                      + ( -( Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) * Point%Vacancies(iA) * DepB ) &
-                                        - ( Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) * Point%TargetValues(iA) * DepB ) ) ) &
-                                      + ( Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) * Work%FlavorDep(iA) * DepB &
-                                        - Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) * Work%FlavorDep(iA) * DepB )
+              IF ( Bal_InSterbenz(iA,iSlot) .AND. StB ) THEN
+                LocalSum = LocalSum + ( ( -( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * VB * Bal_FlavDep(iA,iSlot) ) &
+                                        - ( Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * TB * Bal_FlavDep(iA,iSlot) ) ) &
+                                      + ( -( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_Vac(iA,iSlot) * DepB ) &
+                                        - ( Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_Target(iA,iSlot) * DepB ) ) ) &
+                                      + ( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavDep(iA,iSlot) * DepB &
+                                        - Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavDep(iA,iSlot) * DepB )
               ELSE
-                LocalSum = LocalSum + ( Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD) * Work%FlavorVac(iA) ) * VacB &
-                                    + ( -Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD) * PopulationValues(iA) ) * PopB
+                LocalSum = LocalSum + ( Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot) * Bal_FlavVac(iA,iSlot) ) * VacB &
+                                    + ( -Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot) * PopulationValues(iA) ) * PopB
               END IF
             END DO
           END DO
@@ -3501,29 +3614,29 @@ CONTAINS
       END IF
     ELSE
       DO iFlav = 1, nFlavProcesses
-        IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
+        IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
         IsPair = ( iFlav == iFlav_IMD )
         DO iCh = 1, 2
           iS1 = iCh
-          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
           iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
           ChargeSign = REAL( 3 - 2 * iCh, DP )
           LocalSum   = Zero
           DO iE2 = 1, nE
             iB   = (iS2 - 1) * nE + iE2
             PopB = PopulationValues(iB)
-            VacB = Work%FlavorVac(iB)
-            TB   = Point%TargetValues(iB)
-            VB   = Point%Vacancies(iB)
-            DepB = Work%FlavorDep(iB)
-            StB  = Work%InSterbenz(iB)
+            VacB = Bal_FlavVac(iB,iSlot)
+            TB   = Bal_Target(iB,iSlot)
+            VB   = Bal_Vac(iB,iSlot)
+            DepB = Bal_FlavDep(iB,iSlot)
+            StB  = Bal_InSterbenz(iB,iSlot)
             DO iE1 = 1, nE
               iA       = (iS1 - 1) * nE + iE1
               LocalSum = LocalSum + ComputeReactionCurrent &
-                ( IsPair, Work%InSterbenz(iA) .AND. StB, &
-                  Rates%FlavorGain(iE1,iE2,iCh,iFlav), Rates%FlavorLoss(iE1,iE2,iCh,iFlav), &
-                  Point%TargetValues(iA), TB, Point%Vacancies(iA), VB, &
-                  PopulationValues(iA), PopB, Work%FlavorVac(iA), VacB, Work%FlavorDep(iA), DepB )
+                ( IsPair, Bal_InSterbenz(iA,iSlot) .AND. StB, &
+                  Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot), Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot), &
+                  Bal_Target(iA,iSlot), TB, Bal_Vac(iA,iSlot), VB, &
+                  PopulationValues(iA), PopB, Bal_FlavVac(iA,iSlot), VacB, Bal_FlavDep(iA,iSlot), DepB )
             END DO
           END DO
           ExchangeValue = ExchangeValue + ChargeSign * LocalSum
@@ -3534,49 +3647,49 @@ CONTAINS
 
 
   SUBROUTINE EvaluateFlavorFinitePolynomial &
-    ( iGrp, Stage, Rates, Work, PopulationValues, PopulationChanges, LinearCurrent, QuadraticCurrent )
+    ( iSlot, iGrp, nEnergy, Enabled, SpeciesGroup, HasCombined, HasAnyFlavScat, &
+      PopulationValues, PopulationChanges, LinearCurrent, QuadraticCurrent )
     ! Exact finite linear and quadratic coefficients of shared flavor current on [0,1].
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,                           INTENT(in)  :: iGrp
-    TYPE(CollisionStageType),          INTENT(in)  :: Stage
-    TYPE(CollisionRatesType),          INTENT(in)  :: Rates
-    TYPE(BalancedSolverWorkspaceType), INTENT(in)  :: Work
-    REAL(DP),                          INTENT(in)  :: PopulationValues(:), PopulationChanges(:)
-    REAL(DP),                          INTENT(out) :: LinearCurrent, QuadraticCurrent
+    INTEGER,  INTENT(in)  :: iSlot, iGrp, nEnergy, SpeciesGroup(nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), HasCombined, HasAnyFlavScat
+    REAL(DP), INTENT(in)  :: PopulationValues(:), PopulationChanges(:)
+    REAL(DP), INTENT(out) :: LinearCurrent, QuadraticCurrent
 
     INTEGER  :: nE, iFlav, iCh, iS1, iS2, iE1, iE2, iA, iB
     LOGICAL  :: IsPair
     REAL(DP) :: Gain, Loss, PopA, PopB, VacA, VacB, ChgA, ChgB, LocalLin, LocalQuad, ChargeSign
 
-    LinearCurrent = Zero
+    LinearCurrent    = Zero
     QuadraticCurrent = Zero
-    nE = Stage%nEnergy
-    IF ( Rates%HasCombinedRates ) THEN
-      IF ( Rates%HasAnyFlavScat ) THEN
+    nE               = nEnergy
+    IF ( HasCombined ) THEN
+      IF ( HasAnyFlavScat ) THEN
         DO iCh = 1, 2
           iS1 = iCh
-          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
           iS2        = iCh + 2
           ChargeSign = REAL( 3 - 2 * iCh, DP )
           LocalLin   = Zero
           LocalQuad  = Zero
           DO iE2 = 1, nE
-            iB = (iS2 - 1) * nE + iE2
+            iB   = (iS2 - 1) * nE + iE2
             PopB = PopulationValues(iB)
             VacB = One - PopB
             ChgB = PopulationChanges(iB)
             DO iE1 = 1, nE
-              iA   = (iS1 - 1) * nE + iE1
-              PopA = PopulationValues(iA)
-              VacA = One - PopA
-              ChgA = PopulationChanges(iA)
-              Gain = Rates%TotalFlavScatGain(iE1,iE2,iCh)
-              Loss = Rates%TotalFlavScatLoss(iE1,iE2,iCh)
-              LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) + ( Gain * VacA * ChgB + Loss * PopA * ChgB )
+              iA        = (iS1 - 1) * nE + iE1
+              PopA      = PopulationValues(iA)
+              VacA      = One - PopA
+              ChgA      = PopulationChanges(iA)
+              Gain      = Bal_TotFlavScatGain(iE1,iE2,iCh,iSlot)
+              Loss      = Bal_TotFlavScatLoss(iE1,iE2,iCh,iSlot)
+              LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) &
+                                    + (  Gain * VacA * ChgB + Loss * PopA * ChgB )
               LocalQuad = LocalQuad + ( Loss - Gain ) * ChgA * ChgB
             END DO
           END DO
@@ -3584,27 +3697,28 @@ CONTAINS
           QuadraticCurrent = QuadraticCurrent + ChargeSign * LocalQuad
         END DO
       END IF
-      IF ( Stage%Enabled(iProc_IMD) ) THEN
+      IF ( Enabled(iProc_IMD) ) THEN
         DO iCh = 1, 2
           iS1 = iCh
-          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
           iS2        = 5 - iCh
           ChargeSign = REAL( 3 - 2 * iCh, DP )
           LocalLin   = Zero
           LocalQuad  = Zero
           DO iE2 = 1, nE
-            iB = (iS2 - 1) * nE + iE2
+            iB   = (iS2 - 1) * nE + iE2
             PopB = PopulationValues(iB)
             VacB = One - PopB
             ChgB = PopulationChanges(iB)
             DO iE1 = 1, nE
-              iA   = (iS1 - 1) * nE + iE1
-              PopA = PopulationValues(iA)
-              VacA = One - PopA
-              ChgA = PopulationChanges(iA)
-              Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav_IMD)
-              Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav_IMD)
-              LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
+              iA        = (iS1 - 1) * nE + iE1
+              PopA      = PopulationValues(iA)
+              VacA      = One - PopA
+              ChgA      = PopulationChanges(iA)
+              Gain      = Bal_FlavGain(iE1,iE2,iCh,iFlav_IMD,iSlot)
+              Loss      = Bal_FlavLoss(iE1,iE2,iCh,iFlav_IMD,iSlot)
+              LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) &
+                                    + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
               LocalQuad = LocalQuad + ( Gain - Loss ) * ChgA * ChgB
             END DO
           END DO
@@ -3614,40 +3728,42 @@ CONTAINS
       END IF
     ELSE
       DO iFlav = 1, nFlavProcesses
-        IF ( .NOT. Stage%Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
+        IF ( .NOT. Enabled(FlavorProcessIDOf(iFlav)) ) CYCLE
         IsPair = ( iFlav == iFlav_IMD )
         DO iCh = 1, 2
           iS1 = iCh
-          IF ( Work%SpeciesGroup(iS1) /= iGrp ) CYCLE
+          IF ( SpeciesGroup(iS1) /= iGrp ) CYCLE
           iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
           ChargeSign = REAL( 3 - 2 * iCh, DP )
           LocalLin   = Zero
           LocalQuad  = Zero
           DO iE2 = 1, nE
-            iB = (iS2 - 1) * nE + iE2
+            iB   = (iS2 - 1) * nE + iE2
             PopB = PopulationValues(iB)
             VacB = One - PopB
             ChgB = PopulationChanges(iB)
             IF ( IsPair ) THEN
               DO iE1 = 1, nE
-                iA   = (iS1 - 1) * nE + iE1
-                PopA = PopulationValues(iA)
-                VacA = One - PopA
-                ChgA = PopulationChanges(iA)
-                Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
-                Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
-                LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
+                iA        = (iS1 - 1) * nE + iE1
+                PopA      = PopulationValues(iA)
+                VacA      = One - PopA
+                ChgA      = PopulationChanges(iA)
+                Gain      = Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot)
+                Loss      = Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot)
+                LocalLin  = LocalLin  + ( -Gain * VacB * ChgA - Loss * PopB * ChgA ) &
+                                      + ( -Gain * VacA * ChgB - Loss * PopA * ChgB )
                 LocalQuad = LocalQuad + ( Gain - Loss ) * ChgA * ChgB
               END DO
             ELSE
               DO iE1 = 1, nE
-                iA   = (iS1 - 1) * nE + iE1
-                PopA = PopulationValues(iA)
-                VacA = One - PopA
-                ChgA = PopulationChanges(iA)
-                Gain = Rates%FlavorGain(iE1,iE2,iCh,iFlav)
-                Loss = Rates%FlavorLoss(iE1,iE2,iCh,iFlav)
-                LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) + ( Gain * VacA * ChgB + Loss * PopA * ChgB )
+                iA        = (iS1 - 1) * nE + iE1
+                PopA      = PopulationValues(iA)
+                VacA      = One - PopA
+                ChgA      = PopulationChanges(iA)
+                Gain      = Bal_FlavGain(iE1,iE2,iCh,iFlav,iSlot)
+                Loss      = Bal_FlavLoss(iE1,iE2,iCh,iFlav,iSlot)
+                LocalLin  = LocalLin  + ( -Gain * PopB * ChgA - Loss * VacB * ChgA ) &
+                                      + (  Gain * VacA * ChgB + Loss * PopA * ChgB )
                 LocalQuad = LocalQuad + ( Loss - Gain ) * ChgA * ChgB
               END DO
             END IF
@@ -3660,21 +3776,21 @@ CONTAINS
   END SUBROUTINE EvaluateFlavorFinitePolynomial
 
 
-  LOGICAL FUNCTION AndersonConservationPasses( Stage, State, AnchorResidual, AnchorTest )
+  LOGICAL FUNCTION AndersonConservationPasses( nEnergy, nSpecies, NumberWeights, StateVec, AnchorResidual, AnchorTest )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType), INTENT(in) :: Stage
-    REAL(DP),                 INTENT(in) :: State(:), AnchorResidual(3)
-    INTEGER,                  INTENT(in) :: AnchorTest(3)
+    INTEGER,  INTENT(in) :: nEnergy, nSpecies, AnchorTest(3)
+    REAL(DP), INTENT(in) :: NumberWeights(:), StateVec(:), AnchorResidual(3)
+
     INTEGER  :: iF, TestStatus, Error
     REAL(DP) :: LeptonRes(3), LeptonInv(3)
 
-    CALL ComputeLeptonConservation( Stage, State, LeptonRes, LeptonInv )
+    CALL ComputeLeptonConservation( nEnergy, nSpecies, NumberWeights, StateVec, LeptonRes, LeptonInv )
     AndersonConservationPasses = .FALSE.
-    DO iF = 1, Stage%nSpecies / 2
+    DO iF = 1, nSpecies / 2
       CALL CheckConservation( LeptonRes(iF), LeptonInv(iF), TestStatus, Error )
       IF ( Error /= 0 ) RETURN
       IF ( TestStatus == 1 ) CYCLE
@@ -3685,91 +3801,89 @@ CONTAINS
 
 
   SUBROUTINE RestrictPrimaryCandidate &
-    ( Stage, Work, TemperatureGuess, Status, Error, Reason, AllowZeroAcceleration_Option, UseRawMap_Option )
+    ( iSlot, nEnergy, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+      Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+      TemperatureGuess, AllowZeroAcc, UseRawMap, &
+      PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandLimMoments, &
+      SelectedT, HasSelectedT, WorkCounts, WorkSeconds, Error )
     ! Primary value-only admissibility restriction (sec:coupledimplicitblock).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    REAL(DP),                          INTENT(in)    :: TemperatureGuess
-    TYPE(CollisionStatusType),         INTENT(inout) :: Status
-    INTEGER,                           INTENT(out)   :: Error
-    CHARACTER(*),                      INTENT(out)   :: Reason
-    LOGICAL, OPTIONAL,                 INTENT(in)    :: AllowZeroAcceleration_Option, UseRawMap_Option
+    INTEGER,  INTENT(in)    :: iSlot, nEnergy, nSpecies, MaxRecoveryIterations
+    REAL(DP), INTENT(in)    :: Cap, D_In, Ye_In, Ym_In, E_In, V_In(3)
+    REAL(DP), INTENT(in)    :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, TemperatureGuess
+    LOGICAL,  INTENT(in)    :: AllowZeroAcc, UseRawMap
+    REAL(DP), INTENT(inout) :: PhysT, PhysYe, PhysYm, PhysV(3), PhysE, MatterTransfer(6), CandLimMoments(7)
+    REAL(DP), INTENT(inout) :: SelectedT, WorkSeconds(nWorkTimers)
+    LOGICAL,  INTENT(inout) :: HasSelectedT
+    INTEGER,  INTENT(inout) :: WorkCounts(nWorkCounts)
+    INTEGER,  INTENT(out)   :: Error
 
-    LOGICAL        :: AllowZeroAcc, UseRawMap
-    INTEGER        :: AnchorTest(3), iF
-    REAL(DP)       :: StepFrac, NextFrac, RecT, AnchorRes(3), AnchorInv(3)
-    CHARACTER(192) :: LastReason
+    INTEGER  :: AnchorTest(3), iF, RecIters
+    REAL(DP) :: StepFrac, NextFrac, RecT, AnchorRes(3), AnchorInv(3)
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
     INTEGER(INT64) :: StartTick, TickRate, EndTick
 #endif
 
-    AllowZeroAcc = .FALSE.
-    UseRawMap = .FALSE.
-    IF ( PRESENT( AllowZeroAcceleration_Option ) ) AllowZeroAcc = AllowZeroAcceleration_Option
-    IF ( PRESENT( UseRawMap_Option ) )             UseRawMap    = UseRawMap_Option
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
     CALL SYSTEM_CLOCK( StartTick, TickRate )
 #endif
-    Work%PhysicalState%T = TemperatureGuess
-    StepFrac = One
-    LastReason = 'No prior rejected probe.'
+    PhysT      = TemperatureGuess
+    StepFrac   = One
     AnchorTest = 0
 
     IF ( AllowZeroAcc ) THEN
-      CALL ComputeLeptonConservation( Stage, Work%AdmissibleState, AnchorRes, AnchorInv )
-      DO iF = 1, Stage%nSpecies / 2
+      CALL ComputeLeptonConservation( nEnergy, nSpecies, Bal_NumW(:,iSlot), &
+                                      Bal_AdmissibleState(:,iSlot), AnchorRes, AnchorInv )
+      DO iF = 1, nSpecies / 2
         CALL CheckConservation( AnchorRes(iF), AnchorInv(iF), AnchorTest(iF), Error )
-        IF ( Error /= 0 ) THEN
-          Reason = 'Invalid native lepton conservation comparison at the Anderson anchor.'
-          RETURN
-        END IF
+        IF ( Error /= 0 ) RETURN
       END DO
     END IF
 
     DO
-      Work%State = Work%AdmissibleState + StepFrac * Work%CandidateStep
-      IF ( UseRawMap .AND. StepFrac == One ) Work%State = Work%MapValue
-      Status%AdmissibilityProbes = Status%AdmissibilityProbes + 1
-      Work%PhysicalState%T       = TemperatureGuess
+      Bal_State(:,iSlot) = Bal_AdmissibleState(:,iSlot) + StepFrac * Bal_CandidateStep(:,iSlot)
+      IF ( UseRawMap .AND. StepFrac == One ) Bal_State(:,iSlot) = Bal_MapValue(:,iSlot)
+      WorkCounts(iWork_AdmissibilityProbes) = WorkCounts(iWork_AdmissibilityProbes) + 1
+      PhysT = TemperatureGuess
       Error = 0
 
       IF ( AllowZeroAcc ) THEN
-        IF ( .NOT. AndersonConservationPasses( Stage, Work%State, AnchorRes, AnchorTest ) ) THEN
+        IF ( .NOT. AndersonConservationPasses( nEnergy, nSpecies, Bal_NumW(:,iSlot), &
+                                               Bal_State(:,iSlot), AnchorRes, AnchorTest ) ) THEN
           Error = 2
-          Reason = 'Anderson coefficients amplify the native lepton conservation defect.'
         END IF
       END IF
       IF ( Error == 0 ) THEN
-        CALL DecodeConservedState( Stage, Work, Error, Reason )
-        Status%RecoverySteps = Status%RecoverySteps + Work%LastRecoverySteps
-        RecT                 = Work%PhysicalState%T
+        CALL DecodeConservedState &
+          ( iSlot, nEnergy, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+            Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+            PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandLimMoments, RecIters, Error )
+        WorkCounts(iWork_RecoverySteps) = WorkCounts(iWork_RecoverySteps) + RecIters
+        RecT                            = PhysT
       END IF
 
       IF ( Error == 0 ) THEN
-        IF ( ALL( Work%State == Work%AdmissibleState ) .AND. ANY( Work%CandidateStep /= Zero ) .AND. .NOT. AllowZeroAcc ) THEN
+        IF ( ALL( Bal_State(:,iSlot) == Bal_AdmissibleState(:,iSlot) ) &
+             .AND. ANY( Bal_CandidateStep(:,iSlot) /= Zero ) .AND. .NOT. AllowZeroAcc ) THEN
           Error = 2
-          Reason = 'No representable admissible advance; last rejection: ' // TRIM( LastReason )
         ELSE
-          Work%CandidateStep = StepFrac * Work%CandidateStep
-          IF ( ALL( Work%State == Work%AdmissibleState ) ) Work%CandidateStep = Zero
-          Work%SelectedTemperature    = RecT
-          Work%PhysicalState%T        = RecT
-          Work%HasSelectedTemperature = .TRUE.
+          Bal_CandidateStep(:,iSlot) = StepFrac * Bal_CandidateStep(:,iSlot)
+          IF ( ALL( Bal_State(:,iSlot) == Bal_AdmissibleState(:,iSlot) ) ) Bal_CandidateStep(:,iSlot) = Zero
+          SelectedT    = RecT
+          PhysT        = RecT
+          HasSelectedT = .TRUE.
         END IF
         EXIT
       END IF
 
-      Status%AdmissibilityRejections = Status%AdmissibilityRejections + 1
-      LastReason = Reason
-      NextFrac   = Half * StepFrac
-      IF ( NextFrac <= Zero .OR. NextFrac == StepFrac .OR. ALL( Work%State == Work%AdmissibleState ) ) THEN
+      WorkCounts(iWork_AdmissibilityRejections) = WorkCounts(iWork_AdmissibilityRejections) + 1
+      NextFrac = Half * StepFrac
+      IF ( NextFrac <= Zero .OR. NextFrac == StepFrac .OR. ALL( Bal_State(:,iSlot) == Bal_AdmissibleState(:,iSlot) ) ) THEN
         Error = 2
-        Reason = 'No representable admissible advance: ' // TRIM( LastReason )
         EXIT
       END IF
       StepFrac = NextFrac
@@ -3778,47 +3892,50 @@ CONTAINS
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
     CALL SYSTEM_CLOCK( EndTick )
     IF ( TickRate > 0_INT64 ) &
-      Status%AdmissibilitySeconds = Status%AdmissibilitySeconds + REAL( EndTick - StartTick, DP ) / REAL( TickRate, DP )
+      WorkSeconds(iTime_Admissibility) = WorkSeconds(iTime_Admissibility) &
+        + REAL( EndTick - StartTick, DP ) / REAL( TickRate, DP )
 #endif
   END SUBROUTINE RestrictPrimaryCandidate
 
 
-  SUBROUTINE BoundAndersonCoefficientFraction( Work, StepFraction, Error )
+  SUBROUTINE BoundAndersonCoefficientFraction( iSlot, StepFraction, Error )
     ! Clamp common Anderson coefficient ray to the native lower flux cone.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(BalancedSolverWorkspaceType), INTENT(in)  :: Work
-    REAL(DP),                          INTENT(out) :: StepFraction
-    INTEGER,                           INTENT(out) :: Error
+    INTEGER,  INTENT(in)  :: iSlot
+    REAL(DP), INTENT(out) :: StepFraction
+    INTEGER,  INTENT(out) :: Error
 
     INTEGER  :: iBin, iRow0, iC
     REAL(DP) :: NAnchor(4), NStep(4), NEnd(4), ScaleT, FluxNorm, Margin, Outward, Offsets(2), Changes(2)
 
     StepFraction = One
-    Error = 2
-    DO iBin = 1, Work%nBins
+    Error        = 2
+    DO iBin = 1, Bal_nBins
       iRow0   = nNativeMoments * ( iBin - 1 ) + 1
-      NAnchor = Work%Incoming%Native(:,iBin) + Work%AdmissibleState(iRow0:iRow0+3)
-      NStep   = Work%CandidateStep(iRow0:iRow0+3)
+      NAnchor = Bal_IncNative(:,iBin,iSlot) + Bal_AdmissibleState(iRow0:iRow0+3,iSlot)
+      NStep   = Bal_CandidateStep(iRow0:iRow0+3,iSlot)
       CALL VectorNorm2_Kernel( 3, NAnchor(2:4), 1, FluxNorm )
       IF ( .NOT. ( NAnchor(1) >= FluxNorm ) ) RETURN
 
       Margin = NAnchor(1) - FluxNorm
       ScaleT = MAX( MAXVAL( ABS( NAnchor ) ), MAXVAL( ABS( NStep ) ) )
       IF ( ScaleT == Zero ) CYCLE
-      Margin = Margin / ScaleT
+      Margin  = Margin  / ScaleT
       NAnchor = NAnchor / ScaleT
-      NStep = NStep / ScaleT
-      NEnd   = NAnchor + NStep
+      NStep   = NStep   / ScaleT
+      NEnd    = NAnchor + NStep
       CALL VectorNorm2_Kernel( 3, NEnd(2:4), 1, FluxNorm )
       IF ( NEnd(1) >= FluxNorm ) CYCLE
 
       IF ( ALL( NAnchor(3:4) == Zero ) .AND. ALL( NStep(3:4) == Zero ) ) THEN
-        Offsets = [ NAnchor(1) - NAnchor(2), NAnchor(1) + NAnchor(2) ]
-        Changes = [ NStep(1)   - NStep(2),   NStep(1)   + NStep(2) ]
+        Offsets(1) = NAnchor(1) - NAnchor(2)
+        Offsets(2) = NAnchor(1) + NAnchor(2)
+        Changes(1) = NStep(1)   - NStep(2)
+        Changes(2) = NStep(1)   + NStep(2)
         DO iC = 1, 2
           IF ( Changes(iC) < Zero ) StepFraction = MIN( StepFraction, Offsets(iC) / ( -Changes(iC) ) )
         END DO
@@ -3833,126 +3950,127 @@ CONTAINS
   END SUBROUTINE BoundAndersonCoefficientFraction
 
 
-  SUBROUTINE AdvanceConstrainedAnderson( Stage, Work, Status, Error, Reason )
+  SUBROUTINE AdvanceConstrainedAnderson &
+    ( iSlot, nEnergy, nSpecies, dt, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+      Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+      nHistory, SpeciesScale, SourceScale, ConsInventory, &
+      PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandLimMoments, &
+      SelectedT, HasSelectedT, WorkCounts, WorkSeconds, Error )
     ! Update Anderson history with physical scaling, call SolveLS_FP_Point, and clamp ray.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    TYPE(CollisionStageType),          INTENT(in)    :: Stage
-    TYPE(BalancedSolverWorkspaceType), INTENT(inout) :: Work
-    TYPE(CollisionStatusType),         INTENT(inout) :: Status
-    INTEGER,                           INTENT(out)   :: Error
-    CHARACTER(*),                      INTENT(out)   :: Reason
+    INTEGER,  INTENT(in)    :: iSlot, nEnergy, nSpecies, MaxRecoveryIterations
+    REAL(DP), INTENT(in)    :: dt, Cap, D_In, Ye_In, Ym_In, E_In, V_In(3)
+    REAL(DP), INTENT(in)    :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
+    REAL(DP), INTENT(in)    :: SpeciesScale(6), SourceScale(7), ConsInventory(7)
+    INTEGER,  INTENT(inout) :: nHistory, WorkCounts(nWorkCounts)
+    REAL(DP), INTENT(inout) :: PhysT, PhysYe, PhysYm, PhysV(3), PhysE, MatterTransfer(6), CandLimMoments(7)
+    REAL(DP), INTENT(inout) :: SelectedT, WorkSeconds(nWorkTimers)
+    LOGICAL,  INTENT(inout) :: HasSelectedT
+    INTEGER,  INTENT(out)   :: Error
 
     INTEGER  :: iBin, iS, iField, iCol, iRow, iFirst, iLast, HistSlot
     REAL(DP) :: SpDenom, ImpProdScale, MomScale, MomNorm, CoeffFrac, RowNorm(nMaxStackBins), MapT
 
     Error = 0
-    Reason = 'SolveLS_FP_Point least-squares solve failed.'
-    IF ( Stage%nEnergy > nMaxStackBins ) THEN
+    IF ( nEnergy > nMaxStackBins ) THEN
       Error = 1
       RETURN
     END IF
-    IF ( Work%nHistory == Work%HistoryCapacity ) THEN
-      Work%HistoryValue(:,1:Work%HistoryCapacity-1)  = Work%HistoryValue(:,2:Work%HistoryCapacity)
-      Work%HistoryChange(:,1:Work%HistoryCapacity-1) = Work%HistoryChange(:,2:Work%HistoryCapacity)
-      Work%nHistory = Work%nHistory - 1
+
+    IF ( nHistory == Bal_nHist ) THEN
+      Bal_HistValue(:,1:Bal_nHist-1,iSlot)  = Bal_HistValue(:,2:Bal_nHist,iSlot)
+      Bal_HistChange(:,1:Bal_nHist-1,iSlot) = Bal_HistChange(:,2:Bal_nHist,iSlot)
+      nHistory = nHistory - 1
     END IF
 
-    Work%nHistory = Work%nHistory + 1
-    HistSlot      = Work%nHistory
-    Work%HistoryValue(:,HistSlot)  = Work%MapValue
-    Work%HistoryChange(:,HistSlot) = Work%MapChange
+    nHistory = nHistory + 1
+    HistSlot = nHistory
+    Bal_HistValue(:,HistSlot,iSlot)  = Bal_MapValue(:,iSlot)
+    Bal_HistChange(:,HistSlot,iSlot) = Bal_MapChange(:,iSlot)
     IF ( HistSlot == 1 ) THEN
-      Work%State = Work%MapValue
+      Bal_State(:,iSlot) = Bal_MapValue(:,iSlot)
       RETURN
     END IF
 
-    Work%RowDenominator = Zero
-    DO iS = 1, Stage%nSpecies
-      iFirst  = ( iS - 1 ) * Stage%nEnergy + 1
-      iLast = iS * Stage%nEnergy
-      RowNorm(1:Stage%nEnergy) = SQRT( Stage%NumberWeights(iFirst:iLast) ) * Stage%dt * Work%Production(iFirst:iLast) &
-                / ( One + Stage%dt * Work%Relaxation(iFirst:iLast) )
-      CALL VectorNorm2_Kernel( Stage%nEnergy, RowNorm(1:Stage%nEnergy), 1, ImpProdScale )
-      SpDenom = MAX( Work%Metrics%SpeciesScale(iS), ImpProdScale )
+    Bal_RowDenom(:,iSlot) = Zero
+    DO iS = 1, nSpecies
+      iFirst = ( iS - 1 ) * nEnergy + 1
+      iLast  = iS * nEnergy
+      RowNorm(1:nEnergy) = SQRT( Bal_NumW(iFirst:iLast,iSlot) ) * dt * Bal_Production(iFirst:iLast,iSlot) &
+                           / ( One + dt * Bal_Relaxation(iFirst:iLast,iSlot) )
+      CALL VectorNorm2_Kernel( nEnergy, RowNorm(1:nEnergy), 1, ImpProdScale )
+      SpDenom = MAX( SpeciesScale(iS), ImpProdScale )
       DO iBin = iFirst, iLast
-        Work%RowDenominator((iBin-1)*nNativeMoments+1:iBin*nNativeMoments) = SpDenom / SQRT( Stage%NumberWeights(iBin) )
+        Bal_RowDenom((iBin-1)*nNativeMoments+1:iBin*nNativeMoments,iSlot) = SpDenom / SQRT( Bal_NumW(iBin,iSlot) )
       END DO
     END DO
 
     DO iField = 1, nActiveFamilies
-      Work%RowDenominator(Work%FamilyOffset+iField) = MAX( Work%Metrics%SourceScale(iField), &
-                                                           ABS( Work%State(Work%FamilyOffset+iField) ) )
+      Bal_RowDenom(Bal_FamOff+iField,iSlot) = MAX( SourceScale(iField), ABS( Bal_State(Bal_FamOff+iField,iSlot) ) )
     END DO
 
-    MomScale = MAXVAL( Work%Residual%ConservationInventory(5:7) )
+    MomScale = MAXVAL( ConsInventory(5:7) )
     DO iCol = 1, HistSlot
-      CALL VectorNorm2_Kernel( 3, Work%HistoryValue(Work%MomentumOffset+1:Work%nVariables, iCol), 1, MomNorm )
+      CALL VectorNorm2_Kernel( 3, Bal_HistValue(Bal_MomOff+1:Bal_nVar,iCol,iSlot), 1, MomNorm )
       MomScale = MAX( MomScale, MomNorm )
-      CALL VectorNorm2_Kernel( 3, Work%HistoryChange(Work%MomentumOffset+1:Work%nVariables, iCol), 1, MomNorm )
+      CALL VectorNorm2_Kernel( 3, Bal_HistChange(Bal_MomOff+1:Bal_nVar,iCol,iSlot), 1, MomNorm )
       MomScale = MAX( MomScale, MomNorm )
     END DO
-    Work%RowDenominator(Work%MomentumOffset+1:Work%nVariables) = MomScale
+    Bal_RowDenom(Bal_MomOff+1:Bal_nVar,iSlot) = MomScale
 
-    Work%AndersonF = Zero
-    Work%AndersonG = Zero
-    Work%AndersonG(:,1:HistSlot) = Work%HistoryValue(:,1:HistSlot)
-    DO iRow = 1, Work%nVariables
-      IF ( Work%RowDenominator(iRow) == Zero ) THEN
-        IF ( ANY( Work%HistoryChange(iRow,1:HistSlot) /= Zero ) ) THEN
+    Bal_AndersonF(:,:,iSlot)          = Zero
+    Bal_AndersonG(:,:,iSlot)          = Zero
+    Bal_AndersonG(:,1:HistSlot,iSlot) = Bal_HistValue(:,1:HistSlot,iSlot)
+    DO iRow = 1, Bal_nVar
+      IF ( Bal_RowDenom(iRow,iSlot) == Zero ) THEN
+        IF ( ANY( Bal_HistChange(iRow,1:HistSlot,iSlot) /= Zero ) ) THEN
           Error = 2
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-          WRITE(Reason,'(A,I0)') 'Nonzero map change has zero physical history scale in row ', iRow
-#else
-          Reason = 'Nonzero map change has zero physical history scale.'
-#endif
           RETURN
         END IF
         CYCLE
       END IF
-      Work%AndersonF(iRow,1:HistSlot) = Work%HistoryChange(iRow,1:HistSlot) / Work%RowDenominator(iRow)
+      Bal_AndersonF(iRow,1:HistSlot,iSlot) = Bal_HistChange(iRow,1:HistSlot,iSlot) / Bal_RowDenom(iRow,iSlot)
     END DO
 
-    Work%AndersonFm = Work%AndersonF(:,HistSlot)
-    Work%AndersonGm = Work%MapValue
-    CALL SolveLS_FP_Point( Work%nVariables, Work%HistoryCapacity, HistSlot, Work%AndersonFm, Work%AndersonGm, &
-                           Work%AndersonF, Work%AndersonG, Work%AndersonA, Work%AndersonB, Work%AndersonAlpha, Error )
-    IF ( Error /= 0 ) THEN
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-      WRITE(Reason,'(A,I0)') 'SolveLS_FP_Point returned status ', Error
-#else
-      Reason = 'SolveLS_FP_Point least-squares solve failed.'
-#endif
-      RETURN
-    END IF
+    Bal_AndersonFm(:,iSlot) = Bal_AndersonF(:,HistSlot,iSlot)
+    Bal_AndersonGm(:,iSlot) = Bal_MapValue(:,iSlot)
+    CALL SolveLS_FP_Point &
+      ( Bal_nVar, Bal_nHist, HistSlot, Bal_AndersonFm(:,iSlot), Bal_AndersonGm(:,iSlot), &
+        Bal_AndersonF(:,:,iSlot), Bal_AndersonG(:,:,iSlot), Bal_AndersonA(:,:,iSlot), &
+        Bal_AndersonB(:,iSlot), Bal_AndersonAlpha(:,iSlot), Error )
+    IF ( Error /= 0 ) RETURN
 
-    Work%AdmissibleState = Work%MapValue
-    Work%CandidateStep   = Zero
+    Bal_AdmissibleState(:,iSlot) = Bal_MapValue(:,iSlot)
+    Bal_CandidateStep(:,iSlot)   = Zero
     DO iCol = 1, HistSlot - 1
-      Work%CandidateStep = Work%CandidateStep + Work%AndersonAlpha(iCol) * ( Work%HistoryValue(:,iCol) - Work%MapValue )
+      Bal_CandidateStep(:,iSlot) = Bal_CandidateStep(:,iSlot) &
+        + Bal_AndersonAlpha(iCol,iSlot) * ( Bal_HistValue(:,iCol,iSlot) - Bal_MapValue(:,iSlot) )
     END DO
 
-    CALL BoundAndersonCoefficientFraction( Work, CoeffFrac, Error )
-    IF ( Error /= 0 ) THEN
-      Reason = 'Invalid native anchor in Anderson coefficient constraint.'
-      RETURN
-    END IF
+    CALL BoundAndersonCoefficientFraction( iSlot, CoeffFrac, Error )
+    IF ( Error /= 0 ) RETURN
     IF ( CoeffFrac == Zero ) THEN
-      Work%State = Work%MapValue
+      Bal_State(:,iSlot) = Bal_MapValue(:,iSlot)
       RETURN
     END IF
-    Work%CandidateStep = CoeffFrac * Work%CandidateStep
-    IF ( ALL( Work%AdmissibleState + Work%CandidateStep == Work%AdmissibleState ) ) THEN
-      Work%State = Work%MapValue
-      Work%CandidateStep = Zero
+    Bal_CandidateStep(:,iSlot) = CoeffFrac * Bal_CandidateStep(:,iSlot)
+    IF ( ALL( Bal_AdmissibleState(:,iSlot) + Bal_CandidateStep(:,iSlot) == Bal_AdmissibleState(:,iSlot) ) ) THEN
+      Bal_State(:,iSlot)         = Bal_MapValue(:,iSlot)
+      Bal_CandidateStep(:,iSlot) = Zero
       RETURN
     END IF
 
-    MapT = Work%SelectedTemperature
-    CALL RestrictPrimaryCandidate( Stage, Work, MapT, Status, Error, Reason, AllowZeroAcceleration_Option=.TRUE. )
+    MapT = SelectedT
+    CALL RestrictPrimaryCandidate &
+      ( iSlot, nEnergy, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
+        Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+        MapT, .TRUE., .FALSE., &
+        PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandLimMoments, &
+        SelectedT, HasSelectedT, WorkCounts, WorkSeconds, Error )
   END SUBROUTINE AdvanceConstrainedAnderson
 
 END MODULE TwoMoment_BalancedSolverModule_OrderV
