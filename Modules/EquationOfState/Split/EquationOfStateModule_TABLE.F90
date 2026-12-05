@@ -62,7 +62,6 @@ MODULE EquationOfStateModule_TABLE
 
 #endif
 
-  USE, INTRINSIC :: ISO_C_BINDING
   USE KindModule, ONLY: &
     DP, Zero, Half, One
   USE UnitsModule, ONLY: &
@@ -676,7 +675,7 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( always, to: D_T, T_T, Yp_T, &
-    !$OMP   UnitD, UnitT, UnitY, UnitP, UnitE, &
+    !$OMP   UnitD, UnitT, UnitY, UnitP, UnitS, UnitE, &
     !$OMP   UnitMl, UnitMp, UnitMn, UnitXp, UnitXn, UnitXa, UnitXh, &
     !$OMP   UnitAh, UnitGm, UnitEmp, UnitEmn, UnitSep, UnitSen, &
     !$OMP   OS_P, OS_S, OS_E, OS_Mp, OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
@@ -742,7 +741,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE &
     !$ACC ( D_T, T_T, Yp_T, &
-    !$ACC   UnitD, UnitT, UnitY, UnitP, UnitE, &
+    !$ACC   UnitD, UnitT, UnitY, UnitP, UnitS, UnitE, &
     !$ACC   UnitMl, UnitMp, UnitMn, UnitXp, UnitXn, UnitXa, UnitXh, &
     !$ACC   UnitAh, UnitGm, UnitEmp, UnitEmn, UnitSep, UnitSen, &
     !$ACC   OS_P, OS_S, OS_E, OS_Mp, OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
@@ -806,7 +805,7 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: D_T, T_T, Yp_T, &
-    !$OMP   UnitD, UnitT, UnitY, UnitP, UnitE, &
+    !$OMP   UnitD, UnitT, UnitY, UnitP, UnitS, UnitE, &
     !$OMP   UnitMl, UnitMp, UnitMn, UnitXp, UnitXn, UnitXa, UnitXh, &
     !$OMP   UnitAh, UnitGm, UnitEmp, UnitEmn, UnitSep, UnitSen, &
     !$OMP   OS_P, OS_S, OS_E, OS_Mp, OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
@@ -1734,11 +1733,11 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Ym ) &
-    !$OMP MAP( from: Em, Ev, Ne )
+    !$OMP MAP( from: Em, Ev, Ne, Nm )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Ym ) &
-    !$ACC COPYOUT( Em, Ev, Ne )
+    !$ACC COPYOUT( Em, Ev, Ne, Nm )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO
 #endif
@@ -1912,14 +1911,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: P
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dPdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dPdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dPdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dPdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dPdD_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dPdT_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dPdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dPdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dPdD_Local, dPdT_Local, dPdYe_Local, dPdYm_Local
-    REAL(DP), POINTER :: dPdD      , dPdT      , dPdYe      , dPdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dPdD, dPdT, dPdYe, dPdYm
 
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     REAL(DP) :: P_LeptPhot, E_LeptPhot, S_LeptPhot
@@ -1933,42 +1931,30 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dPdD_Option ) )THEN
-        dPdD => dPdD_Option
-      ELSE
-        dPdD => dPdD_Local
-      END IF
-
-      IF( PRESENT( dPdT_Option ) )THEN
-        dPdT => dPdT_Option
-      ELSE
-        dPdT => dPdT_Local
-      END IF
-
-      IF( PRESENT( dPdYe_Option ) )THEN
-        dPdYe => dPdYe_Option
-      ELSE
-        dPdYe => dPdYe_Local
-      END IF
-
-      IF( PRESENT( dPdYm_Option ) )THEN
-        dPdYm => dPdYm_Option
-      ELSE
-        dPdYm => dPdYm_Local
-      END IF
+      dPdD  = Zero
+      dPdT  = Zero
+      dPdYe = Zero
+      dPdYm = Zero
 
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
 
-      WRITE(*,*) 'Still needs to be implemented, can be a bit tedious, maybe I can avoid doing this'
+      P = Zero
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
       CALL AbortEquationOfState('Unsupported Separate EOS thermodynamic partial request.')
+#endif
 
 #else
 
-  CALL ComputeDependentVariableAndDerivativesTotal_TABLE_Scalar &
-        ( D, T, Ye, Ym, P, dPdD, dPdT, dPdYe, dPdYm, P_T, OS_P, &
-        UnitP, 1, 0, 0 )
+      CALL ComputeDependentVariableAndDerivativesTotal_TABLE_Scalar &
+             ( D, T, Ye, Ym, P, dPdD, dPdT, dPdYe, dPdYm, P_T, OS_P, &
+               UnitP, 1, 0, 0 )
 
 #endif
+
+      IF( PRESENT( dPdD_Option  ) ) dPdD_Option  = dPdD
+      IF( PRESENT( dPdT_Option  ) ) dPdT_Option  = dPdT
+      IF( PRESENT( dPdYe_Option ) ) dPdYe_Option = dPdYe
+      IF( PRESENT( dPdYm_Option ) ) dPdYm_Option = dPdYm
 
     ELSE
 
@@ -2000,17 +1986,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: P(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dPdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dPdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dPdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dPdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dPdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dPdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dPdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dPdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dPdD_Local, dPdT_Local, dPdYe_Local, dPdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dPdD      , dPdT      , dPdYe, dPdYm
 
     ComputeDerivatives &
       =      PRESENT( dPdD_Option ) &
@@ -2023,33 +2007,16 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dPdD_Local(nP), dPdT_Local(nP), dPdYe_Local(nP), dPdYm_Local(nP) )
 
-      IF( PRESENT( dPdD_Option ) )THEN
-        dPdD(1:nP) => dPdD_Option(:)
-      ELSE
-        dPdD(1:nP) => dPdD_Local(:)
-      END IF
-
-      IF( PRESENT( dPdT_Option ) )THEN
-        dPdT(1:nP) => dPdT_Option(:)
-      ELSE
-        dPdT(1:nP) => dPdT_Local(:)
-      END IF
-
-      IF( PRESENT( dPdYe_Option ) )THEN
-        dPdYe(1:nP) => dPdYe_Option(:)
-      ELSE
-        dPdYe(1:nP) => dPdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dPdYm_Option ) )THEN
-        dPdYm(1:nP) => dPdYm_Option(:)
-      ELSE
-        dPdYm(1:nP) => dPdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesTotal_TABLE_Vector &
-             ( D, T, Ye, Ym, P, dPdD, dPdT, dPdYe, dPdYm, P_T, OS_P, &
-             UnitP, 1, 0, 0 )
+             ( D, T, Ye, Ym, P, dPdD_Local, dPdT_Local, dPdYe_Local, dPdYm_Local, &
+               P_T, OS_P, UnitP, 1, 0, 0 )
+
+      IF( PRESENT( dPdD_Option  ) ) dPdD_Option (1:nP) = dPdD_Local (1:nP)
+      IF( PRESENT( dPdT_Option  ) ) dPdT_Option (1:nP) = dPdT_Local (1:nP)
+      IF( PRESENT( dPdYe_Option ) ) dPdYe_Option(1:nP) = dPdYe_Local(1:nP)
+      IF( PRESENT( dPdYm_Option ) ) dPdYm_Option(1:nP) = dPdYm_Local(1:nP)
+
+      DEALLOCATE( dPdD_Local, dPdT_Local, dPdYe_Local, dPdYm_Local )
 
     ELSE
 
@@ -2073,22 +2040,20 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: E
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dEdD_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dEdT_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dEdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dEdYm_Option
 
-    INTEGER,INTENT(out),OPTIONAL::Error_Option
-    REAL(DP)::EnergyGradient(4)
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dEdD_Local, dEdT_Local, dEdYe_Local, dEdYm_Local
-    REAL(DP), POINTER :: dEdD,       dEdT,       dEdYe, dEdYm
+    INTEGER, INTENT(out), OPTIONAL :: Error_Option
+    REAL(DP) :: EnergyGradient(4)
+    LOGICAL  :: ComputeDerivatives
 
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     REAL(DP) :: P_LeptPhot, E_LeptPhot, S_LeptPhot
 #endif
 
-    IF(PRESENT(Error_Option))Error_Option=0
+    IF( PRESENT( Error_Option ) ) Error_Option = 0
     ComputeDerivatives &
       =      PRESENT( dEdD_Option ) &
         .OR. PRESENT( dEdT_Option ) &
@@ -2097,42 +2062,27 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dEdD_Option ) )THEN
-        dEdD => dEdD_Option
-      ELSE
-        dEdD => dEdD_Local
-      END IF
-
-      IF( PRESENT( dEdT_Option ) )THEN
-        dEdT => dEdT_Option
-      ELSE
-        dEdT => dEdT_Local
-      END IF
-
-      IF( PRESENT( dEdYe_Option ) )THEN
-        dEdYe => dEdYe_Option
-      ELSE
-        dEdYe => dEdYe_Local
-      END IF
-
-      IF( PRESENT( dEdYm_Option ) )THEN
-        dEdYm => dEdYm_Option
-      ELSE
-        dEdYm => dEdYm_Local
-      END IF
+      EnergyGradient = Zero
 
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
 
-      WRITE(*,*) 'Still needs to be implemented, can be a bit tedious, maybe I can avoid doing this'
-      CALL AbortEquationOfState('Unsupported Separate EOS thermodynamic partial request.')
+      E = Zero
+      IF( PRESENT( Error_Option ) ) Error_Option = 1
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
+      IF( .NOT. PRESENT( Error_Option ) ) &
+        CALL AbortEquationOfState('Unsupported Separate EOS thermodynamic partial request.')
+#endif
 #else
 
-  CALL ComputeDependentVariableTotal_TABLE_Scalar &
-        (D,T,Ye,Ym,E,E_T,OS_E,UnitE,0,1,0,EnergyGradient,Error_Option)
-  dEdD=EnergyGradient(1);dEdT=EnergyGradient(2)
-  dEdYe=EnergyGradient(3);dEdYm=EnergyGradient(4)
+      CALL ComputeDependentVariableTotal_TABLE_Scalar &
+             ( D, T, Ye, Ym, E, E_T, OS_E, UnitE, 0, 1, 0, EnergyGradient, Error_Option )
 
 #endif
+
+      IF( PRESENT( dEdD_Option  ) ) dEdD_Option  = EnergyGradient(1)
+      IF( PRESENT( dEdT_Option  ) ) dEdT_Option  = EnergyGradient(2)
+      IF( PRESENT( dEdYe_Option ) ) dEdYe_Option = EnergyGradient(3)
+      IF( PRESENT( dEdYm_Option ) ) dEdYm_Option = EnergyGradient(4)
 
     ELSE
 
@@ -2165,17 +2115,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: E(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dEdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dEdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dEdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dEdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dEdD_Local, dEdT_Local, dEdYe_Local, dEdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dEdD      , dEdT      , dEdYe, dEdYm
 
     ComputeDerivatives &
       =      PRESENT( dEdD_Option ) &
@@ -2188,33 +2136,16 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dEdD_Local(nP), dEdT_Local(nP), dEdYe_Local(nP), dEdYm_Local(nP) )
 
-      IF( PRESENT( dEdD_Option ) )THEN
-        dEdD(1:nP) => dEdD_Option(:)
-      ELSE
-        dEdD(1:nP) => dEdD_Local(:)
-      END IF
-
-      IF( PRESENT( dEdT_Option ) )THEN
-        dEdT(1:nP) => dEdT_Option(:)
-      ELSE
-        dEdT(1:nP) => dEdT_Local(:)
-      END IF
-
-      IF( PRESENT( dEdYe_Option ) )THEN
-        dEdYe(1:nP) => dEdYe_Option(:)
-      ELSE
-        dEdYe(1:nP) => dEdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dEdYm_Option ) )THEN
-        dEdYm(1:nP) => dEdYm_Option(:)
-      ELSE
-        dEdYm(1:nP) => dEdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesTotal_TABLE_Vector &
-             ( D, T, Ye, Ym, E, dEdD, dEdT, dEdYe, dEdYm, E_T, OS_E, &
-             UnitE, 0, 1, 0 )
+             ( D, T, Ye, Ym, E, dEdD_Local, dEdT_Local, dEdYe_Local, dEdYm_Local, &
+               E_T, OS_E, UnitE, 0, 1, 0 )
+
+      IF( PRESENT( dEdD_Option  ) ) dEdD_Option (1:nP) = dEdD_Local (1:nP)
+      IF( PRESENT( dEdT_Option  ) ) dEdT_Option (1:nP) = dEdT_Local (1:nP)
+      IF( PRESENT( dEdYe_Option ) ) dEdYe_Option(1:nP) = dEdYe_Local(1:nP)
+      IF( PRESENT( dEdYm_Option ) ) dEdYm_Option(1:nP) = dEdYm_Local(1:nP)
+
+      DEALLOCATE( dEdD_Local, dEdT_Local, dEdYe_Local, dEdYm_Local )
 
     ELSE
 
@@ -2248,20 +2179,16 @@ CONTAINS
 
     REAL(DP), INTENT(in)  :: D, T, Ye, Ym ! Ym is a dummy variable
     REAL(DP), INTENT(out) :: M
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dMdD_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dMdT_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dMdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dMdYm_Option
 
     INTEGER, INTENT(out), OPTIONAL :: Error_Option
-    INTEGER :: ResponseError
+    INTEGER  :: ResponseError
     REAL(DP) :: MuDerivatives(2)
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
-    REAL(DP), POINTER :: dMdD      , dMdT      , dMdYe, dMdYm
-
-    REAL(DP) :: dD, dT
-    REAL(DP) :: aD, aT
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dMdD, dMdT, dMdYe, dMdYm
 
     TYPE(LeptonGasType) :: ElectronGasState
 
@@ -2275,38 +2202,21 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dMdD_Option ) )THEN
-        dMdD => dMdD_Option
-      ELSE
-        dMdD => dMdD_Local
-      END IF
-
-      IF( PRESENT( dMdT_Option ) )THEN
-        dMdT => dMdT_Option
-      ELSE
-        dMdT => dMdT_Local
-      END IF
-
-      IF( PRESENT( dMdYe_Option ) )THEN
-        dMdYe => dMdYe_Option
-      ELSE
-        dMdYe => dMdYe_Local
-      END IF
-
-      IF( PRESENT( dMdYm_Option ) )THEN
-        dMdYm => dMdYm_Option
-      ELSE
-        dMdYm => dMdYm_Local
-      END IF
-
       ElectronGasState % t   = T  / UnitT
       ElectronGasState % rho = D  / UnitD
       ElectronGasState % yL  = Ye / UnitY
       CALL LeptonGasEOS(HelmTableElectrons,ElectronGasState,MuDerivatives,ResponseError)
       IF( PRESENT(Error_Option) ) Error_Option = ResponseError
       IF( ResponseError /= 0 )THEN
+        M = Zero
+        IF( PRESENT( dMdD_Option  ) ) dMdD_Option  = Zero
+        IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = Zero
+        IF( PRESENT( dMdYe_Option ) ) dMdYe_Option = Zero
+        IF( PRESENT( dMdYm_Option ) ) dMdYm_Option = Zero
         IF( PRESENT(Error_Option) ) RETURN
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
         CALL AbortEquationOfState('Electron chemical-potential response is outside resolved EOS range')
+#endif
         RETURN
       END IF
       ! Convert the potential derivatives from (K,YL) to code units.
@@ -2314,6 +2224,10 @@ CONTAINS
       dMdYe = MuDerivatives(2)*(UnitMl/UnitY)
       dMdD  = dMdYe*(Ye/D)
       dMdYm = Zero
+      IF( PRESENT( dMdD_Option  ) ) dMdD_Option  = dMdD
+      IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = dMdT
+      IF( PRESENT( dMdYe_Option ) ) dMdYe_Option = dMdYe
+      IF( PRESENT( dMdYm_Option ) ) dMdYm_Option = dMdYm
       M = ElectronGasState % mu
 
     ELSE
@@ -2337,17 +2251,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:) ! Ym is a dummy variable
     REAL(DP), INTENT(out)                   :: M(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dMdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dMdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dMdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dMdYm_Option(1:)
 
     INTEGER, INTENT(out), OPTIONAL :: Error_Option(:)
     LOGICAL :: ComputeDerivatives
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dMdD      , dMdT      , dMdYe      , dMdYm
 
     INTEGER :: iP, nP
 
@@ -2364,41 +2276,26 @@ CONTAINS
 
       ALLOCATE( dMdD_Local(nP), dMdT_Local(nP), dMdYe_Local(nP), dMdYm_Local(nP) )
 
-      IF( PRESENT( dMdD_Option ) )THEN
-        dMdD(1:nP) => dMdD_Option(:)
-      ELSE
-        dMdD(1:nP) => dMdD_Local(:)
-      END IF
-
-      IF( PRESENT( dMdT_Option ) )THEN
-        dMdT(1:nP) => dMdT_Option(:)
-      ELSE
-        dMdT(1:nP) => dMdT_Local(:)
-      END IF
-
-      IF( PRESENT( dMdYe_Option ) )THEN
-        dMdYe(1:nP) => dMdYe_Option(:)
-      ELSE
-        dMdYe(1:nP) => dMdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dMdYm_Option ) )THEN
-        dMdYm(1:nP) => dMdYm_Option(:)
-      ELSE
-        dMdYm(1:nP) => dMdYm_Local(:)
-      END IF
-
-      DO iP = 1, nP
-        IF( PRESENT(Error_Option) )THEN
+      IF( PRESENT(Error_Option) )THEN
+        DO iP = 1, nP
           CALL ComputeElectronChemicalPotential_TABLE_Scalar &
             ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
-              dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP), Error_Option(iP) )
-        ELSE
+              dMdD_Local(iP), dMdT_Local(iP), dMdYe_Local(iP), dMdYm_Local(iP), Error_Option(iP) )
+        END DO
+      ELSE
+        DO iP = 1, nP
           CALL ComputeElectronChemicalPotential_TABLE_Scalar &
             ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
-              dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP) )
-        END IF
-      END DO
+              dMdD_Local(iP), dMdT_Local(iP), dMdYe_Local(iP), dMdYm_Local(iP) )
+        END DO
+      END IF
+
+      IF( PRESENT( dMdD_Option  ) ) dMdD_Option (1:nP) = dMdD_Local (1:nP)
+      IF( PRESENT( dMdT_Option  ) ) dMdT_Option (1:nP) = dMdT_Local (1:nP)
+      IF( PRESENT( dMdYe_Option ) ) dMdYe_Option(1:nP) = dMdYe_Local(1:nP)
+      IF( PRESENT( dMdYm_Option ) ) dMdYm_Option(1:nP) = dMdYm_Local(1:nP)
+
+      DEALLOCATE( dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
 
     ELSE
 
@@ -2422,10 +2319,10 @@ CONTAINS
 
     REAL(DP), INTENT(in)  :: D, T, Ye, Ym
     REAL(DP), INTENT(out) :: M
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dMdD_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dMdT_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dMdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL :: dMdYm_Option
 
     INTEGER, INTENT(out), OPTIONAL :: Error_Option
     ! sec:coupledmaterialresponse: PairCapacity_Option is the finite
@@ -2436,11 +2333,10 @@ CONTAINS
     ! D,T,Ye,Ym retain their native input units and M its native energy units.
     ! Refresh with each chemical query; no caller output may alias an input.
     REAL(DP), INTENT(out), OPTIONAL :: PairCapacity_Option
-    INTEGER :: ResponseError
+    INTEGER  :: ResponseError
     REAL(DP) :: MuDerivatives(2), PairFraction, PairDegeneracy, EtaConversion
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
-    REAL(DP), POINTER :: dMdD, dMdT, dMdYe, dMdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dMdD, dMdT, dMdYe, dMdYm
 
     TYPE(LeptonGasType) :: MuonGasState
 
@@ -2453,35 +2349,6 @@ CONTAINS
         .OR. PRESENT( dMdYe_Option ) &
         .OR. PRESENT( dMdYm_Option )
 
-    IF( ComputeDerivatives )THEN
-
-      IF( PRESENT( dMdD_Option ) )THEN
-        dMdD => dMdD_Option
-      ELSE
-        dMdD => dMdD_Local
-      END IF
-
-      IF( PRESENT( dMdT_Option ) )THEN
-        dMdT => dMdT_Option
-      ELSE
-        dMdT => dMdT_Local
-      END IF
-
-      IF( PRESENT( dMdYe_Option ) )THEN
-        dMdYe => dMdYe_Option
-      ELSE
-        dMdYe => dMdYe_Local
-      END IF
-
-      IF( PRESENT( dMdYm_Option ) )THEN
-        dMdYm => dMdYm_Option
-      ELSE
-        dMdYm => dMdYm_Local
-      END IF
-
-
-    END IF
-
     MuonGasState % t   = T  / UnitT
     MuonGasState % rho = D  / UnitD
     MuonGasState % yL  = Ym / UnitY
@@ -2490,14 +2357,25 @@ CONTAINS
       CALL LeptonGasEOS(HelmTableMuons,MuonGasState,MuDerivatives,ResponseError)
       IF( PRESENT(Error_Option) ) Error_Option = ResponseError
       IF( ResponseError /= 0 )THEN
+        M = Zero
+        IF( PRESENT( dMdD_Option  ) ) dMdD_Option  = Zero
+        IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = Zero
+        IF( PRESENT( dMdYe_Option ) ) dMdYe_Option = Zero
+        IF( PRESENT( dMdYm_Option ) ) dMdYm_Option = Zero
         IF( PRESENT(Error_Option) ) RETURN
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
         CALL AbortEquationOfState('Muon chemical-potential response is outside resolved EOS range')
+#endif
         RETURN
       END IF
       dMdT  = MuDerivatives(1)*(UnitMl/UnitT)
       dMdYm = MuDerivatives(2)*(UnitMl/UnitY)
       dMdD  = dMdYm*(Ym/D)
       dMdYe = Zero
+      IF( PRESENT( dMdD_Option  ) ) dMdD_Option  = dMdD
+      IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = dMdT
+      IF( PRESENT( dMdYe_Option ) ) dMdYe_Option = dMdYe
+      IF( PRESENT( dMdYm_Option ) ) dMdYm_Option = dMdYm
     ELSE
       CALL LeptonGasEOS( HelmTableMuons, MuonGasState )
     END IF
@@ -2523,18 +2401,17 @@ CONTAINS
   SUBROUTINE ComputeMuonChemicalPotential_TABLE_Vector &
     ( D, T, Ye, Ym, M, dMdD_Option, dMdT_Option, dMdYe_Option, dMdYm_Option, Error_Option )
 
-    REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
-    REAL(DP), INTENT(out)                   :: M(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option(1:)
+    REAL(DP), INTENT(in)            :: D(1:), T(1:), Ye(1:), Ym(1:)
+    REAL(DP), INTENT(out)           :: M(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dMdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dMdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dMdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL :: dMdYm_Option(1:)
 
     INTEGER, INTENT(out), OPTIONAL :: Error_Option(:)
     LOGICAL :: ComputeDerivatives
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
-    REAL(DP), DIMENSION(:), POINTER :: dMdD, dMdT, dMdYe, dMdYm
     INTEGER :: iP, nP
 
     nP = SIZE( D )
@@ -2551,52 +2428,46 @@ CONTAINS
       ALLOCATE( dMdD_Local(nP), dMdT_Local(nP), &
                 dMdYe_Local(nP), dMdYm_Local(nP) )
 
-      IF( PRESENT( dMdD_Option ) )THEN
-        dMdD(1:nP) => dMdD_Option(:)
-      ELSE
-        dMdD(1:nP) => dMdD_Local(:)
-      END IF
-
-      IF( PRESENT( dMdT_Option ) )THEN
-        dMdT(1:nP) => dMdT_Option(:)
-      ELSE
-        dMdT(1:nP) => dMdT_Local(:)
-      END IF
-
-      IF( PRESENT( dMdYe_Option ) )THEN
-        dMdYe(1:nP) => dMdYe_Option(:)
-      ELSE
-        dMdYe(1:nP) => dMdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dMdYm_Option ) )THEN
-        dMdYm(1:nP) => dMdYm_Option(:)
-      ELSE
-        dMdYm(1:nP) => dMdYm_Local(:)
-      END IF
-
+      IF( PRESENT(Error_Option) )THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP MAP( to: D, T, Ye, Ym ) &
-    !$OMP MAP( from: M, dMdD, dMdT, dMdYe, dMdYm )
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+        !$OMP MAP( to: D, T, Ye, Ym ) &
+        !$OMP MAP( from: M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, Error_Option )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC COPYIN( D, T, Ye, Ym ) &
-    !$ACC COPYOUT( M, dMdD, dMdT, dMdYe, dMdYm )
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC COPYIN( D, T, Ye, Ym ) &
+        !$ACC COPYOUT( M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, Error_Option )
 #elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
+        !$OMP PARALLEL DO
 #endif
-      DO iP = 1, nP
-        IF( PRESENT(Error_Option) )THEN
+        DO iP = 1, nP
           CALL ComputeMuonChemicalPotential_TABLE_Scalar &
             ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
-              dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP), Error_Option(iP) )
-        ELSE
+              dMdD_Local(iP), dMdT_Local(iP), dMdYe_Local(iP), dMdYm_Local(iP), Error_Option(iP) )
+        END DO
+      ELSE
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+        !$OMP MAP( to: D, T, Ye, Ym ) &
+        !$OMP MAP( from: M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC COPYIN( D, T, Ye, Ym ) &
+        !$ACC COPYOUT( M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
+#elif defined(THORNADO_OMP)
+        !$OMP PARALLEL DO
+#endif
+        DO iP = 1, nP
           CALL ComputeMuonChemicalPotential_TABLE_Scalar &
             ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
-              dMdD(iP), dMdT(iP), dMdYe(iP), dMdYm(iP) )
-        END IF
-      END DO
+              dMdD_Local(iP), dMdT_Local(iP), dMdYe_Local(iP), dMdYm_Local(iP) )
+        END DO
+      END IF
+
+      IF( PRESENT( dMdD_Option  ) ) dMdD_Option (1:nP) = dMdD_Local (1:nP)
+      IF( PRESENT( dMdT_Option  ) ) dMdT_Option (1:nP) = dMdT_Local (1:nP)
+      IF( PRESENT( dMdYe_Option ) ) dMdYe_Option(1:nP) = dMdYe_Local(1:nP)
+      IF( PRESENT( dMdYm_Option ) ) dMdYm_Option(1:nP) = dMdYm_Local(1:nP)
 
       DEALLOCATE( dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
 
@@ -2825,14 +2696,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: M
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
-    REAL(DP), POINTER :: dMdD      , dMdT      , dMdYe, dMdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dMdD, dMdT, dMdYe, dMdYm
 
     ComputeDerivatives &
       =      PRESENT( dMdD_Option ) &
@@ -2842,32 +2712,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dMdD_Option ) )THEN
-        dMdD => dMdD_Option
-      ELSE
-        dMdD => dMdD_Local
-      END IF
-
-      IF( PRESENT( dMdT_Option ) )THEN
-        dMdT => dMdT_Option
-      ELSE
-        dMdT => dMdT_Local
-      END IF
-
-      IF( PRESENT( dMdYe_Option ) )THEN
-        dMdYe => dMdYe_Option
-      ELSE
-        dMdYe => dMdYe_Local
-      END IF
-
-      IF( PRESENT( dMdYm_Option ) )THEN
-        dMdYm => dMdYm_Option
-      ELSE
-        dMdYm => dMdYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, M, dMdD, dMdT, dMdYe, dMdYm, Mp_T, OS_Mp, UnitMp )
+
+      IF( PRESENT( dMdD_Option  ) ) dMdD_Option  = dMdD
+      IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = dMdT
+      IF( PRESENT( dMdYe_Option ) ) dMdYe_Option = dMdYe
+      IF( PRESENT( dMdYm_Option ) ) dMdYm_Option = dMdYm
 
     ELSE
 
@@ -2885,17 +2736,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: M(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dMdD      , dMdT      , dMdYe      , dMdYm
 
     ComputeDerivatives &
       =      PRESENT( dMdD_Option ) &
@@ -2908,32 +2757,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dMdD_Local(nP), dMdT_Local(nP), dMdYe_Local(nP), dMdYm_Local(nP) )
 
-      IF( PRESENT( dMdD_Option ) )THEN
-        dMdD(1:nP) => dMdD_Option(:)
-      ELSE
-        dMdD(1:nP) => dMdD_Local(:)
-      END IF
-
-      IF( PRESENT( dMdT_Option ) )THEN
-        dMdT(1:nP) => dMdT_Option(:)
-      ELSE
-        dMdT(1:nP) => dMdT_Local(:)
-      END IF
-
-      IF( PRESENT( dMdYe_Option ) )THEN
-        dMdYe(1:nP) => dMdYe_Option(:)
-      ELSE
-        dMdYe(1:nP) => dMdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dMdYm_Option ) )THEN
-        dMdYm(1:nP) => dMdYm_Option(:)
-      ELSE
-        dMdYm(1:nP) => dMdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, M, dMdD, dMdT, dMdYe, dMdYm, Mp_T, OS_Mp, UnitMp )
+             ( D, T, Ye, Ym, M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, Mp_T, OS_Mp, UnitMp )
+
+      IF( PRESENT( dMdD_Option  ) ) dMdD_Option (1:nP) = dMdD_Local (1:nP)
+      IF( PRESENT( dMdT_Option  ) ) dMdT_Option (1:nP) = dMdT_Local (1:nP)
+      IF( PRESENT( dMdYe_Option ) ) dMdYe_Option(1:nP) = dMdYe_Local(1:nP)
+      IF( PRESENT( dMdYm_Option ) ) dMdYm_Option(1:nP) = dMdYm_Local(1:nP)
+
+      DEALLOCATE( dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
 
     ELSE
 
@@ -2956,14 +2788,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: M
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
-    REAL(DP), POINTER :: dMdD      , dMdT      , dMdYe, dMdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dMdD, dMdT, dMdYe, dMdYm
 
     ComputeDerivatives &
       =      PRESENT( dMdD_Option ) &
@@ -2973,32 +2804,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dMdD_Option ) )THEN
-        dMdD => dMdD_Option
-      ELSE
-        dMdD => dMdD_Local
-      END IF
-
-      IF( PRESENT( dMdT_Option ) )THEN
-        dMdT => dMdT_Option
-      ELSE
-        dMdT => dMdT_Local
-      END IF
-
-      IF( PRESENT( dMdYe_Option ) )THEN
-        dMdYe => dMdYe_Option
-      ELSE
-        dMdYe => dMdYe_Local
-      END IF
-
-      IF( PRESENT( dMdYm_Option ) )THEN
-        dMdYm => dMdYm_Option
-      ELSE
-        dMdYm => dMdYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, M, dMdD, dMdT, dMdYe, dMdYm, Mn_T, OS_Mn, UnitMn )
+
+      IF( PRESENT( dMdD_Option  ) ) dMdD_Option  = dMdD
+      IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = dMdT
+      IF( PRESENT( dMdYe_Option ) ) dMdYe_Option = dMdYe
+      IF( PRESENT( dMdYm_Option ) ) dMdYm_Option = dMdYm
 
     ELSE
 
@@ -3015,17 +2827,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: M(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dMdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dMdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dMdD      , dMdT      , dMdYe      , dMdYm
 
     ComputeDerivatives &
       =      PRESENT( dMdD_Option ) &
@@ -3038,32 +2848,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dMdD_Local(nP), dMdT_Local(nP), dMdYe_Local(nP), dMdYm_Local(nP) )
 
-      IF( PRESENT( dMdD_Option ) )THEN
-        dMdD(1:nP) => dMdD_Option(:)
-      ELSE
-        dMdD(1:nP) => dMdD_Local(:)
-      END IF
-
-      IF( PRESENT( dMdT_Option ) )THEN
-        dMdT(1:nP) => dMdT_Option(:)
-      ELSE
-        dMdT(1:nP) => dMdT_Local(:)
-      END IF
-
-      IF( PRESENT( dMdYe_Option ) )THEN
-        dMdYe(1:nP) => dMdYe_Option(:)
-      ELSE
-        dMdYe(1:nP) => dMdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dMdYm_Option ) )THEN
-        dMdYm(1:nP) => dMdYm_Option(:)
-      ELSE
-        dMdYm(1:nP) => dMdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, M, dMdD, dMdT, dMdYe, dMdYm, Mn_T, OS_Mn, UnitMn )
+             ( D, T, Ye, Ym, M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, Mn_T, OS_Mn, UnitMn )
+
+      IF( PRESENT( dMdD_Option  ) ) dMdD_Option (1:nP) = dMdD_Local (1:nP)
+      IF( PRESENT( dMdT_Option  ) ) dMdT_Option (1:nP) = dMdT_Local (1:nP)
+      IF( PRESENT( dMdYe_Option ) ) dMdYe_Option(1:nP) = dMdYe_Local(1:nP)
+      IF( PRESENT( dMdYm_Option ) ) dMdYm_Option(1:nP) = dMdYm_Local(1:nP)
+
+      DEALLOCATE( dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
 
     ELSE
 
@@ -3086,14 +2879,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: X
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local
-    REAL(DP), POINTER :: dXdD      , dXdT      , dXdYe      , dXdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dXdD, dXdT, dXdYe, dXdYm
 
     ComputeDerivatives &
       =      PRESENT( dXdD_Option ) &
@@ -3103,32 +2895,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dXdD_Option ) )THEN
-        dXdD => dXdD_Option
-      ELSE
-        dXdD => dXdD_Local
-      END IF
-
-      IF( PRESENT( dXdT_Option ) )THEN
-        dXdT => dXdT_Option
-      ELSE
-        dXdT => dXdT_Local
-      END IF
-
-      IF( PRESENT( dXdYe_Option ) )THEN
-        dXdYe => dXdYe_Option
-      ELSE
-        dXdYe => dXdYe_Local
-      END IF
-
-      IF( PRESENT( dXdYm_Option ) )THEN
-        dXdYm => dXdYm_Option
-      ELSE
-        dXdYm => dXdYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, X, dXdD, dXdT, dXdYe, dXdYm, Xp_T, OS_Xp, UnitXp )
+
+      IF( PRESENT( dXdD_Option  ) ) dXdD_Option  = dXdD
+      IF( PRESENT( dXdT_Option  ) ) dXdT_Option  = dXdT
+      IF( PRESENT( dXdYe_Option ) ) dXdYe_Option = dXdYe
+      IF( PRESENT( dXdYm_Option ) ) dXdYm_Option = dXdYm
 
     ELSE
 
@@ -3146,17 +2919,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: X(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dXdD      , dXdT      , dXdYe      , dXdYm
 
     ComputeDerivatives &
       =      PRESENT( dXdD_Option ) &
@@ -3169,32 +2940,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dXdD_Local(nP), dXdT_Local(nP), dXdYe_Local(nP), dXdYm_Local(nP) )
 
-      IF( PRESENT( dXdD_Option ) )THEN
-        dXdD(1:nP) => dXdD_Option(:)
-      ELSE
-        dXdD(1:nP) => dXdD_Local(:)
-      END IF
-
-      IF( PRESENT( dXdT_Option ) )THEN
-        dXdT(1:nP) => dXdT_Option(:)
-      ELSE
-        dXdT(1:nP) => dXdT_Local(:)
-      END IF
-
-      IF( PRESENT( dXdYe_Option ) )THEN
-        dXdYe(1:nP) => dXdYe_Option(:)
-      ELSE
-        dXdYe(1:nP) => dXdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dXdYm_Option ) )THEN
-        dXdYm(1:nP) => dXdYm_Option(:)
-      ELSE
-        dXdYm(1:nP) => dXdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, X, dXdD, dXdT, dXdYe, dXdYm, Xp_T, OS_Xp, UnitXp )
+             ( D, T, Ye, Ym, X, dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local, Xp_T, OS_Xp, UnitXp )
+
+      IF( PRESENT( dXdD_Option  ) ) dXdD_Option (1:nP) = dXdD_Local (1:nP)
+      IF( PRESENT( dXdT_Option  ) ) dXdT_Option (1:nP) = dXdT_Local (1:nP)
+      IF( PRESENT( dXdYe_Option ) ) dXdYe_Option(1:nP) = dXdYe_Local(1:nP)
+      IF( PRESENT( dXdYm_Option ) ) dXdYm_Option(1:nP) = dXdYm_Local(1:nP)
+
+      DEALLOCATE( dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local )
 
     ELSE
 
@@ -3217,14 +2971,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: X
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local
-    REAL(DP), POINTER :: dXdD      , dXdT      , dXdYe      , dXdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dXdD, dXdT, dXdYe, dXdYm
 
     ComputeDerivatives &
       =      PRESENT( dXdD_Option ) &
@@ -3234,32 +2987,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dXdD_Option ) )THEN
-        dXdD => dXdD_Option
-      ELSE
-        dXdD => dXdD_Local
-      END IF
-
-      IF( PRESENT( dXdT_Option ) )THEN
-        dXdT => dXdT_Option
-      ELSE
-        dXdT => dXdT_Local
-      END IF
-
-      IF( PRESENT( dXdYe_Option ) )THEN
-        dXdYe => dXdYe_Option
-      ELSE
-        dXdYe => dXdYe_Local
-      END IF
-
-      IF( PRESENT( dXdYm_Option ) )THEN
-        dXdYm => dXdYm_Option
-      ELSE
-        dXdYm => dXdYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, X, dXdD, dXdT, dXdYe, dXdYm, Xn_T, OS_Xn, UnitXn )
+
+      IF( PRESENT( dXdD_Option  ) ) dXdD_Option  = dXdD
+      IF( PRESENT( dXdT_Option  ) ) dXdT_Option  = dXdT
+      IF( PRESENT( dXdYe_Option ) ) dXdYe_Option = dXdYe
+      IF( PRESENT( dXdYm_Option ) ) dXdYm_Option = dXdYm
 
     ELSE
 
@@ -3275,17 +3009,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: X(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dXdD      , dXdT      , dXdYe      , dXdYm
 
     ComputeDerivatives &
       =      PRESENT( dXdD_Option ) &
@@ -3298,32 +3030,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dXdD_Local(nP), dXdT_Local(nP), dXdYe_Local(nP), dXdYm_Local(nP) )
 
-      IF( PRESENT( dXdD_Option ) )THEN
-        dXdD(1:nP) => dXdD_Option(:)
-      ELSE
-        dXdD(1:nP) => dXdD_Local(:)
-      END IF
-
-      IF( PRESENT( dXdT_Option ) )THEN
-        dXdT(1:nP) => dXdT_Option(:)
-      ELSE
-        dXdT(1:nP) => dXdT_Local(:)
-      END IF
-
-      IF( PRESENT( dXdYe_Option ) )THEN
-        dXdYe(1:nP) => dXdYe_Option(:)
-      ELSE
-        dXdYe(1:nP) => dXdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dXdYm_Option ) )THEN
-        dXdYm(1:nP) => dXdYm_Option(:)
-      ELSE
-        dXdYm(1:nP) => dXdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, X, dXdD, dXdT, dXdYe, dXdYm, Xn_T, OS_Xn, UnitXn )
+             ( D, T, Ye, Ym, X, dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local, Xn_T, OS_Xn, UnitXn )
+
+      IF( PRESENT( dXdD_Option  ) ) dXdD_Option (1:nP) = dXdD_Local (1:nP)
+      IF( PRESENT( dXdT_Option  ) ) dXdT_Option (1:nP) = dXdT_Local (1:nP)
+      IF( PRESENT( dXdYe_Option ) ) dXdYe_Option(1:nP) = dXdYe_Local(1:nP)
+      IF( PRESENT( dXdYm_Option ) ) dXdYm_Option(1:nP) = dXdYm_Local(1:nP)
+
+      DEALLOCATE( dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local )
 
     ELSE
 
@@ -3346,14 +3061,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: X
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local
-    REAL(DP), POINTER :: dXdD      , dXdT      , dXdYe      , dXdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dXdD, dXdT, dXdYe, dXdYm
 
     ComputeDerivatives &
       =      PRESENT( dXdD_Option ) &
@@ -3363,32 +3077,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dXdD_Option ) )THEN
-        dXdD => dXdD_Option
-      ELSE
-        dXdD => dXdD_Local
-      END IF
-
-      IF( PRESENT( dXdT_Option ) )THEN
-        dXdT => dXdT_Option
-      ELSE
-        dXdT => dXdT_Local
-      END IF
-
-      IF( PRESENT( dXdYe_Option ) )THEN
-        dXdYe => dXdYe_Option
-      ELSE
-        dXdYe => dXdYe_Local
-      END IF
-
-      IF( PRESENT( dXdYm_Option ) )THEN
-        dXdYm => dXdYm_Option
-      ELSE
-        dXdYm => dXdYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, X, dXdD, dXdT, dXdYe, dXdYm, Xh_T, OS_Xh, UnitXh )
+
+      IF( PRESENT( dXdD_Option  ) ) dXdD_Option  = dXdD
+      IF( PRESENT( dXdT_Option  ) ) dXdT_Option  = dXdT
+      IF( PRESENT( dXdYe_Option ) ) dXdYe_Option = dXdYe
+      IF( PRESENT( dXdYm_Option ) ) dXdYm_Option = dXdYm
 
     ELSE
 
@@ -3404,17 +3099,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: X(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local
-    REAL(DP), DIMENSION(:), POINTER :: &
-      dXdD      , dXdT      , dXdYe      , dXdYm
 
     ComputeDerivatives &
       =      PRESENT( dXdD_Option ) &
@@ -3427,32 +3120,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dXdD_Local(nP), dXdT_Local(nP), dXdYe_Local(nP), dXdYm_Local(nP) )
 
-      IF( PRESENT( dXdD_Option ) )THEN
-        dXdD(1:nP) => dXdD_Option(:)
-      ELSE
-        dXdD(1:nP) => dXdD_Local(:)
-      END IF
-
-      IF( PRESENT( dXdT_Option ) )THEN
-        dXdT(1:nP) => dXdT_Option(:)
-      ELSE
-        dXdT(1:nP) => dXdT_Local(:)
-      END IF
-
-      IF( PRESENT( dXdYe_Option ) )THEN
-        dXdYe(1:nP) => dXdYe_Option(:)
-      ELSE
-        dXdYe(1:nP) => dXdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dXdYm_Option ) )THEN
-        dXdYm(1:nP) => dXdYm_Option(:)
-      ELSE
-        dXdYm(1:nP) => dXdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, X, dXdD, dXdT, dXdYe, dXdYm, Xh_T, OS_Xh, UnitXh )
+             ( D, T, Ye, Ym, X, dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local, Xh_T, OS_Xh, UnitXh )
+
+      IF( PRESENT( dXdD_Option  ) ) dXdD_Option (1:nP) = dXdD_Local (1:nP)
+      IF( PRESENT( dXdT_Option  ) ) dXdT_Option (1:nP) = dXdT_Local (1:nP)
+      IF( PRESENT( dXdYe_Option ) ) dXdYe_Option(1:nP) = dXdYe_Local(1:nP)
+      IF( PRESENT( dXdYm_Option ) ) dXdYm_Option(1:nP) = dXdYm_Local(1:nP)
+
+      DEALLOCATE( dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local )
 
     ELSE
 
@@ -3474,14 +3150,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: X
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local
-    REAL(DP), POINTER :: dXdD      , dXdT      , dXdYe      , dXdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dXdD, dXdT, dXdYe, dXdYm
 
     ComputeDerivatives &
       =      PRESENT( dXdD_Option ) &
@@ -3491,32 +3166,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dXdD_Option ) )THEN
-        dXdD => dXdD_Option
-      ELSE
-        dXdD => dXdD_Local
-      END IF
-
-      IF( PRESENT( dXdT_Option ) )THEN
-        dXdT => dXdT_Option
-      ELSE
-        dXdT => dXdT_Local
-      END IF
-
-      IF( PRESENT( dXdYe_Option ) )THEN
-        dXdYe => dXdYe_Option
-      ELSE
-        dXdYe => dXdYe_Local
-      END IF
-
-      IF( PRESENT( dXdYm_Option ) )THEN
-        dXdYm => dXdYm_Option
-      ELSE
-        dXdYm => dXdYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, X, dXdD, dXdT, dXdYe, dXdYm, Ah_T, OS_Ah, UnitAh )
+
+      IF( PRESENT( dXdD_Option  ) ) dXdD_Option  = dXdD
+      IF( PRESENT( dXdT_Option  ) ) dXdT_Option  = dXdT
+      IF( PRESENT( dXdYe_Option ) ) dXdYe_Option = dXdYe
+      IF( PRESENT( dXdYm_Option ) ) dXdYm_Option = dXdYm
 
     ELSE
 
@@ -3532,17 +3188,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: X(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dXdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dXdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local
-    REAL(DP), DIMENSION(:), POINTER :: &
-      dXdD      , dXdT      , dXdYe      , dXdYm
 
     ComputeDerivatives &
       =      PRESENT( dXdD_Option ) &
@@ -3555,32 +3209,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dXdD_Local(nP), dXdT_Local(nP), dXdYe_Local(nP), dXdYm_Local(nP) )
 
-      IF( PRESENT( dXdD_Option ) )THEN
-        dXdD(1:nP) => dXdD_Option(:)
-      ELSE
-        dXdD(1:nP) => dXdD_Local(:)
-      END IF
-
-      IF( PRESENT( dXdT_Option ) )THEN
-        dXdT(1:nP) => dXdT_Option(:)
-      ELSE
-        dXdT(1:nP) => dXdT_Local(:)
-      END IF
-
-      IF( PRESENT( dXdYe_Option ) )THEN
-        dXdYe(1:nP) => dXdYe_Option(:)
-      ELSE
-        dXdYe(1:nP) => dXdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dXdYm_Option ) )THEN
-        dXdYm(1:nP) => dXdYm_Option(:)
-      ELSE
-        dXdYm(1:nP) => dXdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, X, dXdD, dXdT, dXdYe, dXdYm, Ah_T, OS_Ah, UnitAh )
+             ( D, T, Ye, Ym, X, dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local, Ah_T, OS_Ah, UnitAh )
+
+      IF( PRESENT( dXdD_Option  ) ) dXdD_Option (1:nP) = dXdD_Local (1:nP)
+      IF( PRESENT( dXdT_Option  ) ) dXdT_Option (1:nP) = dXdT_Local (1:nP)
+      IF( PRESENT( dXdYe_Option ) ) dXdYe_Option(1:nP) = dXdYe_Local(1:nP)
+      IF( PRESENT( dXdYm_Option ) ) dXdYm_Option(1:nP) = dXdYm_Local(1:nP)
+
+      DEALLOCATE( dXdD_Local, dXdT_Local, dXdYe_Local, dXdYm_Local )
 
     ELSE
 
@@ -3866,14 +3503,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: Emp
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmpdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmpdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmpdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmpdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmpdD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmpdT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmpdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmpdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dEmpdD_Local, dEmpdT_Local, dEmpdYe_Local, dEmpdYm_Local
-    REAL(DP), POINTER :: dEmpdD      , dEmpdT      , dEmpdYe, dEmpdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dEmpdD, dEmpdT, dEmpdYe, dEmpdYm
 
     ComputeDerivatives &
       =      PRESENT( dEmpdD_Option ) &
@@ -3883,32 +3519,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dEmpdD_Option ) )THEN
-        dEmpdD => dEmpdD_Option
-      ELSE
-        dEmpdD => dEmpdD_Local
-      END IF
-
-      IF( PRESENT( dEmpdT_Option ) )THEN
-        dEmpdT => dEmpdT_Option
-      ELSE
-        dEmpdT => dEmpdT_Local
-      END IF
-
-      IF( PRESENT( dEmpdYe_Option ) )THEN
-        dEmpdYe => dEmpdYe_Option
-      ELSE
-        dEmpdYe => dEmpdYe_Local
-      END IF
-
-      IF( PRESENT( dEmpdYm_Option ) )THEN
-        dEmpdYm => dEmpdYm_Option
-      ELSE
-        dEmpdYm => dEmpdYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, Emp, dEmpdD, dEmpdT, dEmpdYe, dEmpdYm, Emp_T, OS_Emp, UnitEmp )
+
+      IF( PRESENT( dEmpdD_Option  ) ) dEmpdD_Option  = dEmpdD
+      IF( PRESENT( dEmpdT_Option  ) ) dEmpdT_Option  = dEmpdT
+      IF( PRESENT( dEmpdYe_Option ) ) dEmpdYe_Option = dEmpdYe
+      IF( PRESENT( dEmpdYm_Option ) ) dEmpdYm_Option = dEmpdYm
 
     ELSE
 
@@ -3924,17 +3541,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: Emp(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmpdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmpdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmpdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmpdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmpdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmpdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmpdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmpdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dEmpdD_Local, dEmpdT_Local, dEmpdYe_Local, dEmpdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dEmpdD      , dEmpdT      , dEmpdYe      , dEmpdYm
 
     ComputeDerivatives &
       =      PRESENT( dEmpdD_Option ) &
@@ -3947,32 +3562,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dEmpdD_Local(nP), dEmpdT_Local(nP), dEmpdYe_Local(nP), dEmpdYm_Local(nP) )
 
-      IF( PRESENT( dEmpdD_Option ) )THEN
-        dEmpdD(1:nP) => dEmpdD_Option(:)
-      ELSE
-        dEmpdD(1:nP) => dEmpdD_Local(:)
-      END IF
-
-      IF( PRESENT( dEmpdT_Option ) )THEN
-        dEmpdT(1:nP) => dEmpdT_Option(:)
-      ELSE
-        dEmpdT(1:nP) => dEmpdT_Local(:)
-      END IF
-
-      IF( PRESENT( dEmpdYe_Option ) )THEN
-        dEmpdYe(1:nP) => dEmpdYe_Option(:)
-      ELSE
-        dEmpdYe(1:nP) => dEmpdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dEmpdYm_Option ) )THEN
-        dEmpdYm(1:nP) => dEmpdYm_Option(:)
-      ELSE
-        dEmpdYm(1:nP) => dEmpdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, Emp, dEmpdD, dEmpdT, dEmpdYe, dEmpdYm, Emp_T, OS_Emp, UnitEmp )
+             ( D, T, Ye, Ym, Emp, dEmpdD_Local, dEmpdT_Local, dEmpdYe_Local, dEmpdYm_Local, Emp_T, OS_Emp, UnitEmp )
+
+      IF( PRESENT( dEmpdD_Option  ) ) dEmpdD_Option (1:nP) = dEmpdD_Local (1:nP)
+      IF( PRESENT( dEmpdT_Option  ) ) dEmpdT_Option (1:nP) = dEmpdT_Local (1:nP)
+      IF( PRESENT( dEmpdYe_Option ) ) dEmpdYe_Option(1:nP) = dEmpdYe_Local(1:nP)
+      IF( PRESENT( dEmpdYm_Option ) ) dEmpdYm_Option(1:nP) = dEmpdYm_Local(1:nP)
+
+      DEALLOCATE( dEmpdD_Local, dEmpdT_Local, dEmpdYe_Local, dEmpdYm_Local )
 
     ELSE
 
@@ -3995,14 +3593,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: Emn
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmndD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmndT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmndYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmndYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmndD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmndT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmndYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmndYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dEmndD_Local, dEmndT_Local, dEmndYe_Local, dEmndYm_Local
-    REAL(DP), POINTER :: dEmndD      , dEmndT      , dEmndYe, dEmndYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dEmndD, dEmndT, dEmndYe, dEmndYm
 
     ComputeDerivatives &
       =      PRESENT( dEmndD_Option ) &
@@ -4012,32 +3609,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dEmndD_Option ) )THEN
-        dEmndD => dEmndD_Option
-      ELSE
-        dEmndD => dEmndD_Local
-      END IF
-
-      IF( PRESENT( dEmndT_Option ) )THEN
-        dEmndT => dEmndT_Option
-      ELSE
-        dEmndT => dEmndT_Local
-      END IF
-
-      IF( PRESENT( dEmndYe_Option ) )THEN
-        dEmndYe => dEmndYe_Option
-      ELSE
-        dEmndYe => dEmndYe_Local
-      END IF
-
-      IF( PRESENT( dEmndYm_Option ) )THEN
-        dEmndYm => dEmndYm_Option
-      ELSE
-        dEmndYm => dEmndYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, Emn, dEmndD, dEmndT, dEmndYe, dEmndYm, Emn_T, OS_Emn, UnitEmn )
+
+      IF( PRESENT( dEmndD_Option  ) ) dEmndD_Option  = dEmndD
+      IF( PRESENT( dEmndT_Option  ) ) dEmndT_Option  = dEmndT
+      IF( PRESENT( dEmndYe_Option ) ) dEmndYe_Option = dEmndYe
+      IF( PRESENT( dEmndYm_Option ) ) dEmndYm_Option = dEmndYm
 
     ELSE
 
@@ -4053,17 +3631,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: Emn(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmndD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmndT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmndYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dEmndYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmndD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmndT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmndYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dEmndYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dEmndD_Local, dEmndT_Local, dEmndYe_Local, dEmndYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dEmndD      , dEmndT      , dEmndYe      , dEmndYm
 
     ComputeDerivatives &
       =      PRESENT( dEmndD_Option ) &
@@ -4076,32 +3652,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dEmndD_Local(nP), dEmndT_Local(nP), dEmndYe_Local(nP), dEmndYm_Local(nP) )
 
-      IF( PRESENT( dEmndD_Option ) )THEN
-        dEmndD(1:nP) => dEmndD_Option(:)
-      ELSE
-        dEmndD(1:nP) => dEmndD_Local(:)
-      END IF
-
-      IF( PRESENT( dEmndT_Option ) )THEN
-        dEmndT(1:nP) => dEmndT_Option(:)
-      ELSE
-        dEmndT(1:nP) => dEmndT_Local(:)
-      END IF
-
-      IF( PRESENT( dEmndYe_Option ) )THEN
-        dEmndYe(1:nP) => dEmndYe_Option(:)
-      ELSE
-        dEmndYe(1:nP) => dEmndYe_Local(:)
-      END IF
-
-      IF( PRESENT( dEmndYm_Option ) )THEN
-        dEmndYm(1:nP) => dEmndYm_Option(:)
-      ELSE
-        dEmndYm(1:nP) => dEmndYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, Emn, dEmndD, dEmndT, dEmndYe, dEmndYm, Emn_T, OS_Emn, UnitEmn )
+             ( D, T, Ye, Ym, Emn, dEmndD_Local, dEmndT_Local, dEmndYe_Local, dEmndYm_Local, Emn_T, OS_Emn, UnitEmn )
+
+      IF( PRESENT( dEmndD_Option  ) ) dEmndD_Option (1:nP) = dEmndD_Local (1:nP)
+      IF( PRESENT( dEmndT_Option  ) ) dEmndT_Option (1:nP) = dEmndT_Local (1:nP)
+      IF( PRESENT( dEmndYe_Option ) ) dEmndYe_Option(1:nP) = dEmndYe_Local(1:nP)
+      IF( PRESENT( dEmndYm_Option ) ) dEmndYm_Option(1:nP) = dEmndYm_Local(1:nP)
+
+      DEALLOCATE( dEmndD_Local, dEmndT_Local, dEmndYe_Local, dEmndYm_Local )
 
     ELSE
 
@@ -4123,14 +3682,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: Sep
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSepdD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSepdT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSepdYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSepdYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dSepdD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dSepdT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dSepdYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dSepdYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dSepdD_Local, dSepdT_Local, dSepdYe_Local, dSepdYm_Local
-    REAL(DP), POINTER :: dSepdD      , dSepdT      , dSepdYe, dSepdYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dSepdD, dSepdT, dSepdYe, dSepdYm
 
     ComputeDerivatives &
       =      PRESENT( dSepdD_Option ) &
@@ -4140,32 +3698,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dSepdD_Option ) )THEN
-        dSepdD => dSepdD_Option
-      ELSE
-        dSepdD => dSepdD_Local
-      END IF
-
-      IF( PRESENT( dSepdT_Option ) )THEN
-        dSepdT => dSepdT_Option
-      ELSE
-        dSepdT => dSepdT_Local
-      END IF
-
-      IF( PRESENT( dSepdYe_Option ) )THEN
-        dSepdYe => dSepdYe_Option
-      ELSE
-        dSepdYe => dSepdYe_Local
-      END IF
-
-      IF( PRESENT( dSepdYm_Option ) )THEN
-        dSepdYm => dSepdYm_Option
-      ELSE
-        dSepdYm => dSepdYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, Sep, dSepdD, dSepdT, dSepdYe, dSepdYm, Sep_T, OS_Sep, UnitSep )
+
+      IF( PRESENT( dSepdD_Option  ) ) dSepdD_Option  = dSepdD
+      IF( PRESENT( dSepdT_Option  ) ) dSepdT_Option  = dSepdT
+      IF( PRESENT( dSepdYe_Option ) ) dSepdYe_Option = dSepdYe
+      IF( PRESENT( dSepdYm_Option ) ) dSepdYm_Option = dSepdYm
 
     ELSE
 
@@ -4181,17 +3720,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: Sep(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSepdD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSepdT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSepdYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSepdYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dSepdD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dSepdT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dSepdYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dSepdYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dSepdD_Local, dSepdT_Local, dSepdYe_Local, dSepdYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dSepdD      , dSepdT      , dSepdYe      , dSepdYm
 
     ComputeDerivatives &
       =      PRESENT( dSepdD_Option ) &
@@ -4204,32 +3741,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dSepdD_Local(nP), dSepdT_Local(nP), dSepdYe_Local(nP), dSepdYm_Local(nP) )
 
-      IF( PRESENT( dSepdD_Option ) )THEN
-        dSepdD(1:nP) => dSepdD_Option(:)
-      ELSE
-        dSepdD(1:nP) => dSepdD_Local(:)
-      END IF
-
-      IF( PRESENT( dSepdT_Option ) )THEN
-        dSepdT(1:nP) => dSepdT_Option(:)
-      ELSE
-        dSepdT(1:nP) => dSepdT_Local(:)
-      END IF
-
-      IF( PRESENT( dSepdYe_Option ) )THEN
-        dSepdYe(1:nP) => dSepdYe_Option(:)
-      ELSE
-        dSepdYe(1:nP) => dSepdYe_Local(:)
-      END IF
-
-      IF( PRESENT( dSepdYm_Option ) )THEN
-        dSepdYm(1:nP) => dSepdYm_Option(:)
-      ELSE
-        dSepdYm(1:nP) => dSepdYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, Sep, dSepdD, dSepdT, dSepdYe, dSepdYm, Sep_T, OS_Sep, UnitSep )
+             ( D, T, Ye, Ym, Sep, dSepdD_Local, dSepdT_Local, dSepdYe_Local, dSepdYm_Local, Sep_T, OS_Sep, UnitSep )
+
+      IF( PRESENT( dSepdD_Option  ) ) dSepdD_Option (1:nP) = dSepdD_Local (1:nP)
+      IF( PRESENT( dSepdT_Option  ) ) dSepdT_Option (1:nP) = dSepdT_Local (1:nP)
+      IF( PRESENT( dSepdYe_Option ) ) dSepdYe_Option(1:nP) = dSepdYe_Local(1:nP)
+      IF( PRESENT( dSepdYm_Option ) ) dSepdYm_Option(1:nP) = dSepdYm_Local(1:nP)
+
+      DEALLOCATE( dSepdD_Local, dSepdT_Local, dSepdYe_Local, dSepdYm_Local )
 
     ELSE
 
@@ -4251,14 +3771,13 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D, T, Ye, Ym
     REAL(DP), INTENT(out)                   :: Sen
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSendD_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSendT_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSendYe_Option
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSendYm_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dSendD_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dSendT_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dSendYe_Option
+    REAL(DP), INTENT(out), OPTIONAL         :: dSendYm_Option
 
-    LOGICAL :: ComputeDerivatives
-    REAL(DP), TARGET  :: dSendD_Local, dSendT_Local, dSendYe_Local, dSendYm_Local
-    REAL(DP), POINTER :: dSendD      , dSendT      , dSendYe, dSendYm
+    LOGICAL  :: ComputeDerivatives
+    REAL(DP) :: dSendD, dSendT, dSendYe, dSendYm
 
     ComputeDerivatives &
       =      PRESENT( dSendD_Option ) &
@@ -4268,32 +3787,13 @@ CONTAINS
 
     IF( ComputeDerivatives )THEN
 
-      IF( PRESENT( dSendD_Option ) )THEN
-        dSendD => dSendD_Option
-      ELSE
-        dSendD => dSendD_Local
-      END IF
-
-      IF( PRESENT( dSendT_Option ) )THEN
-        dSendT => dSendT_Option
-      ELSE
-        dSendT => dSendT_Local
-      END IF
-
-      IF( PRESENT( dSendYe_Option ) )THEN
-        dSendYe => dSendYe_Option
-      ELSE
-        dSendYe => dSendYe_Local
-      END IF
-
-      IF( PRESENT( dSendYm_Option ) )THEN
-        dSendYm => dSendYm_Option
-      ELSE
-        dSendYm => dSendYm_Local
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
              ( D, T, Ye, Ym, Sen, dSendD, dSendT, dSendYe, dSendYm, Sen_T, OS_Sen, UnitSen )
+
+      IF( PRESENT( dSendD_Option  ) ) dSendD_Option  = dSendD
+      IF( PRESENT( dSendT_Option  ) ) dSendT_Option  = dSendT
+      IF( PRESENT( dSendYe_Option ) ) dSendYe_Option = dSendYe
+      IF( PRESENT( dSendYm_Option ) ) dSendYm_Option = dSendYm
 
     ELSE
 
@@ -4309,17 +3809,15 @@ CONTAINS
 
     REAL(DP), INTENT(in)                    :: D(1:), T(1:), Ye(1:), Ym(1:)
     REAL(DP), INTENT(out)                   :: Sen(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSendD_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSendT_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSendYe_Option(1:)
-    REAL(DP), INTENT(out), TARGET, OPTIONAL :: dSendYm_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dSendD_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dSendT_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dSendYe_Option(1:)
+    REAL(DP), INTENT(out), OPTIONAL         :: dSendYm_Option(1:)
 
     LOGICAL :: ComputeDerivatives
     INTEGER :: nP
-    REAL(DP), DIMENSION(:), TARGET, ALLOCATABLE  :: &
+    REAL(DP), DIMENSION(:), ALLOCATABLE :: &
       dSendD_Local, dSendT_Local, dSendYe_Local, dSendYm_Local
-    REAL(DP), DIMENSION(:)      , POINTER :: &
-      dSendD      , dSendT      , dSendYe      , dSendYm
 
     ComputeDerivatives &
       =      PRESENT( dSendD_Option ) &
@@ -4332,32 +3830,15 @@ CONTAINS
       nP = SIZE( D )
       ALLOCATE( dSendD_Local(nP), dSendT_Local(nP), dSendYe_Local(nP), dSendYm_Local(nP) )
 
-      IF( PRESENT( dSendD_Option ) )THEN
-        dSendD(1:nP) => dSendD_Option(:)
-      ELSE
-        dSendD(1:nP) => dSendD_Local(:)
-      END IF
-
-      IF( PRESENT( dSendT_Option ) )THEN
-        dSendT(1:nP) => dSendT_Option(:)
-      ELSE
-        dSendT(1:nP) => dSendT_Local(:)
-      END IF
-
-      IF( PRESENT( dSendYe_Option ) )THEN
-        dSendYe(1:nP) => dSendYe_Option(:)
-      ELSE
-        dSendYe(1:nP) => dSendYe_Local(:)
-      END IF
-
-      IF( PRESENT( dSendYm_Option ) )THEN
-        dSendYm(1:nP) => dSendYm_Option(:)
-      ELSE
-        dSendYm(1:nP) => dSendYm_Local(:)
-      END IF
-
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, Sen, dSendD, dSendT, dSendYe, dSendYm, Sen_T, OS_Sen, UnitSen )
+             ( D, T, Ye, Ym, Sen, dSendD_Local, dSendT_Local, dSendYe_Local, dSendYm_Local, Sen_T, OS_Sen, UnitSen )
+
+      IF( PRESENT( dSendD_Option  ) ) dSendD_Option (1:nP) = dSendD_Local (1:nP)
+      IF( PRESENT( dSendT_Option  ) ) dSendT_Option (1:nP) = dSendT_Local (1:nP)
+      IF( PRESENT( dSendYe_Option ) ) dSendYe_Option(1:nP) = dSendYe_Local(1:nP)
+      IF( PRESENT( dSendYm_Option ) ) dSendYm_Option(1:nP) = dSendYm_Local(1:nP)
+
+      DEALLOCATE( dSendD_Local, dSendT_Local, dSendYe_Local, dSendYm_Local )
 
     ELSE
 
