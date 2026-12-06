@@ -748,11 +748,19 @@ CONTAINS
     END IF
 
     IF( PRESENT( MatterCollisionExchange_Rate_Option ) )THEN
+      IF( AccumulateMatterCoupling_Mask )THEN
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA MAP( to: MatterCollisionExchange_Rate_Option )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA COPYIN( MatterCollisionExchange_Rate_Option )
+#endif
+      ELSE
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA MAP( alloc: MatterCollisionExchange_Rate_Option )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA CREATE( MatterCollisionExchange_Rate_Option )
 #endif
+      END IF
     END IF
 
     IF( PRESENT( MatterCollisionRHS_Option ) )THEN
@@ -764,11 +772,19 @@ CONTAINS
     END IF
 
     IF( PRESENT( MatterUpdate_Rate_Option ) )THEN
+      IF( AccumulateMatterCoupling_Mask )THEN
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA MAP( to: MatterUpdate_Rate_Option )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA COPYIN( MatterUpdate_Rate_Option )
+#endif
+      ELSE
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA MAP( alloc: MatterUpdate_Rate_Option )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA CREATE( MatterUpdate_Rate_Option )
 #endif
+      END IF
     END IF
 
 
@@ -1525,17 +1541,17 @@ CONTAINS
 #if defined( TWOMOMENT_ORDER_V )
     IF( PRESENT( MatterCollisionExchange_Rate_Option ) )THEN
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP( release: MatterCollisionExchange_Rate_Option )
+    !$OMP TARGET EXIT DATA MAP( from: MatterCollisionExchange_Rate_Option )
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA DELETE( MatterCollisionExchange_Rate_Option )
+    !$ACC EXIT DATA COPYOUT( MatterCollisionExchange_Rate_Option )
 #endif
     END IF
 
     IF( PRESENT( MatterCollisionRHS_Option ) )THEN
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP( release: MatterCollisionRHS_Option )
+    !$OMP TARGET EXIT DATA MAP( from: MatterCollisionRHS_Option )
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA DELETE( MatterCollisionRHS_Option )
+    !$ACC EXIT DATA COPYOUT( MatterCollisionRHS_Option )
 #endif
     END IF
 
@@ -1551,17 +1567,17 @@ CONTAINS
 
     IF( PRESENT( MatterUpdate_Rate_Option ) )THEN
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP( release: MatterUpdate_Rate_Option )
+    !$OMP TARGET EXIT DATA MAP( from: MatterUpdate_Rate_Option )
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA DELETE( MatterUpdate_Rate_Option )
+    !$ACC EXIT DATA COPYOUT( MatterUpdate_Rate_Option )
 #endif
     END IF
 
     IF( PRESENT( LeptonFlavorCheck_Rate_Option ) )THEN
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP( release: LeptonFlavorCheck_Rate_Option )
+    !$OMP TARGET EXIT DATA MAP( from: LeptonFlavorCheck_Rate_Option )
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA DELETE( LeptonFlavorCheck_Rate_Option )
+    !$ACC EXIT DATA COPYOUT( LeptonFlavorCheck_Rate_Option )
 #endif
     END IF
 #endif

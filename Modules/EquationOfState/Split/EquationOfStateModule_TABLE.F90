@@ -966,8 +966,8 @@ CONTAINS
     ELSE
       min_M = MINVAL( 10.0d0**Mn )
     ENDIF
-    OS_M_new = -2.0d0 * MIN( 0.0d0, min_M + proton_mass + dmnp )
-    Mn     = LOG10( 10.0d0**Mn - OS_Mn_loc + proton_mass + dmnp + OS_M_new)
+    OS_M_new = -2.0d0 * MIN( 0.0d0, min_M + neutron_mass + dmnp )
+    Mn     = LOG10( 10.0d0**Mn - OS_Mn_loc + neutron_mass + dmnp + OS_M_new)
     OS_Mn_loc    = OS_M_new
 
   END SUBROUTINE ApplyChemicalPotentialShift_TABLE

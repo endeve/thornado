@@ -1005,9 +1005,9 @@ CONTAINS
     IF( PRESENT( MatterCollisionExchange_Rate_Option ) )THEN
 
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP( release: MatterCollisionExchange_Rate_Option )
+    !$OMP TARGET EXIT DATA MAP( from: MatterCollisionExchange_Rate_Option )
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA DELETE( MatterCollisionExchange_Rate_Option )
+    !$ACC EXIT DATA COPYOUT( MatterCollisionExchange_Rate_Option )
 #endif
 
     END IF
@@ -1015,9 +1015,9 @@ CONTAINS
     IF( PRESENT( MatterUpdate_Rate_Option ) )THEN
 
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP( release: MatterUpdate_Rate_Option )
+    !$OMP TARGET EXIT DATA MAP( from: MatterUpdate_Rate_Option )
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA DELETE( MatterUpdate_Rate_Option )
+    !$ACC EXIT DATA COPYOUT( MatterUpdate_Rate_Option )
 #endif
 
     END IF

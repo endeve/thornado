@@ -81,7 +81,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
     ComputePressure_TABLE, &
     Min_D, Min_T, Min_Y, Max_T, Max_Y
   USE OpacityModule_TABLE, ONLY: &
-    IsoIncludesNucleonScattering, UseGeneralNES
+    IsoTableLoaded, IsoIncludesNucleonScattering, UseGeneralNES
   USE NeutrinoElectronScatteringModule, ONLY: &
     InitializeGeneralNES, FinalizeGeneralNES, ComputeGeneralNESKernels, &
     GetGeneralNESKernel, ComputeGeneralNESRates, ComputeGeneralNESFluxRates
@@ -1306,6 +1306,27 @@ CONTAINS
           '       contains isoenergetic scattering on free nucleons.'
         WRITE(ERROR_UNIT,'(A)') &
           '       Use an Iso table without scattering on n/p.'
+
+        FLUSH(ERROR_UNIT)
+
+      END IF
+
+      CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
+
+    END IF
+
+    IF((IsoTableLoaded).AND.(.NOT.(Include_NNS)).AND.(.NOT.(IsoIncludesNucleonScattering)))THEN
+
+      CALL MPI_COMM_RANK( MPI_COMM_WORLD, myid, ierr )
+
+      IF(myid == 0)THEN
+
+        WRITE(ERROR_UNIT,'(A)') &
+          'ERROR: Include_NNS is disabled, but the loaded Iso table does not'
+        WRITE(ERROR_UNIT,'(A)') &
+          '       contain isoenergetic scattering on free nucleons (np_isoenergetic = 0).'
+        WRITE(ERROR_UNIT,'(A)') &
+          '       Enable Include_NNS or use an Iso table that includes n/p scattering.'
 
         FLUSH(ERROR_UNIT)
 

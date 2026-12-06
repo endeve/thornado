@@ -719,7 +719,7 @@ CONTAINS
     !$ACC PRIVATE( Min_Ye_K, Max_Ye_K, Ye, &
     !$ACC          Min_Ym_K, Max_Ym_K, Ym, &
     !$ACC          Min_Yp_K, Max_Yp_K, Yp, U_P_Np, &
-    !$ACC          Alpha, Max_D_K, Theta_2 )
+    !$ACC          Alpha, Max_D_K, Theta_2 ) &
     !$ACC PRESENT( iX_B0, iX_E0, U_K_D, U_Q_D, U_P_D, &
     !$ACC          U_K_Ne, U_Q_Ne, U_P_Ne, &
     !$ACC          U_K_Nm, U_Q_Nm, U_P_Nm )

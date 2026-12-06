@@ -95,6 +95,7 @@ MODULE OpacityModule_TABLE
   CHARACTER(256), PUBLIC, PROTECTED :: LeptonicTableFiles(3)=''
   INTEGER :: &
     nOpacities_NNS, nMoments_NNS, nPointsT_NNS, nPointsMuB_NNS
+  LOGICAL, PUBLIC :: IsoTableLoaded = .FALSE.
   LOGICAL, PUBLIC :: IsoIncludesNucleonScattering = .FALSE.
   INTEGER :: &
     nOpacities_NES, nMoments_NES, nPointsT_NES, nPointsEta_NES
@@ -1294,9 +1295,14 @@ CONTAINS
 
     ! --- NNS ---
 
+    IsoTableLoaded = Include_Iso
     IF(Include_Iso)THEN
 
       IsoIncludesNucleonScattering = OPACITIES % Scat_Iso % np_isoenergetic > 0
+
+    ELSE
+
+      IsoIncludesNucleonScattering = .FALSE.
 
     END IF
 
@@ -2279,6 +2285,9 @@ CONTAINS
     END IF
 
   END IF
+
+  IsoTableLoaded               = .FALSE.
+  IsoIncludesNucleonScattering = .FALSE.
 
 #endif
 

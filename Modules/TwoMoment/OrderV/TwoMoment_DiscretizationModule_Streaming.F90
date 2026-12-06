@@ -321,14 +321,12 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
-    !$OMP          iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, U_F, U_R, &
-    !$OMP           ) &
+    !$OMP          iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, U_F, U_R ) &
     !$OMP MAP( alloc: dU_R )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
     !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
-    !$ACC         iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, U_F, U_R, &
-    !$ACC          ) &
+    !$ACC         iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, U_F, U_R ) &
     !$ACC CREATE( dU_R )
 #endif
 
@@ -450,14 +448,12 @@ CONTAINS
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( from: dU_R, U_R, U_F ) &
     !$OMP MAP( release: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
-    !$OMP               iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, &
-    !$OMP                )
+    !$OMP               iX_B0, iX_E0, iX_B1, iX_E1, GE, GX )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
     !$ACC COPYOUT( dU_R, U_R, U_F ) &
     !$ACC DELETE( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
-    !$ACC         iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, &
-    !$ACC          )
+    !$ACC         iX_B0, iX_E0, iX_B1, iX_E1, GE, GX )
     !$ACC WAIT
 #endif
 
@@ -521,14 +517,8 @@ CONTAINS
     REAL(DP) :: Flux_L(nCR), uCR_X1_L(nCR)
     REAL(DP) :: Flux_R(nCR), uCR_X1_R(nCR)
     REAL(DP) :: Flux_K(nCR)
-    REAL(DP) :: TransportOpacity_F, FaceWidth, NormalScaleFactor
-    REAL(DP) :: FaceOpticalDepth, DensityLLFPenaltyFactor
     REAL(DP) :: uV1_L, uV2_L, uV3_L
     REAL(DP) :: uV1_R, uV2_R, uV3_R
-    REAL(DP), ALLOCATABLE :: &
-      TransportOpacity_K(:,:,:,:,:,:), &
-      TransportOpacity_L(:,:,:,:,:,:), &
-      TransportOpacity_R(:,:,:,:,:,:)
 
     IF( iZ_E0(2) .EQ. iZ_B0(2) ) RETURN
 
@@ -817,29 +807,19 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( iX_F, iNodeZ_X1, iNodeX_X1, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, &
-    !$OMP          TransportOpacity_F, &
-    !$OMP          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$OMP          DensityLLFPenaltyFactor )
+    !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iX_F, iNodeZ_X1, iNodeX_X1, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$ACC          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, &
-    !$ACC          TransportOpacity_F, &
-    !$ACC          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$ACC          DensityLLFPenaltyFactor ) &
+    !$ACC          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R ) &
     !$ACC PRESENT( uD_L, uI1_L, uI2_L, uI3_L, uD_R, uI1_R, uI2_R, uI3_R, &
     !$ACC          uV1_F, uV2_F, uV3_F, Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
     !$ACC          NumericalFlux, NumericalFlux2, GE, SqrtGm_F, Weights_X1, dZ1, dZ3, dZ4, &
-    !$ACC          nZ_X1, iZ_B0, PositionIndexZ_F, IndexTableZ_F, &
-    !$ACC          TransportOpacity_L, TransportOpacity_R )
+    !$ACC          nZ_X1, iZ_B0, PositionIndexZ_F, IndexTableZ_F )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iX_F, iNodeZ_X1, iNodeX_X1, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, &
-    !$OMP          TransportOpacity_F, &
-    !$OMP          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$OMP          DensityLLFPenaltyFactor )
+    !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R )
 #endif
     DO iZ_F = 1, nNodesZ_X1
 
@@ -888,9 +868,6 @@ CONTAINS
                uCR_X1_R(iCR_G2), uCR_X1_R(iCR_G3), &
                uV1_F(iX_F), Zero, Zero, &
                Gm_dd_11_F(iX_F), Gm_dd_22_F(iX_F), Gm_dd_33_F(iX_F) )
-
-      DensityLLFPenaltyFactor = LLFPenaltyFactor
-
 
       ! --- Numerical Flux ---
 
@@ -1175,12 +1152,6 @@ CONTAINS
     REAL(DP) :: uV1_L, uV2_L, uV3_L
     REAL(DP) :: uV1_R, uV2_R, uV3_R
     REAL(DP) :: SUM_N, SUM_G1, SUM_G2, SUM_G3
-    REAL(DP) :: TransportOpacity_F, FaceWidth, NormalScaleFactor
-    REAL(DP) :: FaceOpticalDepth, DensityLLFPenaltyFactor
-    REAL(DP), ALLOCATABLE :: &
-      TransportOpacity_K(:,:,:,:,:,:), &
-      TransportOpacity_L(:,:,:,:,:,:), &
-      TransportOpacity_R(:,:,:,:,:,:)
 
     IF( iZ_E0(3) .EQ. iZ_B0(3) ) RETURN
 
@@ -1469,27 +1440,20 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( iX_F, iNodeZ_X2, iNodeX_X2, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, &
-    !$OMP          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R, TransportOpacity_F, &
-    !$OMP          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$OMP          DensityLLFPenaltyFactor )
+    !$OMP          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iX_F, iNodeZ_X2, iNodeX_X2, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, &
-    !$ACC          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R, TransportOpacity_F, &
-    !$ACC          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$ACC          DensityLLFPenaltyFactor ) &
+    !$ACC          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R ) &
     !$ACC PRESENT( uD_L, uI1_L, uI2_L, uI3_L, uD_R, uI1_R, uI2_R, uI3_R, &
     !$ACC          uV1_F, uV2_F, uV3_F, Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
     !$ACC          NumericalFlux, NumericalFlux2, GE, SqrtGm_F, Weights_X2, &
     !$ACC          dZ1, dZ2, dZ3, dZ4, &
-    !$ACC          nZ_X2, iZ_B0, PositionIndexZ_F, IndexTableZ_F, &
-    !$ACC          TransportOpacity_L, TransportOpacity_R )
+    !$ACC          nZ_X2, iZ_B0, PositionIndexZ_F, IndexTableZ_F )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iX_F, iNodeZ_X2, iNodeX_X2, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, &
-    !$OMP          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R, TransportOpacity_F, &
-    !$OMP          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$OMP          DensityLLFPenaltyFactor )
+    !$OMP          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R )
 #endif
     DO iZ_F = 1, nNodesZ_X2
 
@@ -1538,9 +1502,6 @@ CONTAINS
                uCR_X2_R(iCR_G2), uCR_X2_R(iCR_G3), &
                Zero, uV2_F(iX_F), Zero, &
                Gm_dd_11_F(iX_F), Gm_dd_22_F(iX_F), Gm_dd_33_F(iX_F) )
-
-      DensityLLFPenaltyFactor = LLFPenaltyFactor
-
 
       ! --- Numerical Flux ---
 
@@ -1825,12 +1786,6 @@ CONTAINS
     REAL(DP) :: uV1_L, uV2_L, uV3_L
     REAL(DP) :: uV1_R, uV2_R, uV3_R
     REAL(DP) :: SUM_N, SUM_G1, SUM_G2, SUM_G3
-    REAL(DP) :: TransportOpacity_F, FaceWidth, NormalScaleFactor
-    REAL(DP) :: FaceOpticalDepth, DensityLLFPenaltyFactor
-    REAL(DP), ALLOCATABLE :: &
-      TransportOpacity_K(:,:,:,:,:,:), &
-      TransportOpacity_L(:,:,:,:,:,:), &
-      TransportOpacity_R(:,:,:,:,:,:)
 
     IF( iZ_E0(4) .EQ. iZ_B0(4) ) RETURN
 
@@ -2119,27 +2074,20 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( iX_F, iNodeZ_X3, iNodeX_X3, iNodeE, iZ1, iZ4, iZ2, iZ3, iS, &
-    !$OMP          Flux_L, uCR_X3_L, Flux_R, uCR_X3_R, TransportOpacity_F, &
-    !$OMP          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$OMP          DensityLLFPenaltyFactor )
+    !$OMP          Flux_L, uCR_X3_L, Flux_R, uCR_X3_R )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iX_F, iNodeZ_X3, iNodeX_X3, iNodeE, iZ1, iZ4, iZ2, iZ3, iS, &
-    !$ACC          Flux_L, uCR_X3_L, Flux_R, uCR_X3_R, TransportOpacity_F, &
-    !$ACC          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$ACC          DensityLLFPenaltyFactor ) &
+    !$ACC          Flux_L, uCR_X3_L, Flux_R, uCR_X3_R ) &
     !$ACC PRESENT( uD_L, uI1_L, uI2_L, uI3_L, uD_R, uI1_R, uI2_R, uI3_R, &
     !$ACC          uV1_F, uV2_F, uV3_F, Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
     !$ACC          NumericalFlux, NumericalFlux2, GE, SqrtGm_F, Weights_X3, &
     !$ACC          dZ1, dZ2, dZ3, dZ4, &
-    !$ACC          nZ_X3, iZ_B0, PositionIndexZ_F, IndexTableZ_F, &
-    !$ACC          TransportOpacity_L, TransportOpacity_R )
+    !$ACC          nZ_X3, iZ_B0, PositionIndexZ_F, IndexTableZ_F )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iX_F, iNodeZ_X3, iNodeX_X3, iNodeE, iZ1, iZ4, iZ2, iZ3, iS, &
-    !$OMP          Flux_L, uCR_X3_L, Flux_R, uCR_X3_R, TransportOpacity_F, &
-    !$OMP          FaceWidth, NormalScaleFactor, FaceOpticalDepth, &
-    !$OMP          DensityLLFPenaltyFactor )
+    !$OMP          Flux_L, uCR_X3_L, Flux_R, uCR_X3_R )
 #endif
     DO iZ_F = 1, nNodesZ_X3
 
@@ -2188,9 +2136,6 @@ CONTAINS
                uCR_X3_R(iCR_G2), uCR_X3_R(iCR_G3), &
                Zero, Zero, uV3_F(iX_F), &
                Gm_dd_11_F(iX_F), Gm_dd_22_F(iX_F), Gm_dd_33_F(iX_F) )
-
-      DensityLLFPenaltyFactor = LLFPenaltyFactor
-
 
       ! --- Numerical Flux ---
 
