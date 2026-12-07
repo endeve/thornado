@@ -97,10 +97,6 @@ CONTAINS
       END IF
     END DO
 #ifdef MICROPHYSICS_WEAKLIB
-    IF(LeptonicTablesReady .AND. .NOT.ElectronScatteringTableReady)THEN
-      IF(ANY(Active))CALL CheckLeptonKernelLookup(1_INT64,NE,D,T,Ye,Ym)
-      RETURN
-    END IF
     IF(ElectronScatteringTableReady)THEN
       CALL InterpolateElectronScatteringTable(Thermal,MuElectron,Active,NPoints,Indices,PhiElectron,LookupError)
       CALL CheckLeptonKernelLookup(LookupError,NE,D,T,Ye,Ym)

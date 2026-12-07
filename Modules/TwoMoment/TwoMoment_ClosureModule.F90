@@ -1136,7 +1136,7 @@ CONTAINS
 
   SUBROUTINE ComputeMinerboPressureIncrement_Real &
     ( DnuOld, InuOld_Ortho, dDnu, dInu_Ortho, PressureIncrement, Error, &
-      DnuNew_Option, InuNew_Ortho_Option )
+      DnuNew_Option, InuNew_Ortho_Option, PressureNew_Option )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -1146,11 +1146,14 @@ CONTAINS
     ! Finite pressure identity (design pressureremainder/closurebinding).
     ! Preserves dDnu and dInu_Ortho independently from absolute states, dividing
     ! by MAX(DnuOld, DnuNew) to avoid amplifying numerator roundoff on depletion.
+    ! Optional PressureNew_Option returns DnuNew * TensorNew without recomputing
+    ! ComputeMinerboRatio_Real and ComputeMinerboTensorFromRatio_Real.
 
-    REAL(DP), INTENT(in)           :: DnuOld, InuOld_Ortho(3), dDnu, dInu_Ortho(3)
-    REAL(DP), INTENT(out)          :: PressureIncrement(3,3)
-    INTEGER,  INTENT(out)          :: Error
-    REAL(DP), INTENT(in), OPTIONAL :: DnuNew_Option, InuNew_Ortho_Option(3)
+    REAL(DP), INTENT(in)            :: DnuOld, InuOld_Ortho(3), dDnu, dInu_Ortho(3)
+    REAL(DP), INTENT(out)           :: PressureIncrement(3,3)
+    INTEGER,  INTENT(out)           :: Error
+    REAL(DP), INTENT(in),  OPTIONAL :: DnuNew_Option, InuNew_Ortho_Option(3)
+    REAL(DP), INTENT(out), OPTIONAL :: PressureNew_Option(3,3)
 
     INTEGER  :: iDim, jDim
     REAL(DP) :: RatioOld(3), RatioNew(3), RatioChange(3), InuNew_Ortho(3)
@@ -1159,6 +1162,7 @@ CONTAINS
     REAL(DP) :: TensorNew(3,3), UnitPressureOld(3,3), OldPressure(3,3)
 
     PressureIncrement = Zero
+    IF ( PRESENT( PressureNew_Option ) ) PressureNew_Option = Zero
     Error             = 1
     IF ( PRESENT( DnuNew_Option ) .NEQV. PRESENT( InuNew_Ortho_Option ) ) RETURN
 
@@ -1178,15 +1182,24 @@ CONTAINS
 
     IF ( DnuOld == Zero ) THEN
       CALL ComputeMinerboPressure_Real( DnuNew, InuNew_Ortho, PressureIncrement, Error )
+      IF ( PRESENT( PressureNew_Option ) ) PressureNew_Option = PressureIncrement
       RETURN
     END IF
     IF ( DnuNew == Zero ) THEN
       CALL ComputeMinerboPressure_Real( DnuOld, InuOld_Ortho, OldPressure, Error )
       PressureIncrement = -OldPressure
+      IF ( PRESENT( PressureNew_Option ) ) PressureNew_Option = Zero
       RETURN
     END IF
 
     CALL ComputeMinerboTensorFromRatio_Real( RatioNew, NormNew, TensorNew )
+    IF ( PRESENT( PressureNew_Option ) ) THEN
+      DO jDim = 1, 3
+        DO iDim = 1, 3
+          PressureNew_Option(iDim,jDim) = DnuNew * TensorNew(iDim,jDim)
+        END DO
+      END DO
+    END IF
     IF ( DnuNew >= DnuOld ) THEN
       RatioChange = ( dInu_Ortho - RatioOld * dDnu ) / DnuNew
     ELSE

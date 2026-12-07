@@ -2369,9 +2369,15 @@ CONTAINS
       LogE_P(iP) = LOG10( E(iP) / UnitE )
     END DO
 
-    CALL LogInterpolateSingleVariable_4D_Custom &
-           ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_T, LogDs_T, LogTs_T, Ys_T, &
-             OS_Iso(1,iMoment), Iso_T(:,:,:,:,iMoment,1), opES )
+    IF ( iMoment == iM_Transport ) THEN
+      CALL LogInterpolateSingleVariable_4D_Custom &
+             ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+               OS_IsoTransport(1), IsoTransport_T(:,:,:,:,1), opES )
+    ELSE
+      CALL LogInterpolateSingleVariable_4D_Custom &
+             ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+               OS_Iso(1,iMoment), Iso_T(:,:,:,:,iMoment,1), opES )
+    END IF
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
@@ -2382,7 +2388,11 @@ CONTAINS
 #endif
     DO iP = iP_B, iP_E
       IF ( QueryOpacity_Iso( D(iP) / UnitD ) ) THEN
-        opES(iP) = opES(iP) * UnitES
+        IF ( iMoment == iM_Transport ) THEN
+          opES(iP) = MAX( opES(iP) * UnitES, Zero )
+        ELSE
+          opES(iP) = opES(iP) * UnitES
+        END IF
       ELSE
         opES(iP) = Zero
       END IF
@@ -2504,7 +2514,7 @@ CONTAINS
 
         CALL ComputeNCManyBodyCorrection &
                ( ( D(iX) / UnitD ) * AvogadroConstantMKS * 1.0d-39, &
-                 T(iX) / MeV, Ye(iX), S_tot(iX) )
+                 T(iX) / MeV, Ye(iX) + Ym(iX), S_tot(iX) )
 
       END DO
 

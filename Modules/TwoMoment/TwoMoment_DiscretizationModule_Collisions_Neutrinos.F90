@@ -911,17 +911,25 @@ CONTAINS
 
 #elif defined( TWOMOMENT_ORDER_V )
 
-    CALL ComputePrimitive_TwoMoment &
-           ( N_P, G1_P, G2_P, G3_P, &
-             J_P, H1_P, H2_P, H3_P, &
-             PF_N(:,iPF_V1), &
-             PF_N(:,iPF_V2), &
-             PF_N(:,iPF_V3), &
-             GX_N(:,iGF_Gm_dd_11), &
-             GX_N(:,iGF_Gm_dd_22), &
-             GX_N(:,iGF_Gm_dd_33), &
-             PositionIndexZ, &
-             nIterations_Prim )
+    ! balanced-aa recovers incoming primitives directly from conserved CR_N and
+    ! returns conserved increments directly (UseConservedCollisionIncrements);
+    ! pre-collision C2P is only required when handoff diagnostics or dt==0 bypass
+    ! inspect incoming PR_N.
+    IF ( .NOT. ( UseConservedCollisionIncrements &
+                 .AND. .NOT. RetainSolverConvergenceDiagnostics &
+                 .AND. dt > Zero ) ) THEN
+      CALL ComputePrimitive_TwoMoment &
+             ( N_P, G1_P, G2_P, G3_P, &
+               J_P, H1_P, H2_P, H3_P, &
+               PF_N(:,iPF_V1), &
+               PF_N(:,iPF_V2), &
+               PF_N(:,iPF_V3), &
+               GX_N(:,iGF_Gm_dd_11), &
+               GX_N(:,iGF_Gm_dd_22), &
+               GX_N(:,iGF_Gm_dd_33), &
+               PositionIndexZ, &
+               nIterations_Prim )
+    END IF
 
 #elif defined( TWOMOMENT_RELATIVISTIC )
 
@@ -1254,6 +1262,12 @@ CONTAINS
 
     END IF
 
+#if defined( TWOMOMENT_ORDER_V )
+    ! Skip post-collision PR_N->CR_N and PF_N->CF_N reconstructions when
+    ! balanced-aa supplies conserved increments directly and handoff checks are off.
+    IF ( .NOT. ( UseConservedCollisionIncrements .AND. .NOT. RetainSolverConvergenceDiagnostics ) ) THEN
+#endif
+
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
 #elif defined(THORNADO_OACC  )
@@ -1435,6 +1449,10 @@ CONTAINS
     END DO
 
 
+#endif
+
+#if defined( TWOMOMENT_ORDER_V )
+    END IF
 #endif
 
 

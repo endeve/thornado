@@ -541,19 +541,33 @@ CONTAINS
     REAL(DP),INTENT(in)::Fractions(2),OffsetValue,Table(:,:,:,:)
     REAL(DP),INTENT(out)::Kernel(:,:)
     INTEGER,INTENT(out)::Error
-    INTEGER::iE1,iE2
-    Kernel=0.0_DP
-    Error=1
-    IF((SIZE(Kernel,1)/=SIZE(Table,1)).OR.(SIZE(Kernel,2)/=SIZE(Table,2)))RETURN
-    IF((ANY(Primary<1)).OR.((Primary(1)>=SIZE(Table,3)).OR.(Primary(2)>=SIZE(Table,4))))RETURN
-      DO iE2=1,SIZE(Kernel,2)
-      DO iE1=1,iE2
-        CALL LinearInterp2D_4DArray_2DAligned_Point(iE1,iE2,Primary(1),Primary(2), &
-                                                    Fractions(1),Fractions(2),OffsetValue,Table,Kernel(iE1,iE2))
+    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
+    INTEGER  :: nE, iE1, iE2, i1, i2
+    REAL(DP) :: w00, w10, w01, w11
+
+    Kernel = 0.0_DP
+    Error  = 1
+    nE     = SIZE( Kernel, 1 )
+    IF ( nE /= SIZE( Table, 1 ) .OR. SIZE( Kernel, 2 ) /= SIZE( Table, 2 ) ) RETURN
+    IF ( ANY( Primary < 1 ) .OR. Primary(1) >= SIZE( Table, 3 ) .OR. Primary(2) >= SIZE( Table, 4 ) ) RETURN
+
+    i1  = Primary(1)
+    i2  = Primary(2)
+    w00 = ( 1.0_DP - Fractions(1) ) * ( 1.0_DP - Fractions(2) ) * Ln10
+    w10 = Fractions(1)              * ( 1.0_DP - Fractions(2) ) * Ln10
+    w01 = ( 1.0_DP - Fractions(1) ) * Fractions(2)              * Ln10
+    w11 = Fractions(1)              * Fractions(2)              * Ln10
+
+    DO iE2 = 1, SIZE( Kernel, 2 )
+      DO iE1 = 1, iE2
+        Kernel(iE1,iE2) = EXP( w00 * Table(iE1,iE2,i1,  i2  ) &
+                             + w10 * Table(iE1,iE2,i1+1,i2  ) &
+                             + w01 * Table(iE1,iE2,i1,  i2+1) &
+                             + w11 * Table(iE1,iE2,i1+1,i2+1) ) - OffsetValue
       END DO
-      END DO
-      Error=0
-      RETURN
+    END DO
+    Error = 0
+    RETURN
   END SUBROUTINE AlignedTableInterpolation
 #endif
 
@@ -591,14 +605,17 @@ CONTAINS
     REAL(DP),INTENT(out)::PhiIso(:,:,:)
     INTEGER,INTENT(out)::Error
     LOGICAL,INTENT(in),OPTIONAL::TransportOnly_Option
+    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
     INTEGER :: nEnergy, &
       Primary(4,2), &
-      iE, &
+      iE, iE0, iD, iT, iYe, iYp, &
       iChiral, &
       iMoment
     REAL(DP) :: Fractions(4,2)
-    REAL(DP) :: Value, &
-      UnitsFactor
+    REAL(DP) :: Value, UnitsFactor, dE, OmE, LoVal, HiVal
+    REAL(DP) :: w000, w100, w010, w110, w001, w101, w011, w111
+    REAL(DP) :: q000, q100, q010, q110, q001, q101, q011, q111
+    REAL(DP) :: dD, OmD, dT, OmT, dY, OmY
     LOGICAL::Wanted(2),TransportOnly
     ChiElectron=0.0_DP
     PhiIso=0.0_DP
@@ -650,40 +667,118 @@ CONTAINS
                                             FractionValue=Fractions(4,2),Error=Error)
         IF(Error/=0)RETURN
       END IF
-      DO iE=1,nEnergy
-        Primary(1,:)=EnergyCell(iE)
-        Fractions(1,:)=EnergyFraction(iE)
-        IF(IncludeElectron)THEN
-          UnitsFactor=1.0_DP/Centimeter
-          DO iChiral=1,2
-            CALL InterpolateEmAbIsoTable(Primary(:,1),Fractions(:,1), &
-                                                OffsetValue=OS_EmAb(iChiral),Table=EmAb_T(:,:,:,:,iChiral),Value=Value)
-            ChiElectron(iE,iChiral)=UnitsFactor*Value
+      iD  = Primary(2,1)
+      iT  = Primary(3,1)
+      dD  = Fractions(2,1); OmD = 1.0_DP - dD
+      dT  = Fractions(3,1); OmT = 1.0_DP - dT
+
+      IF(IncludeElectron)THEN
+        iYe  = Primary(4,1)
+        dY   = Fractions(4,1); OmY = 1.0_DP - dY
+        w000 = OmD * OmT * OmY * Ln10
+        w100 = dD  * OmT * OmY * Ln10
+        w010 = OmD * dT  * OmY * Ln10
+        w110 = dD  * dT  * OmY * Ln10
+        w001 = OmD * OmT * dY  * Ln10
+        w101 = dD  * OmT * dY  * Ln10
+        w011 = OmD * dT  * dY  * Ln10
+        w111 = dD  * dT  * dY  * Ln10
+        UnitsFactor = 1.0_DP / Centimeter
+        DO iChiral = 1, 2
+          DO iE = 1, nEnergy
+            iE0   = EnergyCell(iE)
+            dE    = EnergyFraction(iE)
+            OmE   = 1.0_DP - dE
+            LoVal = w000 * EmAb_T(iE0,  iD,  iT,  iYe,  iChiral) &
+                  + w100 * EmAb_T(iE0,  iD+1,iT,  iYe,  iChiral) &
+                  + w010 * EmAb_T(iE0,  iD,  iT+1,iYe,  iChiral) &
+                  + w110 * EmAb_T(iE0,  iD+1,iT+1,iYe,  iChiral) &
+                  + w001 * EmAb_T(iE0,  iD,  iT,  iYe+1,iChiral) &
+                  + w101 * EmAb_T(iE0,  iD+1,iT,  iYe+1,iChiral) &
+                  + w011 * EmAb_T(iE0,  iD,  iT+1,iYe+1,iChiral) &
+                  + w111 * EmAb_T(iE0,  iD+1,iT+1,iYe+1,iChiral)
+            HiVal = w000 * EmAb_T(iE0+1,iD,  iT,  iYe,  iChiral) &
+                  + w100 * EmAb_T(iE0+1,iD+1,iT,  iYe,  iChiral) &
+                  + w010 * EmAb_T(iE0+1,iD,  iT+1,iYe,  iChiral) &
+                  + w110 * EmAb_T(iE0+1,iD+1,iT+1,iYe,  iChiral) &
+                  + w001 * EmAb_T(iE0+1,iD,  iT,  iYe+1,iChiral) &
+                  + w101 * EmAb_T(iE0+1,iD+1,iT,  iYe+1,iChiral) &
+                  + w011 * EmAb_T(iE0+1,iD,  iT+1,iYe+1,iChiral) &
+                  + w111 * EmAb_T(iE0+1,iD+1,iT+1,iYe+1,iChiral)
+            Value = EXP( OmE * LoVal + dE * HiVal ) - OS_EmAb(iChiral)
+            ChiElectron(iE,iChiral) = UnitsFactor * Value
+          END DO
+        END DO
+      END IF
+
+      IF(IncludeIso)THEN
+        iYp  = Primary(4,2)
+        dY   = Fractions(4,2); OmY = 1.0_DP - dY
+        q000 = OmD * OmT * OmY * Ln10
+        q100 = dD  * OmT * OmY * Ln10
+        q010 = OmD * dT  * OmY * Ln10
+        q110 = dD  * dT  * OmY * Ln10
+        q001 = OmD * OmT * dY  * Ln10
+        q101 = dD  * OmT * dY  * Ln10
+        q011 = OmD * dT  * dY  * Ln10
+        q111 = dD  * dT  * dY  * Ln10
+        UnitsFactor = 1.0_DP / ( Centimeter * MeV**2 )
+        IF(TransportOnly)THEN
+          DO iChiral = 1, 2
+            DO iE = 1, nEnergy
+              iE0   = EnergyCell(iE)
+              dE    = EnergyFraction(iE)
+              OmE   = 1.0_DP - dE
+              LoVal = q000 * IsoTransport_T(iE0,  iD,  iT,  iYp,  iChiral) &
+                    + q100 * IsoTransport_T(iE0,  iD+1,iT,  iYp,  iChiral) &
+                    + q010 * IsoTransport_T(iE0,  iD,  iT+1,iYp,  iChiral) &
+                    + q110 * IsoTransport_T(iE0,  iD+1,iT+1,iYp,  iChiral) &
+                    + q001 * IsoTransport_T(iE0,  iD,  iT,  iYp+1,iChiral) &
+                    + q101 * IsoTransport_T(iE0,  iD+1,iT,  iYp+1,iChiral) &
+                    + q011 * IsoTransport_T(iE0,  iD,  iT+1,iYp+1,iChiral) &
+                    + q111 * IsoTransport_T(iE0,  iD+1,iT+1,iYp+1,iChiral)
+              HiVal = q000 * IsoTransport_T(iE0+1,iD,  iT,  iYp,  iChiral) &
+                    + q100 * IsoTransport_T(iE0+1,iD+1,iT,  iYp,  iChiral) &
+                    + q010 * IsoTransport_T(iE0+1,iD,  iT+1,iYp,  iChiral) &
+                    + q110 * IsoTransport_T(iE0+1,iD+1,iT+1,iYp,  iChiral) &
+                    + q001 * IsoTransport_T(iE0+1,iD,  iT,  iYp+1,iChiral) &
+                    + q101 * IsoTransport_T(iE0+1,iD+1,iT,  iYp+1,iChiral) &
+                    + q011 * IsoTransport_T(iE0+1,iD,  iT+1,iYp+1,iChiral) &
+                    + q111 * IsoTransport_T(iE0+1,iD+1,iT+1,iYp+1,iChiral)
+              Value = EXP( OmE * LoVal + dE * HiVal ) - OS_IsoTransport(iChiral)
+              PhiIso(iE,iChiral,1) = MAX( UnitsFactor * Value, 0.0_DP )
+            END DO
+          END DO
+        ELSE
+          DO iMoment = 1, 2
+            DO iChiral = 1, 2
+              DO iE = 1, nEnergy
+                iE0   = EnergyCell(iE)
+                dE    = EnergyFraction(iE)
+                OmE   = 1.0_DP - dE
+                LoVal = q000 * Iso_T(iE0,  iD,  iT,  iYp,  iMoment,iChiral) &
+                      + q100 * Iso_T(iE0,  iD+1,iT,  iYp,  iMoment,iChiral) &
+                      + q010 * Iso_T(iE0,  iD,  iT+1,iYp,  iMoment,iChiral) &
+                      + q110 * Iso_T(iE0,  iD+1,iT+1,iYp,  iMoment,iChiral) &
+                      + q001 * Iso_T(iE0,  iD,  iT,  iYp+1,iMoment,iChiral) &
+                      + q101 * Iso_T(iE0,  iD+1,iT,  iYp+1,iMoment,iChiral) &
+                      + q011 * Iso_T(iE0,  iD,  iT+1,iYp+1,iMoment,iChiral) &
+                      + q111 * Iso_T(iE0,  iD+1,iT+1,iYp+1,iMoment,iChiral)
+                HiVal = q000 * Iso_T(iE0+1,iD,  iT,  iYp,  iMoment,iChiral) &
+                      + q100 * Iso_T(iE0+1,iD+1,iT,  iYp,  iMoment,iChiral) &
+                      + q010 * Iso_T(iE0+1,iD,  iT+1,iYp,  iMoment,iChiral) &
+                      + q110 * Iso_T(iE0+1,iD+1,iT+1,iYp,  iMoment,iChiral) &
+                      + q001 * Iso_T(iE0+1,iD,  iT,  iYp+1,iMoment,iChiral) &
+                      + q101 * Iso_T(iE0+1,iD+1,iT,  iYp+1,iMoment,iChiral) &
+                      + q011 * Iso_T(iE0+1,iD,  iT+1,iYp+1,iMoment,iChiral) &
+                      + q111 * Iso_T(iE0+1,iD+1,iT+1,iYp+1,iMoment,iChiral)
+                Value = EXP( OmE * LoVal + dE * HiVal ) - OS_Iso(iChiral,iMoment)
+                PhiIso(iE,iChiral,iMoment) = UnitsFactor * Value
+              END DO
+            END DO
           END DO
         END IF
-        IF(IncludeIso)THEN
-          UnitsFactor=1.0_DP/(Centimeter*MeV**2)
-          IF(TransportOnly)THEN
-            DO iChiral=1,2
-              CALL InterpolateEmAbIsoTable &
-                     ( Primary(:,2), Fractions(:,2), &
-                       OffsetValue = OS_IsoTransport(iChiral), &
-                       Table = IsoTransport_T(:,:,:,:,iChiral), Value = Value )
-              PhiIso(iE,iChiral,1)=MAX(UnitsFactor*Value,0.0_DP)
-            END DO
-          ELSE
-            DO iMoment=1,2
-            DO iChiral=1,2
-              CALL InterpolateEmAbIsoTable &
-                     ( Primary(:,2), Fractions(:,2), &
-                       OffsetValue = OS_Iso(iChiral,iMoment), &
-                       Table = Iso_T(:,:,:,:,iMoment,iChiral), Value = Value )
-              PhiIso(iE,iChiral,iMoment)=UnitsFactor*Value
-            END DO
-            END DO
-          END IF
-        END IF
-      END DO
+      END IF
       Error=0
       RETURN
   END SUBROUTINE ComputeEmAbIsoTables
@@ -2168,17 +2263,22 @@ CONTAINS
 #endif
 
 #ifdef MICROPHYSICS_WEAKLIB
-    RequestedLeptonic=[UseGeneralNES,.FALSE.,.FALSE.,.FALSE.,.FALSE.]
-    IF(PRESENT(LeptonicProcesses_Option))RequestedLeptonic=LeptonicProcesses_Option
-    RequestedLeptonic(1)=RequestedLeptonic(1) .AND. UseGeneralNES .AND. NES_MinD<=NES_MaxD
-    RequestedLeptonic(2)=RequestedLeptonic(2) .AND. MAX(NMS_MinD,EmAb_Muon_MinD)<=MIN(NMS_MaxD,EmAb_Muon_MaxD)
-    RequestedLeptonic(3)=RequestedLeptonic(3) .AND. MAX(LFE_MinD,EmAb_Muon_MinD)<=MIN(LFE_MaxD,EmAb_Muon_MaxD)
-    RequestedLeptonic(4)=RequestedLeptonic(4) .AND. MAX(LFC_MinD,EmAb_Muon_MinD)<=MIN(LFC_MaxD,EmAb_Muon_MaxD)
-    RequestedLeptonic(5)=RequestedLeptonic(5) .AND. MAX(IMD_MinD,EmAb_Muon_MinD)<=MIN(IMD_MaxD,EmAb_Muon_MaxD)
     LeptonicTableFiles=''
     IF(PRESENT(OpacityTableName_NLS_Option))LeptonicTableFiles(1)=OpacityTableName_NLS_Option
     IF(PRESENT(OpacityTableName_LF_Option))LeptonicTableFiles(2)=OpacityTableName_LF_Option
     IF(PRESENT(OpacityTableName_IMD_Option))LeptonicTableFiles(3)=OpacityTableName_IMD_Option
+    RequestedLeptonic=[UseGeneralNES,.FALSE.,.FALSE.,.FALSE.,.FALSE.]
+    IF(PRESENT(LeptonicProcesses_Option))RequestedLeptonic=LeptonicProcesses_Option
+    RequestedLeptonic(1)=RequestedLeptonic(1) .AND. UseGeneralNES .AND. NES_MinD<=NES_MaxD &
+      .AND. LEN_TRIM(LeptonicTableFiles(1))>0
+    RequestedLeptonic(2)=RequestedLeptonic(2) .AND. MAX(NMS_MinD,EmAb_Muon_MinD)<=MIN(NMS_MaxD,EmAb_Muon_MaxD) &
+      .AND. LEN_TRIM(LeptonicTableFiles(1))>0
+    RequestedLeptonic(3)=RequestedLeptonic(3) .AND. MAX(LFE_MinD,EmAb_Muon_MinD)<=MIN(LFE_MaxD,EmAb_Muon_MaxD) &
+      .AND. LEN_TRIM(LeptonicTableFiles(2))>0
+    RequestedLeptonic(4)=RequestedLeptonic(4) .AND. MAX(LFC_MinD,EmAb_Muon_MinD)<=MIN(LFC_MaxD,EmAb_Muon_MaxD) &
+      .AND. LEN_TRIM(LeptonicTableFiles(2))>0
+    RequestedLeptonic(5)=RequestedLeptonic(5) .AND. MAX(IMD_MinD,EmAb_Muon_MinD)<=MIN(IMD_MaxD,EmAb_Muon_MaxD) &
+      .AND. LEN_TRIM(LeptonicTableFiles(3))>0
     IF(ANY(LEN_TRIM(LeptonicTableFiles)>0))THEN
       IF(ANY(RequestedLeptonic))THEN
         ALLOCATE(LeptonicEnergyNodes(nPointsE))

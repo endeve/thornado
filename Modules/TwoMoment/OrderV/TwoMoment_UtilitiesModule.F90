@@ -203,23 +203,26 @@ CONTAINS
 
 
   SUBROUTINE RecoverIncoming_TwoMoment &
-    ( Native, Beta, Cap, MaxIterations, Primitive, Iterations, Error )
+    ( Native, Beta, Cap, MaxIterations, Primitive, Iterations, Error, Estimate_Option )
     ! sec:v2recoverycomparison: invoke Thornado's existing scalar Anderson C2P.
     ! Native(4), Primitive(4) are dimensionless orthonormal moments; Beta(3) is
     ! velocity/c. Scaling by NativeScale keeps the Anderson norm away from
-    ! underflow without changing the fixed point or tolerance.
+    ! underflow without changing the fixed point or tolerance. Optional
+    ! Estimate_Option warm-starts the fixed-point iteration from a nearby primitive.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    REAL(DP), INTENT(in)  :: Native(4), Beta(3), Cap
-    INTEGER,  INTENT(in)  :: MaxIterations
-    REAL(DP), INTENT(out) :: Primitive(4)
-    INTEGER,  INTENT(out) :: Iterations, Error
+    REAL(DP), INTENT(in)           :: Native(4), Beta(3), Cap
+    INTEGER,  INTENT(in)           :: MaxIterations
+    REAL(DP), INTENT(out)          :: Primitive(4)
+    INTEGER,  INTENT(out)          :: Iterations, Error
+    REAL(DP), INTENT(in), OPTIONAL :: Estimate_Option(4)
 
     INTEGER  :: iComp, nIterations, AndersonError
-    REAL(DP) :: NativeScale, ScaledNative(4), ScaledPrimitive(4), BetaNorm
+    REAL(DP) :: NativeScale, InvNativeScale, ScaledNative(4), ScaledPrimitive(4), ScaledEstimate(4), BetaNorm
+    LOGICAL  :: UseEstimate
 
     Error      = 1
     Iterations = 0
@@ -246,13 +249,31 @@ CONTAINS
       RETURN
     END IF
 
-    NativeScale  = MAXVAL( ABS( Native ) )
-    ScaledNative = Native / NativeScale
-    CALL ComputePrimitive_TwoMoment_Scalar &
-      ( ScaledNative(1), ScaledNative(2), ScaledNative(3), ScaledNative(4), &
-        ScaledPrimitive(1), ScaledPrimitive(2), ScaledPrimitive(3), ScaledPrimitive(4), &
-        Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
-        MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
+    NativeScale    = MAXVAL( ABS( Native ) )
+    InvNativeScale = One / NativeScale
+    ScaledNative   = Native * InvNativeScale
+    UseEstimate    = .FALSE.
+    IF ( PRESENT( Estimate_Option ) ) THEN
+      IF ( Estimate_Option(1) > Zero ) THEN
+        ScaledEstimate = Estimate_Option * InvNativeScale
+        UseEstimate    = IsFiniteDP( ScaledEstimate(1) ) .AND. IsFiniteDP( ScaledEstimate(2) ) &
+                         .AND. IsFiniteDP( ScaledEstimate(3) ) .AND. IsFiniteDP( ScaledEstimate(4) )
+      END IF
+    END IF
+    IF ( UseEstimate ) THEN
+      CALL ComputePrimitive_TwoMoment_Scalar &
+        ( ScaledNative(1), ScaledNative(2), ScaledNative(3), ScaledNative(4), &
+          ScaledPrimitive(1), ScaledPrimitive(2), ScaledPrimitive(3), ScaledPrimitive(4), &
+          Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
+          Estimate_Option = ScaledEstimate, &
+          MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
+    ELSE
+      CALL ComputePrimitive_TwoMoment_Scalar &
+        ( ScaledNative(1), ScaledNative(2), ScaledNative(3), ScaledNative(4), &
+          ScaledPrimitive(1), ScaledPrimitive(2), ScaledPrimitive(3), ScaledPrimitive(4), &
+          Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
+          MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
+    END IF
     Error      = AndersonError
     Iterations = nIterations
     IF ( AndersonError /= 0 ) RETURN
@@ -573,6 +594,8 @@ CONTAINS
     ( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, V_u_1, V_u_2, V_u_3, &
       Gm_dd_11, Gm_dd_22, Gm_dd_33, PositionIndexZ, nIterations_Option )
 
+    USE mpi, ONLY: MPI_ABORT, MPI_COMM_WORLD
+
     REAL(DP), DIMENSION(:), INTENT(in)  :: N, G_d_1, G_d_2, G_d_3
     REAL(DP), DIMENSION(:), INTENT(out) :: D, I_u_1, I_u_2, I_u_3
     REAL(DP), DIMENSION(:), INTENT(in)  :: V_u_1, V_u_2, V_u_3
@@ -580,362 +603,229 @@ CONTAINS
     INTEGER,  DIMENSION(:), INTENT(in)  :: PositionIndexZ
     INTEGER,  DIMENSION(:), INTENT(out), OPTIONAL :: nIterations_Option
 
-    ! --- Parameters ---
+    INTEGER :: DummyIters(1)
 
-    INTEGER,  PARAMETER :: M = 2
-    INTEGER,  PARAMETER :: MaxIterations = 100
-    REAL(DP), PARAMETER :: Rtol = 1.0d-08
-
-    ! --- Local Variables ---
-
-    INTEGER  :: nZ
-    INTEGER  :: iX, iZ
-    INTEGER  :: k, Mk, iM, i, j
-
-    REAL(DP) :: SUM1
-    REAL(DP) :: vMag, Omega, vI, vK_1, vK_2, vK_3
-    REAL(DP) :: k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
-    LOGICAL  :: CONVERGED
-
-    REAL(DP), DIMENSION(:,:,:), ALLOCATABLE :: FVEC, GVEC
-    REAL(DP), DIMENSION(:,:),   ALLOCATABLE :: CVEC, UVEC, FVECm, GVECm, Alpha
-    LOGICAL,  DIMENSION(:),     ALLOCATABLE :: ITERATE
-    INTEGER,  DIMENSION(:),     ALLOCATABLE :: nIterations
-
-    nZ = SIZE( N, 1 )
-
-    CALL TimersStart( Timer_Streaming_NumericalFlux_InOut )
-
-    ALLOCATE( FVEC(4,M,nZ) )
-    ALLOCATE( GVEC(4,M,nZ) )
-
-    ALLOCATE( CVEC (4,nZ) )
-    ALLOCATE( UVEC (4,nZ) )
-    ALLOCATE( FVECm(4,nZ) )
-    ALLOCATE( GVECm(4,nZ) )
-    ALLOCATE( Alpha(M,nZ) )
-
-    ALLOCATE( ITERATE(nZ) )
-    ALLOCATE( nIterations(nZ) )
-
-    ITERATE = .TRUE.
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: ITERATE ) &
-    !$OMP MAP( alloc: FVEC, GVEC, CVEC, UVEC, &
-    !$OMP             FVECm, GVECm, Alpha, nIterations )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC COPYIN( ITERATE ) &
-    !$ACC CREATE( FVEC, GVEC, CVEC, UVEC, &
-    !$ACC         FVECm, GVECm, Alpha, nIterations )
+    IF ( PRESENT( nIterations_Option ) ) THEN
+      CALL RunRichardsonKernel( .TRUE., nIterations_Option )
+    ELSE
+      DummyIters(1) = 0
+#if defined( THORNADO_OMP_OL )
+      !$OMP TARGET ENTER DATA MAP( alloc: DummyIters )
+#elif defined( THORNADO_OACC )
+      !$ACC ENTER DATA CREATE( DummyIters )
 #endif
-
-    ! --- Initial Guess ---
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( iX )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX ) &
-    !$ACC PRESENT( CVEC, N, G_d_1, G_d_2, G_d_3, &
-    !$ACC          PositionIndexZ, D, I_u_1, I_u_2, I_u_3 )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iX )
+      CALL RunRichardsonKernel( .FALSE., DummyIters )
+#if defined( THORNADO_OMP_OL )
+      !$OMP TARGET EXIT DATA MAP( release: DummyIters )
+#elif defined( THORNADO_OACC )
+      !$ACC EXIT DATA DELETE( DummyIters )
 #endif
-    DO iZ = 1, nZ
-      CVEC(iCR_N ,iZ) = N    (iZ)
-      CVEC(iCR_G1,iZ) = G_d_1(iZ)
-      CVEC(iCR_G2,iZ) = G_d_2(iZ)
-      CVEC(iCR_G3,iZ) = G_d_3(iZ)
+    END IF
 
-      iX = PositionIndexZ(iZ)
+  CONTAINS
 
-      D    (iZ) = N(iZ)
-      I_u_1(iZ) = G_d_1(iZ) / Gm_dd_11(iX)
-      I_u_2(iZ) = G_d_2(iZ) / Gm_dd_22(iX)
-      I_u_3(iZ) = G_d_3(iZ) / Gm_dd_33(iX)
-    END DO
+    SUBROUTINE RunRichardsonKernel( HaveIters, nItersOut )
 
-    CALL TimersStop( Timer_Streaming_NumericalFlux_InOut )
+      LOGICAL, INTENT(in)  :: HaveIters
+      INTEGER, INTENT(out) :: nItersOut(:)
 
-    k = 0
-    DO WHILE( ANY( ITERATE ) .AND. k < MaxIterations )
+      INTEGER,  PARAMETER :: M = 2
+      INTEGER,  PARAMETER :: MaxIterations = 100
+      REAL(DP), PARAMETER :: Rtol = 1.0d-08
 
-      k = k + 1
-      Mk = MIN( M, k )
+      INTEGER  :: nZ, iX, iZ, k, Mk, iM, i, j, FailedCount, ierr
+      INTEGER  :: Fail_iZ, Fail_iX
+      LOGICAL  :: CONVERGED
+      REAL(DP) :: SUM1, vMag, Omega, vI, vK_1, vK_2, vK_3, CNormSq, FNormSq
+      REAL(DP) :: D_Loc, I1_Loc, I2_Loc, I3_Loc, V1_Loc, V2_Loc, V3_Loc
+      REAL(DP) :: Gm11, Gm22, Gm33, InvGm11, InvGm22, InvGm33
+      REAL(DP) :: k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
+      REAL(DP) :: CVEC(4), UVEC(4), FVECm(4), GVECm(4), Alpha(M)
+      REAL(DP) :: FVEC(4,M), GVEC(4,M)
+      REAL(DP) :: FailData(11)
+
+      nZ          = SIZE( N, 1 )
+      FailedCount = 0
+      Fail_iZ     = 0
+      Fail_iX     = 0
+      FailData    = Zero
 
       CALL TimersStart( Timer_Streaming_NumericalFlux_RHS )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( iX, vMag, Omega, vI, vK_1, vK_2, vK_3, &
-    !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33 )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP MAP( tofrom: FailedCount, Fail_iZ, Fail_iX, FailData ) &
+      !$OMP FIRSTPRIVATE( nZ, HaveIters ) &
+      !$OMP PRIVATE( iX, k, Mk, iM, i, j, CONVERGED, SUM1, vMag, Omega, vI, &
+      !$OMP          vK_1, vK_2, vK_3, CNormSq, FNormSq, &
+      !$OMP          D_Loc, I1_Loc, I2_Loc, I3_Loc, V1_Loc, V2_Loc, V3_Loc, &
+      !$OMP          Gm11, Gm22, Gm33, InvGm11, InvGm22, InvGm33, &
+      !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
+      !$OMP          CVEC, UVEC, FVECm, GVECm, Alpha, FVEC, GVEC )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, vMag, Omega, vI, vK_1, vK_2, vK_3, &
-    !$ACC          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33 ) &
-    !$ACC PRESENT( ITERATE, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, &
-    !$ACC          PositionIndexZ, D, I_u_1, I_u_2, I_u_3, &
-    !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, V_u_1, V_u_2, V_u_3 )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC COPY( FailedCount, Fail_iZ, Fail_iX, FailData ) &
+      !$ACC FIRSTPRIVATE( nZ, HaveIters ) &
+      !$ACC PRIVATE( iX, k, Mk, iM, i, j, CONVERGED, SUM1, vMag, Omega, vI, &
+      !$ACC          vK_1, vK_2, vK_3, CNormSq, FNormSq, &
+      !$ACC          D_Loc, I1_Loc, I2_Loc, I3_Loc, V1_Loc, V2_Loc, V3_Loc, &
+      !$ACC          Gm11, Gm22, Gm33, InvGm11, InvGm22, InvGm33, &
+      !$ACC          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
+      !$ACC          CVEC, UVEC, FVECm, GVECm, Alpha, FVEC, GVEC ) &
+      !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+      !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
+      !$ACC          PositionIndexZ, nItersOut )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iX, vMag, Omega, vI, vK_1, vK_2, vK_3, &
-    !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33 )
+      !$OMP PARALLEL DO &
+      !$OMP PRIVATE( iX, k, Mk, iM, i, j, CONVERGED, SUM1, vMag, Omega, vI, &
+      !$OMP          vK_1, vK_2, vK_3, CNormSq, FNormSq, &
+      !$OMP          D_Loc, I1_Loc, I2_Loc, I3_Loc, V1_Loc, V2_Loc, V3_Loc, &
+      !$OMP          Gm11, Gm22, Gm33, InvGm11, InvGm22, InvGm33, &
+      !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
+      !$OMP          CVEC, UVEC, FVECm, GVECm, Alpha, FVEC, GVEC )
 #endif
       DO iZ = 1, nZ
-        IF (ITERATE(iZ)) THEN
 
-          iX = PositionIndexZ(iZ)
+        iX = PositionIndexZ(iZ)
 
-          UVEC(iPR_D ,iZ) = D    (iZ)
-          UVEC(iPR_I1,iZ) = I_u_1(iZ) * Gm_dd_11(iX)
-          UVEC(iPR_I2,iZ) = I_u_2(iZ) * Gm_dd_22(iX)
-          UVEC(iPR_I3,iZ) = I_u_3(iZ) * Gm_dd_33(iX)
+        Gm11    = Gm_dd_11(iX)
+        Gm22    = Gm_dd_22(iX)
+        Gm33    = Gm_dd_33(iX)
+        InvGm11 = One / Gm11
+        InvGm22 = One / Gm22
+        InvGm33 = One / Gm33
+
+        V1_Loc  = V_u_1(iX)
+        V2_Loc  = V_u_2(iX)
+        V3_Loc  = V_u_3(iX)
+
+        vMag    = SQRT( V1_Loc * Gm11 * V1_Loc &
+                      + V2_Loc * Gm22 * V2_Loc &
+                      + V3_Loc * Gm33 * V3_Loc )
+        Omega   = One / ( One + vMag )
+
+        CVEC(iCR_N ) = N    (iZ)
+        CVEC(iCR_G1) = G_d_1(iZ)
+        CVEC(iCR_G2) = G_d_2(iZ)
+        CVEC(iCR_G3) = G_d_3(iZ)
+        CNormSq      = CVEC(1)*CVEC(1) + CVEC(2)*CVEC(2) + CVEC(3)*CVEC(3) + CVEC(4)*CVEC(4)
+
+        ! --- Initial Guess ---
+        D_Loc  = CVEC(iCR_N)
+        I1_Loc = CVEC(iCR_G1) * InvGm11
+        I2_Loc = CVEC(iCR_G2) * InvGm22
+        I3_Loc = CVEC(iCR_G3) * InvGm33
+
+        CONVERGED = .FALSE.
+        k = 0
+        DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
+
+          k  = k + 1
+          Mk = MIN( M, k )
+
+          UVEC(iPR_D ) = D_Loc
+          UVEC(iPR_I1) = I1_Loc * Gm11
+          UVEC(iPR_I2) = I2_Loc * Gm22
+          UVEC(iPR_I3) = I3_Loc * Gm33
 
           CALL ComputeEddingtonTensorComponents_dd &
-                 ( D(iZ), I_u_1(iZ), I_u_2(iZ), I_u_3(iZ), &
-                   Gm_dd_11(iX), Gm_dd_22(iX), Gm_dd_33(iX), &
+                 ( D_Loc, I1_Loc, I2_Loc, I3_Loc, &
+                   Gm11, Gm22, Gm33, &
                    k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33 )
 
-          vK_1 &
-            = ( V_u_1(iX) * k_dd_11 &
-              + V_u_2(iX) * k_dd_12 &
-              + V_u_3(iX) * k_dd_13 ) * D(iZ)
-          vK_2 &
-            = ( V_u_1(iX) * k_dd_12 &
-              + V_u_2(iX) * k_dd_22 &
-              + V_u_3(iX) * k_dd_23 ) * D(iZ)
-          vK_3 &
-            = ( V_u_1(iX) * k_dd_13 &
-              + V_u_2(iX) * k_dd_23 &
-              + V_u_3(iX) * k_dd_33 ) * D(iZ)
+          vK_1 = ( V1_Loc * k_dd_11 + V2_Loc * k_dd_12 + V3_Loc * k_dd_13 ) * D_Loc
+          vK_2 = ( V1_Loc * k_dd_12 + V2_Loc * k_dd_22 + V3_Loc * k_dd_23 ) * D_Loc
+          vK_3 = ( V1_Loc * k_dd_13 + V2_Loc * k_dd_23 + V3_Loc * k_dd_33 ) * D_Loc
 
-          vMag = SQRT(   V_u_1(iX) * Gm_dd_11(iX) * V_u_1(iX) &
-                       + V_u_2(iX) * Gm_dd_22(iX) * V_u_2(iX) &
-                       + V_u_3(iX) * Gm_dd_33(iX) * V_u_3(iX) )
+          vI   = V1_Loc * UVEC(iPR_I1) + V2_Loc * UVEC(iPR_I2) + V3_Loc * UVEC(iPR_I3)
 
-          Omega = One / ( One + vMag )
-
-          vI =   V_u_1(iX) * UVEC(iPR_I1,iZ) &
-               + V_u_2(iX) * UVEC(iPR_I2,iZ) &
-               + V_u_3(iX) * UVEC(iPR_I3,iZ)
-
-          GVECm(iPR_D ,iZ) = (One - Omega) * UVEC(iPR_D ,iZ) &
-                        + Omega * ( CVEC(iCR_N ,iZ) - vI )
-
-          GVECm(iPR_I1,iZ) = (One - Omega) * UVEC(iPR_I1,iZ) &
-                        + Omega * ( CVEC(iCR_G1,iZ) - vK_1 )
-          GVECm(iPR_I2,iZ) = (One - Omega) * UVEC(iPR_I2,iZ) &
-                        + Omega * ( CVEC(iCR_G2,iZ) - vK_2 )
-          GVECm(iPR_I3,iZ) = (One - Omega) * UVEC(iPR_I3,iZ) &
-                        + Omega * ( CVEC(iCR_G3,iZ) - vK_3 )
+          GVECm(iPR_D ) = (One - Omega) * UVEC(iPR_D ) + Omega * ( CVEC(iCR_N ) - vI   )
+          GVECm(iPR_I1) = (One - Omega) * UVEC(iPR_I1) + Omega * ( CVEC(iCR_G1) - vK_1 )
+          GVECm(iPR_I2) = (One - Omega) * UVEC(iPR_I2) + Omega * ( CVEC(iCR_G2) - vK_2 )
+          GVECm(iPR_I3) = (One - Omega) * UVEC(iPR_I3) + Omega * ( CVEC(iCR_G3) - vK_3 )
 
           DO i = 1, 4
-
-            FVECm(i,iZ) = GVECm(i,iZ) - UVEC(i,iZ)
-
-            GVEC(i,Mk,iZ) = GVECm(i,iZ)
-            FVEC(i,Mk,iZ) = FVECm(i,iZ)
-
+            FVECm(i)   = GVECm(i) - UVEC(i)
+            GVEC(i,Mk) = GVECm(i)
+            FVEC(i,Mk) = FVECm(i)
           END DO
 
+          IF ( Mk > 1 ) THEN
+            CALL Alpha_LS_Scalar( M, Mk, FVECm, FVEC, Alpha )
+            DO i = 1, 4
+              SUM1 = Zero
+              DO iM = 1, Mk
+                SUM1 = SUM1 + GVEC(i,iM) * Alpha(iM)
+              END DO
+              GVECm(i) = SUM1
+              FVECm(i) = GVECm(i) - UVEC(i)
+            END DO
+          END IF
+
+          D_Loc  = GVECm(iPR_D )
+          I1_Loc = GVECm(iPR_I1) * InvGm11
+          I2_Loc = GVECm(iPR_I2) * InvGm22
+          I3_Loc = GVECm(iPR_I3) * InvGm33
+
+          FNormSq   = FVECm(1)*FVECm(1) + FVECm(2)*FVECm(2) + FVECm(3)*FVECm(3) + FVECm(4)*FVECm(4)
+          CONVERGED = ( SQRT( FNormSq ) <= Rtol * SQRT( CNormSq ) )
+
+          IF ( .NOT. CONVERGED .AND. Mk == M ) THEN
+            DO j = 1, Mk - 1
+              DO i = 1, 4
+                FVEC(i,j) = FVEC(i,j+1)
+                GVEC(i,j) = GVEC(i,j+1)
+              END DO
+            END DO
+          END IF
+
+        END DO
+
+        D    (iZ) = D_Loc
+        I_u_1(iZ) = I1_Loc
+        I_u_2(iZ) = I2_Loc
+        I_u_3(iZ) = I3_Loc
+        IF ( HaveIters ) nItersOut(iZ) = k
+
+        IF ( .NOT. CONVERGED ) THEN
+#if defined( THORNADO_OMP_OL ) || defined( THORNADO_OMP )
+          !$OMP ATOMIC UPDATE
+#elif defined( THORNADO_OACC )
+          !$ACC ATOMIC UPDATE
+#endif
+          FailedCount = FailedCount + 1
+          IF ( Fail_iZ == 0 ) THEN
+            Fail_iZ      = iZ
+            Fail_iX      = iX
+            FailData(1)  = V1_Loc / SpeedOfLight
+            FailData(2)  = V2_Loc / SpeedOfLight
+            FailData(3)  = V3_Loc / SpeedOfLight
+            FailData(4)  = D_Loc
+            FailData(5)  = I1_Loc
+            FailData(6)  = I2_Loc
+            FailData(7)  = I3_Loc
+            FailData(8)  = CVEC(iCR_N )
+            FailData(9)  = CVEC(iCR_G1)
+            FailData(10) = CVEC(iCR_G2)
+            FailData(11) = CVEC(iCR_G3)
+          END IF
         END IF
+
       END DO
 
       CALL TimersStop( Timer_Streaming_NumericalFlux_RHS )
 
-      CALL TimersStart( Timer_Streaming_NumericalFlux_LS )
-
-      IF (Mk > 1) THEN
-
-        CALL Alpha_LS_Vector &
-               ( ITERATE, nZ, M, Mk, FVECm, FVEC, Alpha )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( SUM1 )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC PRIVATE( SUM1 ) &
-    !$ACC PRESENT( ITERATE, GVECm, FVECm, GVEC, UVEC, Alpha )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(2) &
-    !$OMP PRIVATE( SUM1 )
-#endif
-        DO iZ = 1, nZ
-          DO i = 1, 4
-            IF (ITERATE(iZ)) THEN
-              SUM1 = Zero
-              DO iM = 1, Mk
-                SUM1 = SUM1 + GVEC(i,iM,iZ) * Alpha(iM,iZ)
-              END DO
-              GVECm(i,iZ) = SUM1
-              FVECm(i,iZ) = GVECm(i,iZ) - UVEC(i,iZ)
-            END IF
-          END DO
-        END DO
+      IF ( FailedCount > 0 ) THEN
+        WRITE(*,*)                 '[ComputePrimitive_TwoMoment] Error'
+        WRITE(*,'(a,2i8)')         '        iZ, iX : ', Fail_iZ, Fail_iX
+        WRITE(*,'(a,5x,i23)')      '             k : ', MaxIterations
+        WRITE(*,'(a,5x,3es23.15)') '           V_u : ', FailData(1), FailData(2), FailData(3)
+        WRITE(*,'(a,5x,4es23.15)') '    Dnu, Inu_u : ', FailData(4), FailData(5), FailData(6), FailData(7)
+        WRITE(*,'(a,5x,4es23.15)') '    Nnu, Gnu_D : ', FailData(8), FailData(9), FailData(10), FailData(11)
+        CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
       END IF
 
-      CALL TimersStop( Timer_Streaming_NumericalFlux_LS )
-
-      CALL TimersStart( Timer_Streaming_NumericalFlux_Update )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( iX, CONVERGED )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, CONVERGED ) &
-    !$ACC PRESENT( ITERATE, UVEC, CVEC, GVECm, FVECm, GVEC, FVEC, &
-    !$ACC          PositionIndexZ, D, I_u_1, I_u_2, I_u_3, &
-    !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, nIterations )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iX, CONVERGED )
-#endif
-      DO iZ = 1, nZ
-        IF (ITERATE(iZ)) THEN
-
-          iX = PositionIndexZ(iZ)
-
-          D    (iZ) = GVECm(iPR_D ,iZ)
-          I_u_1(iZ) = GVECm(iPR_I1,iZ) / Gm_dd_11(iX)
-          I_u_2(iZ) = GVECm(iPR_I2,iZ) / Gm_dd_22(iX)
-          I_u_3(iZ) = GVECm(iPR_I3,iZ) / Gm_dd_33(iX)
-
-          CONVERGED = SQRT( SUM( FVECm(:,iZ)**2 ) ) <= &
-                                 Rtol * SQRT( SUM( CVEC(:,iZ)**2 ) )
-
-          nIterations(iZ) = k
-          IF (CONVERGED) THEN
-            ITERATE(iZ) = .FALSE.
-          ELSE IF (Mk == M) THEN
-            DO j = 1, Mk - 1
-              DO i = 1, 4
-                FVEC(i,j,iZ) = FVEC(i,j+1,iZ)
-                GVEC(i,j,iZ) = GVEC(i,j+1,iZ)
-              END DO
-            END DO
-          END IF
-        END IF
-      END DO
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET UPDATE FROM( ITERATE )
-#elif defined( THORNADO_OACC   )
-    !$ACC UPDATE HOST( ITERATE )
-    !$ACC WAIT
-#endif
-
-      CALL TimersStop( Timer_Streaming_NumericalFlux_Update )
-
-    END DO
-
-    CALL TimersStart( Timer_Streaming_NumericalFlux_InOut )
-
-    CALL CheckError &
-      ( ITERATE, k, &
-        N, G_d_1, G_d_2, G_d_3, &
-        D, I_u_1, I_u_2, I_u_3, &
-        V_u_1, V_u_2, V_u_3, &
-        Gm_dd_11, Gm_dd_22, Gm_dd_33, PositionIndexZ )
-
-    IF(PRESENT( nIterations_Option )) THEN
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRESENT( nIterations, nIterations_Option )
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
-#endif
-      DO iZ = 1, nZ
-        nIterations_Option(iZ) = nIterations(iZ)
-      END DO
-    END IF
-
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: FVEC, GVEC, CVEC, UVEC, &
-    !$OMP               FVECm, GVECm, Alpha, ITERATE, nIterations )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA WAIT &
-    !$ACC DELETE( FVEC, GVEC, CVEC, UVEC, &
-    !$ACC         FVECm, GVECm, Alpha, ITERATE, nIterations )
-#endif
-
-    DEALLOCATE( FVEC, GVEC )
-    DEALLOCATE( CVEC, UVEC, FVECm, GVECm, Alpha )
-    DEALLOCATE( ITERATE, nIterations )
-
-    CALL TimersStop( Timer_Streaming_NumericalFlux_InOut )
-
-  CONTAINS
-
-  SUBROUTINE CheckError &
-    ( MASK, k, &
-      Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3, &
-      Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-      V_u_1, V_u_2, V_u_3, &
-      Gm_dd_11, Gm_dd_22, Gm_dd_33, PositionIndexZ )
-
-    USE mpi
-
-    LOGICAL,  DIMENSION(:), INTENT(in) :: MASK
-    INTEGER,                INTENT(in) :: k
-    REAL(DP), DIMENSION(:), INTENT(in) :: Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3
-    REAL(DP), DIMENSION(:), INTENT(in) :: Dnu, Inu_u_1, Inu_u_2, Inu_u_3
-    REAL(DP), DIMENSION(:), INTENT(in) :: V_u_1, V_u_2, V_u_3
-    REAL(DP), DIMENSION(:), INTENT(in) :: Gm_dd_11, Gm_dd_22, Gm_dd_33
-    INTEGER,  DIMENSION(:), INTENT(in) :: PositionIndexZ
-
-    INTEGER  :: ierr
-    INTEGER  :: iZ, iX, nZ
-    REAL(DP) :: V1_P, V2_P, V3_P
-
-    nZ = SIZE( Nnu, 1 )
-
-    IF ((ANY( MASK )).AND.(k >= MaxIterations)) THEN
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE FROM &
-    !$OMP ( V_u_1, V_u_2, V_u_3, &
-    !$OMP   Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-    !$OMP   Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3, &
-    !$OMP   Gm_dd_11, Gm_dd_22, Gm_dd_33 )
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE HOST &
-    !$ACC ( V_u_1, V_u_2, V_u_3, &
-    !$ACC   Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-    !$ACC   Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3, &
-    !$ACC   Gm_dd_11, Gm_dd_22, Gm_dd_33 )
-#endif
-      DO iZ = 1, nZ
-        IF (MASK(iZ)) THEN
-
-          iX = PositionIndexZ(iZ)
-
-          V1_P  = V_u_1(iX) / SpeedOfLight
-          V2_P  = V_u_2(iX) / SpeedOfLight
-          V3_P  = V_u_3(iX) / SpeedOfLight
-
-          WRITE(*,*)                 '[ComputePrimitive_TwoMoment] Error'
-          WRITE(*,'(a,2i5)')         '        iZ, iX : ', iZ, iX
-          WRITE(*,'(a,5x,i23)')      '             k : ', k
-          WRITE(*,'(a,5x,3es23.15)') '           V_u : ', V1_P, V2_P, V3_P
-
-          WRITE(*,'(a,5x,4es23.15)') '    Dnu, Inu_u : ', Dnu(iZ), Inu_u_1(iZ), Inu_u_2(iZ), Inu_u_3(iZ)
-          WRITE(*,'(a,5x,4es23.15)') '    Nnu, Gnu_D : ', Nnu(iZ), Gnu_d_1(iZ), Gnu_d_2(iZ), Gnu_d_3(iZ)
-
-        END IF
-      END DO
-      CALL MPI_ABORT(MPI_COMM_WORLD,-1,ierr)
-    END IF
-
-  END SUBROUTINE CheckError
+    END SUBROUTINE RunRichardsonKernel
 
   END SUBROUTINE ComputePrimitive_TwoMoment_Vector_Richardson
 
@@ -1184,24 +1074,26 @@ CONTAINS
     ! --- Parameters ---
 
     INTEGER,  PARAMETER :: M = 2
+    REAL(DP), PARAMETER :: AndersonRangeBound = SQRT( HUGE( One ) ) / 4.0_DP
     REAL(DP),INTENT(in),OPTIONAL::Estimate_Option(4),RelativeTolerance_Option
     INTEGER,INTENT(in),OPTIONAL::MaxIterations_Option
     INTEGER,INTENT(out),OPTIONAL::Error_Option
     INTEGER::MaxIterations
-    REAL(DP)::Rtol,MetricRoot(3),ResidualNorm,NativeNorm,PrimitiveFluxNorm
+    REAL(DP)::Rtol,InvMetricRoot(3),InvGm11,InvGm22,InvGm33
+    REAL(DP)::ResidualNorm,NativeNorm,PrimitiveFluxNorm,N_minus_vDotG,D_Cand
 
     ! --- Local Variables ---
 
     LOGICAL  :: CONVERGED
-    INTEGER  :: i, j, k, mk
+    INTEGER  :: i, k, mk
     REAL(DP) :: I_d_1, I_d_2, I_d_3, A_d_1, A_d_2, A_d_3, k_dd(3,3)
     REAL(DP) :: UVEC(4), CVEC(4)
     REAL(DP) :: GVEC(4,M), GVECm(4)
     REAL(DP) :: FVEC(4,M), FVECm(4)
-    REAL(DP) :: LMAT(4,4), DET, Alpha(M)
+    REAL(DP) :: DET, Alpha(M)
 
     ! Same existing Anderson iteration, with explicit status/requests and
-    ! the common Minerbo law for this experimental  configuration.
+    ! the common Minerbo law for this experimental configuration.
     IF(PRESENT(Error_Option))Error_Option=1
     IF(PRESENT( nIterations_Option ))nIterations_Option=0
     D=Zero
@@ -1212,20 +1104,34 @@ CONTAINS
     MaxIterations=100
     IF(PRESENT(RelativeTolerance_Option))Rtol=RelativeTolerance_Option
     IF(PRESENT(MaxIterations_Option))MaxIterations=MaxIterations_Option
-    IF(.NOT.(ALL(IsFiniteDP([N,G_d_1,G_d_2,G_d_3,V_u_1,V_u_2,V_u_3,Gm_dd_11,Gm_dd_22,Gm_dd_33,Rtol]))))RETURN
+    IF(.NOT.( IsFiniteDP(N) .AND. IsFiniteDP(G_d_1) .AND. IsFiniteDP(G_d_2) .AND. IsFiniteDP(G_d_3) &
+              .AND. IsFiniteDP(V_u_1) .AND. IsFiniteDP(V_u_2) .AND. IsFiniteDP(V_u_3) &
+              .AND. IsFiniteDP(Gm_dd_11) .AND. IsFiniteDP(Gm_dd_22) .AND. IsFiniteDP(Gm_dd_33) &
+              .AND. IsFiniteDP(Rtol) ))RETURN
     IF((Rtol<=Zero).OR.((MaxIterations<1).OR.(MIN(Gm_dd_11,Gm_dd_22,Gm_dd_33)<=Zero)))RETURN
-    MetricRoot=SQRT([Gm_dd_11,Gm_dd_22,Gm_dd_33])
+    InvGm11 = One / Gm_dd_11
+    InvGm22 = One / Gm_dd_22
+    InvGm33 = One / Gm_dd_33
+    IF ( Gm_dd_11 == One .AND. Gm_dd_22 == One .AND. Gm_dd_33 == One ) THEN
+      InvMetricRoot = One
+    ELSE
+      InvMetricRoot(1) = SQRT( InvGm11 )
+      InvMetricRoot(2) = SQRT( InvGm22 )
+      InvMetricRoot(3) = SQRT( InvGm33 )
+    END IF
     CVEC = [ N, G_d_1, G_d_2, G_d_3 ]
+    N_minus_vDotG = N - ( V_u_1 * G_d_1 + V_u_2 * G_d_2 + V_u_3 * G_d_3 )
 
     ! --- Initial Guess ---
 
     D     = N
-    I_u_1 = G_d_1 / Gm_dd_11
-    I_u_2 = G_d_2 / Gm_dd_22
-    I_u_3 = G_d_3 / Gm_dd_33
+    I_u_1 = G_d_1 * InvGm11
+    I_u_2 = G_d_2 * InvGm22
+    I_u_3 = G_d_3 * InvGm33
 
     IF(PRESENT(Estimate_Option))THEN
-      IF(.NOT.(ALL(IsFiniteDP(Estimate_Option))))RETURN
+      IF(.NOT.( IsFiniteDP(Estimate_Option(1)) .AND. IsFiniteDP(Estimate_Option(2)) &
+                .AND. IsFiniteDP(Estimate_Option(3)) .AND. IsFiniteDP(Estimate_Option(4)) ))RETURN
       D=Estimate_Option(1)
       I_u_1=Estimate_Option(2)
       I_u_2=Estimate_Option(3)
@@ -1256,47 +1162,21 @@ CONTAINS
       A_d_2 = V_u_1 * k_dd(1,2) + V_u_2 * k_dd(2,2) + V_u_3 * k_dd(2,3)
       A_d_3 = V_u_1 * k_dd(1,3) + V_u_2 * k_dd(2,3) + V_u_3 * k_dd(3,3)
 
-      DET = One - ( V_u_1 * A_d_1 + V_u_2 * A_d_2 + V_u_3 * A_d_3 )
+      ! Exact Schur-complement inversion of [1, v^T; A, I_3] * [D; I_d] = [N; G_d]:
+      !   DET = 1 - v . A, D_Cand = (N - v . G_d) / DET, I_d = G_d - A * D_Cand.
+      DET    = One - ( V_u_1 * A_d_1 + V_u_2 * A_d_2 + V_u_3 * A_d_3 )
+      D_Cand = N_minus_vDotG / DET
 
-      LMAT(1,1) = One
-      LMAT(2,1) = - A_d_1
-      LMAT(3,1) = - A_d_2
-      LMAT(4,1) = - A_d_3
-
-      LMAT(1,2) = - V_u_1
-      LMAT(2,2) = One - ( V_u_2 * A_d_2 + V_u_3 * A_d_3 )
-      LMAT(3,2) = V_u_1 * A_d_2
-      LMAT(4,2) = V_u_1 * A_d_3
-
-      LMAT(1,3) = - V_u_2
-      LMAT(2,3) = V_u_2 * A_d_1
-      LMAT(3,3) = One - ( V_u_1 * A_d_1 + V_u_3 * A_d_3 )
-      LMAT(4,3) = V_u_2 * A_d_3
-
-      LMAT(1,4) = - V_u_3
-      LMAT(2,4) = V_u_3 * A_d_1
-      LMAT(3,4) = V_u_3 * A_d_2
-      LMAT(4,4) = One - ( V_u_1 * A_d_1 + V_u_2 * A_d_2 )
-
-      LMAT = LMAT / DET
-
-      ! --- Multiply LMAT and CVEC to form GVEC ---
-
-      GVEC(:,mk) = Zero
-
-      DO j = 1, 4
-      DO i = 1, 4
-
-        GVEC(i,mk) = GVEC(i,mk) + LMAT(i,j) * CVEC(j)
-
-      END DO
-      END DO
+      GVEC(1,mk) = D_Cand
+      GVEC(2,mk) = G_d_1 - A_d_1 * D_Cand
+      GVEC(3,mk) = G_d_2 - A_d_2 * D_Cand
+      GVEC(4,mk) = G_d_3 - A_d_3 * D_Cand
 
       FVEC(:,mk) = GVEC(:,mk) - UVEC
       ! The existing M=2 least-squares normal products have at most four
       ! squared differences bounded by 16*max(abs(FVEC))**2. Return an
       ! explicit range limit before those existing operations can overflow.
-      IF(MAXVAL(ABS(FVEC(:,1:mk)))>SQRT(HUGE(One))/4.0_DP)THEN
+      IF(MAXVAL(ABS(FVEC(:,1:mk))) > AndersonRangeBound)THEN
         IF(PRESENT(Error_Option))Error_Option=4
         IF(PRESENT( nIterations_Option ))nIterations_Option=k
         RETURN
@@ -1328,29 +1208,29 @@ CONTAINS
       ! Finish the existing recovery at an admissible primitive state. An
       ! internal closure extension is not permission to return an invalid
       ! distribution. This adds no accuracy budget or occupation cap.
-      CALL VectorNorm2_Kernel(3,GVECm(2:4)/MetricRoot,1,PrimitiveFluxNorm)
-      IF((ResidualNorm <= Rtol*NativeNorm).AND.(GVECm(1) >= PrimitiveFluxNorm))THEN
-
-        CONVERGED = .TRUE.
-
+      IF(ResidualNorm <= Rtol*NativeNorm)THEN
+        CALL VectorNorm2_Kernel(3,GVECm(2:4)*InvMetricRoot,1,PrimitiveFluxNorm)
+        IF(GVECm(1) >= PrimitiveFluxNorm)THEN
+          CONVERGED = .TRUE.
+        END IF
       END IF
 
       UVEC = GVECm
 
       IF((mk == M).AND.(.NOT.(CONVERGED)))THEN
 
-        FVEC = ShiftVec( M, mk, FVEC )
-        GVEC = ShiftVec( M, mk, GVEC )
+        FVEC(:,1) = FVEC(:,2)
+        GVEC(:,1) = GVEC(:,2)
 
       END IF
 
       D     = UVEC(1)
       I_d_1 = UVEC(2)
-      I_u_1 = I_d_1 / Gm_dd_11
+      I_u_1 = I_d_1 * InvGm11
       I_d_2 = UVEC(3)
-      I_u_2 = I_d_2 / Gm_dd_22
+      I_u_2 = I_d_2 * InvGm22
       I_d_3 = UVEC(4)
-      I_u_3 = I_d_3 / Gm_dd_33
+      I_u_3 = I_d_3 * InvGm33
 
     END DO
 

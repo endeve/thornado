@@ -229,23 +229,20 @@ CONTAINS
     IF( ANY(IEEE_IS_NAN(U_R)) ) PRINT*, 'NaN when enter TimeStep'
 #endif
 
-    U0_F = Zero; Q1_F = Zero
-
-    U0_R = Zero; T0_R = Zero; T1_R = Zero; Q1_R = Zero
-
-    uDR = Zero
-
-#ifdef TWOMOMENT_ORDER_V
-#endif
-
 #if defined(THORNADO_OMP_OL)
+    uDR = Zero
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: U_F, U_R, uGE, uGF, &
-    !$OMP          U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R, uDR )
+    !$OMP MAP( to: U_F, U_R, uGE, uGF, uDR ) &
+    !$OMP MAP( alloc: U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
 #elif defined(THORNADO_OACC)
+    uDR = Zero
     !$ACC ENTER DATA &
-    !$ACC COPYIN( U_F, U_R, uGE, uGF, &
-    !$ACC         U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R, uDR )
+    !$ACC COPYIN( U_F, U_R, uGE, uGF, uDR ) &
+    !$ACC CREATE( U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
+#else
+    U0_F = Zero; Q1_F = Zero
+    U0_R = Zero; T0_R = Zero; T1_R = Zero; Q1_R = Zero
+    uDR  = Zero
 #endif
 
     IF( PRESENT( MatterCoupling_Mask_Option ) )THEN
@@ -433,28 +430,14 @@ CONTAINS
 
     IF( Explicit )THEN
 
-      ! --- Apply Limiter ---
+      ! --- Apply Limiter & BCs (TWOMOMENT_ORDER_V already applied them above on unchanged U_F, U_R) ---
 
 #ifdef TWOMOMENT_ORDER_1
       CALL ApplyPositivityLimiter_TwoMoment &
              ( iZ_B0_SW_P, iZ_E0_SW_P, iZ_B1, iZ_E1, uGE, uGF, U_R )
 
-#elif TWOMOMENT_ORDER_V
-      CALL ApplySlopeLimiter_TwoMoment &
-             ( iZ_B0_SW, iZ_E0_SW, iZ_B1, iZ_E1, uGE, uGF, U_F, U_R )
-
-      CALL ApplyPositivityLimiter_TwoMoment &
-             ( iZ_B0_SW_P, iZ_E0_SW_P, iZ_B1, iZ_E1, uGE, uGF, U_F, U_R )
-#endif
-
-      ! --- Apply Boundary Condition ---
-
       CALL ApplyBoundaryConditions_Radiation &
              ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC )
-
-#ifdef TWOMOMENT_ORDER_V
-      CALL ApplyBoundaryConditions_Fluid &
-             ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC )
 #endif
 
       ! --- Explicit Solver ---

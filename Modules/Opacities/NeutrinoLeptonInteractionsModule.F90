@@ -407,13 +407,25 @@ CONTAINS
     INTEGER,  INTENT(in) :: UnpackIndex(:)
 
     INTEGER(INT64) :: LookupError
-    INTEGER  :: iActive, iE1, iE3, iS, iX
+    INTEGER  :: iActive, iE1, iE3, iS, iX, TableEnergyCount
     REAL(DP) :: E1, E3, kT, MuE, MuM, MagnitudeScale
-    REAL(DP) :: Phout(nProcesses,1),TablePhi(nProcesses,2)
-    LOGICAL :: NeededProcesses(nProcesses),Used(nProcesses),UsePreparedNMS
+    REAL(DP) :: Phout(nProcesses,1), TablePhi(nProcesses,2), DirectPhi(nProcesses,1)
+    LOGICAL :: NeededProcesses(nProcesses), TableNeeded(nProcesses), DirectNeeded(nProcesses)
+    LOGICAL :: Used(nProcesses), UsePreparedNMS
+    LOGICAL :: LoadedTables(nLeptonicTableProcesses)
+    LOGICAL :: TableLoadedLFE, TableLoadedLFC, TableLoadedIMD
 
-    LookupError=0_INT64
-    UsePreparedNMS=.FALSE.
+    LookupError    = 0_INT64
+    UsePreparedNMS = .FALSE.
+    TableLoadedLFE = .FALSE.
+    TableLoadedLFC = .FALSE.
+    TableLoadedIMD = .FALSE.
+#ifdef MICROPHYSICS_WEAKLIB
+    CALL GetLoadedLeptonicTables( LoadedTables, TableEnergyCount )
+    TableLoadedLFE = LoadedTables(iLeptonicTable_LFE)
+    TableLoadedLFC = LoadedTables(iLeptonicTable_LFC)
+    TableLoadedIMD = LoadedTables(iLeptonicTable_IMD)
+#endif
 
 
 
@@ -486,14 +498,16 @@ CONTAINS
     ! (point,E1,E3) tuple and must expose that full parallelism to accelerators.
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) MAP(tofrom:LookupError) &
-    !$OMP PRIVATE( iX, iS, E1, E3, kT, MuE, MuM, Phout, TablePhi, NeededProcesses, Used ) &
-    !$OMP FIRSTPRIVATE( nActive, MagnitudeScale, IncludeNMS, IncludeLFE,UsePreparedNMS, &
-    !$OMP               IncludeLFC, IncludeIMD )
+    !$OMP PRIVATE( iX, iS, E1, E3, kT, MuE, MuM, Phout, TablePhi, DirectPhi, &
+    !$OMP          NeededProcesses, TableNeeded, DirectNeeded, Used ) &
+    !$OMP FIRSTPRIVATE( nActive, MagnitudeScale, IncludeNMS, IncludeLFE, UsePreparedNMS, &
+    !$OMP               IncludeLFC, IncludeIMD, TableLoadedLFE, TableLoadedLFC, TableLoadedIMD )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) COPY(LookupError) &
-    !$ACC PRIVATE( iX, iS, E1, E3, kT, MuE, MuM, Phout, TablePhi, NeededProcesses, Used ) &
-    !$ACC FIRSTPRIVATE( nActive, MagnitudeScale, IncludeNMS, IncludeLFE,UsePreparedNMS, &
-    !$ACC               IncludeLFC, IncludeIMD ) &
+    !$ACC PRIVATE( iX, iS, E1, E3, kT, MuE, MuM, Phout, TablePhi, DirectPhi, &
+    !$ACC          NeededProcesses, TableNeeded, DirectNeeded, Used ) &
+    !$ACC FIRSTPRIVATE( nActive, MagnitudeScale, IncludeNMS, IncludeLFE, UsePreparedNMS, &
+    !$ACC               IncludeLFC, IncludeIMD, TableLoadedLFE, TableLoadedLFC, TableLoadedIMD ) &
     !$ACC PRESENT( ActiveNMS, ActiveLFE, ActiveLFC, ActiveIMD, &
     !$ACC          UnpackIndex, EnergyGrid, KernelTemperature, &
     !$ACC          KernelMuElectron, KernelMuMuon, Phi_NMS, &
@@ -501,9 +515,10 @@ CONTAINS
     !$ACC          Phi_IMD_F, Phi_IMD_R )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( iX, iS, E1, E3, kT, MuE, MuM, Phout, TablePhi, NeededProcesses, Used ) &
-    !$OMP FIRSTPRIVATE( nActive, MagnitudeScale, IncludeNMS, IncludeLFE,UsePreparedNMS, &
-    !$OMP               IncludeLFC, IncludeIMD )
+    !$OMP PRIVATE( iX, iS, E1, E3, kT, MuE, MuM, Phout, TablePhi, DirectPhi, &
+    !$OMP          NeededProcesses, TableNeeded, DirectNeeded, Used ) &
+    !$OMP FIRSTPRIVATE( nActive, MagnitudeScale, IncludeNMS, IncludeLFE, UsePreparedNMS, &
+    !$OMP               IncludeLFC, IncludeIMD, TableLoadedLFE, TableLoadedLFC, TableLoadedIMD )
 #endif
     DO iActive = 1, nActive
     DO iE3 = 1, nE_Global
@@ -533,14 +548,22 @@ CONTAINS
           NeededProcesses(32)=(E1-E3-MuM+MuE)/kT>=Zero
         END IF
 #ifdef MICROPHYSICS_WEAKLIB
-        IF(LeptonicTablesReady)THEN
+        Phout = Zero
+        TableNeeded = .FALSE.
+        IF( TableLoadedLFE ) TableNeeded(25:28) = NeededProcesses(25:28)
+        IF( TableLoadedLFC ) TableNeeded(29:32) = NeededProcesses(29:32)
+        IF( TableLoadedIMD ) TableNeeded(33:34) = NeededProcesses(33:34)
+        DirectNeeded = NeededProcesses .AND. .NOT. TableNeeded
+        IF( ANY(TableNeeded) )THEN
           CALL LookupMixedLeptonKernels(iProcessMin,iProcessMax,iE1,iE3,E1,E3,kT,MuE,MuM, &
-            NeededProcesses,TablePhi,Used,1)
-          Phout(:,1)=TablePhi(:,1)
-          WHERE(NeededProcesses .AND. .NOT.Used)Phout(:,1)=-One
-        ELSE
+            TableNeeded,TablePhi,Used,1)
+          WHERE(TableNeeded) Phout(:,1) = TablePhi(:,1)
+          WHERE(TableNeeded .AND. .NOT.Used) Phout(:,1) = -One
+        END IF
+        IF( ANY(DirectNeeded) )THEN
           CALL CalculateAllPhout &
-                 ( iE1, iE3, E1, E3, kT, MuE, MuM, Phout, 1, NeededProcesses )
+                 ( iE1, iE3, E1, E3, kT, MuE, MuM, DirectPhi, 1, DirectNeeded )
+          WHERE(DirectNeeded) Phout(:,1) = DirectPhi(:,1)
         END IF
 #else
         Phout = Zero

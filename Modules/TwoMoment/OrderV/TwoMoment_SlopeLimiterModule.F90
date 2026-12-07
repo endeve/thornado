@@ -310,35 +310,92 @@ CONTAINS
 
     INTEGER  :: &
       iZ1, iZ2, iZ3, iZ4, iCR, iS, iE_G, &
-      iNodeZ, iNodeE, iNodeX
+      iNodeZ, iNodeE, iNodeX, &
+      i2_B, i2_E, i3_B, i3_E, i4_B, i4_E
     REAL(DP) :: &
       dSlope, wSqrtGm, Alpha, uCR_K, &
       C_0, C_X1, C_X2, C_X3, &
       C0_L, C0_R, CL_X1, CL_X2, CL_X3
-    REAL(DP), ALLOCATABLE :: uCR(:,:,:,:,:,:,:)
+    REAL(DP) :: uCR_Loc(nDOFX)
+    REAL(DP), ALLOCATABLE :: C0_Cell(:,:,:,:,:,:)
     LOGICAL, ALLOCATABLE  :: TroubledCell(:,:,:,:,:)
 
     nE   = iZ_E0(1) - iZ_B0(1) + 1
     nE_G = nE * nDOFE
 
-    ALLOCATE( uCR(1:nDOFZ,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2), &
-                  iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCR,1:nSpecies) )
+    i2_B = iZ_B0(2) - 1
+    i2_E = iZ_E0(2) + 1
+    IF( iZ_B0(3) /= iZ_E0(3) )THEN
+      i3_B = iZ_B0(3) - 1
+      i3_E = iZ_E0(3) + 1
+    ELSE
+      i3_B = iZ_B0(3)
+      i3_E = iZ_E0(3)
+    END IF
+    IF( iZ_B0(4) /= iZ_E0(4) )THEN
+      i4_B = iZ_B0(4) - 1
+      i4_E = iZ_E0(4) + 1
+    ELSE
+      i4_B = iZ_B0(4)
+      i4_E = iZ_E0(4)
+    END IF
+
     ALLOCATE( TroubledCell(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nE_G,1:nSpecies) )
+    ALLOCATE( C0_Cell(i2_B:i2_E,i3_B:i3_E,i4_B:i4_E,1:nE_G,1:nCR,1:nSpecies) )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: iZ_B0, iZ_E0, GE, GX, U_F, U_R ) &
-    !$OMP MAP( alloc: uCR, TroubledCell )
+    !$OMP MAP( alloc: TroubledCell, C0_Cell )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA ASYNC &
     !$ACC COPYIN( iZ_B0, iZ_E0, GE, GX, U_F, U_R ) &
-    !$ACC CREATE( uCR, TroubledCell )
+    !$ACC CREATE( TroubledCell, C0_Cell )
 #endif
 
     CALL DetectTroubledCells_TwoMoment &
            ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, TroubledCell )
 
     CALL TimersStart( Timer_SL_ReplaceSlopes )
+
+    ! --- Pass 1: Snapshot reference-element averages C0_Cell before updating U_R
+    ! --- so neighbor stencils in Pass 2 never race with in-place updates of U_R.
+
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, C_0 )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) ASYNC &
+    !$ACC PRIVATE( iNodeZ, iNodeE, iZ1, C_0 ) &
+    !$ACC PRESENT( iZ_B0, U_R, C0_Cell, N2M_Vec_0 )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, C_0 )
+#endif
+    DO iS   = 1   , nSpecies
+    DO iCR  = 1   , nCR
+    DO iE_G = 1   , nE_G
+    DO iZ4  = i4_B, i4_E
+    DO iZ3  = i3_B, i3_E
+    DO iZ2  = i2_B, i2_E
+
+      iZ1    = MOD( (iE_G-1) / nDOFE, nE    ) + iZ_B0(1)
+      iNodeE = MOD( (iE_G-1)        , nDOFE ) + 1
+
+      C_0 = Zero
+      DO iNodeX = 1, nDOFX
+        iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
+        C_0 = C_0 + N2M_Vec_0(iNodeX) * U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
+      END DO
+
+      C0_Cell(iZ2,iZ3,iZ4,iE_G,iCR,iS) = C_0
+
+    END DO
+    END DO
+    END DO
+    END DO
+    END DO
+    END DO
 
     ASSOCIATE &
       ( dX1 => MeshX(1) % Width, &
@@ -350,20 +407,21 @@ CONTAINS
     !$OMP MAP( to: dX1, dX2, dX3 ) &
     !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, &
     !$OMP          C_0, C_X1, C_X2, C_X3, uCR_K, Alpha, &
-    !$OMP          CL_X1, CL_X2, CL_X3, C0_L, C0_R )
+    !$OMP          CL_X1, CL_X2, CL_X3, C0_L, C0_R, uCR_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) ASYNC &
     !$ACC COPYIN( dX1, dX2, dX3 ) &
     !$ACC PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, &
     !$ACC          C_0, C_X1, C_X2, C_X3, uCR_K, Alpha, &
-    !$ACC          CL_X1, CL_X2, CL_X3, C0_L, C0_R ) &
-    !$ACC PRESENT( iZ_B0, iZ_E0, TroubledCell, WeightsX_q, GX, U_R, &
+    !$ACC          CL_X1, CL_X2, CL_X3, C0_L, C0_R, uCR_Loc ) &
+    !$ACC PRESENT( iZ_B0, iZ_E0, TroubledCell, C0_Cell, WeightsX_q, GX, U_R, &
+    !$ACC          N2M_Vec_1, N2M_Vec_2, N2M_Vec_3, &
     !$ACC          M2N_Vec_0, M2N_Vec_1, M2N_Vec_2, M2N_Vec_3 )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, &
     !$OMP          C_0, C_X1, C_X2, C_X3, uCR_K, Alpha, &
-    !$OMP          CL_X1, CL_X2, CL_X3, C0_L, C0_R )
+    !$OMP          CL_X1, CL_X2, CL_X3, C0_L, C0_R, uCR_Loc )
 #endif
     DO iS   = 1       , nSpecies
     DO iCR  = 1       , nCR
@@ -379,43 +437,25 @@ CONTAINS
 
         DO iNodeX = 1, nDOFX
           iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-          uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) = &
-          U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
+          uCR_Loc(iNodeX) = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
         END DO
 
         ! --- Compute Legendre Coefficients ---
 
-        C_0  = Zero
+        C_0  = C0_Cell(iZ2,iZ3,iZ4,iE_G,iCR,iS)
         C_X1 = Zero
         C_X2 = Zero
         C_X3 = Zero
         DO iNodeX = 1, nDOFX
-          iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-          C_0  = C_0  + N2M_Vec_0(iNodeX) * &
-                 uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
-          C_X1 = C_X1 + N2M_Vec_1(iNodeX) * &
-                 uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
-          C_X2 = C_X2 + N2M_Vec_2(iNodeX) * &
-                 uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
-          C_X3 = C_X3 + N2M_Vec_3(iNodeX) * &
-                 uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
+          C_X1 = C_X1 + N2M_Vec_1(iNodeX) * uCR_Loc(iNodeX)
+          C_X2 = C_X2 + N2M_Vec_2(iNodeX) * uCR_Loc(iNodeX)
+          C_X3 = C_X3 + N2M_Vec_3(iNodeX) * uCR_Loc(iNodeX)
         END DO
 
-        ! --- Limited Legendre Coefficients ---
+        ! --- Limited Legendre Coefficients (read from immutable C0_Cell) ---
 
-        C0_L = Zero
-        DO iNodeX = 1, nDOFX
-          iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-          C0_L = C0_L &
-               + N2M_Vec_0(iNodeX) * U_R(iNodeZ,iZ1,iZ2-1,iZ3,iZ4,iCR,iS)
-        END DO
-
-        C0_R = Zero
-        DO iNodeX = 1, nDOFX
-          iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-          C0_R = C0_R &
-               + N2M_Vec_0(iNodeX) * U_R(iNodeZ,iZ1,iZ2+1,iZ3,iZ4,iCR,iS)
-        END DO
+        C0_L = C0_Cell(iZ2-1,iZ3,iZ4,iE_G,iCR,iS)
+        C0_R = C0_Cell(iZ2+1,iZ3,iZ4,iE_G,iCR,iS)
 
         CL_X1 &
           = MinModB( C_X1, &
@@ -425,19 +465,8 @@ CONTAINS
 
         IF ( iZ_B0(3) /= iZ_E0(3) ) THEN
 
-          C0_L = Zero
-          DO iNodeX = 1, nDOFX
-            iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-            C0_L = C0_L &
-                 + N2M_Vec_0(iNodeX) * U_R(iNodeZ,iZ1,iZ2,iZ3-1,iZ4,iCR,iS)
-          END DO
-
-          C0_R = Zero
-          DO iNodeX = 1, nDOFX
-            iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-            C0_R = C0_R &
-                 + N2M_Vec_0(iNodeX) * U_R(iNodeZ,iZ1,iZ2,iZ3+1,iZ4,iCR,iS)
-          END DO
+          C0_L = C0_Cell(iZ2,iZ3-1,iZ4,iE_G,iCR,iS)
+          C0_R = C0_Cell(iZ2,iZ3+1,iZ4,iE_G,iCR,iS)
 
           CL_X2 &
             = MinModB( C_X2, &
@@ -453,19 +482,8 @@ CONTAINS
 
         IF ( iZ_B0(4) /= iZ_E0(4) ) THEN
 
-          C0_L = Zero
-          DO iNodeX = 1, nDOFX
-            iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-            C0_L = C0_L &
-                 + N2M_Vec_0(iNodeX) * U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4-1,iCR,iS)
-          END DO
-
-          C0_R = Zero
-          DO iNodeX = 1, nDOFX
-            iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-            C0_R = C0_R &
-                 + N2M_Vec_0(iNodeX) * U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4+1,iCR,iS)
-          END DO
+          C0_L = C0_Cell(iZ2,iZ3,iZ4-1,iE_G,iCR,iS)
+          C0_R = C0_Cell(iZ2,iZ3,iZ4+1,iE_G,iCR,iS)
 
           CL_X3 &
             = MinModB( C_X3, &
@@ -493,19 +511,17 @@ CONTAINS
 
           DO iNodeX = 1, nDOFX
 
-            iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
-
             wSqrtGm = WeightsX_q(iNodeX) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_SqrtGm)
 
-            uCR_K = uCR_K + wSqrtGm * uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
+            uCR_K = uCR_K + wSqrtGm * uCR_Loc(iNodeX)
 
-            uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            uCR_Loc(iNodeX) &
               =   M2N_Vec_0(iNodeX) * C_0 &
                 + M2N_Vec_1(iNodeX) * CL_X1 &
                 + M2N_Vec_2(iNodeX) * CL_X2 &
                 + M2N_Vec_3(iNodeX) * CL_X3
 
-            Alpha = Alpha + wSqrtGm * uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
+            Alpha = Alpha + wSqrtGm * uCR_Loc(iNodeX)
 
           END DO
 
@@ -516,7 +532,7 @@ CONTAINS
               iNodeZ = iNodeE + ( iNodeX - 1 ) * nDOFE
 
               U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) = &
-              uCR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) * uCR_K / Alpha
+                uCR_Loc(iNodeX) * uCR_K / Alpha
 
             END DO
 
@@ -540,12 +556,14 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: iZ_B0, iZ_E0, GE, GX, U_F, U_R, &
-    !$OMP               uCR, TroubledCell )
+    !$OMP               TroubledCell, C0_Cell )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA ASYNC &
     !$ACC DELETE( iZ_B0, iZ_E0, GE, GX, U_F, U_R, &
-    !$ACC         uCR, TroubledCell )
+    !$ACC         TroubledCell, C0_Cell )
 #endif
+
+    DEALLOCATE( C0_Cell, TroubledCell )
 
   END SUBROUTINE ApplySlopeLimiter_TVD
 

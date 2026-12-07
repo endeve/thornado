@@ -74,6 +74,17 @@ MODULE TwoMoment_PositivityLimiterModule
   REAL(DP), ALLOCATABLE :: InterpMat_Z(:,:)
   REAL(DP), ALLOCATABLE :: InterpMat_X(:,:)
 
+  ! Persistent positivity-limiter workspace (reallocated only when bounds change).
+  LOGICAL  :: PL_WorkAllocated = .FALSE.
+  INTEGER  :: PL_B0(4) = 0, PL_E0(4) = -1, PL_nS = 0, PL_nPT_Z = 0, PL_nPT_X = 0
+  LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PL_RealizableCellAverage, PL_LimiterApplied
+  LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:)     :: PL_ApplyEnergyLimiter
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:)       :: PL_Theta_1_K, PL_Theta_2_K
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:)     :: PL_h_d_1_Q, PL_h_d_1_P, PL_h_d_2_Q, PL_h_d_2_P, PL_h_d_3_Q, PL_h_d_3_P
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PL_Energy_K, PL_dEnergy_K
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PL_Tau_Q, PL_N_K, PL_G1_K, PL_G2_K, PL_G3_K
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:) :: PL_N_Q, PL_N_P, PL_G1_Q, PL_G1_P, PL_G2_Q, PL_G2_P, PL_G3_Q, PL_G3_P
+
   REAL(DP), PUBLIC :: dEnergyMomentum_PL_TwoMoment(nCR)
 
 #if defined(THORNADO_OMP_OL)
@@ -517,7 +528,108 @@ CONTAINS
   END SUBROUTINE InitializePositivityLimiter_TwoMoment
 
 
+  SUBROUTINE ReleasePositivityLimiterWorkspace
+
+    IF ( .NOT. PL_WorkAllocated ) RETURN
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA &
+    !$OMP MAP( release: PL_RealizableCellAverage, PL_LimiterApplied, PL_ApplyEnergyLimiter, &
+    !$OMP               PL_Theta_1_K, PL_Theta_2_K, PL_Energy_K, PL_dEnergy_K, &
+    !$OMP               PL_Tau_Q, PL_N_Q, PL_N_P, PL_N_K, PL_G1_Q, PL_G1_P, PL_G1_K, &
+    !$OMP               PL_G2_Q, PL_G2_P, PL_G2_K, PL_G3_Q, PL_G3_P, PL_G3_K, &
+    !$OMP               PL_h_d_1_Q, PL_h_d_1_P, PL_h_d_2_Q, PL_h_d_2_P, PL_h_d_3_Q, PL_h_d_3_P )
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA &
+    !$ACC DELETE( PL_RealizableCellAverage, PL_LimiterApplied, PL_ApplyEnergyLimiter, &
+    !$ACC         PL_Theta_1_K, PL_Theta_2_K, PL_Energy_K, PL_dEnergy_K, &
+    !$ACC         PL_Tau_Q, PL_N_Q, PL_N_P, PL_N_K, PL_G1_Q, PL_G1_P, PL_G1_K, &
+    !$ACC         PL_G2_Q, PL_G2_P, PL_G2_K, PL_G3_Q, PL_G3_P, PL_G3_K, &
+    !$ACC         PL_h_d_1_Q, PL_h_d_1_P, PL_h_d_2_Q, PL_h_d_2_P, PL_h_d_3_Q, PL_h_d_3_P )
+#endif
+
+    DEALLOCATE( PL_RealizableCellAverage, PL_LimiterApplied, PL_ApplyEnergyLimiter, &
+                PL_Theta_1_K, PL_Theta_2_K, PL_Energy_K, PL_dEnergy_K, &
+                PL_Tau_Q, PL_N_Q, PL_N_P, PL_N_K, PL_G1_Q, PL_G1_P, PL_G1_K, &
+                PL_G2_Q, PL_G2_P, PL_G2_K, PL_G3_Q, PL_G3_P, PL_G3_K, &
+                PL_h_d_1_Q, PL_h_d_1_P, PL_h_d_2_Q, PL_h_d_2_P, PL_h_d_3_Q, PL_h_d_3_P )
+
+    PL_WorkAllocated = .FALSE.
+    PL_B0            = 0
+    PL_E0            = -1
+    PL_nS            = 0
+    PL_nPT_Z         = 0
+    PL_nPT_X         = 0
+
+  END SUBROUTINE ReleasePositivityLimiterWorkspace
+
+
+  SUBROUTINE EnsurePositivityLimiterWorkspace( iZ_B0, iZ_E0 )
+
+    INTEGER, INTENT(in) :: iZ_B0(4), iZ_E0(4)
+
+    IF ( PL_WorkAllocated ) THEN
+      IF ( ALL( PL_B0 == iZ_B0 ) .AND. ALL( PL_E0 == iZ_E0 ) &
+           .AND. PL_nS == nSpecies .AND. PL_nPT_Z == nPT_Z .AND. PL_nPT_X == nPT_X ) RETURN
+      CALL ReleasePositivityLimiterWorkspace
+    END IF
+
+    ALLOCATE( PL_RealizableCellAverage(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+    ALLOCATE( PL_Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+    ALLOCATE( PL_Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+    ALLOCATE( PL_N_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_N_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_N_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G1_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G1_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G2_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G2_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G3_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G3_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_G3_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+    ALLOCATE( PL_h_d_1_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+    ALLOCATE( PL_h_d_1_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+    ALLOCATE( PL_h_d_2_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+    ALLOCATE( PL_h_d_2_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+    ALLOCATE( PL_h_d_3_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+    ALLOCATE( PL_h_d_3_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA &
+    !$OMP MAP( alloc: PL_RealizableCellAverage, PL_LimiterApplied, PL_ApplyEnergyLimiter, &
+    !$OMP             PL_Theta_1_K, PL_Theta_2_K, PL_Energy_K, PL_dEnergy_K, &
+    !$OMP             PL_Tau_Q, PL_N_Q, PL_N_P, PL_N_K, PL_G1_Q, PL_G1_P, PL_G1_K, &
+    !$OMP             PL_G2_Q, PL_G2_P, PL_G2_K, PL_G3_Q, PL_G3_P, PL_G3_K, &
+    !$OMP             PL_h_d_1_Q, PL_h_d_1_P, PL_h_d_2_Q, PL_h_d_2_P, PL_h_d_3_Q, PL_h_d_3_P )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA &
+    !$ACC CREATE( PL_RealizableCellAverage, PL_LimiterApplied, PL_ApplyEnergyLimiter, &
+    !$ACC         PL_Theta_1_K, PL_Theta_2_K, PL_Energy_K, PL_dEnergy_K, &
+    !$ACC         PL_Tau_Q, PL_N_Q, PL_N_P, PL_N_K, PL_G1_Q, PL_G1_P, PL_G1_K, &
+    !$ACC         PL_G2_Q, PL_G2_P, PL_G2_K, PL_G3_Q, PL_G3_P, PL_G3_K, &
+    !$ACC         PL_h_d_1_Q, PL_h_d_1_P, PL_h_d_2_Q, PL_h_d_2_P, PL_h_d_3_Q, PL_h_d_3_P )
+#endif
+
+    PL_WorkAllocated = .TRUE.
+    PL_B0            = iZ_B0
+    PL_E0            = iZ_E0
+    PL_nS            = nSpecies
+    PL_nPT_Z         = nPT_Z
+    PL_nPT_X         = nPT_X
+
+  END SUBROUTINE EnsurePositivityLimiterWorkspace
+
+
   SUBROUTINE FinalizePositivityLimiter_TwoMoment
+
+    CALL ReleasePositivityLimiterWorkspace
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
@@ -580,67 +692,91 @@ CONTAINS
     REAL(DP) :: EnergyMomentum_0(nCR)
     REAL(DP) :: EnergyMomentum_1(nCR)
 
-    LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: RealizableCellAverage, LimiterApplied
-    LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:)     :: ApplyEnergyLimiter
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:)       :: Theta_1_K, Theta_2_K
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:)     :: h_d_1_Q, h_d_1_P, h_d_2_Q, h_d_2_P, h_d_3_Q, h_d_3_P
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: Energy_K, dEnergy_K
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: Tau_Q, N_K, G1_K, G2_K, G3_K
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:) :: N_Q, N_P, G1_Q, G1_P, G2_Q, G2_P, G3_Q, G3_P
-
-    ALLOCATE( RealizableCellAverage(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( N_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( N_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( N_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G1_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G1_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G2_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G2_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G3_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G3_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( G3_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( h_d_1_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( h_d_1_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( h_d_2_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( h_d_2_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( h_d_3_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( h_d_3_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-
     IF( .NOT. UsePositivityLimiter .OR. nDOFZ == 1 ) RETURN
 
     CALL TimersStart( Timer_PL )
+
+    CALL EnsurePositivityLimiterWorkspace( iZ_B0, iZ_E0 )
 
     N_R = nSpecies * PRODUCT( iZ_E0 - iZ_B0 + 1 )
 
     N_G = PRODUCT( iZ_E0(2:4) - iZ_B0(2:4) + 1 )
 
+    CALL ApplyPositivityLimiter_TwoMoment_Work &
+      ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+        PL_RealizableCellAverage, PL_LimiterApplied, PL_ApplyEnergyLimiter, &
+        PL_Theta_1_K, PL_Theta_2_K, PL_Energy_K, PL_dEnergy_K, &
+        PL_Tau_Q, PL_N_Q, PL_N_P, PL_N_K, PL_G1_Q, PL_G1_P, PL_G1_K, &
+        PL_G2_Q, PL_G2_P, PL_G2_K, PL_G3_Q, PL_G3_P, PL_G3_K, &
+        PL_h_d_1_Q, PL_h_d_1_P, PL_h_d_2_Q, PL_h_d_2_P, PL_h_d_3_Q, PL_h_d_3_P, &
+        uDR_Option )
+
+    CALL TimersStop( Timer_PL )
+
+  END SUBROUTINE ApplyPositivityLimiter_TwoMoment
+
+
+  SUBROUTINE ApplyPositivityLimiter_TwoMoment_Work &
+    ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+      RealizableCellAverage, LimiterApplied, ApplyEnergyLimiter, &
+      Theta_1_K, Theta_2_K, Energy_K, dEnergy_K, &
+      Tau_Q, N_Q, N_P, N_K, G1_Q, G1_P, G1_K, &
+      G2_Q, G2_P, G2_K, G3_Q, G3_P, G3_K, &
+      h_d_1_Q, h_d_1_P, h_d_2_Q, h_d_2_P, h_d_3_Q, h_d_3_P, &
+      uDR_Option )
+
+    INTEGER,  INTENT(in)    :: &
+      iZ_B0(4), iZ_E0(4), iZ_B1(4), iZ_E1(4)
+    REAL(DP), INTENT(in)    :: &
+      GE (1:nDOFE,iZ_B1(1):iZ_E1(1),1:nGE)
+    REAL(DP), INTENT(in)    :: &
+      GX (1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nGF)
+    REAL(DP), INTENT(in)    :: &
+      U_F(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCF)
+    REAL(DP), INTENT(inout) :: &
+      U_R(1:nDOFZ,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCR,1:nSpecies)
+    LOGICAL,  INTENT(inout) :: &
+      RealizableCellAverage(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies)
+    REAL(DP), INTENT(inout) :: &
+      Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      N_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      N_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      N_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G1_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G1_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G2_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G2_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G3_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G3_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      G3_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      h_d_1_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      h_d_1_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      h_d_2_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      h_d_2_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      h_d_3_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      h_d_3_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4))
+    REAL(DP), INTENT(inout), OPTIONAL :: &
+      uDR_Option(iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nDR)
+
+    INTEGER  :: iNodeZ, iNodeE, iNodeX, iZ1, iZ2, iZ3, iZ4, iS, iP_Z, iP_X
+    REAL(DP) :: Min_K, Max_K, Theta_1, Theta_2, Theta_P
+    REAL(DP) :: Gamma_P, Gamma_Min, Gm_dd_11, Gm_dd_22, Gm_dd_33
+    REAL(DP) :: EnergyMomentum_0(nCR), EnergyMomentum_1(nCR)
+
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: iZ_B0, iZ_E0, GE, GX, U_F, U_R ) &
-    !$OMP MAP( alloc:  RealizableCellAverage, &
-    !$OMP              LimiterApplied, ApplyEnergyLimiter, &
-    !$OMP              Theta_1_K, Theta_2_K, Energy_K, dEnergy_K, &
-    !$OMP              Tau_Q, N_Q, N_P, N_K, G1_Q, G1_P, G1_K, &
-    !$OMP              G2_Q, G2_P, G2_K, G3_Q, G3_P, G3_K, h_d_1_Q, h_d_1_P, &
-    !$OMP              h_d_2_Q, h_d_2_P, h_d_3_Q, h_d_3_P )
+    !$OMP MAP( to: iZ_B0, iZ_E0, GE, GX, U_F, U_R )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA ASYNC &
-    !$ACC COPYIN( iZ_B0, iZ_E0, GE, GX, U_F, U_R ) &
-    !$ACC CREATE( RealizableCellAverage, &
-    !$ACC         LimiterApplied, ApplyEnergyLimiter, &
-    !$ACC         Theta_1_K, Theta_2_K, Energy_K, dEnergy_K, &
-    !$ACC         Tau_Q, N_Q, N_P, N_K, G1_Q, G1_P, G1_K, &
-    !$ACC         G2_Q, G2_P, G2_K, G3_Q, G3_P, G3_K, h_d_1_Q, h_d_1_P, &
-    !$ACC         h_d_2_Q, h_d_2_P, h_d_3_Q, h_d_3_P )
+    !$ACC COPYIN( iZ_B0, iZ_E0, GE, GX, U_F, U_R )
 #endif
 
 #if   defined( THORNADO_OMP_OL )
@@ -1132,29 +1268,17 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: iZ_B0, iZ_E0, GE, GX, U_F, U_R, &
-    !$OMP               RealizableCellAverage, &
-    !$OMP               LimiterApplied, ApplyEnergyLimiter, Theta_1_K, Theta_2_K, &
-    !$OMP               Energy_K, dEnergy_K, Tau_Q, N_Q, N_P, N_K, G1_Q, G1_P, G1_K, &
-    !$OMP               G2_Q, G2_P, G2_K, G3_Q, G3_P, G3_K, h_d_1_Q, h_d_1_P, &
-    !$OMP               h_d_2_Q, h_d_2_P, h_d_3_Q, h_d_3_P )
+    !$OMP MAP( release: iZ_B0, iZ_E0, GE, GX, U_F, U_R )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA ASYNC &
-    !$ACC DELETE( iZ_B0, iZ_E0, GE, GX, U_F, U_R, &
-    !$ACC         RealizableCellAverage, &
-    !$ACC         LimiterApplied, ApplyEnergyLimiter, Theta_1_K, Theta_2_K, &
-    !$ACC         Energy_K, dEnergy_K, Tau_Q, N_Q, N_P, N_K, G1_Q, G1_P, G1_K, &
-    !$ACC         G2_Q, G2_P, G2_K, G3_Q, G3_P, G3_K, h_d_1_Q, h_d_1_P, &
-    !$ACC         h_d_2_Q, h_d_2_P, h_d_3_Q, h_d_3_P )
+    !$ACC DELETE( iZ_B0, iZ_E0, GE, GX, U_F, U_R )
 
     !$ACC WAIT
 #endif
 
     dEnergyMomentum_PL_TwoMoment = EnergyMomentum_1 - EnergyMomentum_0
 
-    CALL TimersStop( Timer_PL )
-
-  END SUBROUTINE ApplyPositivityLimiter_TwoMoment
+  END SUBROUTINE ApplyPositivityLimiter_TwoMoment_Work
 
 
   SUBROUTINE ApplyEnergyLimiter_TwoMoment &
@@ -2207,7 +2331,7 @@ CONTAINS
     !$ACC PARALLEL LOOP GANG COLLAPSE(5) ASYNC &
     !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4 ) &
     !$ACC PRIVATE( SUM_E ) &
-    !$ACC PRESENT( iZ_B0, iZ_E0, dZ1, dZ2, dZ3, dZ4, ApplyEnergyLimiter, &
+    !$ACC PRESENT( iZ_B0, iZ_E0, ApplyEnergyLimiter, &
     !$ACC          Weights_Q, GE, GX, U_F, U_R, Energy )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5) &

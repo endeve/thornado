@@ -8,10 +8,10 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   ! Plain Thornado-style Fortran: zero derived types, zero POINTER descriptors,
   ! and zero CHARACTER string manipulation inside GPU-callable routines.
   ! Uses contiguous per-process rate arrays without an indirection list:
-  !   - Within-species scattering (NNS, NES, NMS): ScatGain/ScatLoss(nE,nE,nS,3)
-  !   - Within-family pair (Pair, NuPair, Brem):   PairGain/PairLoss(nE,nE,nF,3)
-  !   - Cross-family flavor (LFE, LFC, IMD):       FlavorGain/FlavorLoss(nE,nE,2,3)
-  ! Ordinary REAL(DP) arithmetic throughout; flattened bin iBin = (iS-1)*nE + iE.
+  !   - Within-species scattering (NNS, NES, NMS): ScatGain/ScatLoss(nE_G,nE_G,nS,3)
+  !   - Within-family pair (Pair, NuPair, Brem):   PairGain/PairLoss(nE_G,nE_G,nF,3)
+  !   - Cross-family flavor (LFE, LFC, IMD):       FlavorGain/FlavorLoss(nE_G,nE_G,2,3)
+  ! Ordinary REAL(DP) arithmetic throughout; flattened bin iES = (iS-1)*nE_G + iN_E.
 
   USE KindModule, ONLY: &
     DP, Zero, Half, One, Two
@@ -299,7 +299,7 @@ CONTAINS
 
 
   SUBROUTINE CombineCollisionRates &
-    ( nEnergy, nSpecies, Enabled, &
+    ( nE_G, nSpecies, Enabled, &
       ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
       TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
       TotalFlavScatGain, TotalFlavScatLoss, &
@@ -313,7 +313,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)    :: nEnergy, nSpecies
+    INTEGER,  INTENT(in)    :: nE_G, nSpecies
     LOGICAL,  INTENT(in)    :: Enabled(nCollisionProcesses)
     REAL(DP), INTENT(in)    :: ScatGain(:,:,:,:), ScatLoss(:,:,:,:)
     REAL(DP), INTENT(in)    :: PairGain(:,:,:,:), PairLoss(:,:,:,:)
@@ -323,7 +323,7 @@ CONTAINS
     REAL(DP), INTENT(inout) :: TotalFlavScatGain(:,:,:), TotalFlavScatLoss(:,:,:)
     LOGICAL,  INTENT(out)   :: HasCombinedRates, HasAnyScat, HasAnyPair, HasAnyFlavScat
 
-    INTEGER :: nFamilies, iS, iF, iCh, iE1, iE2, iScat, iPair
+    INTEGER :: nFamilies, iS, iFamily, iChiral, iE1, iE2, iScat, iPair
     LOGICAL :: FirstScat, FirstPair, HaveLFE, HaveLFC
 
     HasCombinedRates = .FALSE.
@@ -339,8 +339,8 @@ CONTAINS
       HasAnyScat = .TRUE.
       IF ( FirstScat ) THEN
         DO iS = 1, nSpecies
-          DO iE2 = 1, nEnergy - 1
-            DO iE1 = iE2 + 1, nEnergy
+          DO iE2 = 1, nE_G - 1
+            DO iE1 = iE2 + 1, nE_G
               TotalScatGain(iE1,iE2,iS) = ScatGain(iE1,iE2,iS,iScat)
               TotalScatLoss(iE1,iE2,iS) = ScatLoss(iE1,iE2,iS,iScat)
             END DO
@@ -349,8 +349,8 @@ CONTAINS
         FirstScat = .FALSE.
       ELSE
         DO iS = 1, nSpecies
-          DO iE2 = 1, nEnergy - 1
-            DO iE1 = iE2 + 1, nEnergy
+          DO iE2 = 1, nE_G - 1
+            DO iE1 = iE2 + 1, nE_G
               TotalScatGain(iE1,iE2,iS) = TotalScatGain(iE1,iE2,iS) + ScatGain(iE1,iE2,iS,iScat)
               TotalScatLoss(iE1,iE2,iS) = TotalScatLoss(iE1,iE2,iS) + ScatLoss(iE1,iE2,iS,iScat)
             END DO
@@ -365,21 +365,21 @@ CONTAINS
       IF ( .NOT. Enabled(PairProcessIDOf(iPair)) ) CYCLE
       HasAnyPair = .TRUE.
       IF ( FirstPair ) THEN
-        DO iF = 1, nFamilies
-          DO iE2 = 1, nEnergy
-            DO iE1 = 1, nEnergy
-              TotalPairGain(iE1,iE2,iF) = PairGain(iE1,iE2,iF,iPair)
-              TotalPairLoss(iE1,iE2,iF) = PairLoss(iE1,iE2,iF,iPair)
+        DO iFamily = 1, nFamilies
+          DO iE2 = 1, nE_G
+            DO iE1 = 1, nE_G
+              TotalPairGain(iE1,iE2,iFamily) = PairGain(iE1,iE2,iFamily,iPair)
+              TotalPairLoss(iE1,iE2,iFamily) = PairLoss(iE1,iE2,iFamily,iPair)
             END DO
           END DO
         END DO
         FirstPair = .FALSE.
       ELSE
-        DO iF = 1, nFamilies
-          DO iE2 = 1, nEnergy
-            DO iE1 = 1, nEnergy
-              TotalPairGain(iE1,iE2,iF) = TotalPairGain(iE1,iE2,iF) + PairGain(iE1,iE2,iF,iPair)
-              TotalPairLoss(iE1,iE2,iF) = TotalPairLoss(iE1,iE2,iF) + PairLoss(iE1,iE2,iF,iPair)
+        DO iFamily = 1, nFamilies
+          DO iE2 = 1, nE_G
+            DO iE1 = 1, nE_G
+              TotalPairGain(iE1,iE2,iFamily) = TotalPairGain(iE1,iE2,iFamily) + PairGain(iE1,iE2,iFamily,iPair)
+              TotalPairLoss(iE1,iE2,iFamily) = TotalPairLoss(iE1,iE2,iFamily) + PairLoss(iE1,iE2,iFamily,iPair)
             END DO
           END DO
         END DO
@@ -392,31 +392,31 @@ CONTAINS
     IF ( HaveLFE .OR. HaveLFC ) THEN
       HasAnyFlavScat = .TRUE.
       IF ( HaveLFE .AND. HaveLFC ) THEN
-        DO iCh = 1, 2
-          DO iE2 = 1, nEnergy
-            DO iE1 = 1, nEnergy
-              TotalFlavScatGain(iE1,iE2,iCh) = &
-                FlavorGain(iE1,iE2,iCh,iFlav_LFE) + FlavorGain(iE1,iE2,iCh,iFlav_LFC)
-              TotalFlavScatLoss(iE1,iE2,iCh) = &
-                FlavorLoss(iE1,iE2,iCh,iFlav_LFE) + FlavorLoss(iE1,iE2,iCh,iFlav_LFC)
+        DO iChiral = 1, 2
+          DO iE2 = 1, nE_G
+            DO iE1 = 1, nE_G
+              TotalFlavScatGain(iE1,iE2,iChiral) = &
+                FlavorGain(iE1,iE2,iChiral,iFlav_LFE) + FlavorGain(iE1,iE2,iChiral,iFlav_LFC)
+              TotalFlavScatLoss(iE1,iE2,iChiral) = &
+                FlavorLoss(iE1,iE2,iChiral,iFlav_LFE) + FlavorLoss(iE1,iE2,iChiral,iFlav_LFC)
             END DO
           END DO
         END DO
       ELSE IF ( HaveLFE ) THEN
-        DO iCh = 1, 2
-          DO iE2 = 1, nEnergy
-            DO iE1 = 1, nEnergy
-              TotalFlavScatGain(iE1,iE2,iCh) = FlavorGain(iE1,iE2,iCh,iFlav_LFE)
-              TotalFlavScatLoss(iE1,iE2,iCh) = FlavorLoss(iE1,iE2,iCh,iFlav_LFE)
+        DO iChiral = 1, 2
+          DO iE2 = 1, nE_G
+            DO iE1 = 1, nE_G
+              TotalFlavScatGain(iE1,iE2,iChiral) = FlavorGain(iE1,iE2,iChiral,iFlav_LFE)
+              TotalFlavScatLoss(iE1,iE2,iChiral) = FlavorLoss(iE1,iE2,iChiral,iFlav_LFE)
             END DO
           END DO
         END DO
       ELSE
-        DO iCh = 1, 2
-          DO iE2 = 1, nEnergy
-            DO iE1 = 1, nEnergy
-              TotalFlavScatGain(iE1,iE2,iCh) = FlavorGain(iE1,iE2,iCh,iFlav_LFC)
-              TotalFlavScatLoss(iE1,iE2,iCh) = FlavorLoss(iE1,iE2,iCh,iFlav_LFC)
+        DO iChiral = 1, 2
+          DO iE2 = 1, nE_G
+            DO iE1 = 1, nE_G
+              TotalFlavScatGain(iE1,iE2,iChiral) = FlavorGain(iE1,iE2,iChiral,iFlav_LFC)
+              TotalFlavScatLoss(iE1,iE2,iChiral) = FlavorLoss(iE1,iE2,iChiral,iFlav_LFC)
             END DO
           END DO
         END DO
@@ -655,7 +655,7 @@ CONTAINS
 
 
   PURE SUBROUTINE AccumulateEmissionFamilySource &
-    ( iBin, iFamily, Weight, Chi, TargetValue, Population, Departure, &
+    ( iES, iFamily, Weight, Chi, TargetValue, Population, Departure, &
       TargetCoefficients, CoefficientCorrections, FamilySource, SourceCorrections )
     ! Design eq:sharedtargetsource for EmAb/EC.
 #if defined(THORNADO_OMP_OL)
@@ -663,7 +663,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)    :: iBin, iFamily
+    INTEGER,  INTENT(in)    :: iES, iFamily
     REAL(DP), INTENT(in)    :: Weight, Chi, TargetValue, Population, Departure
     REAL(DP), INTENT(inout) :: TargetCoefficients(:,:), CoefficientCorrections(:,:)
     REAL(DP), INTENT(inout) :: FamilySource(3), SourceCorrections(3)
@@ -671,7 +671,7 @@ CONTAINS
     IF ( InSterbenzInterval( Population, TargetValue ) ) THEN
       CALL AccumulateFamilySource( ( -Weight * Chi ) * Departure, FamilySource(iFamily), SourceCorrections(iFamily) )
     ELSE
-      CALL AccumulateFamilySource( Weight * Chi, TargetCoefficients(iFamily,iBin), CoefficientCorrections(iFamily,iBin) )
+      CALL AccumulateFamilySource( Weight * Chi, TargetCoefficients(iFamily,iES), CoefficientCorrections(iFamily,iES) )
       CALL AccumulateFamilySource( ( -Weight * Chi ) * Population, FamilySource(iFamily), SourceCorrections(iFamily) )
     END IF
   END SUBROUTINE AccumulateEmissionFamilySource
@@ -729,7 +729,7 @@ CONTAINS
 
   PURE SUBROUTINE FinalizeFamilySource &
     ( TargetValues, TargetCoefficients, CoefficientCorrections, FamilySource, SourceCorrections )
-    ! Complete per-bin TargetCoefficients sums before multiplying by TargetValues(iBin).
+    ! Complete per-bin TargetCoefficients sums before multiplying by TargetValues(iES).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -737,12 +737,12 @@ CONTAINS
 #endif
     REAL(DP), INTENT(in)    :: TargetValues(:), TargetCoefficients(:,:), CoefficientCorrections(:,:)
     REAL(DP), INTENT(inout) :: FamilySource(3), SourceCorrections(3)
-    INTEGER :: iBin, iFamily
+    INTEGER :: iES, iFamily
 
-    DO iBin = 1, SIZE( TargetValues )
+    DO iES = 1, SIZE( TargetValues )
       DO iFamily = 1, 3
         CALL AccumulateFamilySource &
-          ( TargetValues(iBin) * ( TargetCoefficients(iFamily,iBin) + CoefficientCorrections(iFamily,iBin) ), &
+          ( TargetValues(iES) * ( TargetCoefficients(iFamily,iES) + CoefficientCorrections(iFamily,iES) ), &
             FamilySource(iFamily), SourceCorrections(iFamily) )
       END DO
     END DO
@@ -753,7 +753,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeCollisionSources &
-    ( nEnergy, nSpecies, Enabled, NumberWeights, EnergyWeights, &
+    ( nE_G, nSpecies, Enabled, NumberWeights, EnergyWeights, &
       TargetValues, Vacancies, Departures, Flux, Occupations, ActualVacancies, &
       Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
       TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
@@ -763,14 +763,14 @@ CONTAINS
       SourceNumber, SourceFlux, FamilySource, Production, Relaxation, AngularDamping, &
       SourceInventory, NativeSource, MuonDestruction, SourceByProcess, SpectralSourceByProcess, Error )
     ! Assemble spectral number and orthonormal flux collision sources from plain
-    ! structured rate arrays using stack scratch for nBins <= nMaxStackBins
+    ! structured rate arrays using stack scratch for nES <= nMaxStackBins
     ! (zero per-call heap allocations, zero derived types, zero OPTIONAL arrays).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)    :: nEnergy, nSpecies
+    INTEGER,  INTENT(in)    :: nE_G, nSpecies
     LOGICAL,  INTENT(in)    :: Enabled(nCollisionProcesses)
     REAL(DP), INTENT(in)    :: NumberWeights(:), EnergyWeights(:)
     REAL(DP), INTENT(in)    :: TargetValues(:), Vacancies(:), Departures(:)
@@ -797,32 +797,32 @@ CONTAINS
     REAL(DP) :: TotalDampingS(nMaxStackBins), InvWS(nMaxStackBins), EnergyPerBinS(nMaxStackBins)
     REAL(DP) :: TargetCoeffS(3,nMaxStackBins), CoeffCorrS(3,nMaxStackBins)
     LOGICAL  :: InSterbenzS(nMaxStackBins)
-    INTEGER  :: nBins
+    INTEGER  :: nES
 
     SourceNumber = Zero
     SourceFlux   = Zero
     Error        = 1
-    IF ( nEnergy < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) RETURN
-    nBins = nEnergy * nSpecies
-    IF ( nBins > nMaxStackBins ) RETURN
+    IF ( nE_G < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) RETURN
+    nES = nE_G * nSpecies
+    IF ( nES > nMaxStackBins ) RETURN
 
     CALL ComputeCollisionSources_Core &
-      ( nEnergy, nSpecies, nBins, Enabled, NumberWeights, EnergyWeights, &
+      ( nE_G, nSpecies, nES, Enabled, NumberWeights, EnergyWeights, &
         TargetValues, Vacancies, Departures, Flux, Occupations, ActualVacancies, &
         Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
         TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
         TotalFlavScatGain, TotalFlavScatLoss, SigmaByProcess, &
         PreserveIMDProduction, HasCombinedRates, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
         NeedFamily, NeedDamping, NeedInventory, NeedNative, NeedMuonDestruction, NeedProcessDiag, &
-        TotalDampingS(1:nBins), InvWS(1:nBins), EnergyPerBinS(1:nBins), &
-        TargetCoeffS(:,1:nBins), CoeffCorrS(:,1:nBins), InSterbenzS(1:nBins), &
+        TotalDampingS(1:nES), InvWS(1:nES), EnergyPerBinS(1:nES), &
+        TargetCoeffS(:,1:nES), CoeffCorrS(:,1:nES), InSterbenzS(1:nES), &
         SourceNumber, SourceFlux, FamilySource, Production, Relaxation, AngularDamping, &
         SourceInventory, NativeSource, MuonDestruction, SourceByProcess, SpectralSourceByProcess, Error )
   END SUBROUTINE ComputeCollisionSources
 
 
   SUBROUTINE ComputeCollisionSources_Core &
-    ( nEnergy, nSpecies, nBins, Enabled, NumberWeights, EnergyWeights, &
+    ( nE_G, nSpecies, nES, Enabled, NumberWeights, EnergyWeights, &
       TargetValues, Vacancies, Departures, Flux, Occupations, ActualVacancies, &
       Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
       TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
@@ -837,7 +837,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)    :: nEnergy, nSpecies, nBins
+    INTEGER,  INTENT(in)    :: nE_G, nSpecies, nES
     LOGICAL,  INTENT(in)    :: Enabled(nCollisionProcesses)
     REAL(DP), INTENT(in)    :: NumberWeights(:), EnergyWeights(:)
     REAL(DP), INTENT(in)    :: TargetValues(:), Vacancies(:), Departures(:)
@@ -854,9 +854,9 @@ CONTAINS
     LOGICAL,  INTENT(in)    :: HasAnyScat, HasAnyPair, HasAnyFlavScat
     LOGICAL,  INTENT(in)    :: NeedFamily, NeedDamping, NeedInventory, NeedNative
     LOGICAL,  INTENT(in)    :: NeedMuonDestruction, NeedProcessDiag
-    REAL(DP), INTENT(out)   :: TotalDamping(nBins), InvW(nBins), EnergyPerBin(nBins)
-    REAL(DP), INTENT(out)   :: TargetCoefficients(3,nBins), CoefficientCorrections(3,nBins)
-    LOGICAL,  INTENT(out)   :: InSterbenz(nBins)
+    REAL(DP), INTENT(out)   :: TotalDamping(nES), InvW(nES), EnergyPerBin(nES)
+    REAL(DP), INTENT(out)   :: TargetCoefficients(3,nES), CoefficientCorrections(3,nES)
+    LOGICAL,  INTENT(out)   :: InSterbenz(nES)
     REAL(DP), INTENT(inout) :: SourceNumber(:), SourceFlux(:,:)
     REAL(DP), INTENT(inout) :: FamilySource(3), NativeSource(7)
     REAL(DP), INTENT(out)   :: Production(:), Relaxation(:), AngularDamping(:)
@@ -868,10 +868,10 @@ CONTAINS
     REAL(DP) :: ProdA, ProdB, DampA, DampB, DampValA, DampValB, InvWA, InvWB
     REAL(DP) :: EnergyFactor, ChargeSign, ProcessAngularOpacity, EpB
     REAL(DP) :: PopA, PopB, VacA, VacB, TB, VB, DepB
-    REAL(DP) :: AccSrcB, AccDampB, AccProdB
-    INTEGER  :: nFamilies, iBin, iE1, iE2, iS, iS1, iS2, iF, iCh
+    REAL(DP) :: AccSrcB, AccDampB, AccProdB, AccNatE, AccInvE
+    INTEGER  :: nFamilies, iES, iE1, iE2, iS, iS1, iS2, iChiral, iOff1
     INTEGER  :: iScat, iPair, iFlav, iProc, iDiag, iA, iB, iFamily, iComp
-    LOGICAL  :: GroupFamilyValues, IsPair, StB, UseDep
+    LOGICAL  :: GroupFamilyValues, IsPair, StB, UseDep, FastPath, BadRate, AllSt1, AnySt1
 
     Error     = 1
     nFamilies = nSpecies / 2
@@ -881,33 +881,33 @@ CONTAINS
     IF ( NeedNative )          NativeSource    = Zero
     IF ( NeedMuonDestruction ) MuonDestruction = Zero
     IF ( NeedDamping ) THEN
-      IF ( SIZE( Production ) /= nBins .OR. SIZE( Relaxation ) /= nBins &
-           .OR. SIZE( AngularDamping ) /= nBins ) RETURN
+      IF ( SIZE( Production ) /= nES .OR. SIZE( Relaxation ) /= nES &
+           .OR. SIZE( AngularDamping ) /= nES ) RETURN
       Production     = Zero
       Relaxation     = Zero
       AngularDamping = Zero
     END IF
     IF ( NeedInventory .OR. NeedNative ) THEN
-      IF ( .NOT. NeedFamily .OR. SIZE( EnergyWeights ) /= nBins ) RETURN
+      IF ( .NOT. NeedFamily .OR. SIZE( EnergyWeights ) /= nES ) RETURN
       IF ( NeedInventory ) THEN
         IF ( ANY( EnergyWeights <= Zero ) ) RETURN
       END IF
     END IF
     IF ( NeedProcessDiag ) THEN
-      IF ( SIZE( EnergyWeights ) /= nBins ) RETURN
-      IF ( SIZE( SpectralSourceByProcess, 1 ) /= 4 .OR. SIZE( SpectralSourceByProcess, 2 ) /= nBins &
+      IF ( SIZE( EnergyWeights ) /= nES ) RETURN
+      IF ( SIZE( SpectralSourceByProcess, 1 ) /= 4 .OR. SIZE( SpectralSourceByProcess, 2 ) /= nES &
            .OR. SIZE( SpectralSourceByProcess, 3 ) /= nC ) RETURN
       SourceByProcess         = Zero
       SpectralSourceByProcess = Zero
     END IF
 
-    IF ( SIZE( NumberWeights ) /= nBins .OR. SIZE( SourceNumber ) /= nBins &
-         .OR. SIZE( SourceFlux, 1 ) /= 3 .OR. SIZE( SourceFlux, 2 ) /= nBins ) RETURN
+    IF ( SIZE( NumberWeights ) /= nES .OR. SIZE( SourceNumber ) /= nES &
+         .OR. SIZE( SourceFlux, 1 ) /= 3 .OR. SIZE( SourceFlux, 2 ) /= nES ) RETURN
     IF ( ANY( NumberWeights <= Zero ) ) RETURN
-    IF ( SIZE( TargetValues ) /= nBins .OR. SIZE( Vacancies ) /= nBins &
-         .OR. SIZE( Departures ) /= nBins .OR. SIZE( Flux, 1 ) /= 3 .OR. SIZE( Flux, 2 ) /= nBins &
-         .OR. SIZE( Occupations ) /= nBins .OR. SIZE( ActualVacancies ) /= nBins ) RETURN
-    IF ( SIZE( Chi ) /= nBins .OR. SIZE( Sigma ) /= nBins ) RETURN
+    IF ( SIZE( TargetValues ) /= nES .OR. SIZE( Vacancies ) /= nES &
+         .OR. SIZE( Departures ) /= nES .OR. SIZE( Flux, 1 ) /= 3 .OR. SIZE( Flux, 2 ) /= nES &
+         .OR. SIZE( Occupations ) /= nES .OR. SIZE( ActualVacancies ) /= nES ) RETURN
+    IF ( SIZE( Chi ) /= nES .OR. SIZE( Sigma ) /= nES ) RETURN
     IF ( ANY( Chi < Zero ) .OR. ANY( Sigma < Zero ) ) RETURN
     IF ( ANY( Enabled(iProc_LFE:iProc_IMD) ) .AND. nSpecies < 4 ) RETURN
 
@@ -925,10 +925,10 @@ CONTAINS
       FamilyCorrection       = Zero
     END IF
 
-    DO iBin = 1, nBins
-      TotalDamping(iBin) = Chi(iBin) + Sigma(iBin)
-      InvW(iBin)         = One / NumberWeights(iBin)
-      InSterbenz(iBin)   = InSterbenzInterval( Occupations(iBin), TargetValues(iBin) )
+    DO iES = 1, nES
+      TotalDamping(iES) = Chi(iES) + Sigma(iES)
+      InvW(iES)         = One / NumberWeights(iES)
+      InSterbenz(iES)   = InSterbenzInterval( Occupations(iES), TargetValues(iES) )
     END DO
     IF ( NeedNative .OR. NeedInventory .OR. NeedProcessDiag ) THEN
       EnergyPerBin = EnergyWeights * InvW
@@ -938,24 +938,24 @@ CONTAINS
     DO iS = 1, nSpecies
       iFamily    = ( iS + 1 ) / 2
       ChargeSign = MERGE( One, -One, MOD( iS, 2 ) == 1 )
-      DO iE1 = 1, nEnergy
-        iBin = ( iS - 1 ) * nEnergy + iE1
+      DO iE1 = 1, nE_G
+        iES = ( iS - 1 ) * nE_G + iE1
         IF ( NeedMuonDestruction .AND. ( iS == 3 .OR. iS == 4 ) ) THEN
           MuonDestruction(1) = MuonDestruction(1) &
-            + NumberWeights(iBin) * ( Chi(iBin) * TargetValues(iBin) ) * ActualVacancies(iBin)
+            + NumberWeights(iES) * ( Chi(iES) * TargetValues(iES) ) * ActualVacancies(iES)
         END IF
         IF ( NeedDamping ) THEN
-          Production(iBin) = Chi(iBin) * TargetValues(iBin)
-          Relaxation(iBin) = Chi(iBin)
+          Production(iES) = Chi(iES) * TargetValues(iES)
+          Relaxation(iES) = Chi(iES)
         END IF
-        SourceNumber(iBin) = -Chi(iBin) * Departures(iBin)
+        SourceNumber(iES) = -Chi(iES) * Departures(iES)
 
         IF ( NeedFamily ) THEN
-          IntegratedValue = -ChargeSign * NumberWeights(iBin) * Chi(iBin) * Departures(iBin)
+          IntegratedValue = -ChargeSign * NumberWeights(iES) * Chi(iES) * Departures(iES)
           IF ( GroupFamilyValues ) THEN
             CALL AccumulateEmissionFamilySource &
-              ( iBin, iFamily, ChargeSign * NumberWeights(iBin), Chi(iBin), &
-                TargetValues(iBin), Occupations(iBin), Departures(iBin), &
+              ( iES, iFamily, ChargeSign * NumberWeights(iES), Chi(iES), &
+                TargetValues(iES), Occupations(iES), Departures(iES), &
                 TargetCoefficients, CoefficientCorrections, FamilySource, FamilyCorrection )
           ELSE
             FamilySource(iFamily) = FamilySource(iFamily) + IntegratedValue
@@ -964,25 +964,38 @@ CONTAINS
         END IF
 
         IF ( NeedProcessDiag ) THEN
-          SpectralSourceByProcess(1,iBin,iC_EmAb) = SourceNumber(iBin)
+          SpectralSourceByProcess(1,iES,iC_EmAb) = SourceNumber(iES)
           IF ( NeedFamily ) SourceByProcess(iFamily,iC_EmAb) = SourceByProcess(iFamily,iC_EmAb) + IntegratedValue
           SourceByProcess(4,iC_EmAb) = SourceByProcess(4,iC_EmAb) &
-            + EnergyWeights(iBin) * SourceNumber(iBin)
+            + EnergyWeights(iES) * SourceNumber(iES)
         END IF
-        IF ( NeedNative ) NativeSource(4) = NativeSource(4) + EnergyWeights(iBin) * SourceNumber(iBin)
+        IF ( NeedNative ) NativeSource(4) = NativeSource(4) + EnergyWeights(iES) * SourceNumber(iES)
         IF ( NeedInventory ) THEN
           SourceInventory(4) = SourceInventory(4) &
-            + EnergyWeights(iBin) * Chi(iBin) * ABS( Departures(iBin) )
+            + EnergyWeights(iES) * Chi(iES) * ABS( Departures(iES) )
         END IF
       END DO
     END DO
 
     ! 2. Within-species scattering: NNS, NES, NMS (iE1 > iE2; zero lepton exchange)
+    FastPath = NeedDamping .AND. NeedNative .AND. NeedInventory
     IF ( HasCombinedRates .AND. .NOT. NeedProcessDiag ) THEN
       IF ( HasAnyScat ) THEN
+        BadRate = .FALSE.
         DO iS = 1, nSpecies
-          DO iE2 = 1, nEnergy - 1
-            iB       = ( iS - 1 ) * nEnergy + iE2
+          DO iE2 = 1, nE_G - 1
+            DO iE1 = iE2 + 1, nE_G
+              IF ( TotalScatGain(iE1,iE2,iS) < Zero .OR. TotalScatLoss(iE1,iE2,iS) < Zero ) BadRate = .TRUE.
+            END DO
+          END DO
+        END DO
+        IF ( BadRate ) RETURN
+        DO iS = 1, nSpecies
+          iOff1  = ( iS - 1 ) * nE_G
+          AllSt1 = ALL( InSterbenz(iOff1+1:iOff1+nE_G) )
+          AnySt1 = ANY( InSterbenz(iOff1+1:iOff1+nE_G) )
+          DO iE2 = 1, nE_G - 1
+            iB       = iOff1 + iE2
             PopB     = Occupations(iB)
             VacB     = ActualVacancies(iB)
             TB       = TargetValues(iB)
@@ -994,46 +1007,107 @@ CONTAINS
             AccSrcB  = Zero
             AccDampB = Zero
             AccProdB = Zero
+            AccNatE  = Zero
+            AccInvE  = Zero
 
-            DO iE1 = iE2 + 1, nEnergy
-              iA   = ( iS - 1 ) * nEnergy + iE1
-              Gain = TotalScatGain(iE1,iE2,iS)
-              Loss = TotalScatLoss(iE1,iE2,iS)
-              IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-
-              PopA  = Occupations(iA)
-              VacA  = ActualVacancies(iA)
-              InvWA = InvW(iA)
-              IF ( InSterbenz(iA) .AND. StB ) THEN
-                CurrentValue = ( ( Gain * Vacancies(iA) * DepB + Loss * TargetValues(iA) * DepB ) &
-                               + ( -( Gain * TB * Departures(iA) ) - ( Loss * VB * Departures(iA) ) ) ) &
-                               + ( -( Gain * Departures(iA) * DepB ) + Loss * Departures(iA) * DepB )
-              ELSE
-                CurrentValue = ( Gain * PopB ) * VacA + ( -Loss * PopA ) * VacB
-              END IF
-
-              SourceNumber(iA) = SourceNumber(iA) + CurrentValue * InvWA
-              AccSrcB          = AccSrcB          - CurrentValue
-
-              ProdA    = Gain * PopB
-              ProdB    = Loss * PopA
-              DampA    = ProdA + Loss * VacB
-              DampB    = Gain * VacA + ProdB
-              DampValA = DampA * InvWA
-
-              TotalDamping(iA) = TotalDamping(iA) + DampValA
-              AccDampB         = AccDampB         + DampB
-              IF ( NeedDamping ) THEN
-                Relaxation(iA) = Relaxation(iA) + DampValA
-                Production(iA) = Production(iA) + ProdA * InvWA
-                AccProdB              = AccProdB              + ProdB
-              END IF
-              IF ( NeedNative ) NativeSource(4) = NativeSource(4) + ( EnergyPerBin(iA) - EpB ) * CurrentValue
-              IF ( NeedInventory ) THEN
-                SourceInventory(4) = SourceInventory(4) &
-                  + ( EnergyPerBin(iA) + EpB ) * ABS( CurrentValue )
-              END IF
-            END DO
+            IF ( FastPath .AND. ( .NOT. StB .OR. .NOT. AnySt1 ) ) THEN
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
+              !$OMP SIMD PRIVATE(iA, Gain, Loss, PopA, VacA, InvWA, CurrentValue, ProdA, ProdB, DampA, DampB, DampValA) &
+              !$OMP      REDUCTION(+:AccSrcB, AccDampB, AccProdB, AccNatE, AccInvE)
+#endif
+              DO iE1 = iE2 + 1, nE_G
+                iA               = iOff1 + iE1
+                Gain             = TotalScatGain(iE1,iE2,iS)
+                Loss             = TotalScatLoss(iE1,iE2,iS)
+                PopA             = Occupations(iA)
+                VacA             = ActualVacancies(iA)
+                InvWA            = InvW(iA)
+                CurrentValue     = ( Gain * PopB ) * VacA + ( -Loss * PopA ) * VacB
+                SourceNumber(iA) = SourceNumber(iA) + CurrentValue * InvWA
+                AccSrcB          = AccSrcB          - CurrentValue
+                ProdA            = Gain * PopB
+                ProdB            = Loss * PopA
+                DampA            = ProdA + Loss * VacB
+                DampB            = Gain * VacA + ProdB
+                DampValA         = DampA * InvWA
+                TotalDamping(iA) = TotalDamping(iA) + DampValA
+                Relaxation(iA)   = Relaxation(iA)   + DampValA
+                Production(iA)   = Production(iA)   + ProdA * InvWA
+                AccDampB         = AccDampB         + DampB
+                AccProdB         = AccProdB         + ProdB
+                AccNatE          = AccNatE          + ( EnergyPerBin(iA) - EpB ) * CurrentValue
+                AccInvE          = AccInvE          + ( EnergyPerBin(iA) + EpB ) * ABS( CurrentValue )
+              END DO
+              NativeSource(4)    = NativeSource(4)    + AccNatE
+              SourceInventory(4) = SourceInventory(4) + AccInvE
+            ELSE IF ( FastPath .AND. AllSt1 ) THEN
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
+              !$OMP SIMD PRIVATE(iA, Gain, Loss, PopA, VacA, InvWA, CurrentValue, ProdA, ProdB, DampA, DampB, DampValA) &
+              !$OMP      REDUCTION(+:AccSrcB, AccDampB, AccProdB, AccNatE, AccInvE)
+#endif
+              DO iE1 = iE2 + 1, nE_G
+                iA               = iOff1 + iE1
+                Gain             = TotalScatGain(iE1,iE2,iS)
+                Loss             = TotalScatLoss(iE1,iE2,iS)
+                PopA             = Occupations(iA)
+                VacA             = ActualVacancies(iA)
+                InvWA            = InvW(iA)
+                CurrentValue     = ( ( Gain * Vacancies(iA) * DepB + Loss * TargetValues(iA) * DepB ) &
+                                   + ( -( Gain * TB * Departures(iA) ) - ( Loss * VB * Departures(iA) ) ) ) &
+                                   + ( -( Gain * Departures(iA) * DepB ) + Loss * Departures(iA) * DepB )
+                SourceNumber(iA) = SourceNumber(iA) + CurrentValue * InvWA
+                AccSrcB          = AccSrcB          - CurrentValue
+                ProdA            = Gain * PopB
+                ProdB            = Loss * PopA
+                DampA            = ProdA + Loss * VacB
+                DampB            = Gain * VacA + ProdB
+                DampValA         = DampA * InvWA
+                TotalDamping(iA) = TotalDamping(iA) + DampValA
+                Relaxation(iA)   = Relaxation(iA)   + DampValA
+                Production(iA)   = Production(iA)   + ProdA * InvWA
+                AccDampB         = AccDampB         + DampB
+                AccProdB         = AccProdB         + ProdB
+                AccNatE          = AccNatE          + ( EnergyPerBin(iA) - EpB ) * CurrentValue
+                AccInvE          = AccInvE          + ( EnergyPerBin(iA) + EpB ) * ABS( CurrentValue )
+              END DO
+              NativeSource(4)    = NativeSource(4)    + AccNatE
+              SourceInventory(4) = SourceInventory(4) + AccInvE
+            ELSE
+              DO iE1 = iE2 + 1, nE_G
+                iA    = iOff1 + iE1
+                Gain  = TotalScatGain(iE1,iE2,iS)
+                Loss  = TotalScatLoss(iE1,iE2,iS)
+                PopA  = Occupations(iA)
+                VacA  = ActualVacancies(iA)
+                InvWA = InvW(iA)
+                IF ( InSterbenz(iA) .AND. StB ) THEN
+                  CurrentValue = ( ( Gain * Vacancies(iA) * DepB + Loss * TargetValues(iA) * DepB ) &
+                                 + ( -( Gain * TB * Departures(iA) ) - ( Loss * VB * Departures(iA) ) ) ) &
+                                 + ( -( Gain * Departures(iA) * DepB ) + Loss * Departures(iA) * DepB )
+                ELSE
+                  CurrentValue = ( Gain * PopB ) * VacA + ( -Loss * PopA ) * VacB
+                END IF
+                SourceNumber(iA) = SourceNumber(iA) + CurrentValue * InvWA
+                AccSrcB          = AccSrcB          - CurrentValue
+                ProdA            = Gain * PopB
+                ProdB            = Loss * PopA
+                DampA            = ProdA + Loss * VacB
+                DampB            = Gain * VacA + ProdB
+                DampValA         = DampA * InvWA
+                TotalDamping(iA) = TotalDamping(iA) + DampValA
+                AccDampB         = AccDampB         + DampB
+                IF ( NeedDamping ) THEN
+                  Relaxation(iA) = Relaxation(iA) + DampValA
+                  Production(iA) = Production(iA) + ProdA * InvWA
+                  AccProdB       = AccProdB       + ProdB
+                END IF
+                IF ( NeedNative ) NativeSource(4) = NativeSource(4) + ( EnergyPerBin(iA) - EpB ) * CurrentValue
+                IF ( NeedInventory ) THEN
+                  SourceInventory(4) = SourceInventory(4) &
+                    + ( EnergyPerBin(iA) + EpB ) * ABS( CurrentValue )
+                END IF
+              END DO
+            END IF
 
             SourceNumber(iB) = SourceNumber(iB) + AccSrcB  * InvWB
             TotalDamping(iB) = TotalDamping(iB) + AccDampB * InvWB
@@ -1050,8 +1124,8 @@ CONTAINS
         IF ( .NOT. Enabled(iProc) ) CYCLE
         iDiag = CollisionProcessIndexOf(iProc)
         DO iS = 1, nSpecies
-          DO iE2 = 1, nEnergy - 1
-            iB       = ( iS - 1 ) * nEnergy + iE2
+          DO iE2 = 1, nE_G - 1
+            iB       = ( iS - 1 ) * nE_G + iE2
             PopB     = Occupations(iB)
             VacB     = ActualVacancies(iB)
             TB       = TargetValues(iB)
@@ -1064,8 +1138,8 @@ CONTAINS
             AccDampB = Zero
             AccProdB = Zero
 
-            DO iE1 = iE2 + 1, nEnergy
-              iA   = ( iS - 1 ) * nEnergy + iE1
+            DO iE1 = iE2 + 1, nE_G
+              iA   = ( iS - 1 ) * nE_G + iE1
               Gain = ScatGain(iE1,iE2,iS,iScat)
               Loss = ScatLoss(iE1,iE2,iS,iScat)
               IF ( Gain < Zero .OR. Loss < Zero ) RETURN
@@ -1122,11 +1196,23 @@ CONTAINS
     ! 3. Within-family pair processes: Pair, NuPair, Brem (zero lepton exchange)
     IF ( HasCombinedRates .AND. .NOT. NeedProcessDiag ) THEN
       IF ( HasAnyPair ) THEN
-        DO iF = 1, nFamilies
-          iS1 = 2 * iF - 1
-          iS2 = 2 * iF
-          DO iE2 = 1, nEnergy
-            iB       = ( iS2 - 1 ) * nEnergy + iE2
+        BadRate = .FALSE.
+        DO iFamily = 1, nFamilies
+          DO iE2 = 1, nE_G
+            DO iE1 = 1, nE_G
+              IF ( TotalPairGain(iE1,iE2,iFamily) < Zero .OR. TotalPairLoss(iE1,iE2,iFamily) < Zero ) BadRate = .TRUE.
+            END DO
+          END DO
+        END DO
+        IF ( BadRate ) RETURN
+        DO iFamily = 1, nFamilies
+          iS1    = 2 * iFamily - 1
+          iS2    = 2 * iFamily
+          iOff1  = ( iS1 - 1 ) * nE_G
+          AllSt1 = ALL( InSterbenz(iOff1+1:iOff1+nE_G) )
+          AnySt1 = ANY( InSterbenz(iOff1+1:iOff1+nE_G) )
+          DO iE2 = 1, nE_G
+            iB       = ( iS2 - 1 ) * nE_G + iE2
             PopB     = Occupations(iB)
             VacB     = ActualVacancies(iB)
             TB       = TargetValues(iB)
@@ -1138,46 +1224,107 @@ CONTAINS
             AccSrcB  = Zero
             AccDampB = Zero
             AccProdB = Zero
+            AccNatE  = Zero
+            AccInvE  = Zero
 
-            DO iE1 = 1, nEnergy
-              iA   = ( iS1 - 1 ) * nEnergy + iE1
-              Gain = TotalPairGain(iE1,iE2,iF)
-              Loss = TotalPairLoss(iE1,iE2,iF)
-              IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-
-              PopA  = Occupations(iA)
-              VacA  = ActualVacancies(iA)
-              InvWA = InvW(iA)
-              IF ( InSterbenz(iA) .AND. StB ) THEN
-                CurrentValue = ( ( -( Gain * VB * Departures(iA) ) - ( Loss * TB * Departures(iA) ) ) &
-                               + ( -( Gain * Vacancies(iA) * DepB ) - ( Loss * TargetValues(iA) * DepB ) ) ) &
-                               + ( Gain * Departures(iA) * DepB - Loss * Departures(iA) * DepB )
-              ELSE
-                CurrentValue = ( Gain * VacA ) * VacB + ( -Loss * PopA ) * PopB
-              END IF
-
-              SourceNumber(iA) = SourceNumber(iA) + CurrentValue * InvWA
-              AccSrcB          = AccSrcB          + CurrentValue
-
-              ProdA    = Gain * VacB
-              ProdB    = Gain * VacA
-              DampA    = ProdA + Loss * PopB
-              DampB    = ProdB + Loss * PopA
-              DampValA = DampA * InvWA
-
-              TotalDamping(iA) = TotalDamping(iA) + DampValA
-              AccDampB         = AccDampB         + DampB
-              IF ( NeedDamping ) THEN
-                Relaxation(iA) = Relaxation(iA) + DampValA
-                Production(iA) = Production(iA) + ProdA * InvWA
-                AccProdB              = AccProdB              + ProdB
-              END IF
-              IF ( NeedNative ) NativeSource(4) = NativeSource(4) + ( EnergyPerBin(iA) + EpB ) * CurrentValue
-              IF ( NeedInventory ) THEN
-                SourceInventory(4) = SourceInventory(4) &
-                  + ( EnergyPerBin(iA) + EpB ) * ABS( CurrentValue )
-              END IF
-            END DO
+            IF ( FastPath .AND. ( .NOT. StB .OR. .NOT. AnySt1 ) ) THEN
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
+              !$OMP SIMD PRIVATE(iA, Gain, Loss, PopA, VacA, InvWA, CurrentValue, ProdA, ProdB, DampA, DampB, DampValA) &
+              !$OMP      REDUCTION(+:AccSrcB, AccDampB, AccProdB, AccNatE, AccInvE)
+#endif
+              DO iE1 = 1, nE_G
+                iA               = iOff1 + iE1
+                Gain             = TotalPairGain(iE1,iE2,iFamily)
+                Loss             = TotalPairLoss(iE1,iE2,iFamily)
+                PopA             = Occupations(iA)
+                VacA             = ActualVacancies(iA)
+                InvWA            = InvW(iA)
+                CurrentValue     = ( Gain * VacA ) * VacB + ( -Loss * PopA ) * PopB
+                SourceNumber(iA) = SourceNumber(iA) + CurrentValue * InvWA
+                AccSrcB          = AccSrcB          + CurrentValue
+                ProdA            = Gain * VacB
+                ProdB            = Gain * VacA
+                DampA            = ProdA + Loss * PopB
+                DampB            = ProdB + Loss * PopA
+                DampValA         = DampA * InvWA
+                TotalDamping(iA) = TotalDamping(iA) + DampValA
+                Relaxation(iA)   = Relaxation(iA)   + DampValA
+                Production(iA)   = Production(iA)   + ProdA * InvWA
+                AccDampB         = AccDampB         + DampB
+                AccProdB         = AccProdB         + ProdB
+                AccNatE          = AccNatE          + ( EnergyPerBin(iA) + EpB ) * CurrentValue
+                AccInvE          = AccInvE          + ( EnergyPerBin(iA) + EpB ) * ABS( CurrentValue )
+              END DO
+              NativeSource(4)    = NativeSource(4)    + AccNatE
+              SourceInventory(4) = SourceInventory(4) + AccInvE
+            ELSE IF ( FastPath .AND. AllSt1 ) THEN
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
+              !$OMP SIMD PRIVATE(iA, Gain, Loss, PopA, VacA, InvWA, CurrentValue, ProdA, ProdB, DampA, DampB, DampValA) &
+              !$OMP      REDUCTION(+:AccSrcB, AccDampB, AccProdB, AccNatE, AccInvE)
+#endif
+              DO iE1 = 1, nE_G
+                iA               = iOff1 + iE1
+                Gain             = TotalPairGain(iE1,iE2,iFamily)
+                Loss             = TotalPairLoss(iE1,iE2,iFamily)
+                PopA             = Occupations(iA)
+                VacA             = ActualVacancies(iA)
+                InvWA            = InvW(iA)
+                CurrentValue     = ( ( -( Gain * VB * Departures(iA) ) - ( Loss * TB * Departures(iA) ) ) &
+                                   + ( -( Gain * Vacancies(iA) * DepB ) - ( Loss * TargetValues(iA) * DepB ) ) ) &
+                                   + ( Gain * Departures(iA) * DepB - Loss * Departures(iA) * DepB )
+                SourceNumber(iA) = SourceNumber(iA) + CurrentValue * InvWA
+                AccSrcB          = AccSrcB          + CurrentValue
+                ProdA            = Gain * VacB
+                ProdB            = Gain * VacA
+                DampA            = ProdA + Loss * PopB
+                DampB            = ProdB + Loss * PopA
+                DampValA         = DampA * InvWA
+                TotalDamping(iA) = TotalDamping(iA) + DampValA
+                Relaxation(iA)   = Relaxation(iA)   + DampValA
+                Production(iA)   = Production(iA)   + ProdA * InvWA
+                AccDampB         = AccDampB         + DampB
+                AccProdB         = AccProdB         + ProdB
+                AccNatE          = AccNatE          + ( EnergyPerBin(iA) + EpB ) * CurrentValue
+                AccInvE          = AccInvE          + ( EnergyPerBin(iA) + EpB ) * ABS( CurrentValue )
+              END DO
+              NativeSource(4)    = NativeSource(4)    + AccNatE
+              SourceInventory(4) = SourceInventory(4) + AccInvE
+            ELSE
+              DO iE1 = 1, nE_G
+                iA    = iOff1 + iE1
+                Gain  = TotalPairGain(iE1,iE2,iFamily)
+                Loss  = TotalPairLoss(iE1,iE2,iFamily)
+                PopA  = Occupations(iA)
+                VacA  = ActualVacancies(iA)
+                InvWA = InvW(iA)
+                IF ( InSterbenz(iA) .AND. StB ) THEN
+                  CurrentValue = ( ( -( Gain * VB * Departures(iA) ) - ( Loss * TB * Departures(iA) ) ) &
+                                 + ( -( Gain * Vacancies(iA) * DepB ) - ( Loss * TargetValues(iA) * DepB ) ) ) &
+                                 + ( Gain * Departures(iA) * DepB - Loss * Departures(iA) * DepB )
+                ELSE
+                  CurrentValue = ( Gain * VacA ) * VacB + ( -Loss * PopA ) * PopB
+                END IF
+                SourceNumber(iA) = SourceNumber(iA) + CurrentValue * InvWA
+                AccSrcB          = AccSrcB          + CurrentValue
+                ProdA            = Gain * VacB
+                ProdB            = Gain * VacA
+                DampA            = ProdA + Loss * PopB
+                DampB            = ProdB + Loss * PopA
+                DampValA         = DampA * InvWA
+                TotalDamping(iA) = TotalDamping(iA) + DampValA
+                AccDampB         = AccDampB         + DampB
+                IF ( NeedDamping ) THEN
+                  Relaxation(iA) = Relaxation(iA) + DampValA
+                  Production(iA) = Production(iA) + ProdA * InvWA
+                  AccProdB       = AccProdB       + ProdB
+                END IF
+                IF ( NeedNative ) NativeSource(4) = NativeSource(4) + ( EnergyPerBin(iA) + EpB ) * CurrentValue
+                IF ( NeedInventory ) THEN
+                  SourceInventory(4) = SourceInventory(4) &
+                    + ( EnergyPerBin(iA) + EpB ) * ABS( CurrentValue )
+                END IF
+              END DO
+            END IF
 
             SourceNumber(iB) = SourceNumber(iB) + AccSrcB  * InvWB
             TotalDamping(iB) = TotalDamping(iB) + AccDampB * InvWB
@@ -1193,11 +1340,11 @@ CONTAINS
         iProc = PairProcessIDOf(iPair)
         IF ( .NOT. Enabled(iProc) ) CYCLE
         iDiag = CollisionProcessIndexOf(iProc)
-        DO iF = 1, nFamilies
-          iS1 = 2 * iF - 1
-          iS2 = 2 * iF
-          DO iE2 = 1, nEnergy
-            iB       = ( iS2 - 1 ) * nEnergy + iE2
+        DO iFamily = 1, nFamilies
+          iS1 = 2 * iFamily - 1
+          iS2 = 2 * iFamily
+          DO iE2 = 1, nE_G
+            iB       = ( iS2 - 1 ) * nE_G + iE2
             PopB     = Occupations(iB)
             VacB     = ActualVacancies(iB)
             TB       = TargetValues(iB)
@@ -1210,10 +1357,10 @@ CONTAINS
             AccDampB = Zero
             AccProdB = Zero
 
-            DO iE1 = 1, nEnergy
-              iA   = ( iS1 - 1 ) * nEnergy + iE1
-              Gain = PairGain(iE1,iE2,iF,iPair)
-              Loss = PairLoss(iE1,iE2,iF,iPair)
+            DO iE1 = 1, nE_G
+              iA   = ( iS1 - 1 ) * nE_G + iE1
+              Gain = PairGain(iE1,iE2,iFamily,iPair)
+              Loss = PairLoss(iE1,iE2,iFamily,iPair)
               IF ( Gain < Zero .OR. Loss < Zero ) RETURN
 
               PopA   = Occupations(iA)
@@ -1266,16 +1413,64 @@ CONTAINS
     END IF
 
     ! 4. Cross-family electron-muon flavor processes: LFE, LFC, IMD
-    ! Note: LFE and LFC contribute differently to MuonDestruction(2), so
-    ! only use combined TotalFlavScat when NeedProcessDiag and NeedMuonDestruction are false.
-    IF ( HasCombinedRates .AND. .NOT. NeedProcessDiag .AND. .NOT. NeedMuonDestruction ) THEN
+    IF ( HasCombinedRates .AND. .NOT. NeedProcessDiag ) THEN
+      IF ( NeedMuonDestruction ) THEN
+        IF ( Enabled(iProc_LFE) ) THEN
+          DO iChiral = 1, 2
+            iS1   = iChiral
+            iS2   = iChiral + 2
+            iOff1 = ( iS1 - 1 ) * nE_G
+            DO iE2 = 1, nE_G
+              VacB     = ActualVacancies(( iS2 - 1 ) * nE_G + iE2)
+              AccProdB = Zero
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
+              !$OMP SIMD PRIVATE(iA) REDUCTION(+:AccProdB)
+#endif
+              DO iE1 = 1, nE_G
+                iA       = iOff1 + iE1
+                AccProdB = AccProdB + ( FlavorLoss(iE1,iE2,iChiral,iFlav_LFE) * Occupations(iA) ) * VacB
+              END DO
+              MuonDestruction(2) = MuonDestruction(2) + AccProdB
+            END DO
+          END DO
+        END IF
+        IF ( Enabled(iProc_LFC) ) THEN
+          DO iChiral = 1, 2
+            iS1   = iChiral
+            iS2   = iChiral + 2
+            iOff1 = ( iS1 - 1 ) * nE_G
+            DO iE2 = 1, nE_G
+              PopB     = Occupations(( iS2 - 1 ) * nE_G + iE2)
+              AccProdB = Zero
+#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
+              !$OMP SIMD PRIVATE(iA) REDUCTION(+:AccProdB)
+#endif
+              DO iE1 = 1, nE_G
+                iA       = iOff1 + iE1
+                AccProdB = AccProdB + ( FlavorGain(iE1,iE2,iChiral,iFlav_LFC) * PopB ) * ActualVacancies(iA)
+              END DO
+              MuonDestruction(2) = MuonDestruction(2) + AccProdB
+            END DO
+          END DO
+        END IF
+      END IF
       IF ( HasAnyFlavScat ) THEN
-        DO iCh = 1, 2
-          iS1        = iCh
-          iS2        = iCh + 2
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          DO iE2 = 1, nEnergy
-            iB       = ( iS2 - 1 ) * nEnergy + iE2
+        BadRate = .FALSE.
+        DO iChiral = 1, 2
+          DO iE2 = 1, nE_G
+            DO iE1 = 1, nE_G
+              IF ( TotalFlavScatGain(iE1,iE2,iChiral) < Zero .OR. TotalFlavScatLoss(iE1,iE2,iChiral) < Zero ) BadRate = .TRUE.
+            END DO
+          END DO
+        END DO
+        IF ( BadRate ) RETURN
+        DO iChiral = 1, 2
+          iS1        = iChiral
+          iS2        = iChiral + 2
+          ChargeSign = REAL( 3 - 2 * iChiral, DP )
+          iOff1      = ( iS1 - 1 ) * nE_G
+          DO iE2 = 1, nE_G
+            iB       = ( iS2 - 1 ) * nE_G + iE2
             PopB     = Occupations(iB)
             VacB     = ActualVacancies(iB)
             TB       = TargetValues(iB)
@@ -1288,12 +1483,10 @@ CONTAINS
             AccDampB = Zero
             AccProdB = Zero
 
-            DO iE1 = 1, nEnergy
-              iA   = ( iS1 - 1 ) * nEnergy + iE1
-              Gain = TotalFlavScatGain(iE1,iE2,iCh)
-              Loss = TotalFlavScatLoss(iE1,iE2,iCh)
-              IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-
+            DO iE1 = 1, nE_G
+              iA    = iOff1 + iE1
+              Gain  = TotalFlavScatGain(iE1,iE2,iChiral)
+              Loss  = TotalFlavScatLoss(iE1,iE2,iChiral)
               PopA  = Occupations(iA)
               VacA  = ActualVacancies(iA)
               InvWA = InvW(iA)
@@ -1332,7 +1525,7 @@ CONTAINS
               IF ( NeedDamping ) THEN
                 Relaxation(iA) = Relaxation(iA) + DampValA
                 Production(iA) = Production(iA) + ProdA * InvWA
-                AccProdB              = AccProdB              + ProdB
+                AccProdB       = AccProdB       + ProdB
               END IF
               IF ( NeedNative ) NativeSource(4) = NativeSource(4) + ( EnergyPerBin(iA) - EpB ) * CurrentValue
               IF ( NeedInventory ) THEN
@@ -1352,12 +1545,22 @@ CONTAINS
       END IF
 
       IF ( Enabled(iProc_IMD) ) THEN
-        DO iCh = 1, 2
-          iS1        = iCh
-          iS2        = 5 - iCh
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          DO iE2 = 1, nEnergy
-            iB       = ( iS2 - 1 ) * nEnergy + iE2
+        BadRate = .FALSE.
+        DO iChiral = 1, 2
+          DO iE2 = 1, nE_G
+            DO iE1 = 1, nE_G
+              IF ( FlavorGain(iE1,iE2,iChiral,iFlav_IMD) < Zero .OR. FlavorLoss(iE1,iE2,iChiral,iFlav_IMD) < Zero ) BadRate = .TRUE.
+            END DO
+          END DO
+        END DO
+        IF ( BadRate ) RETURN
+        DO iChiral = 1, 2
+          iS1        = iChiral
+          iS2        = 5 - iChiral
+          ChargeSign = REAL( 3 - 2 * iChiral, DP )
+          iOff1      = ( iS1 - 1 ) * nE_G
+          DO iE2 = 1, nE_G
+            iB       = ( iS2 - 1 ) * nE_G + iE2
             PopB     = Occupations(iB)
             VacB     = ActualVacancies(iB)
             TB       = TargetValues(iB)
@@ -1370,12 +1573,10 @@ CONTAINS
             AccDampB = Zero
             AccProdB = Zero
 
-            DO iE1 = 1, nEnergy
-              iA   = ( iS1 - 1 ) * nEnergy + iE1
-              Gain = FlavorGain(iE1,iE2,iCh,iFlav_IMD)
-              Loss = FlavorLoss(iE1,iE2,iCh,iFlav_IMD)
-              IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-
+            DO iE1 = 1, nE_G
+              iA     = iOff1 + iE1
+              Gain   = FlavorGain(iE1,iE2,iChiral,iFlav_IMD)
+              Loss   = FlavorLoss(iE1,iE2,iChiral,iFlav_IMD)
               PopA   = Occupations(iA)
               VacA   = ActualVacancies(iA)
               InvWA  = InvW(iA)
@@ -1394,6 +1595,7 @@ CONTAINS
               ProdB            = Gain * VacA
               DampA            = ProdA + Loss * PopB
               DampB            = ProdB + Loss * PopA
+              IF ( NeedMuonDestruction ) MuonDestruction(2) = MuonDestruction(2) + ProdA * VacA
 
               IF ( NeedFamily ) THEN
                 IF ( GroupFamilyValues ) THEN
@@ -1417,7 +1619,7 @@ CONTAINS
               IF ( NeedDamping ) THEN
                 Relaxation(iA) = Relaxation(iA) + DampValA
                 Production(iA) = Production(iA) + ProdA * InvWA
-                AccProdB              = AccProdB              + ProdB
+                AccProdB       = AccProdB       + ProdB
               END IF
               IF ( NeedNative ) NativeSource(4) = NativeSource(4) + ( EnergyPerBin(iA) + EpB ) * CurrentValue
               IF ( NeedInventory ) THEN
@@ -1441,12 +1643,12 @@ CONTAINS
         IF ( .NOT. Enabled(iProc) ) CYCLE
         iDiag  = CollisionProcessIndexOf(iProc)
         IsPair = ( iFlav == iFlav_IMD )
-        DO iCh = 1, 2
-          iS1        = iCh
-          iS2        = MERGE( 5 - iCh, iCh + 2, IsPair )
-          ChargeSign = REAL( 3 - 2 * iCh, DP )
-          DO iE2 = 1, nEnergy
-            iB       = ( iS2 - 1 ) * nEnergy + iE2
+        DO iChiral = 1, 2
+          iS1        = iChiral
+          iS2        = MERGE( 5 - iChiral, iChiral + 2, IsPair )
+          ChargeSign = REAL( 3 - 2 * iChiral, DP )
+          DO iE2 = 1, nE_G
+            iB       = ( iS2 - 1 ) * nE_G + iE2
             PopB     = Occupations(iB)
             VacB     = ActualVacancies(iB)
             TB       = TargetValues(iB)
@@ -1459,10 +1661,10 @@ CONTAINS
             AccDampB = Zero
             AccProdB = Zero
 
-            DO iE1 = 1, nEnergy
-              iA   = ( iS1 - 1 ) * nEnergy + iE1
-              Gain = FlavorGain(iE1,iE2,iCh,iFlav)
-              Loss = FlavorLoss(iE1,iE2,iCh,iFlav)
+            DO iE1 = 1, nE_G
+              iA   = ( iS1 - 1 ) * nE_G + iE1
+              Gain = FlavorGain(iE1,iE2,iChiral,iFlav)
+              Loss = FlavorLoss(iE1,iE2,iChiral,iFlav)
               IF ( Gain < Zero .OR. Loss < Zero ) RETURN
 
               PopA   = Occupations(iA)
@@ -1554,26 +1756,26 @@ CONTAINS
 
     ! 5. Zeroth-angular-kernel flux damping and final family contraction
     IF ( NeedDamping ) AngularDamping = TotalDamping
-    DO iBin = 1, nBins
-      SourceFlux(:,iBin) = -TotalDamping(iBin) * Flux(:,iBin)
+    DO iES = 1, nES
+      SourceFlux(:,iES) = -TotalDamping(iES) * Flux(:,iES)
       IF ( NeedProcessDiag ) THEN
         DO iDiag = 1, nC
-          ProcessAngularOpacity = SigmaByProcess(iBin,iDiag)
-          IF ( iDiag == iC_EmAb ) ProcessAngularOpacity = ProcessAngularOpacity + Chi(iBin)
+          ProcessAngularOpacity = SigmaByProcess(iES,iDiag)
+          IF ( iDiag == iC_EmAb ) ProcessAngularOpacity = ProcessAngularOpacity + Chi(iES)
           SourceByProcess(5:7,iDiag) = SourceByProcess(5:7,iDiag) &
-            - EnergyWeights(iBin) * ProcessAngularOpacity * Flux(:,iBin)
-          SpectralSourceByProcess(2:4,iBin,iDiag) = &
-            SpectralSourceByProcess(2:4,iBin,iDiag) - ProcessAngularOpacity * Flux(:,iBin)
+            - EnergyWeights(iES) * ProcessAngularOpacity * Flux(:,iES)
+          SpectralSourceByProcess(2:4,iES,iDiag) = &
+            SpectralSourceByProcess(2:4,iES,iDiag) - ProcessAngularOpacity * Flux(:,iES)
         END DO
       END IF
       DO iComp = 1, 3
         IF ( NeedNative ) THEN
           NativeSource(4+iComp) = NativeSource(4+iComp) &
-            + EnergyWeights(iBin) * SourceFlux(iComp,iBin)
+            + EnergyWeights(iES) * SourceFlux(iComp,iES)
         END IF
         IF ( NeedInventory ) THEN
           SourceInventory(4+iComp) = SourceInventory(4+iComp) &
-            + EnergyWeights(iBin) * TotalDamping(iBin) * ABS( Flux(iComp,iBin) )
+            + EnergyWeights(iES) * TotalDamping(iES) * ABS( Flux(iComp,iES) )
         END IF
       END DO
     END DO
@@ -1772,38 +1974,38 @@ CONTAINS
 
 
   SUBROUTINE ComputeInitialRadiationNorm &
-    ( nEnergy, nSpecies, NumberWeights, InitialResidual, InitialDamping, InitialRadiationNorm, Error )
+    ( nE_G, nSpecies, NumberWeights, InitialResidual, InitialDamping, InitialRadiationNorm, Error )
     ! sec:acceptanceexact: freeze N_s^in = max_j || sqrt(W)*R_j/d_j || per species.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)  :: nEnergy, nSpecies
+    INTEGER,  INTENT(in)  :: nE_G, nSpecies
     REAL(DP), INTENT(in)  :: NumberWeights(:), InitialResidual(:,:), InitialDamping(:,:)
     REAL(DP), INTENT(out) :: InitialRadiationNorm(6)
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: Weighted(nMaxStackBins), NormValue
-    INTEGER  :: nBins, iSpecies, iField, iFirst, iLast
+    INTEGER  :: nES, iS, iField, iFirst, iLast
 
     Error                = 1
     InitialRadiationNorm = Zero
-    IF ( nEnergy < 1 .OR. nEnergy > nMaxStackBins .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) RETURN
-    nBins = nEnergy * nSpecies
-    IF ( SIZE( NumberWeights ) /= nBins .OR. SIZE( InitialResidual, 1 ) /= 4 .OR. SIZE( InitialResidual, 2 ) /= nBins &
-         .OR. SIZE( InitialDamping, 1 ) /= 4 .OR. SIZE( InitialDamping, 2 ) /= nBins ) RETURN
+    IF ( nE_G < 1 .OR. nE_G > nMaxStackBins .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) RETURN
+    nES = nE_G * nSpecies
+    IF ( SIZE( NumberWeights ) /= nES .OR. SIZE( InitialResidual, 1 ) /= 4 .OR. SIZE( InitialResidual, 2 ) /= nES &
+         .OR. SIZE( InitialDamping, 1 ) /= 4 .OR. SIZE( InitialDamping, 2 ) /= nES ) RETURN
     IF ( .NOT. ALL( IsFiniteDP( NumberWeights ) ) .OR. .NOT. ALL( IsFiniteDP( InitialDamping ) ) ) RETURN
     IF ( ANY( NumberWeights <= Zero ) .OR. ANY( InitialDamping < One ) ) RETURN
 
-    DO iSpecies = 1, nSpecies
-      iFirst = ( iSpecies - 1 ) * nEnergy + 1
-      iLast  = iSpecies * nEnergy
+    DO iS = 1, nSpecies
+      iFirst = ( iS - 1 ) * nE_G + 1
+      iLast  = iS * nE_G
       DO iField = 1, 4
         CALL ComputeAcceptanceNorm( NumberWeights(iFirst:iLast), InitialResidual(iField,iFirst:iLast), &
-                                    InitialDamping(iField,iFirst:iLast), Weighted(1:nEnergy), NormValue, Error )
+                                    InitialDamping(iField,iFirst:iLast), Weighted(1:nE_G), NormValue, Error )
         IF ( Error /= 0 ) RETURN
-        InitialRadiationNorm(iSpecies) = MAX( InitialRadiationNorm(iSpecies), NormValue )
+        InitialRadiationNorm(iS) = MAX( InitialRadiationNorm(iS), NormValue )
       END DO
     END DO
     Error = 0
@@ -1811,7 +2013,7 @@ CONTAINS
 
 
   SUBROUTINE CheckAcceptance_TwoMoment_OrderV &
-    ( nEnergy, nSpecies, Cap, NumberWeights, InitialRadiationNorm, &
+    ( nE_G, nSpecies, Cap, NumberWeights, InitialRadiationNorm, &
       Occupations, Flux, Beta, Composition, IncomingComposition, ActiveComposition, &
       RadiationResidual, Conservation, TauConservation, MatterSource, &
       ConservationInventory, MatterSourceInventory, Damping, Rtol, SourceTolerance, &
@@ -1824,7 +2026,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)  :: nEnergy, nSpecies
+    INTEGER,  INTENT(in)  :: nE_G, nSpecies
     REAL(DP), INTENT(in)  :: Cap, NumberWeights(:), InitialRadiationNorm(6)
     REAL(DP), INTENT(in)  :: Occupations(:), Flux(:,:), Beta(3), Composition(2), IncomingComposition(2)
     LOGICAL,  INTENT(in)  :: ActiveComposition(2)
@@ -1839,7 +2041,7 @@ CONTAINS
 
     REAL(DP) :: HFull(7), GFull(7), SourceScale(7), PopNorm, MomentumScale
     REAL(DP) :: Weighted(nMaxStackBins), UnitValues(nMaxStackBins)
-    INTEGER  :: nBins, nFamilies, nMoments, iRow, iBin, iField, iSpecies, iFirst, iLast, RowIndex(7)
+    INTEGER  :: nES, nFamilies, nMoments, iRow, iES, iField, iS, iFirst, iLast, RowIndex(7)
 
     Accepted             = .FALSE.
     RadiationTest        = 0
@@ -1853,22 +2055,22 @@ CONTAINS
     SourceScaleOut       = Zero
     Error                = 1
 
-    IF ( nEnergy < 1 .OR. nEnergy > nMaxStackBins .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) RETURN
-    nBins     = nEnergy * nSpecies
+    IF ( nE_G < 1 .OR. nE_G > nMaxStackBins .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) RETURN
+    nES     = nE_G * nSpecies
     nFamilies = nSpecies / 2
     nMoments  = nFamilies + 4
 
-    IF ( SIZE( NumberWeights ) /= nBins .OR. SIZE( Occupations ) /= nBins &
-         .OR. SIZE( Flux, 1 ) /= 3 .OR. SIZE( Flux, 2 ) /= nBins &
-         .OR. SIZE( RadiationResidual, 1 ) /= 4 .OR. SIZE( RadiationResidual, 2 ) /= nBins &
-         .OR. SIZE( Damping, 1 ) /= 4 .OR. SIZE( Damping, 2 ) /= nBins ) RETURN
+    IF ( SIZE( NumberWeights ) /= nES .OR. SIZE( Occupations ) /= nES &
+         .OR. SIZE( Flux, 1 ) /= 3 .OR. SIZE( Flux, 2 ) /= nES &
+         .OR. SIZE( RadiationResidual, 1 ) /= 4 .OR. SIZE( RadiationResidual, 2 ) /= nES &
+         .OR. SIZE( Damping, 1 ) /= 4 .OR. SIZE( Damping, 2 ) /= nES ) RETURN
     IF ( Rtol <= Zero .OR. SourceTolerance <= Zero .OR. .NOT. ( ComputeFluxNorm_Scalar( Beta ) < One ) ) RETURN
     IF ( ActiveComposition(2) .AND. nFamilies < 2 ) RETURN
     IF ( .NOT. ALL( Occupations >= Zero .AND. Occupations <= Cap ) .OR. .NOT. ALL( Damping >= One ) ) RETURN
 
-    DO iBin = 1, nBins
-      IF ( ANY( ABS( Flux(:,iBin) ) > Occupations(iBin) ) ) RETURN
-      IF ( .NOT. ( ComputeFluxNorm_Scalar( Flux(:,iBin) ) <= Occupations(iBin) ) ) RETURN
+    DO iES = 1, nES
+      IF ( ANY( ABS( Flux(:,iES) ) > Occupations(iES) ) ) RETURN
+      IF ( .NOT. ( ComputeFluxNorm_Scalar( Flux(:,iES) ) <= Occupations(iES) ) ) RETURN
     END DO
     IF ( ANY( ConservationInventory < Zero ) .OR. ANY( MatterSourceInventory < Zero ) ) RETURN
 
@@ -1890,28 +2092,28 @@ CONTAINS
     RowIndex(nFamilies+3) = 6
     RowIndex(nFamilies+4) = 7
 
-    UnitValues(1:nEnergy) = One
-    DO iSpecies = 1, nSpecies
-      iFirst = ( iSpecies - 1 ) * nEnergy + 1
-      iLast  = iSpecies * nEnergy
+    UnitValues(1:nE_G) = One
+    DO iS = 1, nSpecies
+      iFirst = ( iS - 1 ) * nE_G + 1
+      iLast  = iS * nE_G
       CALL ComputeAcceptanceNorm( NumberWeights(iFirst:iLast), Occupations(iFirst:iLast), &
-                                  UnitValues(1:nEnergy), Weighted(1:nEnergy), PopNorm, Error )
+                                  UnitValues(1:nE_G), Weighted(1:nE_G), PopNorm, Error )
       IF ( Error /= 0 ) RETURN
-      SpeciesScale(iSpecies) = MAX( PopNorm, 0.01_DP * InitialRadiationNorm(iSpecies) )
+      SpeciesScale(iS) = MAX( PopNorm, 0.01_DP * InitialRadiationNorm(iS) )
       DO iField = 1, 4
         CALL ComputeAcceptanceNorm( NumberWeights(iFirst:iLast), RadiationResidual(iField,iFirst:iLast), &
-                                    Damping(iField,iFirst:iLast), Weighted(1:nEnergy), &
-                                    RadiationNorm(iField,iSpecies), Error )
+                                    Damping(iField,iFirst:iLast), Weighted(1:nE_G), &
+                                    RadiationNorm(iField,iS), Error )
         IF ( Error /= 0 ) RETURN
-        CALL CompareAcceptance( RadiationNorm(iField,iSpecies), SpeciesScale(iSpecies), &
-                                Rtol, Zero, RadiationTest(iField,iSpecies), Error )
+        CALL CompareAcceptance( RadiationNorm(iField,iS), SpeciesScale(iS), &
+                                Rtol, Zero, RadiationTest(iField,iS), Error )
         IF ( Error /= 0 ) RETURN
       END DO
     END DO
 
     DO iRow = 1, nMoments
-      iBin = RowIndex(iRow)
-      CALL CheckConservation( HFull(iBin), ConservationInventory(iBin), ConservationTest(iBin), Error )
+      iES = RowIndex(iRow)
+      CALL CheckConservation( HFull(iES), ConservationInventory(iES), ConservationTest(iES), Error )
       IF ( Error /= 0 ) RETURN
     END DO
 
