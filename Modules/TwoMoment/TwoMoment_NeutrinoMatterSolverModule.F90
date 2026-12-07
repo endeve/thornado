@@ -3211,9 +3211,9 @@ CONTAINS
       iWork_SourceEvaluations, iWork_NumberBlockSolves, &
       iWork_AdmissibilityProbes, iWork_AdmissibilityRejections, &
       iTime_Source, iTime_NumberBlock, iTime_Admissibility, &
-      InitializeBalancedSolverStorage, SetBalancedSlotInput, SetBalancedSlotBin, &
-      GetBalancedSlotResult, GetBalancedSlotBin, GetBalancedSlotProcessSource, &
-      SolveNeutrinoMatterCoupling_Balanced_Batch, SolveNeutrinoMatterCoupling_Balanced_Slot
+      InitializeBalancedSolverStorage, SetBalancedPointInput, SetBalancedNodeMoments, &
+      GetBalancedPointResult, GetBalancedNodeMoments, GetBalancedPointProcessSource, &
+      SolveNeutrinoMatterCoupling_Balanced_Batch, SolveNeutrinoMatterCoupling_Balanced_Point
     REAL(DP), INTENT(in) :: dt, G1(:), G2(:), G3(:)
     REAL(DP), INTENT(inout) :: Dnu(:,:,:), I1(:,:,:), I2(:,:,:), I3(:,:,:), V1(:), V2(:), V3(:)
     REAL(DP), INTENT(inout) :: D(:), T(:), Ye(:), Ym(:), E(:), Nnu(:,:,:), F1(:,:,:), F2(:,:,:), F3(:,:,:)
@@ -3225,23 +3225,23 @@ CONTAINS
 
     REAL(DP) :: StageEnergy(nDOFE,nE_G/nDOFE), Couplings(2,nSpecies), NuPairCouplings(2,nSpecies)
     REAL(DP) :: EnergyFraction(nE_G), Widths(nE_G/nDOFE), LogEVal
-    INTEGER  :: EnergyCell(nE_G), TableEnergyCount, nE, nFaces, nES, nX_P, HistLen
+    INTEGER  :: EnergyElement(nE_G), TableEnergyCount, nE, nFaces, nES, nX_P, M_History
     INTEGER  :: MaxUpdates, MaxCoeffEvals, MaxCorrections, MaxRecoveryIters
     REAL(DP) :: MaxWallTime, VMaxLim
     LOGICAL  :: UseTables(5), HaveCouplingMask
 
     ! Per-point scalar/small-vector locals (zero large arrays on GPU/CPU stack).
     INTEGER(INT64) :: StartTick, TickRate
-    INTEGER  :: iN_X, iX, iN_E, iS, iES, iE, iComp, iProc, iGrp, iFamily, iRw, Error
+    INTEGER  :: iN_X, iX, iN_E, iS, iES, iE, iComponent, iProcess, iGroup, iFamily, iRow, Error
     INTEGER  :: MPIError, ProcessRank, Loc_LeptonNumber(nSpecies)
     LOGICAL  :: Enabled(9), EmAbECIso(4), ActiveMatter(6), BoundMuonPt, Accepted
     INTEGER  :: StatusCode, OpCode, ReasonCode, WorkCounts(nWorkCounts)
     REAL(DP) :: WorkSeconds(nWorkTimers), Roots(3), V_In(3)
     REAL(DP) :: T_Out, Ye_Out, Ym_Out, E_Out, V_Out(3), MatterTransfer(6)
-    REAL(DP) :: LimitingMoments(7), InitRadNorm(6), FirstRadScale(6), FamSrc(3)
-    REAL(DP) :: SpScale(6), RadNorm(4,6), ConsRes(7), ConsScale(7), SrcRes(7), SrcScale(7)
+    REAL(DP) :: LimitingMoments(7), InitRadNorm(6), FirstRadScale(6), FamilySource(3)
+    REAL(DP) :: SpScale(6), RadNorm(4,6), ConservationResidual(7), ConsScale(7), SourceResidual(7), SrcScale(7)
     REAL(DP) :: SrcByProc(7,nC), OccOut, FluxOut(3), DepOut, TotNatInc(4), NatInOut(4)
-    REAL(DP) :: ChiVal, Denom, Charge, Beta(3), Vel(3), RadSrc(4), MatRate(nQ)
+    REAL(DP) :: ChiVal, Denom, Charge, Beta(3), Vel(3), RadSrc(4), MatterRate(nQ)
     INTEGER  :: RadTest(4,6), ConsTest(7), SrcTest(7)
 
     ! Failure capture (host-only diagnostic dump; zero derived types).
@@ -3381,9 +3381,9 @@ CONTAINS
     NuPairCouplings(2,:) = C2_NuPair(1:nSpecies)
     DO iN_E = 1, nE_G
       LogEVal             = LOG10( E_N(iN_E) / MeV )
-      EnergyCell(iN_E)     = Index1D( LogEVal, LogEs_T, SIZE( LogEs_T ) )
-      EnergyFraction(iN_E) = ( LogEVal - LogEs_T(EnergyCell(iN_E)) ) &
-                            / ( LogEs_T(EnergyCell(iN_E)+1) - LogEs_T(EnergyCell(iN_E)) )
+      EnergyElement(iN_E)     = Index1D( LogEVal, LogEs_T, SIZE( LogEs_T ) )
+      EnergyFraction(iN_E) = ( LogEVal - LogEs_T(EnergyElement(iN_E)) ) &
+                            / ( LogEs_T(EnergyElement(iN_E)+1) - LogEs_T(EnergyElement(iN_E)) )
     END DO
     nE  = nE_G / nDOFE
     nFaces = SIZE( InterpMat_E, 1 )
@@ -3392,7 +3392,7 @@ CONTAINS
     END DO
     StageEnergy      = RESHAPE( E_N, [ nDOFE, nE ] )
     nES       = nE_G * nSpecies
-    HistLen          = MAX( 1, M_inner )
+    M_History          = MAX( 1, M_inner )
     Loc_LeptonNumber = LeptonNumber(1:nSpecies)
     HaveCouplingMask = PRESENT( CouplingMask )
 
@@ -3412,7 +3412,7 @@ CONTAINS
       ( nE_G, nSpecies, nDOFE, nE, nFaces, nX_P, &
         StageEnergy, WeightsE, InterpMat_E, W2_N, Couplings, NuPairCouplings, &
         UseGeneralNES, UseTables, NNS_ApplyWeakMagnetism, NNS_ApplyManyBodyCorrection, &
-        EnergyCell, EnergyFraction, Widths / MeV, Error )
+        EnergyElement, EnergyFraction, Widths / MeV, Error )
     IF ( Error /= 0 ) THEN
       FailedStatusCode = Error
       FailedOpCode     = iOp_Init
@@ -3422,7 +3422,7 @@ CONTAINS
     END IF
 
     CALL InitializeBalancedSolverStorage &
-      ( nE_G, nSpecies, HistLen, nX_P, ComputeCollisionChecks, Error )
+      ( nE_G, nSpecies, M_History, nX_P, ComputeCollisionChecks, Error )
     IF ( Error /= 0 ) THEN
       FailedStatusCode = Error
       FailedOpCode     = iOp_Init
@@ -3501,13 +3501,13 @@ CONTAINS
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
       !$OMP FIRSTPRIVATE( iBatchStart, nX_B, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
       !$OMP               Loc_BoundMuon, Loc_CollectChecks ) &
-      !$OMP PRIVATE( iN_X, iN_E, iS, iES, iComp, Roots, Enabled, EmAbECIso, ActiveMatter, &
+      !$OMP PRIVATE( iN_X, iN_E, iS, iES, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
       !$OMP          BoundMuonPt, V_In )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( iBatchStart, nX_B, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
       !$ACC               Loc_BoundMuon, Loc_CollectChecks ) &
-      !$ACC PRIVATE( iN_X, iN_E, iS, iES, iComp, Roots, Enabled, EmAbECIso, ActiveMatter, &
+      !$ACC PRIVATE( iN_X, iN_E, iS, iES, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
       !$ACC          BoundMuonPt, V_In ) &
       !$ACC PRESENT( Opacity_Mask, MatterSource_Mask, D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$ACC          Dnu, I1, I2, I3, Nnu, F1, F2, F3, W2_S, W3_S, &
@@ -3554,7 +3554,7 @@ CONTAINS
         EmAbECIso(4) = Opacity_Mask(iOp_Iso,iN_X)
 
         IF ( .NOT. MatterSource_Mask(iEf,iN_X) ) THEN
-          CALL SetBalancedSlotInput &
+          CALL SetBalancedPointInput &
             ( iX, .FALSE., Zero, Zero, Zero, Zero, Zero, [ Zero, Zero, Zero ], &
               [ .FALSE., .FALSE., .FALSE., .FALSE., .FALSE., .FALSE. ], &
               Enabled, EmAbECIso, .FALSE. )
@@ -3568,7 +3568,7 @@ CONTAINS
           FailInt(3,iN_X)  = iReason_MuonMethod
           FailReal(:,iN_X) = Zero
           FailedFlag(iN_X) = 1
-          CALL SetBalancedSlotInput &
+          CALL SetBalancedPointInput &
             ( iX, .FALSE., Zero, Zero, Zero, Zero, Zero, [ Zero, Zero, Zero ], &
               [ .FALSE., .FALSE., .FALSE., .FALSE., .FALSE., .FALSE. ], &
               Enabled, EmAbECIso, .FALSE. )
@@ -3589,21 +3589,21 @@ CONTAINS
         ActiveMatter(6) = MatterSource_Mask(iV3,iN_X)
         BoundMuonPt     = Loc_BoundMuon .AND. ( EmAbECIso(2) .OR. Enabled(iProc_IMD) )
 
-        DO iComp = 1, 3
-          IF ( V_In(iComp) /= Zero ) CYCLE
-          ! Exact Minerbo symmetry: when V_In(iComp) == 0, G_i = I_i * (1 + chi_c * (V.h))
+        DO iComponent = 1, 3
+          IF ( V_In(iComponent) /= Zero ) CYCLE
+          ! Exact Minerbo symmetry: when V_In(iComponent) == 0, G_i = I_i * (1 + chi_c * (V.h))
           ! with 1 + chi_c * (V.h) > 0 strictly, so F_i == 0 iff I_i == 0.
-          IF ( iComp == 1 ) THEN
+          IF ( iComponent == 1 ) THEN
             IF ( ANY( F1(:,:,iN_X) /= Zero ) ) CYCLE
-          ELSE IF ( iComp == 2 ) THEN
+          ELSE IF ( iComponent == 2 ) THEN
             IF ( ANY( F2(:,:,iN_X) /= Zero ) ) CYCLE
           ELSE
             IF ( ANY( F3(:,:,iN_X) /= Zero ) ) CYCLE
           END IF
-          ActiveMatter(iComp+3) = .FALSE.
+          ActiveMatter(iComponent+3) = .FALSE.
         END DO
 
-        CALL SetBalancedSlotInput &
+        CALL SetBalancedPointInput &
           ( iX, .TRUE., D(iN_X), T(iN_X), Ye(iN_X), Ym(iN_X), E(iN_X), V_In, &
             ActiveMatter, Enabled, EmAbECIso, BoundMuonPt )
 
@@ -3611,13 +3611,13 @@ CONTAINS
           DO iN_E = 1, Loc_nE_G
             iES = ( iS - 1 ) * Loc_nE_G + iN_E
             IF ( Loc_dt > Zero ) THEN
-              CALL SetBalancedSlotBin &
+              CALL SetBalancedNodeMoments &
                 ( iX, iES, &
                   Nnu(iN_E,iS,iN_X), F1(iN_E,iS,iN_X)/Roots(1), F2(iN_E,iS,iN_X)/Roots(2), F3(iN_E,iS,iN_X)/Roots(3), &
                   Nnu(iN_E,iS,iN_X), F1(iN_E,iS,iN_X)/Roots(1), F2(iN_E,iS,iN_X)/Roots(2), F3(iN_E,iS,iN_X)/Roots(3), &
                   AtomicMassUnit * W2_S(iN_E) / D(iN_X), W3_S(iN_E) / D(iN_X) )
             ELSE
-              CALL SetBalancedSlotBin &
+              CALL SetBalancedNodeMoments &
                 ( iX, iES, &
                   Nnu(iN_E,iS,iN_X), F1(iN_E,iS,iN_X)/Roots(1), F2(iN_E,iS,iN_X)/Roots(2), F3(iN_E,iS,iN_X)/Roots(3), &
                   Dnu(iN_E,iS,iN_X), Roots(1)*I1(iN_E,iS,iN_X), Roots(2)*I2(iN_E,iS,iN_X), Roots(3)*I3(iN_E,iS,iN_X), &
@@ -3639,25 +3639,25 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
       !$OMP FIRSTPRIVATE( iBatchStart, nX_B, Loc_nE_G, Loc_nSpecies, Loc_dt, Loc_CollectChecks ) &
-      !$OMP PRIVATE( iN_X, iN_E, iS, iES, iProc, iGrp, iFamily, iRw, &
+      !$OMP PRIVATE( iN_X, iN_E, iS, iES, iProcess, iGroup, iFamily, iRow, &
       !$OMP          Roots, EmAbECIso, Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
       !$OMP          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
-      !$OMP          LimitingMoments, InitRadNorm, FirstRadScale, FamSrc, &
-      !$OMP          SpScale, RadNorm, RadTest, ConsRes, ConsScale, ConsTest, &
-      !$OMP          SrcRes, SrcScale, SrcTest, SrcByProc, &
+      !$OMP          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
+      !$OMP          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
+      !$OMP          SourceResidual, SrcScale, SrcTest, SrcByProc, &
       !$OMP          OccOut, FluxOut, DepOut, TotNatInc, NatInOut, &
-      !$OMP          ChiVal, Denom, Charge, Beta, Vel, RadSrc, MatRate )
+      !$OMP          ChiVal, Denom, Charge, Beta, Vel, RadSrc, MatterRate )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( iBatchStart, nX_B, Loc_nE_G, Loc_nSpecies, Loc_dt, Loc_CollectChecks ) &
-      !$ACC PRIVATE( iN_X, iN_E, iS, iES, iProc, iGrp, iFamily, iRw, &
+      !$ACC PRIVATE( iN_X, iN_E, iS, iES, iProcess, iGroup, iFamily, iRow, &
       !$ACC          Roots, EmAbECIso, Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
       !$ACC          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
-      !$ACC          LimitingMoments, InitRadNorm, FirstRadScale, FamSrc, &
-      !$ACC          SpScale, RadNorm, RadTest, ConsRes, ConsScale, ConsTest, &
-      !$ACC          SrcRes, SrcScale, SrcTest, SrcByProc, &
+      !$ACC          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
+      !$ACC          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
+      !$ACC          SourceResidual, SrcScale, SrcTest, SrcByProc, &
       !$ACC          OccOut, FluxOut, DepOut, TotNatInc, NatInOut, &
-      !$ACC          ChiVal, Denom, Charge, Beta, Vel, RadSrc, MatRate ) &
+      !$ACC          ChiVal, Denom, Charge, Beta, Vel, RadSrc, MatterRate ) &
       !$ACC PRESENT( Opacity_Mask, MatterSource_Mask, D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$ACC          Dnu, I1, I2, I3, Nnu, F1, F2, F3, W2_S, W3_S, &
       !$ACC          IterInner, IterOuter, FinalInner, FinalOuter, &
@@ -3670,12 +3670,12 @@ CONTAINS
         IF ( .NOT. MatterSource_Mask(iEf,iN_X) ) CYCLE
         IF ( FailedFlag(iN_X) /= 0 ) CYCLE
 
-        CALL GetBalancedSlotResult &
+        CALL GetBalancedPointResult &
           ( iX, Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
             T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
-            LimitingMoments, InitRadNorm, FirstRadScale, FamSrc, &
-            SpScale, RadNorm, RadTest, ConsRes, ConsScale, ConsTest, &
-            SrcRes, SrcScale, SrcTest, SrcByProc )
+            LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
+            SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
+            SourceResidual, SrcScale, SrcTest, SrcByProc )
 
         IF ( StatusCode /= 0 .OR. .NOT. Accepted ) THEN
           FailInt(1,iN_X)                          = StatusCode
@@ -3687,9 +3687,9 @@ CONTAINS
           DO iS = 1, 6
             FailReal(4*(iS-1)+1:4*iS, iN_X) = RadNorm(:,iS)
           END DO
-          FailReal(25:31,iN_X) = ConsRes
+          FailReal(25:31,iN_X) = ConservationResidual
           FailReal(32:38,iN_X) = ConsScale
-          FailReal(39:45,iN_X) = SrcRes
+          FailReal(39:45,iN_X) = SourceResidual
           FailReal(46:52,iN_X) = SrcScale
           FailedFlag(iN_X)     = 2
           CYCLE
@@ -3717,31 +3717,32 @@ CONTAINS
           Beta = V_Out
           Vel  = SpeedOfLight * Beta / Roots
           AcceptedCollisionLeptonSource(:,:,iN_X) = D(iN_X) / AtomicMassUnit * SrcByProc(1:3,:)
-          DO iProc = 1, nC
+          DO iProcess = 1, nC
             DO iS = 1, Loc_nSpecies
-              MatRate = Zero
+              MatterRate = Zero
               Charge  = REAL( Loc_LeptonNumber(iS), DP )
               iFamily    = ( iS + 1 ) / 2
               DO iN_E = 1, Loc_nE_G
                 iES = ( iS - 1 ) * Loc_nE_G + iN_E
-                CALL GetBalancedSlotProcessSource( iX, iES, iProc, RadSrc )
-                IF ( iFamily == 1 ) MatRate(iQ_Le) = MatRate(iQ_Le) - Charge * W2_S(iN_E) * RadSrc(1)
-                IF ( iFamily == 2 ) MatRate(iQ_Lm) = MatRate(iQ_Lm) - Charge * W2_S(iN_E) * RadSrc(1)
-                MatRate(iQ_E) = MatRate(iQ_E) - W3_S(iN_E) * ( RadSrc(1) + DOT_PRODUCT( Beta, RadSrc(2:4) ) )
-                MatRate(iQ_M1:iQ_M3) = MatRate(iQ_M1:iQ_M3) - ( W3_S(iN_E) * Roots ) * ( RadSrc(2:4) + Beta * RadSrc(1) )
+                CALL GetBalancedPointProcessSource( iX, iES, iProcess, RadSrc )
+                IF ( iFamily == 1 ) MatterRate(iQ_Le) = MatterRate(iQ_Le) - Charge * W2_S(iN_E) * RadSrc(1)
+                IF ( iFamily == 2 ) MatterRate(iQ_Lm) = MatterRate(iQ_Lm) - Charge * W2_S(iN_E) * RadSrc(1)
+                MatterRate(iQ_E) = MatterRate(iQ_E) - W3_S(iN_E) * ( RadSrc(1) + DOT_PRODUCT( Beta, RadSrc(2:4) ) )
+                MatterRate(iQ_M1:iQ_M3) = MatterRate(iQ_M1:iQ_M3) - ( W3_S(iN_E) * Roots ) * ( RadSrc(2:4) + Beta * RadSrc(1) )
               END DO
-              MatRate(iQ_H) = MatRate(iQ_E) - DOT_PRODUCT( Vel, MatRate(iQ_M1:iQ_M3) )
-              AcceptedCollisionSource(:,1+iS,iN_X) = AcceptedCollisionSource(:,1+iS,iN_X) + MatRate
-              AcceptedCollisionSource(:,1+Loc_nSpecies+iProc,iN_X) = AcceptedCollisionSource(:,1+Loc_nSpecies+iProc,iN_X) + MatRate
+              MatterRate(iQ_H) = MatterRate(iQ_E) - DOT_PRODUCT( Vel, MatterRate(iQ_M1:iQ_M3) )
+              AcceptedCollisionSource(:,1+iS,iN_X) = AcceptedCollisionSource(:,1+iS,iN_X) + MatterRate
+              AcceptedCollisionSource(:,1+Loc_nSpecies+iProcess,iN_X) = AcceptedCollisionSource(:,1+Loc_nSpecies+iProcess, &
+                iN_X) + MatterRate
             END DO
-            AcceptedCollisionSource(iQ_Le,1+Loc_nSpecies+iProc,iN_X) = -AcceptedCollisionLeptonSource(1,iProc,iN_X)
-            AcceptedCollisionSource(iQ_Lm,1+Loc_nSpecies+iProc,iN_X) = -AcceptedCollisionLeptonSource(2,iProc,iN_X)
+            AcceptedCollisionSource(iQ_Le,1+Loc_nSpecies+iProcess,iN_X) = -AcceptedCollisionLeptonSource(1,iProcess,iN_X)
+            AcceptedCollisionSource(iQ_Lm,1+Loc_nSpecies+iProcess,iN_X) = -AcceptedCollisionLeptonSource(2,iProcess,iN_X)
           END DO
-          DO iGrp = 2, 1 + Loc_nSpecies
-            AcceptedCollisionSource(:,1,iN_X) = AcceptedCollisionSource(:,1,iN_X) + AcceptedCollisionSource(:,iGrp,iN_X)
+          DO iGroup = 2, 1 + Loc_nSpecies
+            AcceptedCollisionSource(:,1,iN_X) = AcceptedCollisionSource(:,1,iN_X) + AcceptedCollisionSource(:,iGroup,iN_X)
           END DO
-          AcceptedCollisionSource(iQ_Le,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamSrc(1)
-          AcceptedCollisionSource(iQ_Lm,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamSrc(2)
+          AcceptedCollisionSource(iQ_Le,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamilySource(1)
+          AcceptedCollisionSource(iQ_Lm,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamilySource(2)
         END IF
 
         T(iN_X)  = T_Out
@@ -3766,21 +3767,22 @@ CONTAINS
         END DO
 
         IF ( Loc_CollectChecks ) THEN
-          MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * SrcRes(1) / Loc_dt
-          MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * SrcRes(2) / Loc_dt
-          MatterResidual(iQ_E, iN_X) = -D(iN_X) * SrcRes(4) / Loc_dt
-          MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * SrcRes(5) / Loc_dt
-          MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * SrcRes(6) / Loc_dt
-          MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * SrcRes(7) / Loc_dt
+          MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * SourceResidual(1) / Loc_dt
+          MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * SourceResidual(2) / Loc_dt
+          MatterResidual(iQ_E, iN_X) = -D(iN_X) * SourceResidual(4) / Loc_dt
+          MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * SourceResidual(5) / Loc_dt
+          MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * SourceResidual(6) / Loc_dt
+          MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * SourceResidual(7) / Loc_dt
           MatterResidual(iQ_H, iN_X) = MatterResidual(iQ_E,iN_X) - V1(iN_X) * MatterResidual(iQ_M1,iN_X) &
                                          - V2(iN_X) * MatterResidual(iQ_M2,iN_X) &
                                          - V3(iN_X) * MatterResidual(iQ_M3,iN_X)
-          DO iRw = 1, Loc_nSpecies / 2
-            FlavorCheck(iRw,iLFC_CollisionSource,iN_X) = D(iN_X) / AtomicMassUnit * FamSrc(iRw)
-            IF ( iRw > 2 ) CYCLE
-            FlavorCheck(iRw,iLFC_RawMap,iN_X) = D(iN_X) / AtomicMassUnit * ( MatterTransfer(iRw) - SrcRes(iRw) ) / Loc_dt
-            FlavorCheck(iRw,iLFC_EquationResidual,iN_X) = D(iN_X) / AtomicMassUnit * ( ConsRes(iRw) + SrcRes(iRw) ) / Loc_dt
-            FlavorCheck(iRw,iLFC_FixedPointResidual,iN_X) = -FlavorCheck(iRw,iLFC_EquationResidual,iN_X)
+          DO iRow = 1, Loc_nSpecies / 2
+            FlavorCheck(iRow,iLFC_CollisionSource,iN_X) = D(iN_X) / AtomicMassUnit * FamilySource(iRow)
+            IF ( iRow > 2 ) CYCLE
+            FlavorCheck(iRow,iLFC_RawMap,iN_X) = D(iN_X) / AtomicMassUnit * ( MatterTransfer(iRow) - SourceResidual(iRow) ) / Loc_dt
+            FlavorCheck(iRow,iLFC_EquationResidual, &
+              iN_X) = D(iN_X) / AtomicMassUnit * ( ConservationResidual(iRow) + SourceResidual(iRow) ) / Loc_dt
+            FlavorCheck(iRow,iLFC_FixedPointResidual,iN_X) = -FlavorCheck(iRow,iLFC_EquationResidual,iN_X)
           END DO
         END IF
 
@@ -3792,7 +3794,7 @@ CONTAINS
         DO iS = 1, Loc_nSpecies
           DO iN_E = 1, Loc_nE_G
             iES = ( iS - 1 ) * Loc_nE_G + iN_E
-            CALL GetBalancedSlotBin( iX, iES, OccOut, FluxOut, DepOut, TotNatInc, NatInOut )
+            CALL GetBalancedNodeMoments( iX, iES, OccOut, FluxOut, DepOut, TotNatInc, NatInOut )
             ChiVal = GetAcceptedEmAbChi( iX, iN_E, iS, EmAbECIso(1), EmAbECIso(2) )
             AcceptedEmAbRate(iN_E,iS,iN_X)                = -ChiVal * DepOut
             Dnu(iN_E,iS,iN_X)                             = OccOut
@@ -3812,19 +3814,19 @@ CONTAINS
 #else
     ! --- CPU single-parallel-region execution: 1 thread-local slot per OpenMP thread ---
     ! Avoids micro-batch barriers, worst-point window stalls, and excess cache footprint
-    ! while invoking the exact same staged routines via SolveNeutrinoMatterCoupling_Balanced_Slot.
+    ! while invoking the exact same staged routines via SolveNeutrinoMatterCoupling_Balanced_Point.
     CALL SYSTEM_CLOCK( StartTick, TickRate )
 #if defined(THORNADO_OMP)
     !$OMP PARALLEL DO SCHEDULE(DYNAMIC, 4) &
-    !$OMP PRIVATE( iX, iN_E, iS, iES, iComp, iProc, iGrp, iFamily, iRw, &
+    !$OMP PRIVATE( iX, iN_E, iS, iES, iComponent, iProcess, iGroup, iFamily, iRow, &
     !$OMP          Roots, Enabled, EmAbECIso, ActiveMatter, BoundMuonPt, V_In, &
     !$OMP          Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
     !$OMP          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
-    !$OMP          LimitingMoments, InitRadNorm, FirstRadScale, FamSrc, &
-    !$OMP          SpScale, RadNorm, RadTest, ConsRes, ConsScale, ConsTest, &
-    !$OMP          SrcRes, SrcScale, SrcTest, SrcByProc, &
+    !$OMP          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
+    !$OMP          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
+    !$OMP          SourceResidual, SrcScale, SrcTest, SrcByProc, &
     !$OMP          OccOut, FluxOut, DepOut, TotNatInc, NatInOut, &
-    !$OMP          ChiVal, Denom, Charge, Beta, Vel, RadSrc, MatRate )
+    !$OMP          ChiVal, Denom, Charge, Beta, Vel, RadSrc, MatterRate )
 #endif
     DO iN_X = 1, Loc_nX_G
 #if defined(THORNADO_OMP)
@@ -3893,19 +3895,19 @@ CONTAINS
       ActiveMatter(6) = MatterSource_Mask(iV3,iN_X)
       BoundMuonPt     = Loc_BoundMuon .AND. ( EmAbECIso(2) .OR. Enabled(iProc_IMD) )
 
-      DO iComp = 1, 3
-        IF ( V_In(iComp) /= Zero ) CYCLE
-        IF ( iComp == 1 ) THEN
+      DO iComponent = 1, 3
+        IF ( V_In(iComponent) /= Zero ) CYCLE
+        IF ( iComponent == 1 ) THEN
           IF ( ANY( F1(:,:,iN_X) /= Zero ) ) CYCLE
-        ELSE IF ( iComp == 2 ) THEN
+        ELSE IF ( iComponent == 2 ) THEN
           IF ( ANY( F2(:,:,iN_X) /= Zero ) ) CYCLE
         ELSE
           IF ( ANY( F3(:,:,iN_X) /= Zero ) ) CYCLE
         END IF
-        ActiveMatter(iComp+3) = .FALSE.
+        ActiveMatter(iComponent+3) = .FALSE.
       END DO
 
-      CALL SetBalancedSlotInput &
+      CALL SetBalancedPointInput &
         ( iX, .TRUE., D(iN_X), T(iN_X), Ye(iN_X), Ym(iN_X), E(iN_X), V_In, &
           ActiveMatter, Enabled, EmAbECIso, BoundMuonPt )
 
@@ -3913,13 +3915,13 @@ CONTAINS
         DO iN_E = 1, Loc_nE_G
           iES = ( iS - 1 ) * Loc_nE_G + iN_E
           IF ( Loc_dt > Zero ) THEN
-            CALL SetBalancedSlotBin &
+            CALL SetBalancedNodeMoments &
               ( iX, iES, &
                 Nnu(iN_E,iS,iN_X), F1(iN_E,iS,iN_X)/Roots(1), F2(iN_E,iS,iN_X)/Roots(2), F3(iN_E,iS,iN_X)/Roots(3), &
                 Nnu(iN_E,iS,iN_X), F1(iN_E,iS,iN_X)/Roots(1), F2(iN_E,iS,iN_X)/Roots(2), F3(iN_E,iS,iN_X)/Roots(3), &
                 AtomicMassUnit * W2_S(iN_E) / D(iN_X), W3_S(iN_E) / D(iN_X) )
           ELSE
-            CALL SetBalancedSlotBin &
+            CALL SetBalancedNodeMoments &
               ( iX, iES, &
                 Nnu(iN_E,iS,iN_X), F1(iN_E,iS,iN_X)/Roots(1), F2(iN_E,iS,iN_X)/Roots(2), F3(iN_E,iS,iN_X)/Roots(3), &
                 Dnu(iN_E,iS,iN_X), Roots(1)*I1(iN_E,iS,iN_X), Roots(2)*I2(iN_E,iS,iN_X), Roots(3)*I3(iN_E,iS,iN_X), &
@@ -3928,7 +3930,7 @@ CONTAINS
         END DO
       END DO
 
-      CALL SolveNeutrinoMatterCoupling_Balanced_Slot &
+      CALL SolveNeutrinoMatterCoupling_Balanced_Point &
         ( iX, Loc_dt, Loc_Cap, Loc_Rtol, Loc_SrcTol, &
           Loc_TMin, Loc_TMax, Zero, One, -One, One, Loc_YpMin, Loc_YpMax, Loc_VMax, &
           .TRUE., Loc_CollectChecks, &
@@ -3936,12 +3938,12 @@ CONTAINS
           MaxUpdates, MaxCoeffEvals, MaxRecoveryIters, &
           MaxWallTime, StartTick, TickRate )
 
-      CALL GetBalancedSlotResult &
+      CALL GetBalancedPointResult &
         ( iX, Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
           T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
-          LimitingMoments, InitRadNorm, FirstRadScale, FamSrc, &
-          SpScale, RadNorm, RadTest, ConsRes, ConsScale, ConsTest, &
-          SrcRes, SrcScale, SrcTest, SrcByProc )
+          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
+          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
+          SourceResidual, SrcScale, SrcTest, SrcByProc )
 
       IF ( StatusCode /= 0 .OR. .NOT. Accepted ) THEN
         FailInt(1,iN_X)                             = StatusCode
@@ -3953,9 +3955,9 @@ CONTAINS
         DO iS = 1, 6
           FailReal(4*(iS-1)+1:4*iS, iN_X) = RadNorm(:,iS)
         END DO
-        FailReal(25:31,iN_X) = ConsRes
+        FailReal(25:31,iN_X) = ConservationResidual
         FailReal(32:38,iN_X) = ConsScale
-        FailReal(39:45,iN_X) = SrcRes
+        FailReal(39:45,iN_X) = SourceResidual
         FailReal(46:52,iN_X) = SrcScale
         FailedFlag(iN_X)     = 2
         CYCLE
@@ -3975,31 +3977,32 @@ CONTAINS
         Beta = V_Out
         Vel  = SpeedOfLight * Beta / Roots
         AcceptedCollisionLeptonSource(:,:,iN_X) = D(iN_X) / AtomicMassUnit * SrcByProc(1:3,:)
-        DO iProc = 1, nC
+        DO iProcess = 1, nC
           DO iS = 1, Loc_nSpecies
-            MatRate = Zero
+            MatterRate = Zero
             Charge  = REAL( Loc_LeptonNumber(iS), DP )
             iFamily = ( iS + 1 ) / 2
             DO iN_E = 1, Loc_nE_G
               iES = ( iS - 1 ) * Loc_nE_G + iN_E
-              CALL GetBalancedSlotProcessSource( iX, iES, iProc, RadSrc )
-              IF ( iFamily == 1 ) MatRate(iQ_Le) = MatRate(iQ_Le) - Charge * W2_S(iN_E) * RadSrc(1)
-              IF ( iFamily == 2 ) MatRate(iQ_Lm) = MatRate(iQ_Lm) - Charge * W2_S(iN_E) * RadSrc(1)
-              MatRate(iQ_E) = MatRate(iQ_E) - W3_S(iN_E) * ( RadSrc(1) + DOT_PRODUCT( Beta, RadSrc(2:4) ) )
-              MatRate(iQ_M1:iQ_M3) = MatRate(iQ_M1:iQ_M3) - ( W3_S(iN_E) * Roots ) * ( RadSrc(2:4) + Beta * RadSrc(1) )
+              CALL GetBalancedPointProcessSource( iX, iES, iProcess, RadSrc )
+              IF ( iFamily == 1 ) MatterRate(iQ_Le) = MatterRate(iQ_Le) - Charge * W2_S(iN_E) * RadSrc(1)
+              IF ( iFamily == 2 ) MatterRate(iQ_Lm) = MatterRate(iQ_Lm) - Charge * W2_S(iN_E) * RadSrc(1)
+              MatterRate(iQ_E) = MatterRate(iQ_E) - W3_S(iN_E) * ( RadSrc(1) + DOT_PRODUCT( Beta, RadSrc(2:4) ) )
+              MatterRate(iQ_M1:iQ_M3) = MatterRate(iQ_M1:iQ_M3) - ( W3_S(iN_E) * Roots ) * ( RadSrc(2:4) + Beta * RadSrc(1) )
             END DO
-            MatRate(iQ_H) = MatRate(iQ_E) - DOT_PRODUCT( Vel, MatRate(iQ_M1:iQ_M3) )
-            AcceptedCollisionSource(:,1+iS,iN_X) = AcceptedCollisionSource(:,1+iS,iN_X) + MatRate
-            AcceptedCollisionSource(:,1+Loc_nSpecies+iProc,iN_X) = AcceptedCollisionSource(:,1+Loc_nSpecies+iProc,iN_X) + MatRate
+            MatterRate(iQ_H) = MatterRate(iQ_E) - DOT_PRODUCT( Vel, MatterRate(iQ_M1:iQ_M3) )
+            AcceptedCollisionSource(:,1+iS,iN_X) = AcceptedCollisionSource(:,1+iS,iN_X) + MatterRate
+            AcceptedCollisionSource(:,1+Loc_nSpecies+iProcess,iN_X) = AcceptedCollisionSource(:,1+Loc_nSpecies+iProcess, &
+              iN_X) + MatterRate
           END DO
-          AcceptedCollisionSource(iQ_Le,1+Loc_nSpecies+iProc,iN_X) = -AcceptedCollisionLeptonSource(1,iProc,iN_X)
-          AcceptedCollisionSource(iQ_Lm,1+Loc_nSpecies+iProc,iN_X) = -AcceptedCollisionLeptonSource(2,iProc,iN_X)
+          AcceptedCollisionSource(iQ_Le,1+Loc_nSpecies+iProcess,iN_X) = -AcceptedCollisionLeptonSource(1,iProcess,iN_X)
+          AcceptedCollisionSource(iQ_Lm,1+Loc_nSpecies+iProcess,iN_X) = -AcceptedCollisionLeptonSource(2,iProcess,iN_X)
         END DO
-        DO iGrp = 2, 1 + Loc_nSpecies
-          AcceptedCollisionSource(:,1,iN_X) = AcceptedCollisionSource(:,1,iN_X) + AcceptedCollisionSource(:,iGrp,iN_X)
+        DO iGroup = 2, 1 + Loc_nSpecies
+          AcceptedCollisionSource(:,1,iN_X) = AcceptedCollisionSource(:,1,iN_X) + AcceptedCollisionSource(:,iGroup,iN_X)
         END DO
-        AcceptedCollisionSource(iQ_Le,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamSrc(1)
-        AcceptedCollisionSource(iQ_Lm,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamSrc(2)
+        AcceptedCollisionSource(iQ_Le,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamilySource(1)
+        AcceptedCollisionSource(iQ_Lm,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamilySource(2)
       END IF
 
       T(iN_X)  = T_Out
@@ -4024,21 +4027,22 @@ CONTAINS
       END DO
 
       IF ( Loc_CollectChecks ) THEN
-        MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * SrcRes(1) / Loc_dt
-        MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * SrcRes(2) / Loc_dt
-        MatterResidual(iQ_E, iN_X) = -D(iN_X) * SrcRes(4) / Loc_dt
-        MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * SrcRes(5) / Loc_dt
-        MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * SrcRes(6) / Loc_dt
-        MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * SrcRes(7) / Loc_dt
+        MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * SourceResidual(1) / Loc_dt
+        MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * SourceResidual(2) / Loc_dt
+        MatterResidual(iQ_E, iN_X) = -D(iN_X) * SourceResidual(4) / Loc_dt
+        MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * SourceResidual(5) / Loc_dt
+        MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * SourceResidual(6) / Loc_dt
+        MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * SourceResidual(7) / Loc_dt
         MatterResidual(iQ_H, iN_X) = MatterResidual(iQ_E,iN_X) - V1(iN_X) * MatterResidual(iQ_M1,iN_X) &
                                        - V2(iN_X) * MatterResidual(iQ_M2,iN_X) &
                                        - V3(iN_X) * MatterResidual(iQ_M3,iN_X)
-        DO iRw = 1, Loc_nSpecies / 2
-          FlavorCheck(iRw,iLFC_CollisionSource,iN_X) = D(iN_X) / AtomicMassUnit * FamSrc(iRw)
-          IF ( iRw > 2 ) CYCLE
-          FlavorCheck(iRw,iLFC_RawMap,iN_X) = D(iN_X) / AtomicMassUnit * ( MatterTransfer(iRw) - SrcRes(iRw) ) / Loc_dt
-          FlavorCheck(iRw,iLFC_EquationResidual,iN_X) = D(iN_X) / AtomicMassUnit * ( ConsRes(iRw) + SrcRes(iRw) ) / Loc_dt
-          FlavorCheck(iRw,iLFC_FixedPointResidual,iN_X) = -FlavorCheck(iRw,iLFC_EquationResidual,iN_X)
+        DO iRow = 1, Loc_nSpecies / 2
+          FlavorCheck(iRow,iLFC_CollisionSource,iN_X) = D(iN_X) / AtomicMassUnit * FamilySource(iRow)
+          IF ( iRow > 2 ) CYCLE
+          FlavorCheck(iRow,iLFC_RawMap,iN_X) = D(iN_X) / AtomicMassUnit * ( MatterTransfer(iRow) - SourceResidual(iRow) ) / Loc_dt
+          FlavorCheck(iRow,iLFC_EquationResidual, &
+            iN_X) = D(iN_X) / AtomicMassUnit * ( ConservationResidual(iRow) + SourceResidual(iRow) ) / Loc_dt
+          FlavorCheck(iRow,iLFC_FixedPointResidual,iN_X) = -FlavorCheck(iRow,iLFC_EquationResidual,iN_X)
         END DO
       END IF
 
@@ -4050,7 +4054,7 @@ CONTAINS
       DO iS = 1, Loc_nSpecies
         DO iN_E = 1, Loc_nE_G
           iES = ( iS - 1 ) * Loc_nE_G + iN_E
-          CALL GetBalancedSlotBin( iX, iES, OccOut, FluxOut, DepOut, TotNatInc, NatInOut )
+          CALL GetBalancedNodeMoments( iX, iES, OccOut, FluxOut, DepOut, TotNatInc, NatInOut )
           ChiVal = GetAcceptedEmAbChi( iX, iN_E, iS, EmAbECIso(1), EmAbECIso(2) )
           AcceptedEmAbRate(iN_E,iS,iN_X)                = -ChiVal * DepOut
           Dnu(iN_E,iS,iN_X)                             = OccOut
@@ -4284,7 +4288,7 @@ CONTAINS
           WRITE(Unit,IOSTAT=IOError) MuonCC_QuadratureNodes, MuonCC_QuadratureWeights
           IF ( IOError /= 0 ) EXIT
         END IF
-        WRITE(Unit,IOSTAT=IOError) E_N, W2_N, EnergyCell, EnergyFraction, Widths, &
+        WRITE(Unit,IOSTAT=IOError) E_N, W2_N, EnergyElement, EnergyFraction, Widths, &
           Couplings, NuPairCouplings, FailedRoots
         IF ( IOError /= 0 ) EXIT
         WRITE(Unit,IOSTAT=IOError) Gram, Centimeter, MeV, Kelvin, Second, Erg, SpeedOfLight

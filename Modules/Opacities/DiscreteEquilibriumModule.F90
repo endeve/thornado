@@ -19,21 +19,21 @@ CONTAINS
 
 
   SUBROUTINE LimitEquilibriumValues &
-    ( Energy, QuadratureWeights, Reconstruction, Occupied, UpperCap, CellMeans, Error, &
+    ( Energy, QuadratureWeights, Reconstruction, Dnu_0, UpperCap, ElementMeans, Error, &
       Vacancies_Option )
 
     ! Limit one species at one independent spatial DG node.
-    ! Energy(nNodes,nCells) uses the caller's common energy units.
-    ! QuadratureWeights(nNodes) are positive reference-element weights.
-    ! Reconstruction(nFaces,nNodes) maps nodal values to constrained energy
-    ! faces/nodes. Occupied(nNodes,nCells) is the disjoint inout dimensionless
-    ! target; CellMeans(nCells) receives the frozen E**2-weighted means, capped
-    ! only by UpperCap. When Vacancies_Option(nNodes,nCells) is supplied with
-    ! the exact Fermi-Dirac vacancy 1 - Occupied, degenerate cells (mean vacancy
+    ! Energy(nDOFE,nE) uses the caller's common energy units.
+    ! QuadratureWeights(nDOFE) are positive reference-element weights.
+    ! Reconstruction(nFaces,nDOFE) maps nodal values to constrained energy
+    ! faces/nodes. Dnu_0(nDOFE,nE) is the disjoint inout dimensionless
+    ! target; ElementMeans(nE) receives the frozen E**2-weighted means, capped
+    ! only by UpperCap. When Vacancies_Option(nDOFE,nE) is supplied with
+    ! the exact Fermi-Dirac vacancy 1 - Dnu_0, degenerate cells (mean vacancy
     ! below 1/2) are limited identically in vacancy space [1 - UpperCap,
     ! UpperVacancy] to prevent catastrophic cancellation and roundoff-margin
-    ! discontinuities near Occupied -> 1. All other arguments are read-only and
-    ! must not alias Occupied/CellMeans/Vacancies_Option. There are no
+    ! discontinuities near Dnu_0 -> 1. All other arguments are read-only and
+    ! must not alias Dnu_0/ElementMeans/Vacancies_Option. There are no
     ! allocations, EOS or coefficient calls.
     ! Error = 0: every represented reconstruction satisfies its bounds;
     ! Error = 1: invalid interface/domain;
@@ -50,121 +50,121 @@ CONTAINS
     REAL(DP), INTENT(in)              :: Energy(:,:)
     REAL(DP), INTENT(in)              :: QuadratureWeights(:)
     REAL(DP), INTENT(in)              :: Reconstruction(:,:)
-    REAL(DP), INTENT(inout)           :: Occupied(:,:)
+    REAL(DP), INTENT(inout)           :: Dnu_0(:,:)
     REAL(DP), INTENT(in)              :: UpperCap
-    REAL(DP), INTENT(out)             :: CellMeans(:)
+    REAL(DP), INTENT(out)             :: ElementMeans(:)
     INTEGER,  INTENT(out)             :: Error
     REAL(DP), INTENT(inout), OPTIONAL :: Vacancies_Option(:,:)
 
     ! One ordinary contraction followed, only if necessary, by its existing
     ! reconstruction-roundoff correction and a second verification.
     INTEGER, PARAMETER :: nLimiterChecks = 2
-    INTEGER, PARAMETER :: nNodesMax      = 16
-    INTEGER, PARAMETER :: nCellsMax      = 512
+    INTEGER, PARAMETER :: nDOFEMax      = 16
+    INTEGER, PARAMETER :: nElementsMax      = 512
 
-    INTEGER  :: nNodes, nCells, nFaces, iCell, iNode, iFace, iCheck
+    INTEGER  :: nDOFE, nE, nFaces, iE, iNodeE, iFace, iCheck
     INTEGER  :: nReconstructionOperations
     LOGICAL  :: HaveVacancies
-    REAL(DP) :: EnergyScale, TotalWeight, MeanCorrection, VacMeanCorrection, LocalWeight
+    REAL(DP) :: EnergyScale, TotalWeight, MeanCorrection, VacancyMeanCorrection, LocalWeight
     REAL(DP) :: LowerBound, MinVacancy, UpperVacancy
     REAL(DP) :: MinimumValue, MaximumValue, FaceValue, Theta, Denominator, RatioValue
-    REAL(DP) :: Original(nNodesMax), VacancyMeans(nCellsMax)
+    REAL(DP) :: Original(nDOFEMax), VacancyMeans(nElementsMax)
     REAL(DP) :: UnitRoundoff, GammaValue, ReconstructionMagnitude, FaceRoundoff
     REAL(DP) :: SafeNumerator, UnderflowMargin
 
-    CellMeans     = Zero
+    ElementMeans     = Zero
     Error         = 1
-    nNodes        = SIZE( Energy, 1 )
-    nCells        = SIZE( Energy, 2 )
+    nDOFE        = SIZE( Energy, 1 )
+    nE        = SIZE( Energy, 2 )
     nFaces        = SIZE( Reconstruction, 1 )
     HaveVacancies = PRESENT( Vacancies_Option )
 
-    IF ( MIN( nNodes, nCells ) < 1 .OR. nNodes > nNodesMax .OR. nCells > nCellsMax ) RETURN
-    IF ( SIZE( Occupied, 1 ) /= nNodes .OR. SIZE( Occupied, 2 ) /= nCells &
-         .OR. SIZE( QuadratureWeights ) /= nNodes &
-         .OR. SIZE( Reconstruction, 2 ) /= nNodes &
-         .OR. nFaces < nNodes &
-         .OR. SIZE( CellMeans ) /= nCells ) RETURN
+    IF ( MIN( nDOFE, nE ) < 1 .OR. nDOFE > nDOFEMax .OR. nE > nElementsMax ) RETURN
+    IF ( SIZE( Dnu_0, 1 ) /= nDOFE .OR. SIZE( Dnu_0, 2 ) /= nE &
+         .OR. SIZE( QuadratureWeights ) /= nDOFE &
+         .OR. SIZE( Reconstruction, 2 ) /= nDOFE &
+         .OR. nFaces < nDOFE &
+         .OR. SIZE( ElementMeans ) /= nE ) RETURN
     IF ( HaveVacancies ) THEN
-      IF ( SIZE( Vacancies_Option, 1 ) /= nNodes .OR. SIZE( Vacancies_Option, 2 ) /= nCells ) RETURN
+      IF ( SIZE( Vacancies_Option, 1 ) /= nDOFE .OR. SIZE( Vacancies_Option, 2 ) /= nE ) RETURN
     END IF
 
     IF ( .NOT. IsFiniteDP( UpperCap ) ) RETURN
     IF ( UpperCap <= Zero .OR. UpperCap > One - EPSILON( One ) ) RETURN
     MinVacancy = One - UpperCap
 
-    DO iNode = 1, nNodes
-      IF ( .NOT. IsFiniteDP( QuadratureWeights(iNode) ) ) RETURN
-      IF ( QuadratureWeights(iNode) <= Zero ) RETURN
+    DO iNodeE = 1, nDOFE
+      IF ( .NOT. IsFiniteDP( QuadratureWeights(iNodeE) ) ) RETURN
+      IF ( QuadratureWeights(iNodeE) <= Zero ) RETURN
       DO iFace = 1, nFaces
-        IF ( .NOT. IsFiniteDP( Reconstruction(iFace,iNode) ) ) RETURN
+        IF ( .NOT. IsFiniteDP( Reconstruction(iFace,iNodeE) ) ) RETURN
       END DO
     END DO
 
-    DO iCell = 1, nCells
-      DO iNode = 1, nNodes
-        IF ( .NOT. IsFiniteDP( Energy(iNode,iCell) ) ) RETURN
-        IF ( Energy(iNode,iCell) <= Zero ) RETURN
-        IF ( .NOT. IsFiniteDP( Occupied(iNode,iCell) ) ) RETURN
+    DO iE = 1, nE
+      DO iNodeE = 1, nDOFE
+        IF ( .NOT. IsFiniteDP( Energy(iNodeE,iE) ) ) RETURN
+        IF ( Energy(iNodeE,iE) <= Zero ) RETURN
+        IF ( .NOT. IsFiniteDP( Dnu_0(iNodeE,iE) ) ) RETURN
         IF ( HaveVacancies ) THEN
-          IF ( .NOT. IsFiniteDP( Vacancies_Option(iNode,iCell) ) ) RETURN
+          IF ( .NOT. IsFiniteDP( Vacancies_Option(iNodeE,iE) ) ) RETURN
         END IF
       END DO
     END DO
 
     ! Difference-form means preserve a constant target exactly. Freeze every
     ! mean before using neighboring elements to construct lower/upper bounds.
-    DO iCell = 1, nCells
+    DO iE = 1, nE
       EnergyScale = Zero
-      DO iNode = 1, nNodes
-        EnergyScale = MAX( EnergyScale, Energy(iNode,iCell) )
+      DO iNodeE = 1, nDOFE
+        EnergyScale = MAX( EnergyScale, Energy(iNodeE,iE) )
       END DO
       TotalWeight       = Zero
       MeanCorrection    = Zero
-      VacMeanCorrection = Zero
-      DO iNode = 1, nNodes
-        LocalWeight = QuadratureWeights(iNode) * ( Energy(iNode,iCell) / EnergyScale )**2
+      VacancyMeanCorrection = Zero
+      DO iNodeE = 1, nDOFE
+        LocalWeight = QuadratureWeights(iNodeE) * ( Energy(iNodeE,iE) / EnergyScale )**2
         TotalWeight = TotalWeight + LocalWeight
-        IF ( iNode > 1 ) THEN
-          MeanCorrection = MeanCorrection + LocalWeight * ( Occupied(iNode,iCell) - Occupied(1,iCell) )
+        IF ( iNodeE > 1 ) THEN
+          MeanCorrection = MeanCorrection + LocalWeight * ( Dnu_0(iNodeE,iE) - Dnu_0(1,iE) )
           IF ( HaveVacancies ) &
-            VacMeanCorrection = VacMeanCorrection &
-              + LocalWeight * ( Vacancies_Option(iNode,iCell) - Vacancies_Option(1,iCell) )
+            VacancyMeanCorrection = VacancyMeanCorrection &
+              + LocalWeight * ( Vacancies_Option(iNodeE,iE) - Vacancies_Option(1,iE) )
         END IF
       END DO
       IF ( TotalWeight <= Zero ) RETURN
-      CellMeans(iCell) = Occupied(1,iCell) + MeanCorrection / TotalWeight
+      ElementMeans(iE) = Dnu_0(1,iE) + MeanCorrection / TotalWeight
       IF ( HaveVacancies ) THEN
-        VacancyMeans(iCell) = Vacancies_Option(1,iCell) + VacMeanCorrection / TotalWeight
-        IF ( VacancyMeans(iCell) < Half ) THEN
-          IF ( VacancyMeans(iCell) < MinVacancy ) THEN
-            VacancyMeans(iCell)       = MinVacancy
-            Vacancies_Option(:,iCell) = MinVacancy
-            CellMeans(iCell)          = UpperCap
-            Occupied(:,iCell)         = UpperCap
+        VacancyMeans(iE) = Vacancies_Option(1,iE) + VacancyMeanCorrection / TotalWeight
+        IF ( VacancyMeans(iE) < Half ) THEN
+          IF ( VacancyMeans(iE) < MinVacancy ) THEN
+            VacancyMeans(iE)       = MinVacancy
+            Vacancies_Option(:,iE) = MinVacancy
+            ElementMeans(iE)          = UpperCap
+            Dnu_0(:,iE)         = UpperCap
           ELSE
-            CellMeans(iCell) = One - VacancyMeans(iCell)
+            ElementMeans(iE) = One - VacancyMeans(iE)
           END IF
         ELSE
-          IF ( CellMeans(iCell) > UpperCap ) THEN
-            CellMeans(iCell)          = UpperCap
-            Occupied(:,iCell)         = UpperCap
-            VacancyMeans(iCell)       = MinVacancy
-            Vacancies_Option(:,iCell) = MinVacancy
+          IF ( ElementMeans(iE) > UpperCap ) THEN
+            ElementMeans(iE)          = UpperCap
+            Dnu_0(:,iE)         = UpperCap
+            VacancyMeans(iE)       = MinVacancy
+            Vacancies_Option(:,iE) = MinVacancy
           ELSE
-            VacancyMeans(iCell) = One - CellMeans(iCell)
+            VacancyMeans(iE) = One - ElementMeans(iE)
           END IF
         END IF
       ELSE
-        IF ( CellMeans(iCell) > UpperCap ) THEN
-          CellMeans(iCell)  = UpperCap
-          Occupied(:,iCell) = UpperCap
+        IF ( ElementMeans(iE) > UpperCap ) THEN
+          ElementMeans(iE)  = UpperCap
+          Dnu_0(:,iE) = UpperCap
         END IF
-        VacancyMeans(iCell) = One - CellMeans(iCell)
+        VacancyMeans(iE) = One - ElementMeans(iE)
       END IF
     END DO
 
-    nReconstructionOperations = 4 * nNodes + 8
+    nReconstructionOperations = 4 * nDOFE + 8
     UnitRoundoff              = Half * EPSILON( One )
     GammaValue                = REAL( nReconstructionOperations, DP ) * UnitRoundoff
     GammaValue                = GammaValue / ( One - GammaValue )
@@ -172,36 +172,36 @@ CONTAINS
     ! Flush-To-Zero (FTZ) modes under aggressive -O3 never collapse the margin to 0.
     UnderflowMargin           = REAL( nReconstructionOperations, DP ) * TINY( One )
 
-    DO iCell = 1, nCells
+    DO iE = 1, nE
       LowerBound = Zero
-      IF ( iCell < nCells ) THEN
-        LowerBound   = CellMeans(iCell+1)
-        UpperVacancy = VacancyMeans(iCell+1)
-      ELSE IF ( nCells > 1 ) THEN
-        IF ( CellMeans(nCells-1) > Zero ) &
-          LowerBound = CellMeans(nCells) * ( CellMeans(nCells) / CellMeans(nCells-1) )
+      IF ( iE < nE ) THEN
+        LowerBound   = ElementMeans(iE+1)
+        UpperVacancy = VacancyMeans(iE+1)
+      ELSE IF ( nE > 1 ) THEN
+        IF ( ElementMeans(nE-1) > Zero ) &
+          LowerBound = ElementMeans(nE) * ( ElementMeans(nE) / ElementMeans(nE-1) )
         UpperVacancy = One - LowerBound
       ELSE
         UpperVacancy = One
       END IF
 
-      IF ( HaveVacancies .AND. VacancyMeans(iCell) < Half ) THEN
+      IF ( HaveVacancies .AND. VacancyMeans(iE) < Half ) THEN
         ! Degenerate cell (mean F0 > 1/2): limit identically in vacancy space
         ! V = 1 - F0 in [MinVacancy, UpperVacancy] so all face reconstructions
         ! and roundoff margins retain full relative precision near F0 -> 1.
         Error = 2
-        IF ( VacancyMeans(iCell) < MinVacancy .OR. VacancyMeans(iCell) > UpperVacancy ) RETURN
+        IF ( VacancyMeans(iE) < MinVacancy .OR. VacancyMeans(iE) > UpperVacancy ) RETURN
 
         MinimumValue = MinVacancy
         MaximumValue = UpperVacancy
-        DO iNode = 1, nNodes
-          Original(iNode) = Vacancies_Option(iNode,iCell)
+        DO iNodeE = 1, nDOFE
+          Original(iNodeE) = Vacancies_Option(iNodeE,iE)
         END DO
 
         DO iFace = 1, nFaces
           FaceValue = Original(1)
-          DO iNode = 2, nNodes
-            FaceValue = FaceValue + Reconstruction(iFace,iNode) * ( Original(iNode) - Original(1) )
+          DO iNodeE = 2, nDOFE
+            FaceValue = FaceValue + Reconstruction(iFace,iNodeE) * ( Original(iNodeE) - Original(1) )
           END DO
           MinimumValue = MIN( MinimumValue, FaceValue )
           MaximumValue = MAX( MaximumValue, FaceValue )
@@ -209,29 +209,29 @@ CONTAINS
 
         Theta = One
         IF ( MinimumValue < MinVacancy ) THEN
-          Denominator = VacancyMeans(iCell) - MinimumValue
+          Denominator = VacancyMeans(iE) - MinimumValue
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( VacancyMeans(iCell) - MinVacancy ) / Denominator )
+            Theta = MIN( Theta, ( VacancyMeans(iE) - MinVacancy ) / Denominator )
         END IF
         IF ( MaximumValue > UpperVacancy ) THEN
-          Denominator = MaximumValue - VacancyMeans(iCell)
+          Denominator = MaximumValue - VacancyMeans(iE)
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( UpperVacancy - VacancyMeans(iCell) ) / Denominator )
+            Theta = MIN( Theta, ( UpperVacancy - VacancyMeans(iE) ) / Denominator )
         END IF
 
         DO iCheck = 1, nLimiterChecks
           IF ( Theta < One ) THEN
-            DO iNode = 1, nNodes
-              Vacancies_Option(iNode,iCell) = VacancyMeans(iCell) + Theta * ( Original(iNode) - VacancyMeans(iCell) )
+            DO iNodeE = 1, nDOFE
+              Vacancies_Option(iNodeE,iE) = VacancyMeans(iE) + Theta * ( Original(iNodeE) - VacancyMeans(iE) )
             END DO
           END IF
 
           Error = 0
           DO iFace = 1, nFaces
-            FaceValue = Vacancies_Option(1,iCell)
-            DO iNode = 2, nNodes
+            FaceValue = Vacancies_Option(1,iE)
+            DO iNodeE = 2, nDOFE
               FaceValue = FaceValue &
-                + Reconstruction(iFace,iNode) * ( Vacancies_Option(iNode,iCell) - Vacancies_Option(1,iCell) )
+                + Reconstruction(iFace,iNodeE) * ( Vacancies_Option(iNodeE,iE) - Vacancies_Option(1,iE) )
             END DO
             IF ( FaceValue < MinVacancy .OR. FaceValue > UpperVacancy ) Error = 4
           END DO
@@ -239,46 +239,46 @@ CONTAINS
 
           FaceRoundoff = Zero
           DO iFace = 1, nFaces
-            ReconstructionMagnitude = ABS( VacancyMeans(iCell) ) + ABS( Original(1) )
-            DO iNode = 2, nNodes
+            ReconstructionMagnitude = ABS( VacancyMeans(iE) ) + ABS( Original(1) )
+            DO iNodeE = 2, nDOFE
               ReconstructionMagnitude = ReconstructionMagnitude &
-                + ABS( Reconstruction(iFace,iNode) ) * ( ABS( Original(iNode) ) + ABS( Original(1) ) )
+                + ABS( Reconstruction(iFace,iNodeE) ) * ( ABS( Original(iNodeE) ) + ABS( Original(1) ) )
             END DO
             FaceRoundoff = MAX( FaceRoundoff, GammaValue * ReconstructionMagnitude + UnderflowMargin )
           END DO
 
           IF ( MinimumValue < MinVacancy ) THEN
-            SafeNumerator = MAX( Zero, ( VacancyMeans(iCell) - MinVacancy ) - FaceRoundoff )
-            Denominator   = VacancyMeans(iCell) - MinimumValue
+            SafeNumerator = MAX( Zero, ( VacancyMeans(iE) - MinVacancy ) - FaceRoundoff )
+            Denominator   = VacancyMeans(iE) - MinimumValue
             RatioValue    = SafeNumerator / Denominator
             Theta         = MIN( Theta, RatioValue )
           END IF
           IF ( MaximumValue > UpperVacancy ) THEN
-            SafeNumerator = MAX( Zero, ( UpperVacancy - VacancyMeans(iCell) ) - FaceRoundoff )
-            Denominator   = MaximumValue - VacancyMeans(iCell)
+            SafeNumerator = MAX( Zero, ( UpperVacancy - VacancyMeans(iE) ) - FaceRoundoff )
+            Denominator   = MaximumValue - VacancyMeans(iE)
             RatioValue    = SafeNumerator / Denominator
             Theta         = MIN( Theta, RatioValue )
           END IF
         END DO
 
         IF ( Error /= 0 ) RETURN
-        DO iNode = 1, nNodes
-          Occupied(iNode,iCell) = MIN( UpperCap, One - Vacancies_Option(iNode,iCell) )
+        DO iNodeE = 1, nDOFE
+          Dnu_0(iNodeE,iE) = MIN( UpperCap, One - Vacancies_Option(iNodeE,iE) )
         END DO
       ELSE
         Error = 2
-        IF ( CellMeans(iCell) < LowerBound .OR. CellMeans(iCell) > UpperCap ) RETURN
+        IF ( ElementMeans(iE) < LowerBound .OR. ElementMeans(iE) > UpperCap ) RETURN
 
         MinimumValue = LowerBound
         MaximumValue = UpperCap
-        DO iNode = 1, nNodes
-          Original(iNode) = Occupied(iNode,iCell)
+        DO iNodeE = 1, nDOFE
+          Original(iNodeE) = Dnu_0(iNodeE,iE)
         END DO
 
         DO iFace = 1, nFaces
           FaceValue = Original(1)
-          DO iNode = 2, nNodes
-            FaceValue = FaceValue + Reconstruction(iFace,iNode) * ( Original(iNode) - Original(1) )
+          DO iNodeE = 2, nDOFE
+            FaceValue = FaceValue + Reconstruction(iFace,iNodeE) * ( Original(iNodeE) - Original(1) )
           END DO
           MinimumValue = MIN( MinimumValue, FaceValue )
           MaximumValue = MAX( MaximumValue, FaceValue )
@@ -286,29 +286,29 @@ CONTAINS
 
         Theta = One
         IF ( MinimumValue < LowerBound ) THEN
-          Denominator = CellMeans(iCell) - MinimumValue
+          Denominator = ElementMeans(iE) - MinimumValue
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( CellMeans(iCell) - LowerBound ) / Denominator )
+            Theta = MIN( Theta, ( ElementMeans(iE) - LowerBound ) / Denominator )
         END IF
         IF ( MaximumValue > UpperCap ) THEN
-          Denominator = MaximumValue - CellMeans(iCell)
+          Denominator = MaximumValue - ElementMeans(iE)
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( UpperCap - CellMeans(iCell) ) / Denominator )
+            Theta = MIN( Theta, ( UpperCap - ElementMeans(iE) ) / Denominator )
         END IF
 
         DO iCheck = 1, nLimiterChecks
           IF ( Theta < One ) THEN
-            DO iNode = 1, nNodes
-              Occupied(iNode,iCell) = CellMeans(iCell) + Theta * ( Original(iNode) - CellMeans(iCell) )
+            DO iNodeE = 1, nDOFE
+              Dnu_0(iNodeE,iE) = ElementMeans(iE) + Theta * ( Original(iNodeE) - ElementMeans(iE) )
             END DO
           END IF
 
           Error = 0
           DO iFace = 1, nFaces
-            FaceValue = Occupied(1,iCell)
-            DO iNode = 2, nNodes
+            FaceValue = Dnu_0(1,iE)
+            DO iNodeE = 2, nDOFE
               FaceValue = FaceValue &
-                + Reconstruction(iFace,iNode) * ( Occupied(iNode,iCell) - Occupied(1,iCell) )
+                + Reconstruction(iFace,iNodeE) * ( Dnu_0(iNodeE,iE) - Dnu_0(1,iE) )
             END DO
             IF ( FaceValue < LowerBound .OR. FaceValue > UpperCap ) Error = 4
           END DO
@@ -318,23 +318,23 @@ CONTAINS
           ! bound so every represented face satisfies [LowerBound, UpperCap].
           FaceRoundoff = Zero
           DO iFace = 1, nFaces
-            ReconstructionMagnitude = ABS( CellMeans(iCell) ) + ABS( Original(1) )
-            DO iNode = 2, nNodes
+            ReconstructionMagnitude = ABS( ElementMeans(iE) ) + ABS( Original(1) )
+            DO iNodeE = 2, nDOFE
               ReconstructionMagnitude = ReconstructionMagnitude &
-                + ABS( Reconstruction(iFace,iNode) ) * ( ABS( Original(iNode) ) + ABS( Original(1) ) )
+                + ABS( Reconstruction(iFace,iNodeE) ) * ( ABS( Original(iNodeE) ) + ABS( Original(1) ) )
             END DO
             FaceRoundoff = MAX( FaceRoundoff, GammaValue * ReconstructionMagnitude + UnderflowMargin )
           END DO
 
           IF ( MinimumValue < LowerBound ) THEN
-            SafeNumerator = MAX( Zero, ( CellMeans(iCell) - LowerBound ) - FaceRoundoff )
-            Denominator   = CellMeans(iCell) - MinimumValue
+            SafeNumerator = MAX( Zero, ( ElementMeans(iE) - LowerBound ) - FaceRoundoff )
+            Denominator   = ElementMeans(iE) - MinimumValue
             RatioValue    = SafeNumerator / Denominator
             Theta         = MIN( Theta, RatioValue )
           END IF
           IF ( MaximumValue > UpperCap ) THEN
-            SafeNumerator = MAX( Zero, ( UpperCap - CellMeans(iCell) ) - FaceRoundoff )
-            Denominator   = MaximumValue - CellMeans(iCell)
+            SafeNumerator = MAX( Zero, ( UpperCap - ElementMeans(iE) ) - FaceRoundoff )
+            Denominator   = MaximumValue - ElementMeans(iE)
             RatioValue    = SafeNumerator / Denominator
             Theta         = MIN( Theta, RatioValue )
           END IF
@@ -342,8 +342,8 @@ CONTAINS
 
         IF ( Error /= 0 ) RETURN
         IF ( HaveVacancies ) THEN
-          DO iNode = 1, nNodes
-            Vacancies_Option(iNode,iCell) = One - Occupied(iNode,iCell)
+          DO iNodeE = 1, nDOFE
+            Vacancies_Option(iNodeE,iE) = One - Dnu_0(iNodeE,iE)
           END DO
         END IF
       END IF

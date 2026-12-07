@@ -317,7 +317,7 @@ CONTAINS
       C_0, C_X1, C_X2, C_X3, &
       C0_L, C0_R, CL_X1, CL_X2, CL_X3
     REAL(DP) :: uCR_Loc(nDOFX)
-    REAL(DP), ALLOCATABLE :: C0_Cell(:,:,:,:,:,:)
+    REAL(DP), ALLOCATABLE :: C_0_K(:,:,:,:,:,:)
     LOGICAL, ALLOCATABLE  :: TroubledCell(:,:,:,:,:)
 
     nE   = iZ_E0(1) - iZ_B0(1) + 1
@@ -341,16 +341,16 @@ CONTAINS
     END IF
 
     ALLOCATE( TroubledCell(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nE_G,1:nSpecies) )
-    ALLOCATE( C0_Cell(i2_B:i2_E,i3_B:i3_E,i4_B:i4_E,1:nE_G,1:nCR,1:nSpecies) )
+    ALLOCATE( C_0_K(i2_B:i2_E,i3_B:i3_E,i4_B:i4_E,1:nE_G,1:nCR,1:nSpecies) )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: iZ_B0, iZ_E0, GE, GX, U_F, U_R ) &
-    !$OMP MAP( alloc: TroubledCell, C0_Cell )
+    !$OMP MAP( alloc: TroubledCell, C_0_K )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA ASYNC &
     !$ACC COPYIN( iZ_B0, iZ_E0, GE, GX, U_F, U_R ) &
-    !$ACC CREATE( TroubledCell, C0_Cell )
+    !$ACC CREATE( TroubledCell, C_0_K )
 #endif
 
     CALL DetectTroubledCells_TwoMoment &
@@ -358,7 +358,7 @@ CONTAINS
 
     CALL TimersStart( Timer_SL_ReplaceSlopes )
 
-    ! --- Pass 1: Snapshot reference-element averages C0_Cell before updating U_R
+    ! --- Pass 1: Snapshot reference-element averages C_0_K before updating U_R
     ! --- so neighbor stencils in Pass 2 never race with in-place updates of U_R.
 
 #if   defined( THORNADO_OMP_OL )
@@ -367,7 +367,7 @@ CONTAINS
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) ASYNC &
     !$ACC PRIVATE( iNodeZ, iNodeE, iZ1, C_0 ) &
-    !$ACC PRESENT( iZ_B0, U_R, C0_Cell, N2M_Vec_0 )
+    !$ACC PRESENT( iZ_B0, U_R, C_0_K, N2M_Vec_0 )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, C_0 )
@@ -388,7 +388,7 @@ CONTAINS
         C_0 = C_0 + N2M_Vec_0(iNodeX) * U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
       END DO
 
-      C0_Cell(iZ2,iZ3,iZ4,iE_G,iCR,iS) = C_0
+      C_0_K(iZ2,iZ3,iZ4,iE_G,iCR,iS) = C_0
 
     END DO
     END DO
@@ -414,7 +414,7 @@ CONTAINS
     !$ACC PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, &
     !$ACC          C_0, C_X1, C_X2, C_X3, uCR_K, Alpha, &
     !$ACC          CL_X1, CL_X2, CL_X3, C0_L, C0_R, uCR_Loc ) &
-    !$ACC PRESENT( iZ_B0, iZ_E0, TroubledCell, C0_Cell, WeightsX_q, GX, U_R, &
+    !$ACC PRESENT( iZ_B0, iZ_E0, TroubledCell, C_0_K, WeightsX_q, GX, U_R, &
     !$ACC          N2M_Vec_1, N2M_Vec_2, N2M_Vec_3, &
     !$ACC          M2N_Vec_0, M2N_Vec_1, M2N_Vec_2, M2N_Vec_3 )
 #elif defined( THORNADO_OMP    )
@@ -442,7 +442,7 @@ CONTAINS
 
         ! --- Compute Legendre Coefficients ---
 
-        C_0  = C0_Cell(iZ2,iZ3,iZ4,iE_G,iCR,iS)
+        C_0  = C_0_K(iZ2,iZ3,iZ4,iE_G,iCR,iS)
         C_X1 = Zero
         C_X2 = Zero
         C_X3 = Zero
@@ -452,10 +452,10 @@ CONTAINS
           C_X3 = C_X3 + N2M_Vec_3(iNodeX) * uCR_Loc(iNodeX)
         END DO
 
-        ! --- Limited Legendre Coefficients (read from immutable C0_Cell) ---
+        ! --- Limited Legendre Coefficients (read from immutable C_0_K) ---
 
-        C0_L = C0_Cell(iZ2-1,iZ3,iZ4,iE_G,iCR,iS)
-        C0_R = C0_Cell(iZ2+1,iZ3,iZ4,iE_G,iCR,iS)
+        C0_L = C_0_K(iZ2-1,iZ3,iZ4,iE_G,iCR,iS)
+        C0_R = C_0_K(iZ2+1,iZ3,iZ4,iE_G,iCR,iS)
 
         CL_X1 &
           = MinModB( C_X1, &
@@ -465,8 +465,8 @@ CONTAINS
 
         IF ( iZ_B0(3) /= iZ_E0(3) ) THEN
 
-          C0_L = C0_Cell(iZ2,iZ3-1,iZ4,iE_G,iCR,iS)
-          C0_R = C0_Cell(iZ2,iZ3+1,iZ4,iE_G,iCR,iS)
+          C0_L = C_0_K(iZ2,iZ3-1,iZ4,iE_G,iCR,iS)
+          C0_R = C_0_K(iZ2,iZ3+1,iZ4,iE_G,iCR,iS)
 
           CL_X2 &
             = MinModB( C_X2, &
@@ -482,8 +482,8 @@ CONTAINS
 
         IF ( iZ_B0(4) /= iZ_E0(4) ) THEN
 
-          C0_L = C0_Cell(iZ2,iZ3,iZ4-1,iE_G,iCR,iS)
-          C0_R = C0_Cell(iZ2,iZ3,iZ4+1,iE_G,iCR,iS)
+          C0_L = C_0_K(iZ2,iZ3,iZ4-1,iE_G,iCR,iS)
+          C0_R = C_0_K(iZ2,iZ3,iZ4+1,iE_G,iCR,iS)
 
           CL_X3 &
             = MinModB( C_X3, &
@@ -556,14 +556,14 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: iZ_B0, iZ_E0, GE, GX, U_F, U_R, &
-    !$OMP               TroubledCell, C0_Cell )
+    !$OMP               TroubledCell, C_0_K )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA ASYNC &
     !$ACC DELETE( iZ_B0, iZ_E0, GE, GX, U_F, U_R, &
-    !$ACC         TroubledCell, C0_Cell )
+    !$ACC         TroubledCell, C_0_K )
 #endif
 
-    DEALLOCATE( C0_Cell, TroubledCell )
+    DEALLOCATE( C_0_K, TroubledCell )
 
   END SUBROUTINE ApplySlopeLimiter_TVD
 
