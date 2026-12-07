@@ -837,6 +837,9 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
     INTEGER,  INTENT(in)    :: nE_G, nSpecies, nES
     LOGICAL,  INTENT(in)    :: Enabled(nCollisionProcesses)
     REAL(DP), INTENT(in)    :: NumberWeights(:), EnergyWeights(:)

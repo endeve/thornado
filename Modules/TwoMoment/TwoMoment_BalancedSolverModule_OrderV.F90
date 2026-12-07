@@ -10,12 +10,12 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   ! are allocated and GPU-mapped once via InitializeBalancedSolverStorage.
   !
   ! Independent state coordinates per point:
-  !   Balanced_State(1 : 4*nES, iX)          = before-limiting native radiation increments (dN_nu, dF_1:3)
+  !   Balanced_State(1 : 4*nES, iX)          = before-limiting conserved radiation increments (dN_nu, dF_1:3)
   !   Balanced_State(FamilyOffset+1 : +2, iX)        = matter electron/muon losses (decreases Ye, Ym)
   !   Balanced_State(MomOff+1 : +3, iX)        = matter orthonormal momentum losses (decreases beta)
   !
   ! Reuses original Thornado Anderson radiation C2P (RecoverIncoming_TwoMoment),
-  ! Minerbo closure, EOS inversion, SolveLS_FP_Point, VectorNorm2_Kernel, and the
+  ! Minerbo closure, EOS inversion, SolveLS_FP_Scaled_Point, VectorNorm2_Kernel, and the
   ! coefficient/source/acceptance owners. Ordinary REAL(DP) arithmetic only;
   ! zero derivatives, zero hidden fallbacks, zero GOTO statements.
 
@@ -28,7 +28,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   USE ArrayUtilitiesModule, ONLY: &
     IsFiniteDP
   USE LinearAlgebraModule, ONLY: &
-    VectorNorm2_Kernel, SolveLS_FP_Point
+    VectorNorm2_Kernel, SolveLS_FP_Scaled_Point
   USE EquationOfStateModule_TABLE, ONLY: &
     ComputeTemperatureFromSpecificInternalEnergy_TABLE
   USE TwoMoment_ClosureModule, ONLY: &
@@ -52,7 +52,10 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
     AccumulateIMDFamilySource, FinalizeFamilySource, &
     ComputeInitialRadiationNorm, CheckAcceptance_TwoMoment_OrderV, CheckConservation
   USE TwoMoment_CollisionCoefficientsModule, ONLY: &
+    CopyCollisionPointCache, &
     ComputeCollisionStage_EOSAndDnu0_Point, &
+    ComputeCollisionStage_EmAbECIso_Point, &
+    ComputeCollisionStage_PairScatOpacities_Point, &
     ComputeCollisionStage_ConventionalOpacities_Point, &
     ComputeCollisionStage_LeptonicTables_Point, &
     ComputeCollisionStage_DirectLeptonPair, &
@@ -97,7 +100,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   ! Module-level solver dimensions and read-only node charge sign.
   LOGICAL :: Balanced_Initialized = .FALSE.
   INTEGER :: Balanced_nE_G = 0, Balanced_nSpecies = 0, Balanced_nFamilies = 0, Balanced_nES = 0, Balanced_nVariables = 0
-  INTEGER :: Balanced_nHistory = 0, Balanced_nColumns = 0, Balanced_nX_P = 0
+  INTEGER :: Balanced_nHistory = 0, Balanced_nColumns = 0, Balanced_nX_P = 0, Balanced_nMuonPoints = 0
   INTEGER :: Balanced_FamilyOffset = 0, Balanced_MomentumOffset = 0, Balanced_MaxFamilyNodes = 0, Balanced_nBreakpoints = 0
   LOGICAL :: Balanced_HasDiagnostics = .FALSE.
 
@@ -108,38 +111,34 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   REAL(DP), ALLOCATABLE :: Balanced_NumberWeight(:,:), Balanced_EnergyWeight(:,:)
   REAL(DP), ALLOCATABLE :: Balanced_LimitedConservedOut(:,:,:)
 
-  ! Per-point conserved Anderson state, history, and SolveLS_FP_Point scratch.
+  ! Per-point conserved Anderson state, history, and SolveLS_FP_Scaled_Point scratch.
   REAL(DP), ALLOCATABLE :: Balanced_State(:,:), Balanced_MapValue(:,:), Balanced_MapChange(:,:), Balanced_RowScale(:,:)
   REAL(DP), ALLOCATABLE :: Balanced_HistoryValue(:,:,:), Balanced_HistoryChange(:,:,:)
   REAL(DP), ALLOCATABLE :: Balanced_AdmissibleState(:,:), Balanced_CandidateStep(:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_AndersonF(:,:,:), Balanced_AndersonG(:,:,:), Balanced_AndersonA(:,:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_AndersonFm(:,:), Balanced_AndersonGm(:,:), Balanced_AndersonB(:,:), Balanced_AndersonAlpha(:,:)
+  REAL(DP), ALLOCATABLE :: Balanced_AndersonA(:,:,:), Balanced_AndersonB(:,:), Balanced_AndersonAlpha(:,:)
 
   ! Per-point spectral radiation, closure, and map scratch.
-  REAL(DP), ALLOCATABLE :: Balanced_ConservedChange(:,:,:), Balanced_InuChange(:,:,:), Balanced_Source(:,:,:)
+  REAL(DP), ALLOCATABLE :: Balanced_ConservedChange(:,:,:), Balanced_Source(:,:,:)
   REAL(DP), ALLOCATABLE :: Balanced_PrimitiveChange(:,:,:), Balanced_PrimitiveBefore(:,:,:), Balanced_PrimitiveAfter(:,:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_Proposal(:,:,:), Balanced_ProposalChange(:,:,:), Balanced_ProposalConserved(:,:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_PrimitiveStep(:,:,:), Balanced_ConservedStep(:,:,:), Balanced_ConservedDensityFactor(:,:,:)
+  REAL(DP), ALLOCATABLE :: Balanced_DnuProposal(:,:), Balanced_ProposalConserved(:,:,:)
+  REAL(DP), ALLOCATABLE :: Balanced_DnuStep(:,:), Balanced_ConservedFluxStep(:,:,:), Balanced_ConservedDensityFactor(:,:,:)
   REAL(DP), ALLOCATABLE :: Balanced_ProposalDeparture(:,:), Balanced_NumberFactor(:,:), Balanced_DnuCorrection(:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_InuRatio(:,:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_PressureRef(:,:,:,:), Balanced_PressureChange(:,:,:,:), Balanced_PressureBefore(:,:,:,:)
   REAL(DP), ALLOCATABLE :: Balanced_RecoveredConservedChange(:,:,:), Balanced_CandidateLimitedConserved(:,:,:)
   REAL(DP), ALLOCATABLE :: Balanced_Production(:,:), Balanced_Relaxation(:,:), Balanced_AngularDamping(:,:)
   REAL(DP), ALLOCATABLE :: Balanced_Damping(:,:,:), Balanced_RadiationResidual(:,:,:)
 
   ! Per-point incoming radiation state.
   REAL(DP), ALLOCATABLE :: Balanced_IncomingConserved(:,:,:), Balanced_IncomingPrimitive(:,:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_IncomingConservedDefect(:,:,:), Balanced_IncomingExchangeDefect(:,:,:), &
-    Balanced_IncomingLimitedConserved(:,:,:)
+  REAL(DP), ALLOCATABLE :: Balanced_IncomingConservedDefect(:,:,:)
 
-  ! Per-point point equilibrium and radiation fields.
+  ! Per-point equilibrium and radiation fields.
   REAL(DP), ALLOCATABLE :: Balanced_Dnu(:,:), Balanced_ActiveVacancy(:,:), Balanced_Dnu_0(:,:), Balanced_Vacancy(:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_DnuDeparture(:,:), Balanced_Inu(:,:,:), Balanced_DnuChange(:,:), &
-    Balanced_InuChangeScratch(:,:,:)
+  REAL(DP), ALLOCATABLE :: Balanced_DnuDeparture(:,:), Balanced_Inu(:,:,:)
   REAL(DP), ALLOCATABLE :: Balanced_LogFermiDirac(:,:), Balanced_LogFermiDiracVacancy(:,:)
   LOGICAL,  ALLOCATABLE :: Balanced_StructuralZero(:,:)
 
-  ! Per-point structured collision rate arrays.
+  ! Per-point structured collision rate arrays (Scat/Pair per-process gated on CollectProcessSources;
+  ! Flavor and TotalFlavorScat gated on nSpecies >= 4).
   REAL(DP), ALLOCATABLE :: Balanced_Chi(:,:), Balanced_Sigma(:,:)
   REAL(DP), ALLOCATABLE :: Balanced_ScatGain(:,:,:,:,:), Balanced_ScatLoss(:,:,:,:,:)
   REAL(DP), ALLOCATABLE :: Balanced_PairGain(:,:,:,:,:), Balanced_PairLoss(:,:,:,:,:)
@@ -163,13 +162,13 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   REAL(DP), ALLOCATABLE :: Balanced_FlavorBreakpoints(:,:)
 
   ! Per-point persistent staged-iteration control, inputs, thermodynamic state, and results.
-  INTEGER,  ALLOCATABLE :: Balanced_PointStatus(:), Balanced_NeedEvaluation(:), Balanced_StageError(:)
+  INTEGER,  ALLOCATABLE :: Balanced_PointStatus(:), Balanced_NeedEvaluation(:), Balanced_StageError(:), Balanced_IterCount(:)
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
   ! Per-pair and per-node GPU error scratch for COLLAPSE(3)/(2) coefficient kernels,
   ! reduced per point iX at the start of Kernel 2e without atomic writes on ALLOCATABLE arrays.
   INTEGER,  ALLOCATABLE :: Balanced_EnergyPairError(:,:,:), Balanced_EnergyNodeError(:,:)
 #endif
-  INTEGER,  ALLOCATABLE :: Balanced_ActiveList(:), Balanced_EvaluationList(:)
+  INTEGER,  ALLOCATABLE :: Balanced_EvaluationList(:), Balanced_WorkList(:), Balanced_SwapDst(:), Balanced_SwapSrc(:)
   INTEGER,  ALLOCATABLE :: Balanced_nGroups(:), Balanced_SpeciesGroup(:,:), Balanced_GroupSpeciesCount(:,:)
   INTEGER,  ALLOCATABLE :: Balanced_GroupSpecies(:,:,:), Balanced_nHistoryPoint(:)
   INTEGER,  ALLOCATABLE :: Balanced_StatusCode(:), Balanced_OpCode(:), Balanced_ReasonCode(:), Balanced_WorkCounts(:,:)
@@ -209,26 +208,23 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
 #if defined(THORNADO_OMP_OL)
   !$OMP DECLARE TARGET &
   !$OMP ( Balanced_Initialized, Balanced_nE_G, Balanced_nSpecies, Balanced_nFamilies, Balanced_nES, Balanced_nVariables, &
-  !$OMP   Balanced_nHistory, Balanced_nColumns, Balanced_nX_P, Balanced_FamilyOffset, Balanced_MomentumOffset, &
-  !$OMP   Balanced_MaxFamilyNodes, Balanced_nBreakpoints, Balanced_HasDiagnostics, Balanced_ChargeSign, &
+  !$OMP   Balanced_nHistory, Balanced_nColumns, Balanced_nX_P, Balanced_nMuonPoints, Balanced_FamilyOffset, &
+  !$OMP   Balanced_MomentumOffset, Balanced_MaxFamilyNodes, Balanced_nBreakpoints, Balanced_HasDiagnostics, Balanced_ChargeSign, &
   !$OMP   Balanced_ConservedIn, Balanced_PrimitiveEstimate, Balanced_NumberWeight, Balanced_EnergyWeight, &
   !$OMP   Balanced_LimitedConservedOut, &
   !$OMP   Balanced_State, Balanced_MapValue, Balanced_MapChange, Balanced_RowScale, &
   !$OMP   Balanced_HistoryValue, Balanced_HistoryChange, Balanced_AdmissibleState, Balanced_CandidateStep, &
-  !$OMP   Balanced_AndersonF, Balanced_AndersonG, Balanced_AndersonA, &
-  !$OMP   Balanced_AndersonFm, Balanced_AndersonGm, Balanced_AndersonB, Balanced_AndersonAlpha, &
-  !$OMP   Balanced_ConservedChange, Balanced_InuChange, Balanced_Source, &
+  !$OMP   Balanced_AndersonA, Balanced_AndersonB, Balanced_AndersonAlpha, &
+  !$OMP   Balanced_ConservedChange, Balanced_Source, &
   !$OMP   Balanced_PrimitiveChange, Balanced_PrimitiveBefore, Balanced_PrimitiveAfter, &
-  !$OMP   Balanced_Proposal, Balanced_ProposalChange, Balanced_ProposalConserved, &
-  !$OMP   Balanced_PrimitiveStep, Balanced_ConservedStep, Balanced_ConservedDensityFactor, &
-  !$OMP   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, Balanced_InuRatio, &
-  !$OMP   Balanced_PressureRef, Balanced_PressureChange, Balanced_PressureBefore, &
+  !$OMP   Balanced_DnuProposal, Balanced_ProposalConserved, &
+  !$OMP   Balanced_DnuStep, Balanced_ConservedFluxStep, Balanced_ConservedDensityFactor, &
+  !$OMP   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, &
   !$OMP   Balanced_RecoveredConservedChange, Balanced_CandidateLimitedConserved, &
   !$OMP   Balanced_Production, Balanced_Relaxation, Balanced_AngularDamping, Balanced_Damping, Balanced_RadiationResidual, &
   !$OMP   Balanced_IncomingConserved, Balanced_IncomingPrimitive, Balanced_IncomingConservedDefect, &
-  !$OMP   Balanced_IncomingExchangeDefect, Balanced_IncomingLimitedConserved, &
   !$OMP   Balanced_Dnu, Balanced_ActiveVacancy, Balanced_Dnu_0, Balanced_Vacancy, &
-  !$OMP   Balanced_DnuDeparture, Balanced_Inu, Balanced_DnuChange, Balanced_InuChangeScratch, Balanced_LogFermiDirac, &
+  !$OMP   Balanced_DnuDeparture, Balanced_Inu, Balanced_LogFermiDirac, &
   !$OMP   Balanced_LogFermiDiracVacancy, Balanced_StructuralZero, &
   !$OMP   Balanced_Chi, Balanced_Sigma, Balanced_ScatGain, Balanced_ScatLoss, Balanced_PairGain, Balanced_PairLoss, &
   !$OMP   Balanced_FlavorGain, Balanced_FlavorLoss, Balanced_TotalScatGain, Balanced_TotalScatLoss, &
@@ -241,8 +237,9 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   !$OMP   Balanced_FlavorVacancy, &
   !$OMP   Balanced_Dnu_0_Coefficient, Balanced_CoefficientCorrection, Balanced_Breakpoint, Balanced_ChargeValue, &
   !$OMP   Balanced_ChargeSlope, Balanced_FlavorBreakpoints, &
-  !$OMP   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_EnergyPairError, Balanced_EnergyNodeError, &
-  !$OMP   Balanced_ActiveList, Balanced_EvaluationList, &
+  !$OMP   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_IterCount, &
+  !$OMP   Balanced_EnergyPairError, Balanced_EnergyNodeError, &
+  !$OMP   Balanced_EvaluationList, Balanced_WorkList, Balanced_SwapDst, Balanced_SwapSrc, &
   !$OMP   Balanced_nGroups, Balanced_SpeciesGroup, Balanced_GroupSpeciesCount, Balanced_GroupSpecies, Balanced_nHistoryPoint, &
   !$OMP   Balanced_StatusCode, Balanced_OpCode, Balanced_ReasonCode, Balanced_WorkCounts, &
   !$OMP   Balanced_RadiationTest, Balanced_ConservationTest, Balanced_SourceTest, &
@@ -270,26 +267,23 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
 #elif defined(THORNADO_OACC)
   !$ACC DECLARE CREATE &
   !$ACC ( Balanced_Initialized, Balanced_nE_G, Balanced_nSpecies, Balanced_nFamilies, Balanced_nES, Balanced_nVariables, &
-  !$ACC   Balanced_nHistory, Balanced_nColumns, Balanced_nX_P, Balanced_FamilyOffset, Balanced_MomentumOffset, &
-  !$ACC   Balanced_MaxFamilyNodes, Balanced_nBreakpoints, Balanced_HasDiagnostics, Balanced_ChargeSign, &
+  !$ACC   Balanced_nHistory, Balanced_nColumns, Balanced_nX_P, Balanced_nMuonPoints, Balanced_FamilyOffset, &
+  !$ACC   Balanced_MomentumOffset, Balanced_MaxFamilyNodes, Balanced_nBreakpoints, Balanced_HasDiagnostics, Balanced_ChargeSign, &
   !$ACC   Balanced_ConservedIn, Balanced_PrimitiveEstimate, Balanced_NumberWeight, Balanced_EnergyWeight, &
   !$ACC   Balanced_LimitedConservedOut, &
   !$ACC   Balanced_State, Balanced_MapValue, Balanced_MapChange, Balanced_RowScale, &
   !$ACC   Balanced_HistoryValue, Balanced_HistoryChange, Balanced_AdmissibleState, Balanced_CandidateStep, &
-  !$ACC   Balanced_AndersonF, Balanced_AndersonG, Balanced_AndersonA, &
-  !$ACC   Balanced_AndersonFm, Balanced_AndersonGm, Balanced_AndersonB, Balanced_AndersonAlpha, &
-  !$ACC   Balanced_ConservedChange, Balanced_InuChange, Balanced_Source, &
+  !$ACC   Balanced_AndersonA, Balanced_AndersonB, Balanced_AndersonAlpha, &
+  !$ACC   Balanced_ConservedChange, Balanced_Source, &
   !$ACC   Balanced_PrimitiveChange, Balanced_PrimitiveBefore, Balanced_PrimitiveAfter, &
-  !$ACC   Balanced_Proposal, Balanced_ProposalChange, Balanced_ProposalConserved, &
-  !$ACC   Balanced_PrimitiveStep, Balanced_ConservedStep, Balanced_ConservedDensityFactor, &
-  !$ACC   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, Balanced_InuRatio, &
-  !$ACC   Balanced_PressureRef, Balanced_PressureChange, Balanced_PressureBefore, &
+  !$ACC   Balanced_DnuProposal, Balanced_ProposalConserved, &
+  !$ACC   Balanced_DnuStep, Balanced_ConservedFluxStep, Balanced_ConservedDensityFactor, &
+  !$ACC   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, &
   !$ACC   Balanced_RecoveredConservedChange, Balanced_CandidateLimitedConserved, &
   !$ACC   Balanced_Production, Balanced_Relaxation, Balanced_AngularDamping, Balanced_Damping, Balanced_RadiationResidual, &
   !$ACC   Balanced_IncomingConserved, Balanced_IncomingPrimitive, Balanced_IncomingConservedDefect, &
-  !$ACC   Balanced_IncomingExchangeDefect, Balanced_IncomingLimitedConserved, &
   !$ACC   Balanced_Dnu, Balanced_ActiveVacancy, Balanced_Dnu_0, Balanced_Vacancy, &
-  !$ACC   Balanced_DnuDeparture, Balanced_Inu, Balanced_DnuChange, Balanced_InuChangeScratch, Balanced_LogFermiDirac, &
+  !$ACC   Balanced_DnuDeparture, Balanced_Inu, Balanced_LogFermiDirac, &
   !$ACC   Balanced_LogFermiDiracVacancy, Balanced_StructuralZero, &
   !$ACC   Balanced_Chi, Balanced_Sigma, Balanced_ScatGain, Balanced_ScatLoss, Balanced_PairGain, Balanced_PairLoss, &
   !$ACC   Balanced_FlavorGain, Balanced_FlavorLoss, Balanced_TotalScatGain, Balanced_TotalScatLoss, &
@@ -302,8 +296,9 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   !$ACC   Balanced_FlavorVacancy, &
   !$ACC   Balanced_Dnu_0_Coefficient, Balanced_CoefficientCorrection, Balanced_Breakpoint, Balanced_ChargeValue, &
   !$ACC   Balanced_ChargeSlope, Balanced_FlavorBreakpoints, &
-  !$ACC   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_EnergyPairError, Balanced_EnergyNodeError, &
-  !$ACC   Balanced_ActiveList, Balanced_EvaluationList, &
+  !$ACC   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_IterCount, &
+  !$ACC   Balanced_EnergyPairError, Balanced_EnergyNodeError, &
+  !$ACC   Balanced_EvaluationList, Balanced_WorkList, Balanced_SwapDst, Balanced_SwapSrc, &
   !$ACC   Balanced_nGroups, Balanced_SpeciesGroup, Balanced_GroupSpeciesCount, Balanced_GroupSpecies, Balanced_nHistoryPoint, &
   !$ACC   Balanced_StatusCode, Balanced_OpCode, Balanced_ReasonCode, Balanced_WorkCounts, &
   !$ACC   Balanced_RadiationTest, Balanced_ConservationTest, Balanced_SourceTest, &
@@ -330,10 +325,15 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   !$ACC   Balanced_ResidualConservationInventory, Balanced_ResidualMatterSourceInventory, Balanced_SourceByProcess )
 #endif
 
+  PUBLIC :: EstimateBalancedSolverBytesPerPoint
   PUBLIC :: InitializeBalancedSolverStorage, FinalizeBalancedSolverStorage
   PUBLIC :: SetBalancedPointInput, SetBalancedNodeMoments
   PUBLIC :: GetBalancedPointResult, GetBalancedNodeMoments, GetBalancedPointProcessSource
   PUBLIC :: GetBalancedPointDiagnostics, ConfigureReactionGroups
+  PUBLIC :: BalancedBatch_InitializeList, BalancedBatch_StepIteration
+  PUBLIC :: BalancedBatch_FinalizeList, BalancedBatch_CompactPoints
+  PUBLIC :: BalancedBatch_FetchPointStatus, BalancedBatch_ClearPointStatus
+  PUBLIC :: BalancedBatch_MarkWallExceeded
   PUBLIC :: SolveNeutrinoMatterCoupling_Balanced_Batch
   PUBLIC :: SolveNeutrinoMatterCoupling_Balanced_Point
   PUBLIC :: ComputeCappedRadiationLoss
@@ -341,6 +341,46 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
 
 CONTAINS
 
+
+
+  INTEGER(INT64) FUNCTION EstimateBalancedSolverBytesPerPoint &
+    ( nE_G, nSpecies, HistoryLength, CollectProcessSources )
+    ! Exact per-point device/host scratch footprint (bytes) of module arrays for
+    ! GPU active-pool sizing without hardcoded batch-count limits.
+    INTEGER, INTENT(in) :: nE_G, nSpecies, HistoryLength
+    LOGICAL, INTENT(in) :: CollectProcessSources
+
+    INTEGER(INT64) :: nE64, nS64, nF64, nES64, nVar64, nHist64, nCol64, nBreak64
+    INTEGER(INT64) :: RealCount, IntCount
+
+    nE64     = INT( MAX( 1, nE_G ), INT64 )
+    nS64     = INT( MAX( 2, nSpecies ), INT64 )
+    nF64     = nS64 / 2_INT64
+    nES64    = nE64 * nS64
+    nVar64   = 4_INT64 * nES64 + 5_INT64
+    nHist64  = INT( MAX( 1, HistoryLength ), INT64 )
+    nCol64   = INT( MAX( 1, HistoryLength - 1 ), INT64 )
+    nBreak64 = 4_INT64 * nE64 + 1_INT64
+
+    ! State/Anderson vectors: 7*nVar + (2*nHist + nCol)*nVar + nHist
+    RealCount = ( 7_INT64 + 2_INT64 * nHist64 + nCol64 ) * nVar64 + nHist64
+    ! Spectral 4*nES (13 arrays), 3*nES (2 arrays), 1*nES (21 arrays)
+    RealCount = RealCount + ( 13_INT64 * 4_INT64 + 2_INT64 * 3_INT64 + 21_INT64 ) * nES64
+    ! Combined rate matrices: TotalScat (2*nE^2*nS) + TotalPair (2*nE^2*nF)
+    RealCount = RealCount + 2_INT64 * nE64 * nE64 * ( nS64 + nF64 )
+    ! Breakpoint tables (3 families): 3*(3*nBreak + 1) + per-point scalars (~200)
+    RealCount = RealCount + 3_INT64 * ( 3_INT64 * nBreak64 + 1_INT64 ) + 200_INT64
+    IF ( nSpecies >= 4 ) THEN
+      ! FlavorGain/Loss (12*nE^2) + TotalFlavorScat (4*nE^2) + flavor scratch (11*nES + 2*nBreak+2)
+      RealCount = RealCount + 16_INT64 * nE64 * nE64 + 11_INT64 * nES64 + 2_INT64 * nBreak64 + 2_INT64
+    END IF
+    IF ( CollectProcessSources ) THEN
+      RealCount = RealCount + 6_INT64 * nE64 * nE64 * ( nS64 + nF64 ) + 5_INT64 * INT( nC, INT64 ) * nES64
+    END IF
+    ! Integer/logical metadata + GPU error scratch (nE^2 + nE)
+    IntCount = nE64 * nE64 + nE64 + 6_INT64 * nBreak64 + 6_INT64 * nE64 + 256_INT64
+    EstimateBalancedSolverBytesPerPoint = 8_INT64 * RealCount + 4_INT64 * IntCount
+  END FUNCTION EstimateBalancedSolverBytesPerPoint
 
 
   SUBROUTINE InitializeBalancedSolverStorage &
@@ -351,7 +391,8 @@ CONTAINS
     LOGICAL, INTENT(in)  :: CollectProcessSources
     INTEGER, INTENT(out) :: Error
 
-    INTEGER :: nES, nVariables, nColumns, nFamilies, MaxFamilyNodes, nBreak, nDiagnosticNodes, nDiagnosticPoints
+    INTEGER :: nES, nVariables, nColumns, nFamilies, MaxFamilyNodes, nBreak
+    INTEGER :: nDiagnosticNodes, nDiagnosticPoints, nMuonPoints
     INTEGER :: iStat, iES, iS
     LOGICAL :: NeedAlloc
 
@@ -361,9 +402,11 @@ CONTAINS
     nES = nE_G * nSpecies
     IF ( nES > nMaxEnergySpeciesNodes ) RETURN
 
+    nMuonPoints = MERGE( nX_P, 1, nSpecies >= 4 )
     NeedAlloc = .NOT. Balanced_Initialized &
       .OR. Balanced_nE_G /= nE_G .OR. Balanced_nSpecies /= nSpecies &
       .OR. Balanced_nHistory /= HistoryLength .OR. Balanced_nX_P < nX_P &
+      .OR. Balanced_nMuonPoints < nMuonPoints &
       .OR. ( CollectProcessSources .AND. .NOT. Balanced_HasDiagnostics )
 
     IF ( .NOT. NeedAlloc ) THEN
@@ -373,11 +416,11 @@ CONTAINS
 
     CALL FinalizeBalancedSolverStorage()
 
-    nFamilies         = nSpecies / 2
-    nVariables       = nConservedMoments * nES + nActiveFamilies + nVectorComponents
+    nFamilies      = nSpecies / 2
+    nVariables     = nConservedMoments * nES + nActiveFamilies + nVectorComponents
     nColumns       = MAX( 1, HistoryLength - 1 )
     MaxFamilyNodes = 2 * nE_G
-    nBreak     = 2 * MaxFamilyNodes + 1
+    nBreak         = 2 * MaxFamilyNodes + 1
     IF ( CollectProcessSources ) THEN
       nDiagnosticNodes  = nES
       nDiagnosticPoints = nX_P
@@ -402,39 +445,34 @@ CONTAINS
         Balanced_RowScale(nVariables,nX_P), &
       Balanced_HistoryValue(nVariables,HistoryLength,nX_P), Balanced_HistoryChange(nVariables,HistoryLength,nX_P), &
       Balanced_AdmissibleState(nVariables,nX_P), Balanced_CandidateStep(nVariables,nX_P), &
-      Balanced_AndersonF(nVariables,HistoryLength,nX_P), Balanced_AndersonG(nVariables,HistoryLength,nX_P), &
-      Balanced_AndersonA(nVariables,nColumns,nX_P), Balanced_AndersonFm(nVariables,nX_P), Balanced_AndersonGm(nVariables,nX_P), &
-      Balanced_AndersonB(nVariables,nX_P), Balanced_AndersonAlpha(HistoryLength,nX_P), &
-      Balanced_ConservedChange(4,nES,nX_P), Balanced_InuChange(3,nES,nX_P), Balanced_Source(4,nES,nX_P), &
+      Balanced_AndersonA(nVariables,nColumns,nX_P), Balanced_AndersonB(nVariables,nX_P), &
+        Balanced_AndersonAlpha(HistoryLength,nX_P), &
+      Balanced_ConservedChange(4,nES,nX_P), Balanced_Source(4,nES,nX_P), &
       Balanced_PrimitiveChange(4,nES,nX_P), Balanced_PrimitiveBefore(4,nES,nX_P), Balanced_PrimitiveAfter(4,nES,nX_P), &
-      Balanced_Proposal(4,nES,nX_P), Balanced_ProposalChange(4,nES,nX_P), Balanced_ProposalConserved(4,nES,nX_P), &
-      Balanced_PrimitiveStep(4,nES,nX_P), Balanced_ConservedStep(4,nES,nX_P), Balanced_ConservedDensityFactor(4,nES,nX_P), &
+      Balanced_DnuProposal(nES,nX_P), Balanced_ProposalConserved(4,nES,nX_P), &
+      Balanced_DnuStep(nES,nX_P), Balanced_ConservedFluxStep(3,nES,nX_P), Balanced_ConservedDensityFactor(4,nES,nX_P), &
       Balanced_ProposalDeparture(nES,nX_P), Balanced_NumberFactor(nES,nX_P), Balanced_DnuCorrection(nES,nX_P), &
-      Balanced_InuRatio(3,nES,nX_P), &
-      Balanced_PressureRef(3,3,nES,nX_P), Balanced_PressureChange(3,3,nES,nX_P), Balanced_PressureBefore(3,3,nES,nX_P), &
       Balanced_RecoveredConservedChange(4,nES,nX_P), Balanced_CandidateLimitedConserved(4,nES,nX_P), &
       Balanced_Production(nES,nX_P), Balanced_Relaxation(nES,nX_P), Balanced_AngularDamping(nES,nX_P), &
       Balanced_Damping(4,nES,nX_P), Balanced_RadiationResidual(4,nES,nX_P), &
       Balanced_IncomingConserved(4,nES,nX_P), Balanced_IncomingPrimitive(4,nES,nX_P), &
-      Balanced_IncomingConservedDefect(4,nES,nX_P), Balanced_IncomingExchangeDefect(4,nES,nX_P), &
-        Balanced_IncomingLimitedConserved(4,nES,nX_P), &
+      Balanced_IncomingConservedDefect(4,nES,nX_P), &
       Balanced_Dnu(nES,nX_P), Balanced_ActiveVacancy(nES,nX_P), Balanced_Dnu_0(nES,nX_P), Balanced_Vacancy(nES,nX_P), &
-      Balanced_DnuDeparture(nES,nX_P), Balanced_Inu(3,nES,nX_P), Balanced_DnuChange(nES,nX_P), &
-        Balanced_InuChangeScratch(3,nES,nX_P), &
+      Balanced_DnuDeparture(nES,nX_P), Balanced_Inu(3,nES,nX_P), &
       Balanced_LogFermiDirac(nES,nX_P), Balanced_LogFermiDiracVacancy(nES,nX_P), Balanced_StructuralZero(nES,nX_P), &
       Balanced_Chi(nES,nX_P), Balanced_Sigma(nES,nX_P), &
-      Balanced_ScatGain(nE_G,nE_G,nSpecies,nScatteringChannels,nX_P), &
-      Balanced_ScatLoss(nE_G,nE_G,nSpecies,nScatteringChannels,nX_P), &
-      Balanced_PairGain(nE_G,nE_G,nFamilies,nPairChannels,nX_P), &
-      Balanced_PairLoss(nE_G,nE_G,nFamilies,nPairChannels,nX_P), &
-      Balanced_FlavorGain(nE_G,nE_G,2,nFlavorChannels,nX_P), &
-      Balanced_FlavorLoss(nE_G,nE_G,2,nFlavorChannels,nX_P), &
+      Balanced_ScatGain(nE_G,nE_G,nSpecies,nScatteringChannels,nDiagnosticPoints), &
+      Balanced_ScatLoss(nE_G,nE_G,nSpecies,nScatteringChannels,nDiagnosticPoints), &
+      Balanced_PairGain(nE_G,nE_G,nFamilies,nPairChannels,nDiagnosticPoints), &
+      Balanced_PairLoss(nE_G,nE_G,nFamilies,nPairChannels,nDiagnosticPoints), &
+      Balanced_FlavorGain(nE_G,nE_G,2,nFlavorChannels,nMuonPoints), &
+      Balanced_FlavorLoss(nE_G,nE_G,2,nFlavorChannels,nMuonPoints), &
       Balanced_TotalScatGain(nE_G,nE_G,nSpecies,nX_P), &
       Balanced_TotalScatLoss(nE_G,nE_G,nSpecies,nX_P), &
       Balanced_TotalPairGain(nE_G,nE_G,nFamilies,nX_P), &
       Balanced_TotalPairLoss(nE_G,nE_G,nFamilies,nX_P), &
-      Balanced_TotalFlavorScatGain(nE_G,nE_G,2,nX_P), &
-      Balanced_TotalFlavorScatLoss(nE_G,nE_G,2,nX_P), &
+      Balanced_TotalFlavorScatGain(nE_G,nE_G,2,nMuonPoints), &
+      Balanced_TotalFlavorScatLoss(nE_G,nE_G,2,nMuonPoints), &
       Balanced_SigmaByProcess(nDiagnosticNodes,nC,nDiagnosticPoints), &
       Balanced_SpectralSourceByProcess(4,nDiagnosticNodes,nC,nDiagnosticPoints), &
       Balanced_FamilyNode(MaxFamilyNodes,nTotalFamilies,nX_P), Balanced_BreakpointNode(nBreak,nTotalFamilies,nX_P), &
@@ -442,14 +480,14 @@ CONTAINS
       Balanced_NodeDirection(nES,nX_P), Balanced_NodeNumberWeight(nES,nX_P), &
       Balanced_CapDnu(nES,nX_P), Balanced_CapDeparture(nES,nX_P), &
       Balanced_Direction(nES,nX_P), Balanced_DensityBefore(nES,nX_P), Balanced_DensityChange(nES,nX_P), &
-      Balanced_DnuRef(nES,nX_P), Balanced_DnuNext(nES,nX_P), Balanced_DnuDelta(nES,nX_P), &
-      Balanced_FlavorDeparture(nES,nX_P), Balanced_FlavorVacancy(nES,nX_P), &
-      Balanced_Dnu_0_Coefficient(3,nES,nX_P), Balanced_CoefficientCorrection(3,nES,nX_P), &
+      Balanced_DnuRef(nES,nMuonPoints), Balanced_DnuNext(nES,nMuonPoints), Balanced_DnuDelta(nES,nMuonPoints), &
+      Balanced_FlavorDeparture(nES,nMuonPoints), Balanced_FlavorVacancy(nES,nMuonPoints), &
+      Balanced_Dnu_0_Coefficient(3,nES,nMuonPoints), Balanced_CoefficientCorrection(3,nES,nMuonPoints), &
       Balanced_Breakpoint(nBreak,nTotalFamilies,nX_P), Balanced_ChargeValue(nBreak,nTotalFamilies,nX_P), &
       Balanced_ChargeSlope(nBreak+1,nTotalFamilies,nX_P), &
-      Balanced_FlavorBreakpoints(2*nBreak+2,nX_P), &
-      Balanced_PointStatus(nX_P), Balanced_NeedEvaluation(nX_P), Balanced_StageError(nX_P), &
-      Balanced_ActiveList(nX_P), Balanced_EvaluationList(nX_P), &
+      Balanced_FlavorBreakpoints(2*nBreak+2,nMuonPoints), &
+      Balanced_PointStatus(nX_P), Balanced_NeedEvaluation(nX_P), Balanced_StageError(nX_P), Balanced_IterCount(nX_P), &
+      Balanced_EvaluationList(nX_P), Balanced_WorkList(nX_P), Balanced_SwapDst(nX_P), Balanced_SwapSrc(nX_P), &
       Balanced_nGroups(nX_P), Balanced_SpeciesGroup(nMaxSpecies,nX_P), &
       Balanced_GroupSpeciesCount(nMaxSpecies,nX_P), Balanced_GroupSpecies(nMaxSpecies,nMaxSpecies,nX_P), &
       Balanced_nHistoryPoint(nX_P), &
@@ -497,46 +535,44 @@ CONTAINS
       Balanced_ChargeSign(iES) = MERGE( One, -One, MOD( iS, 2 ) == 1 )
     END DO
 
-    Balanced_nE_G          = nE_G
-    Balanced_nSpecies          = nSpecies
-    Balanced_nFamilies          = nFamilies
-    Balanced_nES       = nES
-    Balanced_nVariables        = nVariables
+    Balanced_nE_G           = nE_G
+    Balanced_nSpecies       = nSpecies
+    Balanced_nFamilies      = nFamilies
+    Balanced_nES            = nES
+    Balanced_nVariables     = nVariables
     Balanced_nHistory       = HistoryLength
-    Balanced_nColumns        = nColumns
-    Balanced_nX_P      = nX_P
-    Balanced_FamilyOffset      = nConservedMoments * nES
-    Balanced_MomentumOffset      = Balanced_FamilyOffset + nActiveFamilies
-    Balanced_MaxFamilyNodes  = MaxFamilyNodes
-    Balanced_nBreakpoints      = nBreak
-    Balanced_HasDiagnostics     = CollectProcessSources
-    Balanced_Initialized = .TRUE.
+    Balanced_nColumns       = nColumns
+    Balanced_nX_P           = nX_P
+    Balanced_nMuonPoints    = nMuonPoints
+    Balanced_FamilyOffset   = nConservedMoments * nES
+    Balanced_MomentumOffset = Balanced_FamilyOffset + nActiveFamilies
+    Balanced_MaxFamilyNodes = MaxFamilyNodes
+    Balanced_nBreakpoints   = nBreak
+    Balanced_HasDiagnostics = CollectProcessSources
+    Balanced_Initialized    = .TRUE.
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE TO &
     !$OMP ( Balanced_Initialized, Balanced_nE_G, Balanced_nSpecies, Balanced_nFamilies, Balanced_nES, Balanced_nVariables, &
-    !$OMP   Balanced_nHistory, Balanced_nColumns, Balanced_nX_P, Balanced_FamilyOffset, Balanced_MomentumOffset, &
-    !$OMP   Balanced_MaxFamilyNodes, Balanced_nBreakpoints, Balanced_HasDiagnostics )
+    !$OMP   Balanced_nHistory, Balanced_nColumns, Balanced_nX_P, Balanced_nMuonPoints, Balanced_FamilyOffset, &
+    !$OMP   Balanced_MomentumOffset, Balanced_MaxFamilyNodes, Balanced_nBreakpoints, Balanced_HasDiagnostics )
     !$OMP TARGET ENTER DATA MAP( to: Balanced_ChargeSign )
     !$OMP TARGET ENTER DATA MAP( alloc: &
     !$OMP   Balanced_ConservedIn, Balanced_PrimitiveEstimate, Balanced_NumberWeight, Balanced_EnergyWeight, &
     !$OMP   Balanced_LimitedConservedOut, &
     !$OMP   Balanced_State, Balanced_MapValue, Balanced_MapChange, Balanced_RowScale, &
     !$OMP   Balanced_HistoryValue, Balanced_HistoryChange, Balanced_AdmissibleState, Balanced_CandidateStep, &
-    !$OMP   Balanced_AndersonF, Balanced_AndersonG, Balanced_AndersonA, &
-    !$OMP   Balanced_AndersonFm, Balanced_AndersonGm, Balanced_AndersonB, Balanced_AndersonAlpha, &
-    !$OMP   Balanced_ConservedChange, Balanced_InuChange, Balanced_Source, &
+    !$OMP   Balanced_AndersonA, Balanced_AndersonB, Balanced_AndersonAlpha, &
+    !$OMP   Balanced_ConservedChange, Balanced_Source, &
     !$OMP   Balanced_PrimitiveChange, Balanced_PrimitiveBefore, Balanced_PrimitiveAfter, &
-    !$OMP   Balanced_Proposal, Balanced_ProposalChange, Balanced_ProposalConserved, &
-    !$OMP   Balanced_PrimitiveStep, Balanced_ConservedStep, Balanced_ConservedDensityFactor, &
-    !$OMP   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, Balanced_InuRatio, &
-    !$OMP   Balanced_PressureRef, Balanced_PressureChange, Balanced_PressureBefore, &
+    !$OMP   Balanced_DnuProposal, Balanced_ProposalConserved, &
+    !$OMP   Balanced_DnuStep, Balanced_ConservedFluxStep, Balanced_ConservedDensityFactor, &
+    !$OMP   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, &
     !$OMP   Balanced_RecoveredConservedChange, Balanced_CandidateLimitedConserved, &
     !$OMP   Balanced_Production, Balanced_Relaxation, Balanced_AngularDamping, Balanced_Damping, Balanced_RadiationResidual, &
     !$OMP   Balanced_IncomingConserved, Balanced_IncomingPrimitive, Balanced_IncomingConservedDefect, &
-    !$OMP   Balanced_IncomingExchangeDefect, Balanced_IncomingLimitedConserved, &
     !$OMP   Balanced_Dnu, Balanced_ActiveVacancy, Balanced_Dnu_0, Balanced_Vacancy, &
-    !$OMP   Balanced_DnuDeparture, Balanced_Inu, Balanced_DnuChange, Balanced_InuChangeScratch, &
+    !$OMP   Balanced_DnuDeparture, Balanced_Inu, &
     !$OMP   Balanced_LogFermiDirac, Balanced_LogFermiDiracVacancy, Balanced_StructuralZero, &
     !$OMP   Balanced_Chi, Balanced_Sigma, Balanced_ScatGain, Balanced_ScatLoss, Balanced_PairGain, Balanced_PairLoss, &
     !$OMP   Balanced_FlavorGain, Balanced_FlavorLoss, Balanced_TotalScatGain, Balanced_TotalScatLoss, &
@@ -549,9 +585,9 @@ CONTAINS
     !$OMP   Balanced_FlavorVacancy, &
     !$OMP   Balanced_Dnu_0_Coefficient, Balanced_CoefficientCorrection, Balanced_Breakpoint, Balanced_ChargeValue, &
     !$OMP   Balanced_ChargeSlope, Balanced_FlavorBreakpoints, &
-    !$OMP   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_EnergyPairError, &
-    !$OMP   Balanced_EnergyNodeError, &
-    !$OMP   Balanced_ActiveList, Balanced_EvaluationList, &
+    !$OMP   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_IterCount, &
+    !$OMP   Balanced_EnergyPairError, Balanced_EnergyNodeError, &
+    !$OMP   Balanced_EvaluationList, Balanced_WorkList, Balanced_SwapDst, Balanced_SwapSrc, &
     !$OMP   Balanced_nGroups, Balanced_SpeciesGroup, Balanced_GroupSpeciesCount, Balanced_GroupSpecies, Balanced_nHistoryPoint, &
     !$OMP   Balanced_StatusCode, Balanced_OpCode, Balanced_ReasonCode, Balanced_WorkCounts, &
     !$OMP   Balanced_RadiationTest, Balanced_ConservationTest, Balanced_SourceTest, &
@@ -580,28 +616,25 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE &
     !$ACC ( Balanced_Initialized, Balanced_nE_G, Balanced_nSpecies, Balanced_nFamilies, Balanced_nES, Balanced_nVariables, &
-    !$ACC   Balanced_nHistory, Balanced_nColumns, Balanced_nX_P, Balanced_FamilyOffset, Balanced_MomentumOffset, &
-    !$ACC   Balanced_MaxFamilyNodes, Balanced_nBreakpoints, Balanced_HasDiagnostics )
+    !$ACC   Balanced_nHistory, Balanced_nColumns, Balanced_nX_P, Balanced_nMuonPoints, Balanced_FamilyOffset, &
+    !$ACC   Balanced_MomentumOffset, Balanced_MaxFamilyNodes, Balanced_nBreakpoints, Balanced_HasDiagnostics )
     !$ACC ENTER DATA COPYIN( Balanced_ChargeSign )
     !$ACC ENTER DATA CREATE( &
     !$ACC   Balanced_ConservedIn, Balanced_PrimitiveEstimate, Balanced_NumberWeight, Balanced_EnergyWeight, &
     !$ACC   Balanced_LimitedConservedOut, &
     !$ACC   Balanced_State, Balanced_MapValue, Balanced_MapChange, Balanced_RowScale, &
     !$ACC   Balanced_HistoryValue, Balanced_HistoryChange, Balanced_AdmissibleState, Balanced_CandidateStep, &
-    !$ACC   Balanced_AndersonF, Balanced_AndersonG, Balanced_AndersonA, &
-    !$ACC   Balanced_AndersonFm, Balanced_AndersonGm, Balanced_AndersonB, Balanced_AndersonAlpha, &
-    !$ACC   Balanced_ConservedChange, Balanced_InuChange, Balanced_Source, &
+    !$ACC   Balanced_AndersonA, Balanced_AndersonB, Balanced_AndersonAlpha, &
+    !$ACC   Balanced_ConservedChange, Balanced_Source, &
     !$ACC   Balanced_PrimitiveChange, Balanced_PrimitiveBefore, Balanced_PrimitiveAfter, &
-    !$ACC   Balanced_Proposal, Balanced_ProposalChange, Balanced_ProposalConserved, &
-    !$ACC   Balanced_PrimitiveStep, Balanced_ConservedStep, Balanced_ConservedDensityFactor, &
-    !$ACC   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, Balanced_InuRatio, &
-    !$ACC   Balanced_PressureRef, Balanced_PressureChange, Balanced_PressureBefore, &
+    !$ACC   Balanced_DnuProposal, Balanced_ProposalConserved, &
+    !$ACC   Balanced_DnuStep, Balanced_ConservedFluxStep, Balanced_ConservedDensityFactor, &
+    !$ACC   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, &
     !$ACC   Balanced_RecoveredConservedChange, Balanced_CandidateLimitedConserved, &
     !$ACC   Balanced_Production, Balanced_Relaxation, Balanced_AngularDamping, Balanced_Damping, Balanced_RadiationResidual, &
     !$ACC   Balanced_IncomingConserved, Balanced_IncomingPrimitive, Balanced_IncomingConservedDefect, &
-    !$ACC   Balanced_IncomingExchangeDefect, Balanced_IncomingLimitedConserved, &
     !$ACC   Balanced_Dnu, Balanced_ActiveVacancy, Balanced_Dnu_0, Balanced_Vacancy, &
-    !$ACC   Balanced_DnuDeparture, Balanced_Inu, Balanced_DnuChange, Balanced_InuChangeScratch, &
+    !$ACC   Balanced_DnuDeparture, Balanced_Inu, &
     !$ACC   Balanced_LogFermiDirac, Balanced_LogFermiDiracVacancy, Balanced_StructuralZero, &
     !$ACC   Balanced_Chi, Balanced_Sigma, Balanced_ScatGain, Balanced_ScatLoss, Balanced_PairGain, Balanced_PairLoss, &
     !$ACC   Balanced_FlavorGain, Balanced_FlavorLoss, Balanced_TotalScatGain, Balanced_TotalScatLoss, &
@@ -614,9 +647,9 @@ CONTAINS
     !$ACC   Balanced_FlavorVacancy, &
     !$ACC   Balanced_Dnu_0_Coefficient, Balanced_CoefficientCorrection, Balanced_Breakpoint, Balanced_ChargeValue, &
     !$ACC   Balanced_ChargeSlope, Balanced_FlavorBreakpoints, &
-    !$ACC   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_EnergyPairError, &
-    !$ACC   Balanced_EnergyNodeError, &
-    !$ACC   Balanced_ActiveList, Balanced_EvaluationList, &
+    !$ACC   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_IterCount, &
+    !$ACC   Balanced_EnergyPairError, Balanced_EnergyNodeError, &
+    !$ACC   Balanced_EvaluationList, Balanced_WorkList, Balanced_SwapDst, Balanced_SwapSrc, &
     !$ACC   Balanced_nGroups, Balanced_SpeciesGroup, Balanced_GroupSpeciesCount, Balanced_GroupSpecies, Balanced_nHistoryPoint, &
     !$ACC   Balanced_StatusCode, Balanced_OpCode, Balanced_ReasonCode, Balanced_WorkCounts, &
     !$ACC   Balanced_RadiationTest, Balanced_ConservationTest, Balanced_SourceTest, &
@@ -659,20 +692,17 @@ CONTAINS
     !$OMP   Balanced_LimitedConservedOut, &
     !$OMP   Balanced_State, Balanced_MapValue, Balanced_MapChange, Balanced_RowScale, &
     !$OMP   Balanced_HistoryValue, Balanced_HistoryChange, Balanced_AdmissibleState, Balanced_CandidateStep, &
-    !$OMP   Balanced_AndersonF, Balanced_AndersonG, Balanced_AndersonA, &
-    !$OMP   Balanced_AndersonFm, Balanced_AndersonGm, Balanced_AndersonB, Balanced_AndersonAlpha, &
-    !$OMP   Balanced_ConservedChange, Balanced_InuChange, Balanced_Source, &
+    !$OMP   Balanced_AndersonA, Balanced_AndersonB, Balanced_AndersonAlpha, &
+    !$OMP   Balanced_ConservedChange, Balanced_Source, &
     !$OMP   Balanced_PrimitiveChange, Balanced_PrimitiveBefore, Balanced_PrimitiveAfter, &
-    !$OMP   Balanced_Proposal, Balanced_ProposalChange, Balanced_ProposalConserved, &
-    !$OMP   Balanced_PrimitiveStep, Balanced_ConservedStep, Balanced_ConservedDensityFactor, &
-    !$OMP   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, Balanced_InuRatio, &
-    !$OMP   Balanced_PressureRef, Balanced_PressureChange, Balanced_PressureBefore, &
+    !$OMP   Balanced_DnuProposal, Balanced_ProposalConserved, &
+    !$OMP   Balanced_DnuStep, Balanced_ConservedFluxStep, Balanced_ConservedDensityFactor, &
+    !$OMP   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, &
     !$OMP   Balanced_RecoveredConservedChange, Balanced_CandidateLimitedConserved, &
     !$OMP   Balanced_Production, Balanced_Relaxation, Balanced_AngularDamping, Balanced_Damping, Balanced_RadiationResidual, &
     !$OMP   Balanced_IncomingConserved, Balanced_IncomingPrimitive, Balanced_IncomingConservedDefect, &
-    !$OMP   Balanced_IncomingExchangeDefect, Balanced_IncomingLimitedConserved, &
     !$OMP   Balanced_Dnu, Balanced_ActiveVacancy, Balanced_Dnu_0, Balanced_Vacancy, &
-    !$OMP   Balanced_DnuDeparture, Balanced_Inu, Balanced_DnuChange, Balanced_InuChangeScratch, &
+    !$OMP   Balanced_DnuDeparture, Balanced_Inu, &
     !$OMP   Balanced_LogFermiDirac, Balanced_LogFermiDiracVacancy, Balanced_StructuralZero, &
     !$OMP   Balanced_Chi, Balanced_Sigma, Balanced_ScatGain, Balanced_ScatLoss, Balanced_PairGain, Balanced_PairLoss, &
     !$OMP   Balanced_FlavorGain, Balanced_FlavorLoss, Balanced_TotalScatGain, Balanced_TotalScatLoss, &
@@ -685,9 +715,9 @@ CONTAINS
     !$OMP   Balanced_FlavorVacancy, &
     !$OMP   Balanced_Dnu_0_Coefficient, Balanced_CoefficientCorrection, Balanced_Breakpoint, Balanced_ChargeValue, &
     !$OMP   Balanced_ChargeSlope, Balanced_FlavorBreakpoints, &
-    !$OMP   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_EnergyPairError, &
-    !$OMP   Balanced_EnergyNodeError, &
-    !$OMP   Balanced_ActiveList, Balanced_EvaluationList, &
+    !$OMP   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_IterCount, &
+    !$OMP   Balanced_EnergyPairError, Balanced_EnergyNodeError, &
+    !$OMP   Balanced_EvaluationList, Balanced_WorkList, Balanced_SwapDst, Balanced_SwapSrc, &
     !$OMP   Balanced_nGroups, Balanced_SpeciesGroup, Balanced_GroupSpeciesCount, Balanced_GroupSpecies, Balanced_nHistoryPoint, &
     !$OMP   Balanced_StatusCode, Balanced_OpCode, Balanced_ReasonCode, Balanced_WorkCounts, &
     !$OMP   Balanced_RadiationTest, Balanced_ConservationTest, Balanced_SourceTest, &
@@ -720,20 +750,17 @@ CONTAINS
     !$ACC   Balanced_LimitedConservedOut, &
     !$ACC   Balanced_State, Balanced_MapValue, Balanced_MapChange, Balanced_RowScale, &
     !$ACC   Balanced_HistoryValue, Balanced_HistoryChange, Balanced_AdmissibleState, Balanced_CandidateStep, &
-    !$ACC   Balanced_AndersonF, Balanced_AndersonG, Balanced_AndersonA, &
-    !$ACC   Balanced_AndersonFm, Balanced_AndersonGm, Balanced_AndersonB, Balanced_AndersonAlpha, &
-    !$ACC   Balanced_ConservedChange, Balanced_InuChange, Balanced_Source, &
+    !$ACC   Balanced_AndersonA, Balanced_AndersonB, Balanced_AndersonAlpha, &
+    !$ACC   Balanced_ConservedChange, Balanced_Source, &
     !$ACC   Balanced_PrimitiveChange, Balanced_PrimitiveBefore, Balanced_PrimitiveAfter, &
-    !$ACC   Balanced_Proposal, Balanced_ProposalChange, Balanced_ProposalConserved, &
-    !$ACC   Balanced_PrimitiveStep, Balanced_ConservedStep, Balanced_ConservedDensityFactor, &
-    !$ACC   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, Balanced_InuRatio, &
-    !$ACC   Balanced_PressureRef, Balanced_PressureChange, Balanced_PressureBefore, &
+    !$ACC   Balanced_DnuProposal, Balanced_ProposalConserved, &
+    !$ACC   Balanced_DnuStep, Balanced_ConservedFluxStep, Balanced_ConservedDensityFactor, &
+    !$ACC   Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, &
     !$ACC   Balanced_RecoveredConservedChange, Balanced_CandidateLimitedConserved, &
     !$ACC   Balanced_Production, Balanced_Relaxation, Balanced_AngularDamping, Balanced_Damping, Balanced_RadiationResidual, &
     !$ACC   Balanced_IncomingConserved, Balanced_IncomingPrimitive, Balanced_IncomingConservedDefect, &
-    !$ACC   Balanced_IncomingExchangeDefect, Balanced_IncomingLimitedConserved, &
     !$ACC   Balanced_Dnu, Balanced_ActiveVacancy, Balanced_Dnu_0, Balanced_Vacancy, &
-    !$ACC   Balanced_DnuDeparture, Balanced_Inu, Balanced_DnuChange, Balanced_InuChangeScratch, &
+    !$ACC   Balanced_DnuDeparture, Balanced_Inu, &
     !$ACC   Balanced_LogFermiDirac, Balanced_LogFermiDiracVacancy, Balanced_StructuralZero, &
     !$ACC   Balanced_Chi, Balanced_Sigma, Balanced_ScatGain, Balanced_ScatLoss, Balanced_PairGain, Balanced_PairLoss, &
     !$ACC   Balanced_FlavorGain, Balanced_FlavorLoss, Balanced_TotalScatGain, Balanced_TotalScatLoss, &
@@ -746,9 +773,9 @@ CONTAINS
     !$ACC   Balanced_FlavorVacancy, &
     !$ACC   Balanced_Dnu_0_Coefficient, Balanced_CoefficientCorrection, Balanced_Breakpoint, Balanced_ChargeValue, &
     !$ACC   Balanced_ChargeSlope, Balanced_FlavorBreakpoints, &
-    !$ACC   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_EnergyPairError, &
-    !$ACC   Balanced_EnergyNodeError, &
-    !$ACC   Balanced_ActiveList, Balanced_EvaluationList, &
+    !$ACC   Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_IterCount, &
+    !$ACC   Balanced_EnergyPairError, Balanced_EnergyNodeError, &
+    !$ACC   Balanced_EvaluationList, Balanced_WorkList, Balanced_SwapDst, Balanced_SwapSrc, &
     !$ACC   Balanced_nGroups, Balanced_SpeciesGroup, Balanced_GroupSpeciesCount, Balanced_GroupSpecies, Balanced_nHistoryPoint, &
     !$ACC   Balanced_StatusCode, Balanced_OpCode, Balanced_ReasonCode, Balanced_WorkCounts, &
     !$ACC   Balanced_RadiationTest, Balanced_ConservationTest, Balanced_SourceTest, &
@@ -782,20 +809,17 @@ CONTAINS
         Balanced_LimitedConservedOut, &
       Balanced_State, Balanced_MapValue, Balanced_MapChange, Balanced_RowScale, &
       Balanced_HistoryValue, Balanced_HistoryChange, Balanced_AdmissibleState, Balanced_CandidateStep, &
-      Balanced_AndersonF, Balanced_AndersonG, Balanced_AndersonA, &
-      Balanced_AndersonFm, Balanced_AndersonGm, Balanced_AndersonB, Balanced_AndersonAlpha, &
-      Balanced_ConservedChange, Balanced_InuChange, Balanced_Source, &
+      Balanced_AndersonA, Balanced_AndersonB, Balanced_AndersonAlpha, &
+      Balanced_ConservedChange, Balanced_Source, &
       Balanced_PrimitiveChange, Balanced_PrimitiveBefore, Balanced_PrimitiveAfter, &
-      Balanced_Proposal, Balanced_ProposalChange, Balanced_ProposalConserved, &
-      Balanced_PrimitiveStep, Balanced_ConservedStep, Balanced_ConservedDensityFactor, &
-      Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, Balanced_InuRatio, &
-      Balanced_PressureRef, Balanced_PressureChange, Balanced_PressureBefore, &
+      Balanced_DnuProposal, Balanced_ProposalConserved, &
+      Balanced_DnuStep, Balanced_ConservedFluxStep, Balanced_ConservedDensityFactor, &
+      Balanced_ProposalDeparture, Balanced_NumberFactor, Balanced_DnuCorrection, &
       Balanced_RecoveredConservedChange, Balanced_CandidateLimitedConserved, &
       Balanced_Production, Balanced_Relaxation, Balanced_AngularDamping, Balanced_Damping, Balanced_RadiationResidual, &
-      Balanced_IncomingConserved, Balanced_IncomingPrimitive, Balanced_IncomingConservedDefect, Balanced_IncomingExchangeDefect, &
-        Balanced_IncomingLimitedConserved, &
+      Balanced_IncomingConserved, Balanced_IncomingPrimitive, Balanced_IncomingConservedDefect, &
       Balanced_Dnu, Balanced_ActiveVacancy, Balanced_Dnu_0, Balanced_Vacancy, &
-      Balanced_DnuDeparture, Balanced_Inu, Balanced_DnuChange, Balanced_InuChangeScratch, Balanced_LogFermiDirac, &
+      Balanced_DnuDeparture, Balanced_Inu, Balanced_LogFermiDirac, &
         Balanced_LogFermiDiracVacancy, Balanced_StructuralZero, &
       Balanced_Chi, Balanced_Sigma, Balanced_ScatGain, Balanced_ScatLoss, Balanced_PairGain, Balanced_PairLoss, &
       Balanced_FlavorGain, Balanced_FlavorLoss, Balanced_TotalScatGain, Balanced_TotalScatLoss, &
@@ -807,7 +831,8 @@ CONTAINS
       Balanced_DnuRef, Balanced_DnuNext, Balanced_DnuDelta, Balanced_FlavorDeparture, Balanced_FlavorVacancy, &
       Balanced_Dnu_0_Coefficient, Balanced_CoefficientCorrection, Balanced_Breakpoint, Balanced_ChargeValue, &
         Balanced_ChargeSlope, Balanced_FlavorBreakpoints, &
-      Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_ActiveList, Balanced_EvaluationList, &
+      Balanced_PointStatus, Balanced_NeedEvaluation, Balanced_StageError, Balanced_IterCount, &
+      Balanced_EvaluationList, Balanced_WorkList, Balanced_SwapDst, Balanced_SwapSrc, &
       Balanced_nGroups, Balanced_SpeciesGroup, Balanced_GroupSpeciesCount, Balanced_GroupSpecies, Balanced_nHistoryPoint, &
       Balanced_StatusCode, Balanced_OpCode, Balanced_ReasonCode, Balanced_WorkCounts, &
       Balanced_RadiationTest, Balanced_ConservationTest, Balanced_SourceTest, &
@@ -835,23 +860,24 @@ CONTAINS
     DEALLOCATE( Balanced_EnergyPairError, Balanced_EnergyNodeError )
 #endif
 
-    Balanced_Initialized = .FALSE.
-    Balanced_nE_G          = 0
-    Balanced_nSpecies          = 0
-    Balanced_nFamilies          = 0
-    Balanced_nES       = 0
-    Balanced_nVariables        = 0
+    Balanced_Initialized    = .FALSE.
+    Balanced_nE_G           = 0
+    Balanced_nSpecies       = 0
+    Balanced_nFamilies      = 0
+    Balanced_nES            = 0
+    Balanced_nVariables     = 0
     Balanced_nHistory       = 0
-    Balanced_nColumns        = 0
-    Balanced_nX_P      = 0
-    Balanced_HasDiagnostics     = .FALSE.
+    Balanced_nColumns       = 0
+    Balanced_nX_P           = 0
+    Balanced_nMuonPoints    = 0
+    Balanced_HasDiagnostics = .FALSE.
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE TO( Balanced_Initialized, Balanced_nE_G, Balanced_nSpecies, Balanced_nES, Balanced_nX_P, &
-    !$OMP   Balanced_HasDiagnostics )
+    !$OMP   Balanced_nMuonPoints, Balanced_HasDiagnostics )
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE( Balanced_Initialized, Balanced_nE_G, Balanced_nSpecies, Balanced_nES, Balanced_nX_P, &
-    !$ACC   Balanced_HasDiagnostics )
+    !$ACC   Balanced_nMuonPoints, Balanced_HasDiagnostics )
 #endif
   END SUBROUTINE FinalizeBalancedSolverStorage
 
@@ -1032,22 +1058,33 @@ CONTAINS
     REAL(DP), INTENT(out) :: PairGain(nE_G,nE_G,nFamilies,nPairChannels), PairLoss(nE_G,nE_G,nFamilies,nPairChannels)
     REAL(DP), INTENT(out) :: AndersonAlpha(nHist)
 
+    INTEGER :: iES, iDiagnosticPoint, ErrLoc
+
+    iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
     PrimitiveBefore    = Balanced_PrimitiveBefore(:,:,iX)
-    PrimitiveChangeLoc    = Balanced_PrimitiveChange(:,:,iX)
-    PressBefore   = Balanced_PressureBefore(:,:,:,iX)
-    ConservedChange  = Balanced_ConservedChange(:,:,iX)
-    Production    = Balanced_Production(:,iX)
-    Relaxation    = Balanced_Relaxation(:,iX)
-    AngularDamp   = Balanced_AngularDamping(:,iX)
-    RadiationResidual   = Balanced_RadiationResidual(:,:,iX)
-    IncomingConserved     = Balanced_IncomingConserved(:,:,iX)
-    IncomingPrimitive       = Balanced_IncomingPrimitive(:,:,iX)
-    Dnu_0  = Balanced_Dnu_0(:,iX)
-    Vacancies     = Balanced_Vacancy(:,iX)
-    Chi           = Balanced_Chi(:,iX)
-    PairGain      = Balanced_PairGain(:,:,:,:,iX)
-    PairLoss      = Balanced_PairLoss(:,:,:,:,iX)
-    AndersonAlpha = Balanced_AndersonAlpha(:,iX)
+    PrimitiveChangeLoc = Balanced_PrimitiveChange(:,:,iX)
+    DO iES = 1, nES
+      CALL ComputeMinerboPressure_Scalar( Balanced_PrimitiveBefore(1,iES,iX), Balanced_PrimitiveBefore(2:4,iES,iX), &
+                                          PressBefore(:,:,iES), ErrLoc )
+    END DO
+    ConservedChange   = Balanced_ConservedChange(:,:,iX)
+    Production        = Balanced_Production(:,iX)
+    Relaxation        = Balanced_Relaxation(:,iX)
+    AngularDamp       = Balanced_AngularDamping(:,iX)
+    RadiationResidual = Balanced_RadiationResidual(:,:,iX)
+    IncomingConserved = Balanced_IncomingConserved(:,:,iX)
+    IncomingPrimitive = Balanced_IncomingPrimitive(:,:,iX)
+    Dnu_0             = Balanced_Dnu_0(:,iX)
+    Vacancies         = Balanced_Vacancy(:,iX)
+    Chi               = Balanced_Chi(:,iX)
+    IF ( Balanced_HasDiagnostics ) THEN
+      PairGain = Balanced_PairGain(:,:,:,:,iDiagnosticPoint)
+      PairLoss = Balanced_PairLoss(:,:,:,:,iDiagnosticPoint)
+    ELSE
+      PairGain = Zero
+      PairLoss = Zero
+    END IF
+    AndersonAlpha     = Balanced_AndersonAlpha(:,iX)
   END SUBROUTINE GetBalancedPointDiagnostics
 
 
@@ -1154,19 +1191,661 @@ CONTAINS
   END SUBROUTINE ConfigureReactionGroups
 
 
+  SUBROUTINE CopyBalancedPointState( iDst, iSrc )
+    ! Copy all iteration-persistent balanced solver state from pool position iSrc
+    ! to iDst during in-place GPU tail-swap compaction (called before Kernel 1).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
+    INTEGER, INTENT(in) :: iDst, iSrc
+
+    INTEGER :: nHist
+
+    IF ( iDst == iSrc ) RETURN
+
+    ! Inputs, masks, reaction-group topology, and stage weights
+    Balanced_D_In(iDst)                = Balanced_D_In(iSrc)
+    Balanced_T_In(iDst)                = Balanced_T_In(iSrc)
+    Balanced_Ye_In(iDst)               = Balanced_Ye_In(iSrc)
+    Balanced_Ym_In(iDst)               = Balanced_Ym_In(iSrc)
+    Balanced_E_In(iDst)                = Balanced_E_In(iSrc)
+    Balanced_V_In(:,iDst)              = Balanced_V_In(:,iSrc)
+    Balanced_ActiveMatter(:,iDst)      = Balanced_ActiveMatter(:,iSrc)
+    Balanced_Enabled(:,iDst)           = Balanced_Enabled(:,iSrc)
+    Balanced_EmAbECIso(:,iDst)         = Balanced_EmAbECIso(:,iSrc)
+    Balanced_BoundMuon(iDst)           = Balanced_BoundMuon(iSrc)
+    Balanced_ConservedIn(:,:,iDst)     = Balanced_ConservedIn(:,:,iSrc)
+    Balanced_NumberWeight(:,iDst)      = Balanced_NumberWeight(:,iSrc)
+    Balanced_EnergyWeight(:,iDst)      = Balanced_EnergyWeight(:,iSrc)
+    Balanced_nGroups(iDst)             = Balanced_nGroups(iSrc)
+    Balanced_SpeciesGroup(:,iDst)      = Balanced_SpeciesGroup(:,iSrc)
+    Balanced_GroupSpeciesCount(:,iDst) = Balanced_GroupSpeciesCount(:,iSrc)
+    Balanced_GroupSpecies(:,:,iDst)    = Balanced_GroupSpecies(:,:,iSrc)
+    Balanced_GroupHasPair(:,iDst)      = Balanced_GroupHasPair(:,iSrc)
+    Balanced_GroupHasFlavor(:,iDst)    = Balanced_GroupHasFlavor(:,iSrc)
+
+    ! Incoming radiation reference and entry limiting tallies
+    Balanced_IncomingConserved(:,:,iDst)       = Balanced_IncomingConserved(:,:,iSrc)
+    Balanced_IncomingPrimitive(:,:,iDst)       = Balanced_IncomingPrimitive(:,:,iSrc)
+    Balanced_IncomingConservedDefect(:,:,iDst) = Balanced_IncomingConservedDefect(:,:,iSrc)
+    Balanced_LimitedConservedOut(:,:,iDst)     = Balanced_LimitedConservedOut(:,:,iSrc)
+    Balanced_LimitingMoments(:,iDst)           = Balanced_LimitingMoments(:,iSrc)
+
+    ! Current conserved state, Anderson history, decoded candidate, and counters
+    Balanced_PointStatus(iDst)     = Balanced_PointStatus(iSrc)
+    Balanced_NeedEvaluation(iDst)  = 0
+    Balanced_StageError(iDst)      = 0
+    Balanced_IterCount(iDst)       = Balanced_IterCount(iSrc)
+    Balanced_StatusCode(iDst)      = Balanced_StatusCode(iSrc)
+    Balanced_OpCode(iDst)          = Balanced_OpCode(iSrc)
+    Balanced_ReasonCode(iDst)      = Balanced_ReasonCode(iSrc)
+    Balanced_WorkCounts(:,iDst)    = Balanced_WorkCounts(:,iSrc)
+    Balanced_State(:,iDst)         = Balanced_State(:,iSrc)
+    nHist                          = Balanced_nHistoryPoint(iSrc)
+    Balanced_nHistoryPoint(iDst)   = nHist
+    IF ( nHist > 0 ) THEN
+      Balanced_HistoryValue(:,1:nHist,iDst)  = Balanced_HistoryValue(:,1:nHist,iSrc)
+      Balanced_HistoryChange(:,1:nHist,iDst) = Balanced_HistoryChange(:,1:nHist,iSrc)
+    END IF
+    Balanced_InitialEvaluation(iDst)           = Balanced_InitialEvaluation(iSrc)
+    Balanced_HasSelectedT(iDst)                = Balanced_HasSelectedT(iSrc)
+    Balanced_SelectedT(iDst)                   = Balanced_SelectedT(iSrc)
+    Balanced_PhysicalT(iDst)                   = Balanced_PhysicalT(iSrc)
+    Balanced_PhysicalYe(iDst)                  = Balanced_PhysicalYe(iSrc)
+    Balanced_PhysicalYm(iDst)                  = Balanced_PhysicalYm(iSrc)
+    Balanced_PhysicalE(iDst)                   = Balanced_PhysicalE(iSrc)
+    Balanced_PhysicalV(:,iDst)                 = Balanced_PhysicalV(:,iSrc)
+    Balanced_MatterTransfer(:,iDst)            = Balanced_MatterTransfer(:,iSrc)
+    Balanced_CandidateLimitingMoments(:,iDst)  = Balanced_CandidateLimitingMoments(:,iSrc)
+    Balanced_CandidateLimitedConserved(:,:,iDst) = Balanced_CandidateLimitedConserved(:,:,iSrc)
+    Balanced_ConservedChange(:,:,iDst)         = Balanced_ConservedChange(:,:,iSrc)
+    Balanced_PrimitiveChange(:,:,iDst)         = Balanced_PrimitiveChange(:,:,iSrc)
+    Balanced_PrimitiveBefore(:,:,iDst)         = Balanced_PrimitiveBefore(:,:,iSrc)
+    Balanced_PrimitiveAfter(:,:,iDst)          = Balanced_PrimitiveAfter(:,:,iSrc)
+
+    ! Acceptance reference scales
+    Balanced_AcceptReady(iDst)             = Balanced_AcceptReady(iSrc)
+    Balanced_InitialRadiationNorm(:,iDst)  = Balanced_InitialRadiationNorm(:,iSrc)
+    Balanced_FirstRadiationScale(:,iDst)   = Balanced_FirstRadiationScale(:,iSrc)
+
+    ! Cached thermodynamic, equilibrium, and collision-rate state
+    Balanced_HaveCoefficientState(iDst) = Balanced_HaveCoefficientState(iSrc)
+    IF ( Balanced_HaveCoefficientState(iSrc) ) THEN
+      Balanced_LastCoefficientT(iDst)     = Balanced_LastCoefficientT(iSrc)
+      Balanced_LastCoefficientYe(iDst)    = Balanced_LastCoefficientYe(iSrc)
+      Balanced_LastCoefficientYm(iDst)    = Balanced_LastCoefficientYm(iSrc)
+      Balanced_LastCoefficientYp(iDst)    = Balanced_LastCoefficientYp(iSrc)
+      Balanced_LastCoefficientMuM(iDst)   = Balanced_LastCoefficientMuM(iSrc)
+      Balanced_LastHaveMuM(iDst)          = Balanced_LastHaveMuM(iSrc)
+      Balanced_HaveMuE(iDst)              = Balanced_HaveMuE(iSrc)
+      Balanced_HaveMuM(iDst)              = Balanced_HaveMuM(iSrc)
+      Balanced_HaveMuNP(iDst)             = Balanced_HaveMuNP(iSrc)
+      Balanced_MuE(iDst)                  = Balanced_MuE(iSrc)
+      Balanced_MuM(iDst)                  = Balanced_MuM(iSrc)
+      Balanced_MuN(iDst)                  = Balanced_MuN(iSrc)
+      Balanced_MuP(iDst)                  = Balanced_MuP(iSrc)
+      Balanced_MuonZeroCap(iDst)          = Balanced_MuonZeroCap(iSrc)
+      Balanced_ElectronChemPot(iDst)      = Balanced_ElectronChemPot(iSrc)
+      Balanced_MuonChemPot(iDst)          = Balanced_MuonChemPot(iSrc)
+      Balanced_ThermalEnergy(iDst)        = Balanced_ThermalEnergy(iSrc)
+      Balanced_OutMuonZeroCap(iDst)       = Balanced_OutMuonZeroCap(iSrc)
+      Balanced_kT(iDst)                   = Balanced_kT(iSrc)
+      Balanced_TMeV(iDst)                 = Balanced_TMeV(iSrc)
+      Balanced_Log10T(iDst)               = Balanced_Log10T(iSrc)
+      Balanced_ValuesReady(iDst)          = Balanced_ValuesReady(iSrc)
+      Balanced_Dnu_0_Ready(iDst)          = Balanced_Dnu_0_Ready(iSrc)
+      Balanced_RatesReady(iDst)           = Balanced_RatesReady(iSrc)
+      Balanced_ActualCoefficients(iDst)   = Balanced_ActualCoefficients(iSrc)
+      Balanced_PreserveIMDProduction(iDst)= Balanced_PreserveIMDProduction(iSrc)
+      Balanced_HasCombined(iDst)          = Balanced_HasCombined(iSrc)
+      Balanced_HasAnyScat(iDst)           = Balanced_HasAnyScat(iSrc)
+      Balanced_HasAnyPair(iDst)           = Balanced_HasAnyPair(iSrc)
+      Balanced_HasAnyFlavorScat(iDst)     = Balanced_HasAnyFlavorScat(iSrc)
+      Balanced_Dnu_0(:,iDst)              = Balanced_Dnu_0(:,iSrc)
+      Balanced_Vacancy(:,iDst)            = Balanced_Vacancy(:,iSrc)
+      Balanced_LogFermiDirac(:,iDst)      = Balanced_LogFermiDirac(:,iSrc)
+      Balanced_LogFermiDiracVacancy(:,iDst) = Balanced_LogFermiDiracVacancy(:,iSrc)
+      Balanced_StructuralZero(:,iDst)     = Balanced_StructuralZero(:,iSrc)
+      Balanced_Chi(:,iDst)                = Balanced_Chi(:,iSrc)
+      Balanced_Sigma(:,iDst)              = Balanced_Sigma(:,iSrc)
+      IF ( Balanced_RatesReady(iSrc) ) THEN
+        IF ( Balanced_HasAnyScat(iSrc) ) THEN
+          Balanced_TotalScatGain(:,:,:,iDst) = Balanced_TotalScatGain(:,:,:,iSrc)
+          Balanced_TotalScatLoss(:,:,:,iDst) = Balanced_TotalScatLoss(:,:,:,iSrc)
+        END IF
+        IF ( Balanced_HasAnyPair(iSrc) ) THEN
+          Balanced_TotalPairGain(:,:,:,iDst) = Balanced_TotalPairGain(:,:,:,iSrc)
+          Balanced_TotalPairLoss(:,:,:,iDst) = Balanced_TotalPairLoss(:,:,:,iSrc)
+        END IF
+        IF ( Balanced_nMuonPoints > 1 ) THEN
+          Balanced_FlavorGain(:,:,:,:,iDst)        = Balanced_FlavorGain(:,:,:,:,iSrc)
+          Balanced_FlavorLoss(:,:,:,:,iDst)        = Balanced_FlavorLoss(:,:,:,:,iSrc)
+          Balanced_TotalFlavorScatGain(:,:,:,iDst) = Balanced_TotalFlavorScatGain(:,:,:,iSrc)
+          Balanced_TotalFlavorScatLoss(:,:,:,iDst) = Balanced_TotalFlavorScatLoss(:,:,:,iSrc)
+        END IF
+        IF ( Balanced_HasDiagnostics ) THEN
+          Balanced_ScatGain(:,:,:,:,iDst)  = Balanced_ScatGain(:,:,:,:,iSrc)
+          Balanced_ScatLoss(:,:,:,:,iDst)  = Balanced_ScatLoss(:,:,:,:,iSrc)
+          Balanced_PairGain(:,:,:,:,iDst)  = Balanced_PairGain(:,:,:,:,iSrc)
+          Balanced_PairLoss(:,:,:,:,iDst)  = Balanced_PairLoss(:,:,:,:,iSrc)
+          Balanced_SigmaByProcess(:,:,iDst)= Balanced_SigmaByProcess(:,:,iSrc)
+        END IF
+      END IF
+      CALL CopyCollisionPointCache( iDst, iSrc )
+    END IF
+
+    Balanced_PointStatus(iSrc) = 0
+  END SUBROUTINE CopyBalancedPointState
+
+
+  SUBROUTINE BalancedBatch_InitializeList &
+    ( nList, PointList, dt, Cap, InteractionsEnabled, CollectProcessSources, &
+      MaxUpdates, MaxRecoveryIterations )
+    ! Kernel 0: initialize the listed pool positions (initial fill or continuous refill).
+    INTEGER,  INTENT(in) :: nList, PointList(nList), MaxUpdates, MaxRecoveryIterations
+    REAL(DP), INTENT(in) :: dt, Cap
+    LOGICAL,  INTENT(in) :: InteractionsEnabled, CollectProcessSources
+
+    INTEGER :: nE_G, nS, iList, iX
+
+    IF ( .NOT. Balanced_Initialized .OR. nList < 1 ) RETURN
+    nE_G = Balanced_nE_G
+    nS   = Balanced_nSpecies
+    Balanced_WorkList(1:nList) = PointList(1:nList)
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO( Balanced_WorkList(1:nList) )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX ) &
+    !$OMP FIRSTPRIVATE( nList, nE_G, nS, dt, Cap, InteractionsEnabled, &
+    !$OMP               CollectProcessSources, MaxUpdates, MaxRecoveryIterations )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE( Balanced_WorkList(1:nList) )
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) &
+    !$ACC FIRSTPRIVATE( nList, nE_G, nS, dt, Cap, InteractionsEnabled, &
+    !$ACC               CollectProcessSources, MaxUpdates, MaxRecoveryIterations )
+#endif
+    DO iList = 1, nList
+      iX = Balanced_WorkList(iList)
+      IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
+      CALL BalancedStage_Initialize_Point &
+        ( iX, nE_G, nS, dt, Cap, InteractionsEnabled, CollectProcessSources, &
+          MaxUpdates, MaxRecoveryIterations )
+    END DO
+  END SUBROUTINE BalancedBatch_InitializeList
+
+
+  SUBROUTINE BalancedBatch_FinalizeList( nList, PointList, CollectProcessSources )
+    ! Kernel 5: finalize diagnostics and append within-stage limiting tallies for finished points.
+    INTEGER, INTENT(in) :: nList, PointList(nList)
+    LOGICAL, INTENT(in) :: CollectProcessSources
+
+    INTEGER :: nE_G, nS, iList, iX
+
+    IF ( .NOT. Balanced_Initialized .OR. nList < 1 ) RETURN
+    nE_G = Balanced_nE_G
+    nS   = Balanced_nSpecies
+    Balanced_WorkList(1:nList) = PointList(1:nList)
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO( Balanced_WorkList(1:nList) )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX ) &
+    !$OMP FIRSTPRIVATE( nList, nE_G, nS, CollectProcessSources )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE( Balanced_WorkList(1:nList) )
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) &
+    !$ACC FIRSTPRIVATE( nList, nE_G, nS, CollectProcessSources )
+#endif
+    DO iList = 1, nList
+      iX = Balanced_WorkList(iList)
+      IF ( Balanced_PointStatus(iX) == 0 ) CYCLE
+      CALL BalancedStage_Finalize_Point( iX, nE_G, nS, CollectProcessSources )
+    END DO
+  END SUBROUTINE BalancedBatch_FinalizeList
+
+
+  SUBROUTINE BalancedBatch_FetchPointStatus( nActive, PointStatusOut )
+    ! Copy Balanced_PointStatus(1:nActive) from device to host.
+    INTEGER, INTENT(in)  :: nActive
+    INTEGER, INTENT(out) :: PointStatusOut(nActive)
+
+    IF ( .NOT. Balanced_Initialized .OR. nActive < 1 ) RETURN
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM( Balanced_PointStatus(1:nActive) )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE HOST( Balanced_PointStatus(1:nActive) )
+#endif
+    PointStatusOut(1:nActive) = Balanced_PointStatus(1:nActive)
+  END SUBROUTINE BalancedBatch_FetchPointStatus
+
+
+  SUBROUTINE BalancedBatch_ClearPointStatus( nList, PointList )
+    ! Mark flushed pool positions as empty (status 0) on device and host.
+    INTEGER, INTENT(in) :: nList, PointList(nList)
+
+    INTEGER :: iList, iX
+
+    IF ( .NOT. Balanced_Initialized .OR. nList < 1 ) RETURN
+    Balanced_WorkList(1:nList) = PointList(1:nList)
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO( Balanced_WorkList(1:nList) )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX ) FIRSTPRIVATE( nList )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE( Balanced_WorkList(1:nList) )
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) FIRSTPRIVATE( nList )
+#endif
+    DO iList = 1, nList
+      iX = Balanced_WorkList(iList)
+      Balanced_PointStatus(iX) = 0
+    END DO
+  END SUBROUTINE BalancedBatch_ClearPointStatus
+
+
+  SUBROUTINE BalancedBatch_CompactPoints( nSwaps, SwapDst, SwapSrc )
+    ! In-place parallel tail-swap compaction on GPU: moves each surviving active
+    ! point SwapSrc(k) > nNewActive into empty hole SwapDst(k) <= nNewActive.
+    INTEGER, INTENT(in) :: nSwaps, SwapDst(nSwaps), SwapSrc(nSwaps)
+
+    INTEGER :: iSwap, iDst, iSrc
+
+    IF ( .NOT. Balanced_Initialized .OR. nSwaps < 1 ) RETURN
+    Balanced_SwapDst(1:nSwaps) = SwapDst(1:nSwaps)
+    Balanced_SwapSrc(1:nSwaps) = SwapSrc(1:nSwaps)
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO( Balanced_SwapDst(1:nSwaps), Balanced_SwapSrc(1:nSwaps) )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iDst, iSrc ) FIRSTPRIVATE( nSwaps )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE( Balanced_SwapDst(1:nSwaps), Balanced_SwapSrc(1:nSwaps) )
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iDst, iSrc ) FIRSTPRIVATE( nSwaps )
+#endif
+    DO iSwap = 1, nSwaps
+      iDst = Balanced_SwapDst(iSwap)
+      iSrc = Balanced_SwapSrc(iSwap)
+      CALL CopyBalancedPointState( iDst, iSrc )
+    END DO
+  END SUBROUTINE BalancedBatch_CompactPoints
+
+
+  SUBROUTINE BalancedBatch_MarkWallExceeded( nActive )
+    ! Mark all still-active points in 1:nActive as budget-exhausted on device.
+    INTEGER, INTENT(in) :: nActive
+
+    INTEGER :: iX
+
+    IF ( .NOT. Balanced_Initialized .OR. nActive < 1 ) RETURN
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nActive )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nActive )
+#endif
+    DO iX = 1, nActive
+      IF ( Balanced_PointStatus(iX) == 1 ) THEN
+        Balanced_StatusCode(iX)  = 7
+        Balanced_OpCode(iX)      = iOp_BalancedStage
+        Balanced_ReasonCode(iX)  = iReason_BudgetExhausted
+        Balanced_PointStatus(iX) = -1
+      END IF
+    END DO
+  END SUBROUTINE BalancedBatch_MarkWallExceeded
+
+
+  SUBROUTINE BalancedBatch_StepIteration &
+    ( nActive, dt, Cap, Rtol, SourceTolerance, &
+      Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
+      CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
+      MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations )
+    ! Execute one full fixed-point iteration over contiguous active pool 1:nActive
+    ! using split GPU kernels (1, 2a-i, 2a-ii, 2b, 2c, 2d, 2e, 3a, 3b, 4a, 4b).
+    INTEGER,  INTENT(in) :: nActive, MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations
+    REAL(DP), INTENT(in) :: dt, Cap, Rtol, SourceTolerance
+    REAL(DP), INTENT(in) :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
+    LOGICAL,  INTENT(in) :: CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
+
+    INTEGER :: nE_G, nS, iX, iEval, iE1, iE3, iN_E, nEval, nStillActive
+    INTEGER :: iDiagnosticPoint, iMuonPoint, StageErr
+
+    IF ( .NOT. Balanced_Initialized .OR. nActive < 1 .OR. nActive > Balanced_nX_P ) RETURN
+    nE_G = Balanced_nE_G
+    nS   = Balanced_nSpecies
+
+    ! --- Kernel 1: decode conserved state (if needed), EOS T(E) & potentials, discrete Dnu_0 ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP FIRSTPRIVATE( nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
+    !$OMP               Yp_Min, Yp_Max, V_Max, MaxCoefficientEvaluations, MaxRecoveryIterations )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
+    !$ACC               Yp_Min, Yp_Max, V_Max, MaxCoefficientEvaluations, MaxRecoveryIterations )
+#endif
+    DO iX = 1, nActive
+      IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
+      CALL BalancedStage_DecodeDnu0_Point &
+        ( iX, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
+          MaxCoefficientEvaluations, MaxRecoveryIterations )
+    END DO
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM( Balanced_PointStatus(1:nActive), Balanced_NeedEvaluation(1:nActive) )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE HOST( Balanced_PointStatus(1:nActive), Balanced_NeedEvaluation(1:nActive) )
+#endif
+    nStillActive = 0
+    nEval        = 0
+    DO iX = 1, nActive
+      IF ( Balanced_PointStatus(iX) == 1 ) THEN
+        nStillActive = nStillActive + 1
+        IF ( Balanced_NeedEvaluation(iX) == 1 ) THEN
+          nEval = nEval + 1
+          Balanced_EvaluationList(nEval) = iX
+        END IF
+      END IF
+    END DO
+    IF ( nStillActive == 0 ) RETURN
+
+    IF ( nEval > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE TO( Balanced_EvaluationList(1:nEval) )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE DEVICE( Balanced_EvaluationList(1:nEval) )
+#endif
+
+      ! --- Kernel 2a-i: EmAb_e, nuclear EC, Iso, and rate accumulator initialization ---
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, iDiagnosticPoint, iMuonPoint, StageErr ) &
+      !$OMP FIRSTPRIVATE( nEval, CollectProcessSources )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iDiagnosticPoint, iMuonPoint, StageErr ) &
+      !$ACC FIRSTPRIVATE( nEval, CollectProcessSources )
+#endif
+      DO iEval = 1, nEval
+        iX               = Balanced_EvaluationList(iEval)
+        iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
+        iMuonPoint       = MERGE( iX, 1, Balanced_nMuonPoints > 1 )
+        CALL ComputeCollisionStage_EmAbECIso_Point &
+          ( iX, Balanced_D_In(iX), Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), &
+            Balanced_T_In(iX), Balanced_Ye_In(iX), CollectProcessSources, &
+            Balanced_ReuseNonMuon(iX), Balanced_ReuseMuon(iX), &
+            Balanced_EmAbECIso(:,iX), Balanced_Enabled(:,iX), Balanced_Dnu_0(:,iX), &
+            Balanced_Chi(:,iX), Balanced_Sigma(:,iX), &
+            Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_FlavorGain(:,:,:,:,iMuonPoint), Balanced_FlavorLoss(:,:,:,:,iMuonPoint), &
+            Balanced_TotalScatGain(:,:,:,iX), Balanced_TotalScatLoss(:,:,:,iX), &
+            Balanced_TotalPairGain(:,:,:,iX), Balanced_TotalPairLoss(:,:,:,iX), &
+            Balanced_SigmaByProcess(:,:,iDiagnosticPoint), StageErr )
+        Balanced_StageError(iX) = StageErr
+      END DO
+
+      ! --- Kernel 2a-ii: conventional scattering and pair kernels (NNS, legacy NES, Pair, NuPair, Brem) ---
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, iDiagnosticPoint, StageErr ) &
+      !$OMP FIRSTPRIVATE( nEval, CollectProcessSources )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iDiagnosticPoint, StageErr ) &
+      !$ACC FIRSTPRIVATE( nEval, CollectProcessSources )
+#endif
+      DO iEval = 1, nEval
+        iX = Balanced_EvaluationList(iEval)
+        IF ( Balanced_StageError(iX) /= 0 ) CYCLE
+        iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
+        CALL ComputeCollisionStage_PairScatOpacities_Point &
+          ( iX, Balanced_D_In(iX), Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), &
+            CollectProcessSources, Balanced_Enabled(:,iX), Balanced_NumberWeight(:,iX), &
+            Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_StructuralZero(:,iX), &
+            Balanced_kT(iX), Balanced_Log10T(iX), &
+            Balanced_HaveMuE(iX), Balanced_HaveMuM(iX), Balanced_HaveMuNP(iX), &
+            Balanced_MuE(iX), Balanced_MuM(iX), Balanced_MuN(iX), Balanced_MuP(iX), Balanced_MuonZeroCap(iX), &
+            Balanced_Sigma(:,iX), &
+            Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_TotalScatGain(:,:,:,iX), Balanced_TotalScatLoss(:,:,:,iX), &
+            Balanced_TotalPairGain(:,:,:,iX), Balanced_TotalPairLoss(:,:,:,iX), &
+            Balanced_SigmaByProcess(:,:,iDiagnosticPoint), StageErr )
+        IF ( StageErr /= 0 ) Balanced_StageError(iX) = StageErr
+      END DO
+
+      ! --- Kernel 2b: table-backed leptonic kernels (NES, NMS, LFE, LFC, IMD) ---
+      IF ( RunLeptonTables ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, StageErr ) FIRSTPRIVATE( nEval )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, StageErr ) FIRSTPRIVATE( nEval )
+#endif
+        DO iEval = 1, nEval
+          iX = Balanced_EvaluationList(iEval)
+          IF ( Balanced_StageError(iX) /= 0 ) CYCLE
+          CALL ComputeCollisionStage_LeptonicTables_Point &
+            ( iX, Balanced_Enabled(:,iX), Balanced_ReuseNonMuon(iX), Balanced_ReuseMuon(iX), &
+              Balanced_TMeV(iX), Balanced_MuE(iX), Balanced_MuM(iX), &
+              Balanced_Dnu_0(:,iX), StageErr )
+          IF ( StageErr /= 0 ) Balanced_StageError(iX) = StageErr
+        END DO
+      END IF
+
+      ! --- Kernel 2c: direct on-the-fly leptonic kernels, COLLAPSE(3) over (iEval, iE3, iE1) ---
+      IF ( RunLeptonDirect ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) PRIVATE( iX, StageErr ) &
+        !$OMP FIRSTPRIVATE( nEval, nE_G )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) PRIVATE( iX, StageErr ) &
+        !$ACC FIRSTPRIVATE( nEval, nE_G )
+#endif
+        DO iEval = 1, nEval
+          DO iE3 = 1, nE_G
+            DO iE1 = 1, nE_G
+              iX = Balanced_EvaluationList(iEval)
+              IF ( Balanced_StageError(iX) /= 0 ) THEN
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+                Balanced_EnergyPairError(iE1,iE3,iX) = 0
+#endif
+                CYCLE
+              END IF
+              CALL ComputeCollisionStage_DirectLeptonPair &
+                ( iX, iE1, iE3, Balanced_Enabled(:,iX), Balanced_ReuseNonMuon(iX), Balanced_ReuseMuon(iX), &
+                  Balanced_TMeV(iX), Balanced_MuE(iX), Balanced_MuM(iX), Balanced_Dnu_0(:,iX), StageErr )
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+              Balanced_EnergyPairError(iE1,iE3,iX) = StageErr
+#else
+              IF ( StageErr /= 0 ) Balanced_StageError(iX) = StageErr
+#endif
+            END DO
+          END DO
+        END DO
+      END IF
+
+      ! --- Kernel 2d: method-2 2D muon EmAb (Prep per point + COLLAPSE(2) over (iEval, iN_E)) ---
+      IF ( RunMuonEmAb2D ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, StageErr ) FIRSTPRIVATE( nEval )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, StageErr ) FIRSTPRIVATE( nEval )
+#endif
+        DO iEval = 1, nEval
+          iX = Balanced_EvaluationList(iEval)
+          IF ( Balanced_StageError(iX) /= 0 ) CYCLE
+          CALL ComputeCollisionStage_MuonEmAb2D_Prep_Point &
+            ( iX, Balanced_EmAbECIso(2,iX), Balanced_ReuseNonMuon(iX), Balanced_D_In(iX), Balanced_PhysicalT(iX), &
+              Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_TMeV(iX), StageErr )
+          IF ( StageErr /= 0 ) Balanced_StageError(iX) = StageErr
+        END DO
+
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) PRIVATE( iX, StageErr ) &
+        !$OMP FIRSTPRIVATE( nEval, nE_G )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) PRIVATE( iX, StageErr ) &
+        !$ACC FIRSTPRIVATE( nEval, nE_G )
+#endif
+        DO iEval = 1, nEval
+          DO iN_E = 1, nE_G
+            iX = Balanced_EvaluationList(iEval)
+            IF ( Balanced_StageError(iX) /= 0 ) THEN
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+              Balanced_EnergyNodeError(iN_E,iX) = 0
+#endif
+              CYCLE
+            END IF
+            CALL ComputeCollisionStage_MuonEmAb2D_EnergyNode &
+              ( iX, iN_E, Balanced_EmAbECIso(2,iX), Balanced_ReuseMuon(iX), Balanced_kT(iX), Balanced_TMeV(iX), &
+                Balanced_MuM(iX), Balanced_MuN(iX), Balanced_MuP(iX), StageErr )
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+            Balanced_EnergyNodeError(iN_E,iX) = StageErr
+#else
+            IF ( StageErr /= 0 ) Balanced_StageError(iX) = StageErr
+#endif
+          END DO
+        END DO
+      END IF
+
+      ! --- Kernel 2e: pure-algebra rate finalization (general leptonic assembly, bounding, combining) ---
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, iDiagnosticPoint, iMuonPoint, StageErr, iE1, iE3, iN_E ) &
+      !$OMP FIRSTPRIVATE( nEval, nE_G, CollectProcessSources, RunLeptonDirect, RunMuonEmAb2D )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iDiagnosticPoint, iMuonPoint, StageErr, iE1, iE3, iN_E ) &
+      !$ACC FIRSTPRIVATE( nEval, nE_G, CollectProcessSources, RunLeptonDirect, RunMuonEmAb2D )
+#endif
+      DO iEval = 1, nEval
+        iX = Balanced_EvaluationList(iEval)
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+        IF ( RunLeptonDirect .AND. Balanced_StageError(iX) == 0 ) THEN
+          DO iE3 = 1, nE_G
+            DO iE1 = 1, nE_G
+              IF ( Balanced_EnergyPairError(iE1,iE3,iX) /= 0 ) THEN
+                Balanced_StageError(iX) = Balanced_EnergyPairError(iE1,iE3,iX)
+                EXIT
+              END IF
+            END DO
+            IF ( Balanced_StageError(iX) /= 0 ) EXIT
+          END DO
+        END IF
+        IF ( RunMuonEmAb2D .AND. Balanced_StageError(iX) == 0 ) THEN
+          DO iN_E = 1, nE_G
+            IF ( Balanced_EnergyNodeError(iN_E,iX) /= 0 ) THEN
+              Balanced_StageError(iX) = Balanced_EnergyNodeError(iN_E,iX)
+              EXIT
+            END IF
+          END DO
+        END IF
+#endif
+        IF ( Balanced_StageError(iX) /= 0 ) THEN
+          Balanced_StatusCode(iX)  = Balanced_StageError(iX)
+          Balanced_OpCode(iX)      = iOp_EvalCoefficients
+          Balanced_ReasonCode(iX)  = iReason_CoefficientsFailed
+          Balanced_PointStatus(iX) = -1
+          CYCLE
+        END IF
+        iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
+        iMuonPoint       = MERGE( iX, 1, Balanced_nMuonPoints > 1 )
+        CALL ComputeCollisionStage_FinalizeRates_Point &
+          ( iX, Balanced_PhysicalT(iX), Balanced_BoundMuon(iX), CollectProcessSources, &
+            Balanced_EmAbECIso(:,iX), Balanced_Enabled(:,iX), Balanced_NumberWeight(:,iX), &
+            Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_LogFermiDirac(:,iX), &
+              Balanced_LogFermiDiracVacancy(:,iX), &
+            Balanced_StructuralZero(:,iX), &
+            Balanced_ElectronChemPot(iX), Balanced_MuonChemPot(iX), Balanced_ThermalEnergy(iX), &
+            Balanced_Chi(:,iX), Balanced_Sigma(:,iX), &
+            Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_FlavorGain(:,:,:,:,iMuonPoint), Balanced_FlavorLoss(:,:,:,:,iMuonPoint), &
+            Balanced_TotalScatGain(:,:,:,iX), Balanced_TotalScatLoss(:,:,:,iX), &
+            Balanced_TotalPairGain(:,:,:,iX), Balanced_TotalPairLoss(:,:,:,iX), &
+            Balanced_TotalFlavorScatGain(:,:,:,iMuonPoint), Balanced_TotalFlavorScatLoss(:,:,:,iMuonPoint), &
+            Balanced_SigmaByProcess(:,:,iDiagnosticPoint), &
+            Balanced_PreserveIMDProduction(iX), Balanced_HasCombined(iX), &
+            Balanced_HasAnyScat(iX), Balanced_HasAnyPair(iX), Balanced_HasAnyFlavorScat(iX), &
+            Balanced_RatesReady(iX), Balanced_ActualCoefficients(iX), Balanced_ValuesReady(iX), StageErr )
+        IF ( StageErr /= 0 ) THEN
+          Balanced_StatusCode(iX)  = StageErr
+          Balanced_OpCode(iX)      = iOp_EvalCoefficients
+          Balanced_ReasonCode(iX)  = iReason_CoefficientsFailed
+          Balanced_PointStatus(iX) = -1
+        ELSE
+          Balanced_LastCoefficientT(iX)     = Balanced_PhysicalT(iX)
+          Balanced_LastCoefficientYe(iX)    = Balanced_PhysicalYe(iX)
+          Balanced_LastCoefficientYm(iX)    = Balanced_PhysicalYm(iX)
+          Balanced_LastCoefficientYp(iX)    = Balanced_PhysicalYe(iX) + Balanced_PhysicalYm(iX)
+          Balanced_LastCoefficientMuM(iX)   = Balanced_MuM(iX)
+          Balanced_LastHaveMuM(iX)          = Balanced_HaveMuM(iX)
+          Balanced_HaveCoefficientState(iX) = .TRUE.
+        END IF
+      END DO
+    END IF
+
+    ! --- Kernel 3a: collision sources, residual, conservation, and acceptance check ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap, Rtol, SourceTolerance, MaxUpdates )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap, Rtol, SourceTolerance, MaxUpdates )
+#endif
+    DO iX = 1, nActive
+      IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
+      CALL BalancedStage_ResidualAccept_Point &
+        ( iX, nE_G, nS, dt, Cap, Rtol, SourceTolerance, MaxUpdates )
+    END DO
+
+    ! --- Kernel 3b: frozen-coefficient conserved map + piecewise-affine lepton correction ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap )
+#endif
+    DO iX = 1, nActive
+      IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
+      CALL BalancedStage_ConservedMap_Point( iX, nE_G, nS, dt, Cap )
+    END DO
+
+    ! --- Kernel 4a: primary candidate admissibility restriction ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP FIRSTPRIVATE( nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
+    !$OMP               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
+    !$ACC               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
+#endif
+    DO iX = 1, nActive
+      IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
+      CALL BalancedStage_RestrictPrimary_Point &
+        ( iX, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
+          V_Max, MaxRecoveryIterations )
+    END DO
+
+    ! --- Kernel 4b: constrained Anderson acceleration and candidate advance ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
+    !$OMP               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
+    !$ACC               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
+#endif
+    DO iX = 1, nActive
+      IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
+      CALL BalancedStage_AdvanceAnderson_Point &
+        ( iX, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
+          V_Max, MaxRecoveryIterations )
+    END DO
+  END SUBROUTINE BalancedBatch_StepIteration
+
+
   SUBROUTINE SolveNeutrinoMatterCoupling_Balanced_Batch &
     ( nX_B, dt, Cap, Rtol, SourceTolerance, &
       T_Min, T_Max, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
       InteractionsEnabled, CollectProcessSources, &
       RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
       MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, MaxWallTime )
-    ! Staged batch driver for the conserved-variable balanced Anderson solver
-    ! (authoritative design sec:couplednative). Orchestrates small, disjoint kernels
-    ! over active points (0: incoming C2P, 1: decode+EOS+target, 2a-2e: split opacity
-    ! evaluation with COLLAPSE(3) direct leptonic and COLLAPSE(2) 2D muon EmAb,
-    ! 3: residual+acceptance+conserved map, 4: restriction+constrained Anderson,
-    ! 5: process-source finalization) so GPU link time, VGPR usage, and CPU/GPU
-    ! load balancing remain optimal with one unified code path.
+    ! Standalone batch driver for the conserved-variable balanced Anderson solver
+    ! (authoritative design sec:couplednative). Used by SandBox replay harnesses;
+    ! production GPU runs call BalancedBatch_* directly with continuous pool refill.
     INTEGER,  INTENT(in) :: nX_B
     REAL(DP), INTENT(in) :: dt, Cap, Rtol, SourceTolerance
     REAL(DP), INTENT(in) :: T_Min, T_Max, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
@@ -1175,356 +1854,44 @@ CONTAINS
     INTEGER,  INTENT(in) :: MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations
     REAL(DP), INTENT(in) :: MaxWallTime
 
-    INTEGER        :: nE_G, nS, iX, iActive, iEval, iIter, iE1, iE3, iN_E, nActive, nEval
-    INTEGER        :: iDiagnosticPoint, StageErr
+    INTEGER        :: iX, iIter, nActive
     INTEGER(INT64) :: StartTick, TickRate, CurTick
-    LOGICAL        :: WallExceeded
+    INTEGER, ALLOCATABLE :: InitList(:), HostStatus(:)
 
     IF ( .NOT. Balanced_Initialized .OR. nX_B < 1 .OR. nX_B > Balanced_nX_P ) RETURN
-    nE_G = Balanced_nE_G
-    nS = Balanced_nSpecies
     CALL SYSTEM_CLOCK( StartTick, TickRate )
 
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
-    ! --- GPU staged execution: disjoint kernels over active points with COLLAPSE(3)/(2) ---
-    ! --- Kernel 0: initialize active points, incoming Anderson C2P, entry cone limiting ---
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP FIRSTPRIVATE( nX_B, nE_G, nS, dt, Cap, InteractionsEnabled, &
-    !$OMP               CollectProcessSources, MaxUpdates, MaxRecoveryIterations )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC FIRSTPRIVATE( nX_B, nE_G, nS, dt, Cap, InteractionsEnabled, &
-    !$ACC               CollectProcessSources, MaxUpdates, MaxRecoveryIterations )
-#endif
+    ALLOCATE( InitList(nX_B), HostStatus(nX_B) )
     DO iX = 1, nX_B
-      IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
-      CALL BalancedStage_Initialize_Point &
-        ( iX, nE_G, nS, dt, Cap, InteractionsEnabled, CollectProcessSources, &
-          MaxUpdates, MaxRecoveryIterations )
+      InitList(iX) = iX
     END DO
+    CALL BalancedBatch_InitializeList &
+      ( nX_B, InitList, dt, Cap, InteractionsEnabled, CollectProcessSources, &
+        MaxUpdates, MaxRecoveryIterations )
 
-    ! --- Outer fixed-point loop over active points ---
     DO iIter = 0, MaxUpdates
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM( Balanced_PointStatus(1:nX_B) )
-#elif defined(THORNADO_OACC)
-      !$ACC UPDATE HOST( Balanced_PointStatus(1:nX_B) )
-#endif
-      nActive = 0
-      DO iX = 1, nX_B
-        IF ( Balanced_PointStatus(iX) == 1 ) THEN
-          nActive = nActive + 1
-          Balanced_ActiveList(nActive) = iX
-        END IF
-      END DO
+      CALL BalancedBatch_FetchPointStatus( nX_B, HostStatus )
+      nActive = COUNT( HostStatus(1:nX_B) == 1 )
       IF ( nActive == 0 ) EXIT
 
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE TO( Balanced_ActiveList(1:nActive) )
-#elif defined(THORNADO_OACC)
-      !$ACC UPDATE DEVICE( Balanced_ActiveList(1:nActive) )
-#endif
+      CALL BalancedBatch_StepIteration &
+        ( nX_B, dt, Cap, Rtol, SourceTolerance, &
+          Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
+          CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
+          MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations )
 
-      ! --- Kernel 1: decode conserved state (if needed), EOS T(E) & potentials, discrete F0 ---
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX ) &
-      !$OMP FIRSTPRIVATE( nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
-      !$OMP               Yp_Min, Yp_Max, V_Max, MaxCoefficientEvaluations, MaxRecoveryIterations )
-#elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) &
-      !$ACC FIRSTPRIVATE( nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
-      !$ACC               Yp_Min, Yp_Max, V_Max, MaxCoefficientEvaluations, MaxRecoveryIterations )
-#endif
-      DO iActive = 1, nActive
-        iX = Balanced_ActiveList(iActive)
-        CALL BalancedStage_DecodeDnu0_Point &
-          ( iX, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
-            MaxCoefficientEvaluations, MaxRecoveryIterations )
-      END DO
-
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM( Balanced_PointStatus(1:nX_B), Balanced_NeedEvaluation(1:nX_B) )
-#elif defined(THORNADO_OACC)
-      !$ACC UPDATE HOST( Balanced_PointStatus(1:nX_B), Balanced_NeedEvaluation(1:nX_B) )
-#endif
-      nActive = 0
-      nEval   = 0
-      DO iX = 1, nX_B
-        IF ( Balanced_PointStatus(iX) == 1 ) THEN
-          nActive = nActive + 1
-          Balanced_ActiveList(nActive) = iX
-          IF ( Balanced_NeedEvaluation(iX) == 1 ) THEN
-            nEval = nEval + 1
-            Balanced_EvaluationList(nEval) = iX
-          END IF
-        END IF
-      END DO
-      IF ( nActive == 0 ) EXIT
-
-      IF ( nEval > 0 ) THEN
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET UPDATE TO( Balanced_EvaluationList(1:nEval) )
-#elif defined(THORNADO_OACC)
-        !$ACC UPDATE DEVICE( Balanced_EvaluationList(1:nEval) )
-#endif
-
-        ! --- Kernel 2a: conventional opacities (EmAb_e, EC, Iso, NNS, legacy NES, Pair, NuPair, Brem) ---
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, iDiagnosticPoint, StageErr ) &
-        !$OMP FIRSTPRIVATE( nEval, CollectProcessSources )
-#elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iDiagnosticPoint, StageErr ) &
-        !$ACC FIRSTPRIVATE( nEval, CollectProcessSources )
-#endif
-        DO iEval = 1, nEval
-          iX     = Balanced_EvaluationList(iEval)
-          iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
-          CALL ComputeCollisionStage_ConventionalOpacities_Point &
-            ( iX, Balanced_D_In(iX), Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), &
-              Balanced_T_In(iX), Balanced_Ye_In(iX), CollectProcessSources, &
-              Balanced_ReuseNonMuon(iX), Balanced_ReuseMuon(iX), &
-              Balanced_EmAbECIso(:,iX), Balanced_Enabled(:,iX), Balanced_NumberWeight(:,iX), &
-              Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_StructuralZero(:,iX), &
-              Balanced_kT(iX), Balanced_Log10T(iX), &
-              Balanced_HaveMuE(iX), Balanced_HaveMuM(iX), Balanced_HaveMuNP(iX), &
-              Balanced_MuE(iX), Balanced_MuM(iX), Balanced_MuN(iX), Balanced_MuP(iX), Balanced_MuonZeroCap(iX), &
-              Balanced_Chi(:,iX), Balanced_Sigma(:,iX), &
-              Balanced_ScatGain(:,:,:,:,iX), Balanced_ScatLoss(:,:,:,:,iX), &
-              Balanced_PairGain(:,:,:,:,iX), Balanced_PairLoss(:,:,:,:,iX), &
-              Balanced_FlavorGain(:,:,:,:,iX), Balanced_FlavorLoss(:,:,:,:,iX), &
-              Balanced_SigmaByProcess(:,:,iDiagnosticPoint), StageErr )
-          Balanced_StageError(iX) = StageErr
-        END DO
-
-        ! --- Kernel 2b: table-backed leptonic kernels (NES, NMS, LFE, LFC, IMD) ---
-        IF ( RunLeptonTables ) THEN
-#if defined(THORNADO_OMP_OL)
-          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, StageErr ) FIRSTPRIVATE( nEval )
-#elif defined(THORNADO_OACC)
-          !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, StageErr ) FIRSTPRIVATE( nEval )
-#endif
-          DO iEval = 1, nEval
-            iX = Balanced_EvaluationList(iEval)
-            IF ( Balanced_StageError(iX) /= 0 ) CYCLE
-            CALL ComputeCollisionStage_LeptonicTables_Point &
-              ( iX, Balanced_Enabled(:,iX), Balanced_ReuseNonMuon(iX), Balanced_ReuseMuon(iX), &
-                Balanced_TMeV(iX), Balanced_MuE(iX), Balanced_MuM(iX), &
-                Balanced_Dnu_0(:,iX), StageErr )
-            IF ( StageErr /= 0 ) Balanced_StageError(iX) = StageErr
-          END DO
-        END IF
-
-        ! --- Kernel 2c: direct on-the-fly leptonic kernels, COLLAPSE(3) over (iEval, iE3, iE1) ---
-        IF ( RunLeptonDirect ) THEN
-#if defined(THORNADO_OMP_OL)
-          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) PRIVATE( iX, StageErr ) &
-          !$OMP FIRSTPRIVATE( nEval, nE_G )
-#elif defined(THORNADO_OACC)
-          !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) PRIVATE( iX, StageErr ) &
-          !$ACC FIRSTPRIVATE( nEval, nE_G )
-#endif
-          DO iEval = 1, nEval
-            DO iE3 = 1, nE_G
-              DO iE1 = 1, nE_G
-                iX = Balanced_EvaluationList(iEval)
-                IF ( Balanced_StageError(iX) /= 0 ) THEN
-                  Balanced_EnergyPairError(iE1,iE3,iX) = 0
-                  CYCLE
-                END IF
-                CALL ComputeCollisionStage_DirectLeptonPair &
-                  ( iX, iE1, iE3, Balanced_Enabled(:,iX), Balanced_ReuseNonMuon(iX), Balanced_ReuseMuon(iX), &
-                    Balanced_TMeV(iX), Balanced_MuE(iX), Balanced_MuM(iX), Balanced_Dnu_0(:,iX), StageErr )
-                Balanced_EnergyPairError(iE1,iE3,iX) = StageErr
-              END DO
-            END DO
-          END DO
-        END IF
-
-        ! --- Kernel 2d: method-2 2D muon EmAb (Prep per point + COLLAPSE(2) over (iEval, iN_E)) ---
-        IF ( RunMuonEmAb2D ) THEN
-#if defined(THORNADO_OMP_OL)
-          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, StageErr ) FIRSTPRIVATE( nEval )
-#elif defined(THORNADO_OACC)
-          !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, StageErr ) FIRSTPRIVATE( nEval )
-#endif
-          DO iEval = 1, nEval
-            iX = Balanced_EvaluationList(iEval)
-            IF ( Balanced_StageError(iX) /= 0 ) CYCLE
-            CALL ComputeCollisionStage_MuonEmAb2D_Prep_Point &
-              ( iX, Balanced_EmAbECIso(2,iX), Balanced_ReuseNonMuon(iX), Balanced_D_In(iX), Balanced_PhysicalT(iX), &
-                Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_TMeV(iX), StageErr )
-            IF ( StageErr /= 0 ) Balanced_StageError(iX) = StageErr
-          END DO
-
-#if defined(THORNADO_OMP_OL)
-          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) PRIVATE( iX, StageErr ) &
-          !$OMP FIRSTPRIVATE( nEval, nE_G )
-#elif defined(THORNADO_OACC)
-          !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) PRIVATE( iX, StageErr ) &
-          !$ACC FIRSTPRIVATE( nEval, nE_G )
-#endif
-          DO iEval = 1, nEval
-            DO iN_E = 1, nE_G
-              iX = Balanced_EvaluationList(iEval)
-              IF ( Balanced_StageError(iX) /= 0 ) THEN
-                Balanced_EnergyNodeError(iN_E,iX) = 0
-                CYCLE
-              END IF
-              CALL ComputeCollisionStage_MuonEmAb2D_EnergyNode &
-                ( iX, iN_E, Balanced_EmAbECIso(2,iX), Balanced_ReuseMuon(iX), Balanced_kT(iX), Balanced_TMeV(iX), &
-                  Balanced_MuM(iX), Balanced_MuN(iX), Balanced_MuP(iX), StageErr )
-              Balanced_EnergyNodeError(iN_E,iX) = StageErr
-            END DO
-          END DO
-        END IF
-
-        ! --- Kernel 2e: pure-algebra rate finalization (general leptonic assembly, bounding, combining) ---
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, iDiagnosticPoint, StageErr, iE1, iE3, iN_E ) &
-        !$OMP FIRSTPRIVATE( nEval, nE_G, CollectProcessSources, RunLeptonDirect, RunMuonEmAb2D )
-#elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iDiagnosticPoint, StageErr, iE1, iE3, iN_E ) &
-        !$ACC FIRSTPRIVATE( nEval, nE_G, CollectProcessSources, RunLeptonDirect, RunMuonEmAb2D )
-#endif
-        DO iEval = 1, nEval
-          iX = Balanced_EvaluationList(iEval)
-          IF ( RunLeptonDirect .AND. Balanced_StageError(iX) == 0 ) THEN
-            DO iE3 = 1, nE_G
-              DO iE1 = 1, nE_G
-                IF ( Balanced_EnergyPairError(iE1,iE3,iX) /= 0 ) THEN
-                  Balanced_StageError(iX) = Balanced_EnergyPairError(iE1,iE3,iX)
-                  EXIT
-                END IF
-              END DO
-              IF ( Balanced_StageError(iX) /= 0 ) EXIT
-            END DO
-          END IF
-          IF ( RunMuonEmAb2D .AND. Balanced_StageError(iX) == 0 ) THEN
-            DO iN_E = 1, nE_G
-              IF ( Balanced_EnergyNodeError(iN_E,iX) /= 0 ) THEN
-                Balanced_StageError(iX) = Balanced_EnergyNodeError(iN_E,iX)
-                EXIT
-              END IF
-            END DO
-          END IF
-          IF ( Balanced_StageError(iX) /= 0 ) THEN
-            Balanced_StatusCode(iX) = Balanced_StageError(iX)
-            Balanced_OpCode(iX)     = iOp_EvalCoefficients
-            Balanced_ReasonCode(iX) = iReason_CoefficientsFailed
-            Balanced_PointStatus(iX) = -1
-            CYCLE
-          END IF
-          iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
-          CALL ComputeCollisionStage_FinalizeRates_Point &
-            ( iX, Balanced_PhysicalT(iX), Balanced_BoundMuon(iX), CollectProcessSources, &
-              Balanced_EmAbECIso(:,iX), Balanced_Enabled(:,iX), Balanced_NumberWeight(:,iX), &
-              Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_LogFermiDirac(:,iX), &
-                Balanced_LogFermiDiracVacancy(:,iX), &
-              Balanced_StructuralZero(:,iX), &
-              Balanced_ElectronChemPot(iX), Balanced_MuonChemPot(iX), Balanced_ThermalEnergy(iX), &
-              Balanced_Chi(:,iX), Balanced_Sigma(:,iX), &
-              Balanced_ScatGain(:,:,:,:,iX), Balanced_ScatLoss(:,:,:,:,iX), &
-              Balanced_PairGain(:,:,:,:,iX), Balanced_PairLoss(:,:,:,:,iX), &
-              Balanced_FlavorGain(:,:,:,:,iX), Balanced_FlavorLoss(:,:,:,:,iX), &
-              Balanced_TotalScatGain(:,:,:,iX), Balanced_TotalScatLoss(:,:,:,iX), &
-              Balanced_TotalPairGain(:,:,:,iX), Balanced_TotalPairLoss(:,:,:,iX), &
-              Balanced_TotalFlavorScatGain(:,:,:,iX), Balanced_TotalFlavorScatLoss(:,:,:,iX), &
-              Balanced_SigmaByProcess(:,:,iDiagnosticPoint), &
-              Balanced_PreserveIMDProduction(iX), Balanced_HasCombined(iX), &
-              Balanced_HasAnyScat(iX), Balanced_HasAnyPair(iX), Balanced_HasAnyFlavorScat(iX), &
-              Balanced_RatesReady(iX), Balanced_ActualCoefficients(iX), Balanced_ValuesReady(iX), StageErr )
-          IF ( StageErr /= 0 ) THEN
-            Balanced_StatusCode(iX) = StageErr
-            Balanced_OpCode(iX)     = iOp_EvalCoefficients
-            Balanced_ReasonCode(iX) = iReason_CoefficientsFailed
-            Balanced_PointStatus(iX) = -1
-          ELSE
-            Balanced_LastCoefficientT(iX)     = Balanced_PhysicalT(iX)
-            Balanced_LastCoefficientYe(iX)    = Balanced_PhysicalYe(iX)
-            Balanced_LastCoefficientYm(iX)    = Balanced_PhysicalYm(iX)
-            Balanced_LastCoefficientYp(iX)    = Balanced_PhysicalYe(iX) + Balanced_PhysicalYm(iX)
-            Balanced_LastCoefficientMuM(iX)   = Balanced_MuM(iX)
-            Balanced_LastHaveMuM(iX)    = Balanced_HaveMuM(iX)
-            Balanced_HaveCoefficientState(iX) = .TRUE.
-          END IF
-        END DO
-      END IF
-
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE TO( Balanced_ActiveList(1:nActive) )
-#elif defined(THORNADO_OACC)
-      !$ACC UPDATE DEVICE( Balanced_ActiveList(1:nActive) )
-#endif
-
-      ! --- Kernel 3: collision sources, residual, acceptance check, frozen-coeff conserved map ---
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX ) &
-      !$OMP FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap, Rtol, SourceTolerance, iIter, MaxUpdates )
-#elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) &
-      !$ACC FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap, Rtol, SourceTolerance, iIter, MaxUpdates )
-#endif
-      DO iActive = 1, nActive
-        iX = Balanced_ActiveList(iActive)
-        IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
-        CALL BalancedStage_ResidualMap_Point &
-          ( iX, nE_G, nS, dt, Cap, Rtol, SourceTolerance, iIter, MaxUpdates )
-      END DO
-
-      ! --- Kernel 4: primary candidate restriction and constrained Anderson update ---
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX ) &
-      !$OMP FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
-      !$OMP               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
-#elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) &
-      !$ACC FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
-      !$ACC               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
-#endif
-      DO iActive = 1, nActive
-        iX = Balanced_ActiveList(iActive)
-        IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
-        CALL BalancedStage_RestrictAnderson_Point &
-          ( iX, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
-            V_Max, MaxRecoveryIterations )
-      END DO
-
-      WallExceeded = .FALSE.
       IF ( TickRate > 0_INT64 .AND. MaxWallTime > Zero ) THEN
         CALL SYSTEM_CLOCK( CurTick )
-        IF ( REAL( CurTick - StartTick, DP ) / REAL( TickRate, DP ) > MaxWallTime ) WallExceeded = .TRUE.
-      END IF
-      IF ( WallExceeded ) THEN
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX ) FIRSTPRIVATE( nActive )
-#elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) FIRSTPRIVATE( nActive )
-#endif
-        DO iActive = 1, nActive
-          iX = Balanced_ActiveList(iActive)
-          IF ( Balanced_PointStatus(iX) == 1 ) THEN
-            Balanced_StatusCode(iX) = 7
-            Balanced_OpCode(iX)     = iOp_BalancedStage
-            Balanced_ReasonCode(iX) = iReason_BudgetExhausted
-            Balanced_PointStatus(iX) = -1
-          END IF
-        END DO
-        EXIT
+        IF ( REAL( CurTick - StartTick, DP ) / REAL( TickRate, DP ) > MaxWallTime ) THEN
+          CALL BalancedBatch_MarkWallExceeded( nX_B )
+          EXIT
+        END IF
       END IF
     END DO
 
-    ! --- Kernel 5: finalize process-source diagnostics and add within-stage limiting tallies ---
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nX_B, nE_G, nS, CollectProcessSources )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_B, nE_G, nS, CollectProcessSources )
-#endif
-    DO iX = 1, nX_B
-      IF ( Balanced_PointStatus(iX) == 0 ) CYCLE
-      CALL BalancedStage_Finalize_Point( iX, nE_G, nS, CollectProcessSources )
-    END DO
-
+    CALL BalancedBatch_FinalizeList( nX_B, InitList, CollectProcessSources )
+    DEALLOCATE( InitList, HostStatus )
 #else
     ! --- CPU cache-resident execution: one OpenMP loop over points calling the exact same stages ---
 #if defined(THORNADO_OMP)
@@ -1551,8 +1918,8 @@ CONTAINS
       MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, &
       MaxWallTime, StartTick, TickRate )
     ! Host-CPU cache-resident single-point driver calling the exact same staged
-    ! routines as SolveNeutrinoMatterCoupling_Balanced_Batch. Enables thread-local
-    ! point reuse (1 point/thread) across a single OpenMP loop over all spatial points
+    ! routines as BalancedBatch_StepIteration. Enables thread-local point reuse
+    ! (1 point/thread) across a single OpenMP loop over all spatial points
     ! with zero micro-batch barriers and minimal cache footprint.
     INTEGER,        INTENT(in) :: iX
     REAL(DP),       INTENT(in) :: dt, Cap, Rtol, SourceTolerance
@@ -1563,7 +1930,7 @@ CONTAINS
     REAL(DP),       INTENT(in) :: MaxWallTime
     INTEGER(INT64), INTENT(in) :: StartTick, TickRate
 
-    INTEGER        :: nE_G, nS, iIter, iN_E, iDiagnosticPoint, StageErr
+    INTEGER        :: nE_G, nS, iIter, iN_E, iDiagnosticPoint, iMuonPoint, StageErr
     INTEGER(INT64) :: CurTick
 
     IF ( .NOT. Balanced_Initialized .OR. iX < 1 .OR. iX > Balanced_nX_P ) RETURN
@@ -1576,6 +1943,7 @@ CONTAINS
         MaxUpdates, MaxRecoveryIterations )
 
     iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
+    iMuonPoint       = MERGE( iX, 1, Balanced_nMuonPoints > 1 )
     DO iIter = 0, MaxUpdates
       IF ( Balanced_PointStatus(iX) /= 1 ) EXIT
 
@@ -1595,9 +1963,11 @@ CONTAINS
             Balanced_HaveMuE(iX), Balanced_HaveMuM(iX), Balanced_HaveMuNP(iX), &
             Balanced_MuE(iX), Balanced_MuM(iX), Balanced_MuN(iX), Balanced_MuP(iX), Balanced_MuonZeroCap(iX), &
             Balanced_Chi(:,iX), Balanced_Sigma(:,iX), &
-            Balanced_ScatGain(:,:,:,:,iX), Balanced_ScatLoss(:,:,:,:,iX), &
-            Balanced_PairGain(:,:,:,:,iX), Balanced_PairLoss(:,:,:,:,iX), &
-            Balanced_FlavorGain(:,:,:,:,iX), Balanced_FlavorLoss(:,:,:,:,iX), &
+            Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_FlavorGain(:,:,:,:,iMuonPoint), Balanced_FlavorLoss(:,:,:,:,iMuonPoint), &
+            Balanced_TotalScatGain(:,:,:,iX), Balanced_TotalScatLoss(:,:,:,iX), &
+            Balanced_TotalPairGain(:,:,:,iX), Balanced_TotalPairLoss(:,:,:,iX), &
             Balanced_SigmaByProcess(:,:,iDiagnosticPoint), StageErr )
         Balanced_StageError(iX) = StageErr
 
@@ -1636,9 +2006,9 @@ CONTAINS
         END IF
 
         IF ( Balanced_StageError(iX) /= 0 ) THEN
-          Balanced_StatusCode(iX) = Balanced_StageError(iX)
-          Balanced_OpCode(iX)     = iOp_EvalCoefficients
-          Balanced_ReasonCode(iX) = iReason_CoefficientsFailed
+          Balanced_StatusCode(iX)  = Balanced_StageError(iX)
+          Balanced_OpCode(iX)      = iOp_EvalCoefficients
+          Balanced_ReasonCode(iX)  = iReason_CoefficientsFailed
           Balanced_PointStatus(iX) = -1
           EXIT
         END IF
@@ -1646,24 +2016,25 @@ CONTAINS
         CALL ComputeCollisionStage_FinalizeRates_Point &
           ( iX, Balanced_PhysicalT(iX), Balanced_BoundMuon(iX), CollectProcessSources, &
             Balanced_EmAbECIso(:,iX), Balanced_Enabled(:,iX), Balanced_NumberWeight(:,iX), &
-            Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_LogFermiDirac(:,iX), Balanced_LogFermiDiracVacancy(:,iX), &
+            Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_LogFermiDirac(:,iX), &
+              Balanced_LogFermiDiracVacancy(:,iX), &
             Balanced_StructuralZero(:,iX), &
             Balanced_ElectronChemPot(iX), Balanced_MuonChemPot(iX), Balanced_ThermalEnergy(iX), &
             Balanced_Chi(:,iX), Balanced_Sigma(:,iX), &
-            Balanced_ScatGain(:,:,:,:,iX), Balanced_ScatLoss(:,:,:,:,iX), &
-            Balanced_PairGain(:,:,:,:,iX), Balanced_PairLoss(:,:,:,:,iX), &
-            Balanced_FlavorGain(:,:,:,:,iX), Balanced_FlavorLoss(:,:,:,:,iX), &
+            Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_FlavorGain(:,:,:,:,iMuonPoint), Balanced_FlavorLoss(:,:,:,:,iMuonPoint), &
             Balanced_TotalScatGain(:,:,:,iX), Balanced_TotalScatLoss(:,:,:,iX), &
             Balanced_TotalPairGain(:,:,:,iX), Balanced_TotalPairLoss(:,:,:,iX), &
-            Balanced_TotalFlavorScatGain(:,:,:,iX), Balanced_TotalFlavorScatLoss(:,:,:,iX), &
+            Balanced_TotalFlavorScatGain(:,:,:,iMuonPoint), Balanced_TotalFlavorScatLoss(:,:,:,iMuonPoint), &
             Balanced_SigmaByProcess(:,:,iDiagnosticPoint), &
             Balanced_PreserveIMDProduction(iX), Balanced_HasCombined(iX), &
             Balanced_HasAnyScat(iX), Balanced_HasAnyPair(iX), Balanced_HasAnyFlavorScat(iX), &
             Balanced_RatesReady(iX), Balanced_ActualCoefficients(iX), Balanced_ValuesReady(iX), StageErr )
         IF ( StageErr /= 0 ) THEN
-          Balanced_StatusCode(iX) = StageErr
-          Balanced_OpCode(iX)     = iOp_EvalCoefficients
-          Balanced_ReasonCode(iX) = iReason_CoefficientsFailed
+          Balanced_StatusCode(iX)  = StageErr
+          Balanced_OpCode(iX)      = iOp_EvalCoefficients
+          Balanced_ReasonCode(iX)  = iReason_CoefficientsFailed
           Balanced_PointStatus(iX) = -1
           EXIT
         END IF
@@ -1672,15 +2043,23 @@ CONTAINS
         Balanced_LastCoefficientYm(iX)    = Balanced_PhysicalYm(iX)
         Balanced_LastCoefficientYp(iX)    = Balanced_PhysicalYe(iX) + Balanced_PhysicalYm(iX)
         Balanced_LastCoefficientMuM(iX)   = Balanced_MuM(iX)
-        Balanced_LastHaveMuM(iX)    = Balanced_HaveMuM(iX)
+        Balanced_LastHaveMuM(iX)          = Balanced_HaveMuM(iX)
         Balanced_HaveCoefficientState(iX) = .TRUE.
       END IF
 
-      CALL BalancedStage_ResidualMap_Point &
-        ( iX, nE_G, nS, dt, Cap, Rtol, SourceTolerance, iIter, MaxUpdates )
+      CALL BalancedStage_ResidualAccept_Point &
+        ( iX, nE_G, nS, dt, Cap, Rtol, SourceTolerance, MaxUpdates )
       IF ( Balanced_PointStatus(iX) /= 1 ) EXIT
 
-      CALL BalancedStage_RestrictAnderson_Point &
+      CALL BalancedStage_ConservedMap_Point( iX, nE_G, nS, dt, Cap )
+      IF ( Balanced_PointStatus(iX) /= 1 ) EXIT
+
+      CALL BalancedStage_RestrictPrimary_Point &
+        ( iX, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
+          V_Max, MaxRecoveryIterations )
+      IF ( Balanced_PointStatus(iX) /= 1 ) EXIT
+
+      CALL BalancedStage_AdvanceAnderson_Point &
         ( iX, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
           V_Max, MaxRecoveryIterations )
       IF ( Balanced_PointStatus(iX) /= 1 ) EXIT
@@ -1688,9 +2067,9 @@ CONTAINS
       IF ( TickRate > 0_INT64 .AND. MaxWallTime > Zero ) THEN
         CALL SYSTEM_CLOCK( CurTick )
         IF ( REAL( CurTick - StartTick, DP ) / REAL( TickRate, DP ) > MaxWallTime ) THEN
-          Balanced_StatusCode(iX) = 7
-          Balanced_OpCode(iX)     = iOp_BalancedStage
-          Balanced_ReasonCode(iX) = iReason_BudgetExhausted
+          Balanced_StatusCode(iX)  = 7
+          Balanced_OpCode(iX)      = iOp_BalancedStage
+          Balanced_ReasonCode(iX)  = iReason_BudgetExhausted
           Balanced_PointStatus(iX) = -1
           EXIT
         END IF
@@ -1705,11 +2084,14 @@ CONTAINS
     ( iX, nE_G, nSpecies, dt, Cap, InteractionsEnabled, CollectProcessSources, &
       MaxUpdates, MaxRecoveryIterations )
     ! Kernel 0 body: initialize point arrays, recover incoming radiation via original
-    ! Anderson C2P, tally entry cone limiting separately, and store Minerbo reference.
+    ! Anderson C2P, tally entry cone limiting separately, and compute signed defects.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
 #endif
     INTEGER,  INTENT(in) :: iX, nE_G, nSpecies, MaxUpdates, MaxRecoveryIterations
     REAL(DP), INTENT(in) :: dt, Cap
@@ -1717,11 +2099,12 @@ CONTAINS
 
     INTEGER  :: nES, iES, iS, iFamily, RecIters, Error, FailureNode
     LOGICAL  :: ExchFromRec, BypassFlag
-    REAL(DP) :: ForwardRef(4)
+    REAL(DP) :: ForwardRef(4), PressureRef(3,3)
 
     Balanced_StatusCode(iX)          = 1
     Balanced_OpCode(iX)              = iOp_BalancedStage
     Balanced_ReasonCode(iX)          = iReason_WorkspaceNotReady
+    Balanced_IterCount(iX)           = 0
     Balanced_WorkCounts(:,iX)        = 0
     Balanced_PhysicalT(iX)               = Balanced_T_In(iX)
     Balanced_PhysicalYe(iX)              = Balanced_Ye_In(iX)
@@ -1771,7 +2154,6 @@ CONTAINS
         Balanced_GroupSpecies(:,:,iX), Balanced_GroupHasPair(:,iX), Balanced_GroupHasFlavor(:,iX) )
 
     Balanced_ConservedChange(:,:,iX) = Zero
-    Balanced_InuChange(:,:,iX)   = Zero
     Balanced_LimitedConservedOut(:,:,iX) = Zero
     Balanced_PrimitiveChange(:,:,iX)   = Zero
     Balanced_State(:,iX)          = Zero
@@ -1815,9 +2197,6 @@ CONTAINS
     Balanced_MuonChemPot(iX)      = Zero
     Balanced_ThermalEnergy(iX)         = Zero
     Balanced_OutMuonZeroCap(iX)   = Zero
-    Balanced_LastCoefficientT(iX)       = Zero
-    Balanced_LastCoefficientYe(iX)      = Zero
-    Balanced_LastCoefficientYm(iX)      = Zero
     Balanced_MuonDestruction(:,iX)= Zero
     Balanced_ConservedSource(:,iX)   = Zero
     Balanced_SourceInventory(:,iX)= Zero
@@ -1838,11 +2217,12 @@ CONTAINS
       RETURN
     END IF
 
+    ! Reuse Balanced_Source(:,:,iX) as temporary incoming exchange-defect buffer during Kernel 0.
     CALL InitializeIncomingRadiation &
       ( nES, Balanced_ConservedIn(:,:,iX), Balanced_PrimitiveEstimate(:,:,iX), Balanced_V_In(:,iX), Cap, &
         InteractionsEnabled, MaxRecoveryIterations, &
-        Balanced_IncomingPrimitive(:,:,iX), Balanced_IncomingConservedDefect(:,:,iX), Balanced_IncomingExchangeDefect(:,:,iX), &
-        Balanced_IncomingLimitedConserved(:,:,iX), RecIters, ExchFromRec, BypassFlag, Error, FailureNode )
+        Balanced_IncomingPrimitive(:,:,iX), Balanced_IncomingConservedDefect(:,:,iX), Balanced_Source(:,:,iX), &
+        Balanced_LimitedConservedOut(:,:,iX), RecIters, ExchFromRec, BypassFlag, Error, FailureNode )
     IF ( Error /= 0 ) THEN
       Balanced_StatusCode(iX) = Error
       Balanced_OpCode(iX)     = iOp_BalancedStage
@@ -1854,24 +2234,22 @@ CONTAINS
     Balanced_WorkCounts(iWork_RecoverySteps,iX) = RecIters
 
     ! sec:limitedincoming: tally entry limiting separately; never transfer to matter.
-    Balanced_LimitedConservedOut(:,:,iX) = Balanced_IncomingLimitedConserved(:,:,iX)
     DO iES = 1, nES
       iS = ( iES - 1 ) / nE_G + 1
       iFamily  = ( iS + 1 ) / 2
       Balanced_LimitingMoments(iFamily,iX) = Balanced_LimitingMoments(iFamily,iX) &
         + Balanced_ChargeSign(iES) * Balanced_NumberWeight(iES,iX) * Balanced_LimitedConservedOut(1,iES,iX)
       Balanced_LimitingMoments(4:7,iX) = Balanced_LimitingMoments(4:7,iX) &
-        + Balanced_EnergyWeight(iES,iX) * Balanced_IncomingExchangeDefect(:,iES,iX)
+        + Balanced_EnergyWeight(iES,iX) * Balanced_Source(:,iES,iX)
     END DO
-    Balanced_IncomingConserved(:,:,iX)     = Balanced_ConservedIn(:,:,iX) + Balanced_IncomingLimitedConserved(:,:,iX)
-    Balanced_IncomingExchangeDefect(:,:,iX)    = Zero
-    Balanced_PrimitiveBefore(:,:,iX)    = Balanced_IncomingPrimitive(:,:,iX)
-    Balanced_PrimitiveAfter(:,:,iX)     = Balanced_IncomingPrimitive(:,:,iX)
+    Balanced_IncomingConserved(:,:,iX)         = Balanced_ConservedIn(:,:,iX) + Balanced_LimitedConservedOut(:,:,iX)
+    Balanced_PrimitiveBefore(:,:,iX)           = Balanced_IncomingPrimitive(:,:,iX)
+    Balanced_PrimitiveAfter(:,:,iX)            = Balanced_IncomingPrimitive(:,:,iX)
     Balanced_CandidateLimitedConserved(:,:,iX) = Zero
 
     DO iES = 1, nES
       CALL ComputeMinerboPressure_Scalar( Balanced_IncomingPrimitive(1,iES,iX), Balanced_IncomingPrimitive(2:4,iES,iX), &
-                                          Balanced_PressureRef(:,:,iES,iX), Error )
+                                          PressureRef, Error )
       IF ( Error /= 0 ) THEN
         Balanced_StatusCode(iX) = Error
         Balanced_OpCode(iX)     = iOp_BalancedStage
@@ -1881,7 +2259,7 @@ CONTAINS
       END IF
       ForwardRef(1)   = Balanced_IncomingPrimitive(1,iES,iX) + DOT_PRODUCT( Balanced_V_In(:,iX), &
         Balanced_IncomingPrimitive(2:4,iES,iX) )
-      ForwardRef(2:4) = Balanced_IncomingPrimitive(2:4,iES,iX) + MATMUL( Balanced_PressureRef(:,:,iES,iX), Balanced_V_In(:,iX) )
+      ForwardRef(2:4) = Balanced_IncomingPrimitive(2:4,iES,iX) + MATMUL( PressureRef, Balanced_V_In(:,iX) )
       Balanced_IncomingConservedDefect(:,iES,iX) = ForwardRef - Balanced_IncomingConserved(:,iES,iX)
     END DO
 
@@ -1895,11 +2273,14 @@ CONTAINS
     ( iX, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
       MaxCoefficientEvaluations, MaxRecoveryIterations )
     ! Kernel 1 body: decode conserved state when needed, check (T, Ye, Ym) cache and
-    ! coefficient budget, evaluate EOS T(E), chemical potentials, and discrete target F0.
+    ! coefficient budget, evaluate EOS T(E), chemical potentials, and discrete Dnu_0.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
 #endif
     INTEGER,  INTENT(in) :: iX, nE_G, nSpecies, MaxCoefficientEvaluations, MaxRecoveryIterations
     REAL(DP), INTENT(in) :: Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
@@ -1907,12 +2288,11 @@ CONTAINS
     INTEGER :: RecIters, Error, EvalOp, EvalReason
     LOGICAL :: RecoverT, NeedEq, NeedMicro, NeedMicroOut
 
-    Balanced_NeedEvaluation(iX)   = 0
-    Balanced_StageError(iX) = 0
+    Balanced_NeedEvaluation(iX) = 0
+    Balanced_StageError(iX)     = 0
 
     IF ( Balanced_InitialEvaluation(iX) ) THEN
       Balanced_ConservedChange(:,:,iX) = Zero
-      Balanced_InuChange(:,:,iX)   = Zero
     ELSE IF ( .NOT. Balanced_HasSelectedT(iX) ) THEN
       CALL DecodeConservedState &
         ( iX, nE_G, nSpecies, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
@@ -1921,9 +2301,9 @@ CONTAINS
           Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
           Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), RecIters, Error )
       IF ( Error /= 0 ) THEN
-        Balanced_StatusCode(iX) = Error
-        Balanced_OpCode(iX)     = iOp_BalancedStage
-        Balanced_ReasonCode(iX) = iReason_DecodeFailed
+        Balanced_StatusCode(iX)  = Error
+        Balanced_OpCode(iX)      = iOp_BalancedStage
+        Balanced_ReasonCode(iX)  = iReason_DecodeFailed
         Balanced_PointStatus(iX) = -1
         RETURN
       END IF
@@ -1944,9 +2324,9 @@ CONTAINS
     END IF
 
     IF ( NeedMicro .AND. Balanced_WorkCounts(iWork_CoefficientEvaluations,iX) >= MaxCoefficientEvaluations ) THEN
-      Balanced_StatusCode(iX) = 7
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = iReason_BudgetExhausted
+      Balanced_StatusCode(iX)  = 7
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = iReason_BudgetExhausted
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
@@ -1970,9 +2350,9 @@ CONTAINS
         NeedMicroOut, Balanced_ReuseNonMuon(iX), Balanced_ReuseMuon(iX), Error, EvalOp, EvalReason )
     Balanced_WorkCounts(iWork_CoefficientCalls,iX) = Balanced_WorkCounts(iWork_CoefficientCalls,iX) + 1
     IF ( Error /= 0 ) THEN
-      Balanced_StatusCode(iX) = Error
-      Balanced_OpCode(iX)     = EvalOp
-      Balanced_ReasonCode(iX) = EvalReason
+      Balanced_StatusCode(iX)  = Error
+      Balanced_OpCode(iX)      = EvalOp
+      Balanced_ReasonCode(iX)  = EvalReason
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
@@ -1990,19 +2370,22 @@ CONTAINS
   END SUBROUTINE BalancedStage_DecodeDnu0_Point
 
 
-  SUBROUTINE BalancedStage_ResidualMap_Point &
-    ( iX, nE_G, nSpecies, dt, Cap, Rtol, SourceTolerance, iIter, MaxUpdates )
-    ! Kernel 3 body: pure-algebra collision residual, conservation/acceptance test,
-    ! and frozen-coefficient conservative map + piecewise-affine lepton correction.
+  SUBROUTINE BalancedStage_ResidualAccept_Point &
+    ( iX, nE_G, nSpecies, dt, Cap, Rtol, SourceTolerance, MaxUpdates )
+    ! Kernel 3a body: collision sources, residual, conservation/acceptance test.
+    ! Marks converged points PointStatus = 2 immediately so Kernel 3b skips them.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in) :: iX, nE_G, nSpecies, iIter, MaxUpdates
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
+    INTEGER,  INTENT(in) :: iX, nE_G, nSpecies, MaxUpdates
     REAL(DP), INTENT(in) :: dt, Cap, Rtol, SourceTolerance
 
-    INTEGER  :: Error, EvalReason
+    INTEGER  :: Error
     LOGICAL  :: MetricAccepted
     REAL(DP) :: CompOut(2), CompIn(2)
 
@@ -2016,9 +2399,9 @@ CONTAINS
         Balanced_ResidualConservationInventory(:,iX), Balanced_ResidualMatterSourceInventory(:,iX), Error )
     Balanced_WorkCounts(iWork_SourceEvaluations,iX) = Balanced_WorkCounts(iWork_SourceEvaluations,iX) + 1
     IF ( Error /= 0 ) THEN
-      Balanced_StatusCode(iX) = Error
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = iReason_InitialResidual
+      Balanced_StatusCode(iX)  = Error
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = iReason_InitialResidual
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
@@ -2028,9 +2411,9 @@ CONTAINS
         ( nE_G, nSpecies, Balanced_NumberWeight(:,iX), Balanced_RadiationResidual(:,:,iX), &
           Balanced_Damping(:,:,iX), Balanced_InitialRadiationNorm(:,iX), Error )
       IF ( Error /= 0 ) THEN
-        Balanced_StatusCode(iX) = Error
-        Balanced_OpCode(iX)     = iOp_BalancedStage
-        Balanced_ReasonCode(iX) = iReason_InitialAccept
+        Balanced_StatusCode(iX)  = Error
+        Balanced_OpCode(iX)      = iOp_BalancedStage
+        Balanced_ReasonCode(iX)  = iReason_InitialAccept
         Balanced_PointStatus(iX) = -1
         RETURN
       END IF
@@ -2053,28 +2436,45 @@ CONTAINS
         Balanced_ConservationResidual(:,iX), Balanced_ConservationScale(:,iX), &
         Balanced_SourceResidual(:,iX), Balanced_SourceScale(:,iX), Error )
     IF ( Error /= 0 ) THEN
-      Balanced_StatusCode(iX) = Error
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = iReason_InitialAccept
+      Balanced_StatusCode(iX)  = Error
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = iReason_InitialAccept
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
 
     IF ( Balanced_InitialEvaluation(iX) ) Balanced_FirstRadiationScale(:,iX) = Balanced_SpeciesScale(:,iX)
     IF ( MetricAccepted .AND. ConservedConsistencyPasses( iX, nE_G, nSpecies, Rtol, Balanced_SpeciesScale(:,iX) ) ) THEN
-      Balanced_StatusCode(iX) = 0
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = iReason_Accepted
+      Balanced_StatusCode(iX)  = 0
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = iReason_Accepted
       Balanced_PointStatus(iX) = 2
       RETURN
     END IF
-    IF ( iIter == MaxUpdates ) THEN
-      Balanced_StatusCode(iX) = 7
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = iReason_BudgetExhausted
+    IF ( Balanced_IterCount(iX) == MaxUpdates ) THEN
+      Balanced_StatusCode(iX)  = 7
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = iReason_BudgetExhausted
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
+  END SUBROUTINE BalancedStage_ResidualAccept_Point
+
+
+  SUBROUTINE BalancedStage_ConservedMap_Point( iX, nE_G, nSpecies, dt, Cap )
+    ! Kernel 3b body: frozen-coefficient conserved map + piecewise-affine lepton correction.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
+    INTEGER,  INTENT(in) :: iX, nE_G, nSpecies
+    REAL(DP), INTENT(in) :: dt, Cap
+
+    INTEGER :: Error, EvalReason
 
     Balanced_AdmissibleState(:,iX) = Balanced_State(:,iX)
     CALL FormConservedMap &
@@ -2087,36 +2487,38 @@ CONTAINS
         Balanced_MuonDestruction(:,iX), Balanced_ResidualConservation(:,iX), Error, EvalReason )
     Balanced_WorkCounts(iWork_NumberBlockSolves,iX) = Balanced_WorkCounts(iWork_NumberBlockSolves,iX) + 1
     IF ( Error /= 0 ) THEN
-      Balanced_StatusCode(iX) = Error
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = EvalReason
+      Balanced_StatusCode(iX)  = Error
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = EvalReason
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
     IF ( ALL( Balanced_MapChange(:,iX) == Zero ) ) THEN
-      Balanced_StatusCode(iX) = 7
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = iReason_ZeroAdvance
+      Balanced_StatusCode(iX)  = 7
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = iReason_ZeroAdvance
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
 
     Balanced_CandidateStep(:,iX) = Balanced_MapChange(:,iX)
-  END SUBROUTINE BalancedStage_ResidualMap_Point
+  END SUBROUTINE BalancedStage_ConservedMap_Point
 
 
-  SUBROUTINE BalancedStage_RestrictAnderson_Point &
-    ( iX, nE_G, nSpecies, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
+  SUBROUTINE BalancedStage_RestrictPrimary_Point &
+    ( iX, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
       V_Max, MaxRecoveryIterations )
-    ! Kernel 4 body: primary step admissibility restriction and constrained Anderson
-    ! acceleration (uses Anderson C2P, SolveLS_FP_Point, and EOS T(E); zero opacities).
+    ! Kernel 4a body: primary raw-map admissibility restriction (C2P + EOS T(E)).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
     INTEGER,  INTENT(in) :: iX, nE_G, nSpecies, MaxRecoveryIterations
-    REAL(DP), INTENT(in) :: dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
+    REAL(DP), INTENT(in) :: Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
 
     INTEGER  :: Error
     REAL(DP) :: CandidateT, WorkSeconds(nWorkTimers)
@@ -2132,9 +2534,9 @@ CONTAINS
         Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
         Balanced_SelectedT(iX), Balanced_HasSelectedT(iX), Balanced_WorkCounts(:,iX), WorkSeconds, Error )
     IF ( Error /= 0 ) THEN
-      Balanced_StatusCode(iX) = Error
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = iReason_RestrictFailed
+      Balanced_StatusCode(iX)  = Error
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = iReason_RestrictFailed
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
@@ -2142,7 +2544,29 @@ CONTAINS
     Balanced_MapValue(:,iX)  = Balanced_State(:,iX)
     Balanced_MapChange(:,iX) = Balanced_CandidateStep(:,iX)
     Balanced_State(:,iX)     = Balanced_AdmissibleState(:,iX)
+  END SUBROUTINE BalancedStage_RestrictPrimary_Point
 
+
+  SUBROUTINE BalancedStage_AdvanceAnderson_Point &
+    ( iX, nE_G, nSpecies, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
+      V_Max, MaxRecoveryIterations )
+    ! Kernel 4b body: constrained Anderson acceleration (SolveLS_FP_Scaled_Point +
+    ! ray bound + admissibility check) and per-point iteration counter advance.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
+    INTEGER,  INTENT(in) :: iX, nE_G, nSpecies, MaxRecoveryIterations
+    REAL(DP), INTENT(in) :: dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
+
+    INTEGER  :: Error
+    REAL(DP) :: WorkSeconds(nWorkTimers)
+
+    WorkSeconds = Zero
     CALL AdvanceConstrainedAnderson &
       ( iX, nE_G, nSpecies, dt, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
         Balanced_E_In(iX), Balanced_V_In(:,iX), &
@@ -2153,16 +2577,17 @@ CONTAINS
         Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
         Balanced_SelectedT(iX), Balanced_HasSelectedT(iX), Balanced_WorkCounts(:,iX), WorkSeconds, Error )
     IF ( Error /= 0 ) THEN
-      Balanced_StatusCode(iX) = Error
-      Balanced_OpCode(iX)     = iOp_BalancedStage
-      Balanced_ReasonCode(iX) = iReason_AndersonFailed
+      Balanced_StatusCode(iX)  = Error
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = iReason_AndersonFailed
       Balanced_PointStatus(iX) = -1
       RETURN
     END IF
 
-    Balanced_InitialEvaluation(iX)              = .FALSE.
+    Balanced_InitialEvaluation(iX)        = .FALSE.
+    Balanced_IterCount(iX)                = Balanced_IterCount(iX) + 1
     Balanced_WorkCounts(iWork_Updates,iX) = Balanced_WorkCounts(iWork_Updates,iX) + 1
-  END SUBROUTINE BalancedStage_RestrictAnderson_Point
+  END SUBROUTINE BalancedStage_AdvanceAnderson_Point
 
 
   SUBROUTINE BalancedStage_Finalize_Point( iX, nE_G, nSpecies, CollectProcessSources )
@@ -2173,40 +2598,46 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
     INTEGER, INTENT(in) :: iX, nE_G, nSpecies
     LOGICAL, INTENT(in) :: CollectProcessSources
 
-    INTEGER :: Error
+    INTEGER :: iDiagnosticPoint, iMuonPoint, Error
 
     IF ( CollectProcessSources .AND. Balanced_HasDiagnostics ) THEN
-      Balanced_SourceByProcess(:,:,iX)       = Zero
-      Balanced_SpectralSourceByProcess(:,:,:,iX) = Zero
+      iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
+      iMuonPoint       = MERGE( iX, 1, Balanced_nMuonPoints > 1 )
+      Balanced_SourceByProcess(:,:,iDiagnosticPoint)           = Zero
+      Balanced_SpectralSourceByProcess(:,:,:,iDiagnosticPoint) = Zero
       IF ( Balanced_RatesReady(iX) .AND. Balanced_ValuesReady(iX) ) THEN
         CALL ComputeCollisionSources &
           ( nE_G, nSpecies, Balanced_Enabled(:,iX), Balanced_NumberWeight(:,iX), Balanced_EnergyWeight(:,iX), &
             Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_DnuDeparture(:,iX), Balanced_Inu(:,:,iX), &
             Balanced_Dnu(:,iX), Balanced_ActiveVacancy(:,iX), &
             Balanced_Chi(:,iX), Balanced_Sigma(:,iX), &
-            Balanced_ScatGain(:,:,:,:,iX), Balanced_ScatLoss(:,:,:,:,iX), &
-            Balanced_PairGain(:,:,:,:,iX), Balanced_PairLoss(:,:,:,:,iX), &
-            Balanced_FlavorGain(:,:,:,:,iX), Balanced_FlavorLoss(:,:,:,:,iX), &
+            Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
+            Balanced_FlavorGain(:,:,:,:,iMuonPoint), Balanced_FlavorLoss(:,:,:,:,iMuonPoint), &
             Balanced_TotalScatGain(:,:,:,iX), Balanced_TotalScatLoss(:,:,:,iX), &
             Balanced_TotalPairGain(:,:,:,iX), Balanced_TotalPairLoss(:,:,:,iX), &
-            Balanced_TotalFlavorScatGain(:,:,:,iX), Balanced_TotalFlavorScatLoss(:,:,:,iX), &
-            Balanced_SigmaByProcess(:,:,iX), &
+            Balanced_TotalFlavorScatGain(:,:,:,iMuonPoint), Balanced_TotalFlavorScatLoss(:,:,:,iMuonPoint), &
+            Balanced_SigmaByProcess(:,:,iDiagnosticPoint), &
             Balanced_PreserveIMDProduction(iX), Balanced_HasCombined(iX), &
             Balanced_HasAnyScat(iX), Balanced_HasAnyPair(iX), Balanced_HasAnyFlavorScat(iX), &
             .TRUE., .FALSE., .FALSE., .FALSE., .FALSE., .TRUE., &
             Balanced_Source(1,:,iX), Balanced_Source(2:4,:,iX), Balanced_FamilySource(:,iX), &
             Balanced_Production(:,iX), Balanced_Relaxation(:,iX), Balanced_AngularDamping(:,iX), &
             Balanced_SourceInventory(:,iX), Balanced_ConservedSource(:,iX), Balanced_MuonDestruction(:,iX), &
-            Balanced_SourceByProcess(:,:,iX), Balanced_SpectralSourceByProcess(:,:,:,iX), Error )
+            Balanced_SourceByProcess(:,:,iDiagnosticPoint), &
+            Balanced_SpectralSourceByProcess(:,:,:,iDiagnosticPoint), Error )
       END IF
     END IF
 
     IF ( Balanced_PointStatus(iX) == 2 ) THEN
-      Balanced_LimitedConservedOut(:,:,iX)   = Balanced_LimitedConservedOut(:,:,iX) + Balanced_CandidateLimitedConserved(:,:,iX)
-      Balanced_LimitingMoments(:,iX)  = Balanced_LimitingMoments(:,iX) + Balanced_CandidateLimitingMoments(:,iX)
+      Balanced_LimitedConservedOut(:,:,iX) = Balanced_LimitedConservedOut(:,:,iX) + Balanced_CandidateLimitedConserved(:,:,iX)
+      Balanced_LimitingMoments(:,iX)       = Balanced_LimitingMoments(:,iX) + Balanced_CandidateLimitingMoments(:,iX)
     END IF
   END SUBROUTINE BalancedStage_Finalize_Point
 
@@ -2223,6 +2654,9 @@ CONTAINS
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
 #endif
     INTEGER,  INTENT(in)  :: iX, nE_G, nSpecies, MaxRecoveryIterations
     REAL(DP), INTENT(in)  :: Cap, D_In, Ye_In, Ym_In, E_In, V_In(3)
@@ -2297,8 +2731,7 @@ CONTAINS
 
       EnergyChg = Balanced_ConservedChange(1,iES,iX) - Balanced_IncomingConservedDefect(1,iES,iX) &
         + DOT_PRODUCT( Beta, Balanced_PrimitiveChange(2:4,iES,iX) ) &
-        - DOT_PRODUCT( MomentumChange, Balanced_IncomingPrimitive(2:4,iES,iX) ) &
-        + Balanced_IncomingExchangeDefect(1,iES,iX)
+        - DOT_PRODUCT( MomentumChange, Balanced_IncomingPrimitive(2:4,iES,iX) )
       MatterChange(3) = MatterChange(3) + Balanced_EnergyWeight(iES,iX) * EnergyChg
 
       Balanced_PrimitiveAfter(:,iES,iX) = Balanced_PrimitiveBefore(:,iES,iX)
@@ -2376,7 +2809,6 @@ CONTAINS
         FamilyChangeLoc, MomChg, T_Guess, &
         MatterTransfer, PhysT, PhysYe, PhysYm, PhysV, PhysE, &
         CandidateLimitingMoments, LastRecoverySteps, Error )
-    IF ( Error == 0 ) Balanced_InuChange(:,:,iX) = Balanced_PrimitiveChange(2:4,:,iX)
   END SUBROUTINE DecodeConservedState
 
 
@@ -2402,37 +2834,30 @@ CONTAINS
     REAL(DP), INTENT(out) :: ResidualConservationInventory(7), ResidualMatterSourceInventory(7)
     INTEGER,  INTENT(out) :: Error
 
-    INTEGER  :: iES, iComponent, nES, iDiagnosticPoint
+    INTEGER  :: iES, iComponent, nES, iDiagnosticPoint, iMuonPoint
     REAL(DP) :: Beta(3), BetaChg(3), AlphaVal, ExchInc(4), FrameRem(4), IntChg(6), IntFrame(4)
-    REAL(DP) :: MovingSrc(6), NumFrameInv, EnergyInv, MomInv(3), FrameInv(4), LimitedCharge, LimitedInu(3)
+    REAL(DP) :: MovingSrc(6), NumFrameInv, EnergyInv, MomInv(3), FrameInv(4)
     REAL(DP) :: LeptonRes(3), LeptonInv(3), DummySrcByProc(7,nC), ExchInv(4)
+    REAL(DP) :: PressureChangeLoc(3,3), PressureRefLoc(3,3)
 
-    nES     = nE_G * nSpecies
+    nES              = nE_G * nSpecies
     iDiagnosticPoint = MERGE( iX, 1, Balanced_HasDiagnostics )
-    Beta      = PhysV
-    BetaChg   = -MatterTransfer(4:6)
+    iMuonPoint       = MERGE( iX, 1, Balanced_nMuonPoints > 1 )
+    Beta             = PhysV
+    BetaChg          = -MatterTransfer(4:6)
 
     DO iES = 1, nES
-      Balanced_Dnu(iES,iX)       = Balanced_PrimitiveAfter(1,iES,iX)
-      Balanced_Inu(:,iES,iX)    = Balanced_PrimitiveAfter(2:4,iES,iX)
-      Balanced_ActiveVacancy(iES,iX)    = One - Balanced_Dnu(iES,iX)
-      Balanced_DnuDeparture(iES,iX)       = ( Balanced_IncomingPrimitive(1,iES,iX) - Balanced_Dnu_0(iES,iX) ) &
+      Balanced_Dnu(iES,iX)           = Balanced_PrimitiveAfter(1,iES,iX)
+      Balanced_Inu(:,iES,iX)         = Balanced_PrimitiveAfter(2:4,iES,iX)
+      Balanced_ActiveVacancy(iES,iX) = One - Balanced_Dnu(iES,iX)
+      Balanced_DnuDeparture(iES,iX)  = ( Balanced_IncomingPrimitive(1,iES,iX) - Balanced_Dnu_0(iES,iX) ) &
         + Balanced_PrimitiveChange(1,iES,iX) + ( Balanced_PrimitiveAfter(1,iES,iX) - Balanced_PrimitiveBefore(1,iES,iX) )
-      Balanced_DnuChange(iES,iX)    = Balanced_PrimitiveChange(1,iES,iX) &
-        + ( Balanced_PrimitiveAfter(1,iES,iX) - Balanced_PrimitiveBefore(1,iES,iX) )
-      Balanced_InuChangeScratch(:,iES,iX) = Balanced_PrimitiveChange(2:4,iES,iX) &
-        + ( Balanced_PrimitiveAfter(2:4,iES,iX) - Balanced_PrimitiveBefore(2:4,iES,iX) )
 
       IF ( Balanced_PrimitiveBefore(1,iES,iX) == Zero ) THEN
-        Balanced_DnuDeparture(iES,iX)    = -Balanced_Dnu_0(iES,iX)
-        Balanced_DnuChange(iES,iX) = -Balanced_IncomingPrimitive(1,iES,iX)
+        Balanced_DnuDeparture(iES,iX) = -Balanced_Dnu_0(iES,iX)
       END IF
       IF ( Balanced_PrimitiveBefore(1,iES,iX) <= Cap ) CYCLE
-      Balanced_DnuDeparture(iES,iX)       = Cap - Balanced_Dnu_0(iES,iX)
-      Balanced_DnuChange(iES,iX)    = Cap - Balanced_IncomingPrimitive(1,iES,iX)
-      LimitedCharge                    = Cap - Balanced_PrimitiveBefore(1,iES,iX)
-      LimitedInu                   = ( LimitedCharge / Balanced_PrimitiveBefore(1,iES,iX) ) * Balanced_PrimitiveBefore(2:4,iES,iX)
-      Balanced_InuChangeScratch(:,iES,iX) = Balanced_PrimitiveChange(2:4,iES,iX) + LimitedInu
+      Balanced_DnuDeparture(iES,iX) = Cap - Balanced_Dnu_0(iES,iX)
     END DO
 
     MuonDestruction = Zero
@@ -2441,12 +2866,12 @@ CONTAINS
         Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_DnuDeparture(:,iX), Balanced_Inu(:,:,iX), &
         Balanced_Dnu(:,iX), Balanced_ActiveVacancy(:,iX), &
         Balanced_Chi(:,iX), Balanced_Sigma(:,iX), &
-        Balanced_ScatGain(:,:,:,:,iX), Balanced_ScatLoss(:,:,:,:,iX), &
-        Balanced_PairGain(:,:,:,:,iX), Balanced_PairLoss(:,:,:,:,iX), &
-        Balanced_FlavorGain(:,:,:,:,iX), Balanced_FlavorLoss(:,:,:,:,iX), &
+        Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
+        Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
+        Balanced_FlavorGain(:,:,:,:,iMuonPoint), Balanced_FlavorLoss(:,:,:,:,iMuonPoint), &
         Balanced_TotalScatGain(:,:,:,iX), Balanced_TotalScatLoss(:,:,:,iX), &
         Balanced_TotalPairGain(:,:,:,iX), Balanced_TotalPairLoss(:,:,:,iX), &
-        Balanced_TotalFlavorScatGain(:,:,:,iX), Balanced_TotalFlavorScatLoss(:,:,:,iX), &
+        Balanced_TotalFlavorScatGain(:,:,:,iMuonPoint), Balanced_TotalFlavorScatLoss(:,:,:,iMuonPoint), &
         Balanced_SigmaByProcess(:,:,iDiagnosticPoint), &
         PreserveIMDProd, HasCombined, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
         .TRUE., .TRUE., .TRUE., .TRUE., ActiveMatter(2), .FALSE., &
@@ -2472,55 +2897,59 @@ CONTAINS
     ResidualTauConservation      = Zero
 
     DO iES = 1, nES
-      AlphaVal = DOT_PRODUCT( Beta, Balanced_InuChange(:,iES,iX) ) &
+      AlphaVal = DOT_PRODUCT( Beta, Balanced_PrimitiveChange(2:4,iES,iX) ) &
                + DOT_PRODUCT( BetaChg, Balanced_IncomingPrimitive(2:4,iES,iX) )
       CALL ComputeMinerboPressureIncrement_Real &
         ( Balanced_IncomingPrimitive(1,iES,iX), Balanced_IncomingPrimitive(2:4,iES,iX), &
-          Balanced_PrimitiveChange(1,iES,iX), Balanced_InuChange(:,iES,iX), Balanced_PressureChange(:,:,iES,iX), Error, &
-          DnuNew_Option=Balanced_PrimitiveBefore(1,iES,iX), InuNew_Ortho_Option=Balanced_PrimitiveBefore(2:4,iES,iX), &
-          PressureNew_Option=Balanced_PressureBefore(:,:,iES,iX) )
+          Balanced_PrimitiveChange(1,iES,iX), Balanced_PrimitiveChange(2:4,iES,iX), PressureChangeLoc, Error, &
+          DnuNew_Option=Balanced_PrimitiveBefore(1,iES,iX), InuNew_Ortho_Option=Balanced_PrimitiveBefore(2:4,iES,iX) )
       IF ( Error /= 0 ) RETURN
+      IF ( ANY( BetaChg /= Zero ) ) THEN
+        CALL ComputeMinerboPressure_Scalar( Balanced_IncomingPrimitive(1,iES,iX), &
+                                            Balanced_IncomingPrimitive(2:4,iES,iX), PressureRefLoc, Error )
+        IF ( Error /= 0 ) RETURN
+      ELSE
+        PressureRefLoc = Zero
+      END IF
 
       Balanced_RecoveredConservedChange(1,iES,iX) = ( Balanced_PrimitiveBefore(1,iES,iX) - Balanced_IncomingPrimitive(1,iES,iX) ) &
         + AlphaVal + Balanced_IncomingConservedDefect(1,iES,iX)
-      Balanced_RecoveredConservedChange(2:4,iES,iX) = Balanced_InuChange(:,iES,iX) &
-        + MATMUL( Balanced_PressureChange(:,:,iES,iX), Beta ) &
-        + MATMUL( Balanced_PressureRef(:,:,iES,iX), BetaChg ) + Balanced_IncomingConservedDefect(2:4,iES,iX)
+      Balanced_RecoveredConservedChange(2:4,iES,iX) = Balanced_PrimitiveChange(2:4,iES,iX) &
+        + MATMUL( PressureChangeLoc, Beta ) &
+        + MATMUL( PressureRefLoc, BetaChg ) + Balanced_IncomingConservedDefect(2:4,iES,iX)
 
-      ExchInc(1)   = Balanced_ConservedChange(1,iES,iX) + AlphaVal &
-        + Balanced_IncomingExchangeDefect(1,iES,iX) - Balanced_IncomingConservedDefect(1,iES,iX)
+      ExchInc(1)   = Balanced_ConservedChange(1,iES,iX) + AlphaVal - Balanced_IncomingConservedDefect(1,iES,iX)
       ExchInc(2:4) = Balanced_ConservedChange(2:4,iES,iX) + Beta * Balanced_PrimitiveChange(1,iES,iX) &
-        + BetaChg * Balanced_IncomingPrimitive(1,iES,iX) &
-        + Balanced_IncomingExchangeDefect(2:4,iES,iX) - Balanced_IncomingConservedDefect(2:4,iES,iX)
+        + BetaChg * Balanced_IncomingPrimitive(1,iES,iX) - Balanced_IncomingConservedDefect(2:4,iES,iX)
 
       FrameRem(1) = DOT_PRODUCT( BetaChg, Balanced_IncomingPrimitive(2:4,iES,iX) ) &
-        + DOT_PRODUCT( Beta, Balanced_InuChange(:,iES,iX) - Balanced_ConservedChange(2:4,iES,iX) ) &
-        + Balanced_IncomingExchangeDefect(1,iES,iX) - Balanced_IncomingConservedDefect(1,iES,iX)
+        + DOT_PRODUCT( Beta, Balanced_PrimitiveChange(2:4,iES,iX) - Balanced_ConservedChange(2:4,iES,iX) ) &
+        - Balanced_IncomingConservedDefect(1,iES,iX)
       FrameRem(2:4) = BetaChg * Balanced_IncomingPrimitive(1,iES,iX) &
         + Beta * ( Balanced_PrimitiveChange(1,iES,iX) - Balanced_ConservedChange(1,iES,iX) ) &
-        + Balanced_IncomingExchangeDefect(2:4,iES,iX) - Balanced_IncomingConservedDefect(2:4,iES,iX)
+        - Balanced_IncomingConservedDefect(2:4,iES,iX)
 
       IntChg(3:6) = IntChg(3:6) + Balanced_EnergyWeight(iES,iX) * ExchInc
       IntFrame    = IntFrame    + Balanced_EnergyWeight(iES,iX) * FrameRem
 
-      NumFrameInv = DOT_PRODUCT( ABS( Beta ), ABS( Balanced_InuChange(:,iES,iX) ) ) &
+      NumFrameInv = DOT_PRODUCT( ABS( Beta ), ABS( Balanced_PrimitiveChange(2:4,iES,iX) ) ) &
         + DOT_PRODUCT( ABS( BetaChg ), ABS( Balanced_IncomingPrimitive(2:4,iES,iX) ) )
       EnergyInv = ABS( Balanced_ConservedChange(1,iES,iX) ) + NumFrameInv &
-        + ABS( Balanced_IncomingExchangeDefect(1,iES,iX) ) + ABS( Balanced_IncomingConservedDefect(1,iES,iX) )
+        + ABS( Balanced_IncomingConservedDefect(1,iES,iX) )
       MomInv = ABS( Balanced_ConservedChange(2:4,iES,iX) ) + ABS( Beta ) * ABS( Balanced_PrimitiveChange(1,iES,iX) ) &
         + ABS( BetaChg ) * ABS( Balanced_IncomingPrimitive(1,iES,iX) ) &
-        + ABS( Balanced_IncomingExchangeDefect(2:4,iES,iX) ) + ABS( Balanced_IncomingConservedDefect(2:4,iES,iX) )
+        + ABS( Balanced_IncomingConservedDefect(2:4,iES,iX) )
       ExchInv(1)   = EnergyInv
       ExchInv(2:4) = MomInv
       ResidualConservationInventory(4:7) = ResidualConservationInventory(4:7) + Balanced_EnergyWeight(iES,iX) * ExchInv
 
       FrameInv(1) = DOT_PRODUCT( ABS( BetaChg ), ABS( Balanced_IncomingPrimitive(2:4,iES,iX) ) ) &
-        + DOT_PRODUCT( ABS( Beta ), ABS( Balanced_InuChange(:,iES,iX) ) ) &
+        + DOT_PRODUCT( ABS( Beta ), ABS( Balanced_PrimitiveChange(2:4,iES,iX) ) ) &
         + DOT_PRODUCT( ABS( Beta ), ABS( Balanced_ConservedChange(2:4,iES,iX) ) ) &
-        + ABS( Balanced_IncomingExchangeDefect(1,iES,iX) ) + ABS( Balanced_IncomingConservedDefect(1,iES,iX) )
+        + ABS( Balanced_IncomingConservedDefect(1,iES,iX) )
       FrameInv(2:4) = ABS( BetaChg ) * ABS( Balanced_IncomingPrimitive(1,iES,iX) ) &
         + ABS( Beta ) * ( ABS( Balanced_PrimitiveChange(1,iES,iX) ) + ABS( Balanced_ConservedChange(1,iES,iX) ) ) &
-        + ABS( Balanced_IncomingExchangeDefect(2:4,iES,iX) ) + ABS( Balanced_IncomingConservedDefect(2:4,iES,iX) )
+        + ABS( Balanced_IncomingConservedDefect(2:4,iES,iX) )
       ResidualMatterSourceInventory(4:7) = ResidualMatterSourceInventory(4:7) + Balanced_EnergyWeight(iES,iX) * FrameInv
     END DO
 
@@ -2636,7 +3065,9 @@ CONTAINS
 
     INTEGER  :: iES, iComponent, iFP0, nES
     LOGICAL  :: MovingFrame
-    REAL(DP) :: Beta(3), FamilyChargeChange(3), PressureInc(3,3), UnitP(3,3), ConservedMoment(3), DensChg, DensAfter
+    REAL(DP) :: Beta(3), FamilyChargeChange(3), PressureBeforeLoc(3,3), PressureInc(3,3), UnitP(3,3)
+    REAL(DP) :: InuProposal(3), PrimitiveStepLoc(4), InuRatioLoc(3), ConservedStepLoc(4)
+    REAL(DP) :: ConservedMoment(3), DensChg, DensAfter
     REAL(DP) :: ConservedCorrection(4), MuonResp(2), MuonCap, MuonDeg
 
     nES      = nE_G * nSpecies
@@ -2661,45 +3092,54 @@ CONTAINS
     MovingFrame = ANY( Beta /= Zero )
 
     DO iES = 1, nES
+      IF ( MovingFrame ) THEN
+        CALL ComputeMinerboPressure_Scalar( Balanced_PrimitiveBefore(1,iES,iX), &
+                                            Balanced_PrimitiveBefore(2:4,iES,iX), PressureBeforeLoc, Error )
+        IF ( Error /= 0 ) THEN
+          ReasonCode = iReason_MapFailed
+          RETURN
+        END IF
+      ELSE
+        PressureBeforeLoc = Zero
+      END IF
       CALL ComputeCappedRadiationLoss &
         ( Balanced_IncomingConserved(:,iES,iX), Balanced_PrimitiveBefore(1,iES,iX), Balanced_PrimitiveBefore(2:4,iES,iX), &
-          Balanced_PressureBefore(:,:,iES,iX), Beta, dt, Cap, Balanced_Production(iES,iX), &
+          PressureBeforeLoc, Beta, dt, Cap, Balanced_Production(iES,iX), &
           Balanced_Relaxation(iES,iX), Balanced_AngularDamping(iES,iX), &
           Balanced_RadiationResidual(:,iES,iX), &
-          Balanced_Proposal(1,iES,iX), Balanced_Proposal(2:4,iES,iX), Balanced_PrimitiveStep(:,iES,iX), Error )
+          Balanced_DnuProposal(iES,iX), InuProposal, PrimitiveStepLoc, Error )
       IF ( Error /= 0 ) THEN
         ReasonCode = iReason_MapFailed
         RETURN
       END IF
 
-      Balanced_ProposalChange(:,iES,iX) = Balanced_PrimitiveChange(:,iES,iX) + Balanced_PrimitiveStep(:,iES,iX)
-      Balanced_ProposalDeparture(iES,iX)      = ( Balanced_IncomingPrimitive(1,iES,iX) - Balanced_Dnu_0(iES,iX) ) &
-                                         + Balanced_ProposalChange(1,iES,iX)
-      Balanced_InuRatio(:,iES,iX)      = Zero
-      IF ( Balanced_Proposal(1,iES,iX) > Zero ) &
-        Balanced_InuRatio(:,iES,iX) = Balanced_Proposal(2:4,iES,iX) / Balanced_Proposal(1,iES,iX)
+      Balanced_DnuStep(iES,iX)           = PrimitiveStepLoc(1)
+      Balanced_ProposalDeparture(iES,iX) = ( Balanced_IncomingPrimitive(1,iES,iX) - Balanced_Dnu_0(iES,iX) ) &
+                                         + ( Balanced_PrimitiveChange(1,iES,iX) + PrimitiveStepLoc(1) )
+      InuRatioLoc = Zero
+      IF ( Balanced_DnuProposal(iES,iX) > Zero ) InuRatioLoc = InuProposal / Balanced_DnuProposal(iES,iX)
 
       IF ( MovingFrame ) THEN
-        Balanced_NumberFactor(iES,iX) = One + DOT_PRODUCT( Beta, Balanced_InuRatio(:,iES,iX) )
-        CALL ComputeMinerboPressure_Scalar( One, Balanced_InuRatio(:,iES,iX), UnitP, Error )
+        Balanced_NumberFactor(iES,iX) = One + DOT_PRODUCT( Beta, InuRatioLoc )
+        CALL ComputeMinerboPressure_Scalar( One, InuRatioLoc, UnitP, Error )
         IF ( Error /= 0 ) RETURN
         Balanced_ConservedDensityFactor(1,iES,iX)   = Balanced_NumberFactor(iES,iX)
-        Balanced_ConservedDensityFactor(2:4,iES,iX) = Balanced_InuRatio(:,iES,iX) + MATMUL( UnitP, Beta )
+        Balanced_ConservedDensityFactor(2:4,iES,iX) = InuRatioLoc + MATMUL( UnitP, Beta )
         CALL ComputeMinerboPressureIncrement_Real &
           ( Balanced_PrimitiveBefore(1,iES,iX), Balanced_PrimitiveBefore(2:4,iES,iX), &
-            Balanced_PrimitiveStep(1,iES,iX), Balanced_PrimitiveStep(2:4,iES,iX), PressureInc, Error, &
-            DnuNew_Option=Balanced_Proposal(1,iES,iX), InuNew_Ortho_Option=Balanced_Proposal(2:4,iES,iX) )
+            PrimitiveStepLoc(1), PrimitiveStepLoc(2:4), PressureInc, Error, &
+            DnuNew_Option=Balanced_DnuProposal(iES,iX), InuNew_Ortho_Option=InuProposal )
         IF ( Error /= 0 ) RETURN
-        Balanced_ConservedStep(1,iES,iX)   = Balanced_PrimitiveStep(1,iES,iX) + DOT_PRODUCT( Beta, &
-          Balanced_PrimitiveStep(2:4,iES,iX) )
-        Balanced_ConservedStep(2:4,iES,iX) = Balanced_PrimitiveStep(2:4,iES,iX) + MATMUL( PressureInc, Beta )
+        ConservedStepLoc(1)   = PrimitiveStepLoc(1) + DOT_PRODUCT( Beta, PrimitiveStepLoc(2:4) )
+        ConservedStepLoc(2:4) = PrimitiveStepLoc(2:4) + MATMUL( PressureInc, Beta )
       ELSE
-        Balanced_NumberFactor(iES,iX)      = One
+        Balanced_NumberFactor(iES,iX)               = One
         Balanced_ConservedDensityFactor(1,iES,iX)   = One
-        Balanced_ConservedDensityFactor(2:4,iES,iX) = Balanced_InuRatio(:,iES,iX)
-        Balanced_ConservedStep(:,iES,iX)      = Balanced_PrimitiveStep(:,iES,iX)
+        Balanced_ConservedDensityFactor(2:4,iES,iX) = InuRatioLoc
+        ConservedStepLoc                            = PrimitiveStepLoc
       END IF
-      Balanced_ProposalConserved(:,iES,iX) = Balanced_ConservedChange(:,iES,iX) + Balanced_ConservedStep(:,iES,iX)
+      Balanced_ConservedFluxStep(:,iES,iX) = ConservedStepLoc(2:4)
+      Balanced_ProposalConserved(:,iES,iX) = Balanced_ConservedChange(:,iES,iX) + ConservedStepLoc
     END DO
 
     Balanced_DnuCorrection(:,iX) = Zero
@@ -2708,7 +3148,7 @@ CONTAINS
         nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
         HasAnyPair, HasAnyFlavScat, &
         Balanced_NumberWeight(:,iX), Balanced_NumberFactor(:,iX), Balanced_Relaxation(:,iX), &
-        Balanced_Proposal(1,:,iX), Balanced_ProposalConserved(1,:,iX), Balanced_ProposalDeparture(:,iX), &
+        Balanced_DnuProposal(:,iX), Balanced_ProposalConserved(1,:,iX), Balanced_ProposalDeparture(:,iX), &
         Balanced_DnuCorrection(:,iX), Error )
     IF ( Error /= 0 ) THEN
       ReasonCode = iReason_NumberBlock
@@ -2717,23 +3157,17 @@ CONTAINS
 
     DO iES = 1, nES
       IF ( Balanced_DnuCorrection(iES,iX) == Zero ) CYCLE
-      Balanced_PrimitiveStep(1,iES,iX)      = Balanced_PrimitiveStep(1,iES,iX)      + Balanced_DnuCorrection(iES,iX)
-      Balanced_PrimitiveStep(2:4,iES,iX)    = Balanced_PrimitiveStep(2:4,iES,iX)    + Balanced_InuRatio(:,iES, &
-        iX) * Balanced_DnuCorrection(iES,iX)
-      Balanced_Proposal(1,iES,iX)      = Balanced_Proposal(1,iES,iX)      + Balanced_DnuCorrection(iES,iX)
-      Balanced_Proposal(2:4,iES,iX)    = Balanced_Proposal(2:4,iES,iX)    + Balanced_InuRatio(:,iES, &
-        iX) * Balanced_DnuCorrection(iES,iX)
-      Balanced_ProposalDeparture(iES,iX)     = Balanced_ProposalDeparture(iES,iX)     + Balanced_DnuCorrection(iES,iX)
-      ConservedCorrection                      = Balanced_ConservedDensityFactor(:,iES,iX) * Balanced_DnuCorrection(iES,iX)
-      Balanced_ConservedStep(:,iES,iX)    = Balanced_ConservedStep(:,iES,iX)    + ConservedCorrection
-      Balanced_ProposalConserved(:,iES,iX)= Balanced_ProposalConserved(:,iES,iX)+ ConservedCorrection
-      IF ( Balanced_Proposal(1,iES,iX) == Zero ) THEN
-        Balanced_Proposal(2:4,iES,iX)     = Zero
-        Balanced_PrimitiveStep(:,iES,iX)       = -Balanced_PrimitiveBefore(:,iES,iX)
+      Balanced_DnuStep(iES,iX)             = Balanced_DnuStep(iES,iX)           + Balanced_DnuCorrection(iES,iX)
+      Balanced_DnuProposal(iES,iX)         = Balanced_DnuProposal(iES,iX)       + Balanced_DnuCorrection(iES,iX)
+      Balanced_ProposalDeparture(iES,iX)   = Balanced_ProposalDeparture(iES,iX) + Balanced_DnuCorrection(iES,iX)
+      ConservedCorrection                  = Balanced_ConservedDensityFactor(:,iES,iX) * Balanced_DnuCorrection(iES,iX)
+      Balanced_ConservedFluxStep(:,iES,iX) = Balanced_ConservedFluxStep(:,iES,iX) + ConservedCorrection(2:4)
+      Balanced_ProposalConserved(:,iES,iX) = Balanced_ProposalConserved(:,iES,iX) + ConservedCorrection
+      IF ( Balanced_DnuProposal(iES,iX) == Zero ) THEN
+        Balanced_DnuStep(iES,iX)             = -Balanced_PrimitiveBefore(1,iES,iX)
         Balanced_ProposalConserved(:,iES,iX) = -Balanced_IncomingConserved(:,iES,iX)
-        Balanced_ConservedStep(:,iES,iX)     = Balanced_ProposalConserved(:,iES,iX) - Balanced_ConservedChange(:,iES,iX)
+        Balanced_ConservedFluxStep(:,iES,iX) = Balanced_ProposalConserved(2:4,iES,iX) - Balanced_ConservedChange(2:4,iES,iX)
       END IF
-      Balanced_ProposalChange(:,iES,iX) = Balanced_PrimitiveChange(:,iES,iX) + Balanced_PrimitiveStep(:,iES,iX)
     END DO
 
     CALL CorrectSharedLeptonExchange &
@@ -2741,7 +3175,7 @@ CONTAINS
         nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasFlavor, &
         PreserveIMDProd, HasAnyFlavScat, &
         Balanced_NumberWeight(:,iX), Balanced_NumberFactor(:,iX), Balanced_RadiationResidual(1,:,iX), &
-        Balanced_Proposal(1,:,iX), Balanced_ProposalConserved(1,:,iX), Balanced_ProposalDeparture(:,iX), &
+        Balanced_DnuProposal(:,iX), Balanced_ProposalConserved(1,:,iX), Balanced_ProposalDeparture(:,iX), &
         MuonResp, Balanced_State(Balanced_FamilyOffset + 2, iX), &
         Balanced_DnuCorrection(:,iX), FamilyChargeChange, Error, ReasonCode )
     IF ( Error /= 0 ) RETURN
@@ -2750,18 +3184,18 @@ CONTAINS
     DensChg   = Zero
     DensAfter = Zero
     DO iES = 1, nES
-      ConservedCorrection                       = Balanced_ConservedDensityFactor(:,iES,iX) * Balanced_DnuCorrection(iES,iX)
+      ConservedCorrection                  = Balanced_ConservedDensityFactor(:,iES,iX) * Balanced_DnuCorrection(iES,iX)
       Balanced_ProposalConserved(:,iES,iX) = Balanced_ProposalConserved(:,iES,iX) + ConservedCorrection
-      Balanced_ConservedStep(:,iES,iX)     = Balanced_ConservedStep(:,iES,iX)     + ConservedCorrection
-      IF ( Balanced_Proposal(1,iES,iX) + Balanced_DnuCorrection(iES,iX) == Zero ) THEN
+      Balanced_ConservedFluxStep(:,iES,iX) = Balanced_ConservedFluxStep(:,iES,iX) + ConservedCorrection(2:4)
+      IF ( Balanced_DnuProposal(iES,iX) + Balanced_DnuCorrection(iES,iX) == Zero ) THEN
         Balanced_ProposalConserved(:,iES,iX) = -Balanced_IncomingConserved(:,iES,iX)
-        Balanced_ConservedStep(2:4,iES,iX)   = Balanced_ProposalConserved(2:4,iES,iX) - Balanced_ConservedChange(2:4,iES,iX)
+        Balanced_ConservedFluxStep(:,iES,iX) = Balanced_ProposalConserved(2:4,iES,iX) - Balanced_ConservedChange(2:4,iES,iX)
       END IF
       DensChg   = DensChg   + Balanced_EnergyWeight(iES, &
-        iX) * ( Balanced_PrimitiveStep(1,iES,iX) + Balanced_DnuCorrection(iES,iX) )
+        iX) * ( Balanced_DnuStep(iES,iX) + Balanced_DnuCorrection(iES,iX) )
       DensAfter = DensAfter + Balanced_EnergyWeight(iES, &
-        iX) * ( Balanced_Proposal(1,iES,iX) + Balanced_DnuCorrection(iES,iX) )
-      ConservedMoment = ConservedMoment + Balanced_EnergyWeight(iES,iX) * Balanced_ConservedStep(2:4,iES,iX)
+        iX) * ( Balanced_DnuProposal(iES,iX) + Balanced_DnuCorrection(iES,iX) )
+      ConservedMoment = ConservedMoment + Balanced_EnergyWeight(iES,iX) * Balanced_ConservedFluxStep(:,iES,iX)
 
       iFP0 = nConservedMoments * ( iES - 1 )
       Balanced_MapValue(iFP0 + 1, iX) = Balanced_ProposalConserved(1,iES,iX)
@@ -3212,6 +3646,9 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
     INTEGER,  INTENT(in)    :: iX, nE_G, nSpecies, nGroups
     INTEGER,  INTENT(in)    :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
     INTEGER,  INTENT(in)    :: GroupSpecies(nMaxSpecies,nMaxSpecies)
@@ -3335,7 +3772,7 @@ CONTAINS
             END DO
           END IF
 
-          IF ( Enabled(iProc_IMD) .AND. iFamily <= 2 ) THEN
+          IF ( Enabled(iProc_IMD) .AND. nS >= 4 .AND. iFamily <= 2 ) THEN
             DO iChiral = 1, 2
               iS1 = iChiral
               iS2 = 5 - iChiral
@@ -3614,6 +4051,9 @@ CONTAINS
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
 #endif
     INTEGER,  INTENT(in)  :: iX, nE_G, nSpecies, nGroups
     INTEGER,  INTENT(in)  :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
@@ -4226,7 +4666,7 @@ CONTAINS
 
     FamilySource = Zero
     SourceCorrection      = Zero
-    GroupTarget  = Enabled(iProc_IMD)
+    GroupTarget  = Enabled(iProc_IMD) .AND. ( Balanced_nSpecies >= 4 )
     IF ( GroupTarget ) THEN
       Balanced_Dnu_0_Coefficient(:,:,iX)  = Zero
       Balanced_CoefficientCorrection(:,:,iX) = Zero
@@ -4619,6 +5059,9 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
     INTEGER,  INTENT(in)    :: iX, nE_G, nSpecies, MaxRecoveryIterations
     REAL(DP), INTENT(in)    :: Cap, D_In, Ye_In, Ym_In, E_In, V_In(3)
     REAL(DP), INTENT(in)    :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, TemperatureGuess
@@ -4763,11 +5206,14 @@ CONTAINS
       nHistory, SpeciesScale, SourceScale, ConservationInventory, &
       PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandidateLimitingMoments, &
       SelectedT, HasSelectedT, WorkCounts, WorkSeconds, Error )
-    ! Update Anderson history with physical scaling, call SolveLS_FP_Point, and clamp ray.
+    ! Update Anderson history with physical scaling, call SolveLS_FP_Scaled_Point, and clamp ray.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
 #endif
     INTEGER,  INTENT(in)    :: iX, nE_G, nSpecies, MaxRecoveryIterations
     REAL(DP), INTENT(in)    :: dt, Cap, D_In, Ye_In, Ym_In, E_In, V_In(3)
@@ -4831,26 +5277,19 @@ CONTAINS
     END DO
     Balanced_RowScale(Balanced_MomentumOffset+1:Balanced_nVariables,iX) = MomScale
 
-    Balanced_AndersonF(:,:,iX)          = Zero
-    Balanced_AndersonG(:,:,iX)          = Zero
-    Balanced_AndersonG(:,1:HistoryIndex,iX) = Balanced_HistoryValue(:,1:HistoryIndex,iX)
     DO iFP = 1, Balanced_nVariables
       IF ( Balanced_RowScale(iFP,iX) == Zero ) THEN
         IF ( ANY( Balanced_HistoryChange(iFP,1:HistoryIndex,iX) /= Zero ) ) THEN
           Error = 2
           RETURN
         END IF
-        CYCLE
       END IF
-      Balanced_AndersonF(iFP,1:HistoryIndex,iX) = Balanced_HistoryChange(iFP,1:HistoryIndex,iX) / Balanced_RowScale(iFP,iX)
     END DO
 
-    Balanced_AndersonFm(:,iX) = Balanced_AndersonF(:,HistoryIndex,iX)
-    Balanced_AndersonGm(:,iX) = Balanced_MapValue(:,iX)
-    CALL SolveLS_FP_Point &
-      ( Balanced_nVariables, Balanced_nHistory, HistoryIndex, Balanced_AndersonFm(:,iX), Balanced_AndersonGm(:,iX), &
-        Balanced_AndersonF(:,:,iX), Balanced_AndersonG(:,:,iX), Balanced_AndersonA(:,:,iX), &
-        Balanced_AndersonB(:,iX), Balanced_AndersonAlpha(:,iX), Error )
+    CALL SolveLS_FP_Scaled_Point &
+      ( Balanced_nVariables, Balanced_nHistory, HistoryIndex, Balanced_RowScale(:,iX), &
+        Balanced_HistoryChange(:,:,iX), Balanced_HistoryValue(:,:,iX), Balanced_AndersonA(:,:,iX), &
+        Balanced_AndersonB(:,iX), Balanced_AndersonAlpha(:,iX), Balanced_CandidateStep(:,iX), Error )
     IF ( Error /= 0 ) RETURN
 
     Balanced_AdmissibleState(:,iX) = Balanced_MapValue(:,iX)

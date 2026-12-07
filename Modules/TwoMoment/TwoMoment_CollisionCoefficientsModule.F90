@@ -86,6 +86,7 @@ MODULE TwoMoment_CollisionCoefficientsModule
   LOGICAL :: Collision_Initialized = .FALSE.
   INTEGER :: Collision_nE_G = 0, Collision_nSpecies = 0, Collision_nDOFE = 0, Collision_nE = 0
   INTEGER :: Collision_nFaces = 0, Collision_nX_P = 0, Collision_nECFine = 1
+  INTEGER :: Collision_nMuonPoints = 0, Collision_nLeptonScatPoints = 0, Collision_nChargedTablePoints = 0
   LOGICAL :: Collision_UseGeneralNES = .FALSE.
   LOGICAL :: Collision_UseLeptonTables(5) = .FALSE.
   LOGICAL :: Collision_NNSWeakMagnetism = .FALSE.
@@ -101,11 +102,11 @@ MODULE TwoMoment_CollisionCoefficientsModule
   REAL(DP), ALLOCATABLE :: Scratch_Dnu_0_2D(:,:,:), Scratch_Vacancy2D(:,:,:), Scratch_ElementMeans(:,:,:)
   REAL(DP), ALLOCATABLE :: Scratch_ElectronChi(:,:,:), Scratch_MuonChi(:,:,:)
   REAL(DP), ALLOCATABLE :: Scratch_Iso(:,:,:,:), Scratch_CaptureChi(:,:), Scratch_CaptureFine(:,:)
-  REAL(DP), ALLOCATABLE :: Scratch_Kernel(:,:,:,:), Scratch_NNSKernel(:,:,:), Scratch_Brem(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Scratch_Kernel(:,:,:,:), Scratch_NNSKernel(:,:,:)
   REAL(DP), ALLOCATABLE :: Scratch_ChargedLepton(:,:,:,:)
   REAL(DP), ALLOCATABLE :: Scratch_Scattering(:,:,:,:,:), Scratch_Flavor(:,:,:,:,:)
   REAL(DP), ALLOCATABLE :: Scratch_FlavorReverse(:,:,:,:,:)
-  REAL(DP), ALLOCATABLE :: Scratch_Diagonal(:,:,:,:), Scratch_CanonicalIMD(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Scratch_Diagonal(:,:,:,:)
   REAL(DP), ALLOCATABLE :: Scratch_MuonMassN(:), Scratch_MuonMassP(:)
   REAL(DP), ALLOCATABLE :: Scratch_MuonUN(:), Scratch_MuonUP(:)
   TYPE(AmpCoeffsType), ALLOCATABLE :: Scratch_MuonCoeffs1(:), Scratch_MuonCoeffs23(:)
@@ -114,6 +115,7 @@ MODULE TwoMoment_CollisionCoefficientsModule
   !$OMP DECLARE TARGET &
   !$OMP ( Collision_Initialized, Collision_nE_G, Collision_nSpecies, Collision_nDOFE, Collision_nE, &
   !$OMP   Collision_nFaces, Collision_nX_P, Collision_nECFine, &
+  !$OMP   Collision_nMuonPoints, Collision_nLeptonScatPoints, Collision_nChargedTablePoints, &
   !$OMP   Collision_UseGeneralNES, Collision_UseLeptonTables, &
   !$OMP   Collision_NNSWeakMagnetism, Collision_NNSManyBody, &
   !$OMP   Collision_EnergyElement, Collision_Energy, Collision_EnergyMeV, Collision_EnergyFraction, &
@@ -123,15 +125,16 @@ MODULE TwoMoment_CollisionCoefficientsModule
   !$OMP   Scratch_Dnu_0_2D, Scratch_Vacancy2D, Scratch_ElementMeans, &
   !$OMP   Scratch_ElectronChi, Scratch_MuonChi, Scratch_Iso, &
   !$OMP   Scratch_CaptureChi, Scratch_CaptureFine, &
-  !$OMP   Scratch_Kernel, Scratch_NNSKernel, Scratch_Brem, &
+  !$OMP   Scratch_Kernel, Scratch_NNSKernel, &
   !$OMP   Scratch_ChargedLepton, Scratch_Scattering, Scratch_Flavor, Scratch_FlavorReverse, &
-  !$OMP   Scratch_Diagonal, Scratch_CanonicalIMD, &
+  !$OMP   Scratch_Diagonal, &
   !$OMP   Scratch_MuonMassN, Scratch_MuonMassP, Scratch_MuonUN, Scratch_MuonUP, &
   !$OMP   Scratch_MuonCoeffs1, Scratch_MuonCoeffs23 )
 #elif defined(THORNADO_OACC)
   !$ACC DECLARE CREATE &
   !$ACC ( Collision_Initialized, Collision_nE_G, Collision_nSpecies, Collision_nDOFE, Collision_nE, &
   !$ACC   Collision_nFaces, Collision_nX_P, Collision_nECFine, &
+  !$ACC   Collision_nMuonPoints, Collision_nLeptonScatPoints, Collision_nChargedTablePoints, &
   !$ACC   Collision_UseGeneralNES, Collision_UseLeptonTables, &
   !$ACC   Collision_NNSWeakMagnetism, Collision_NNSManyBody, &
   !$ACC   Collision_EnergyElement, Collision_Energy, Collision_EnergyMeV, Collision_EnergyFraction, &
@@ -141,16 +144,19 @@ MODULE TwoMoment_CollisionCoefficientsModule
   !$ACC   Scratch_Dnu_0_2D, Scratch_Vacancy2D, Scratch_ElementMeans, &
   !$ACC   Scratch_ElectronChi, Scratch_MuonChi, Scratch_Iso, &
   !$ACC   Scratch_CaptureChi, Scratch_CaptureFine, &
-  !$ACC   Scratch_Kernel, Scratch_NNSKernel, Scratch_Brem, &
+  !$ACC   Scratch_Kernel, Scratch_NNSKernel, &
   !$ACC   Scratch_ChargedLepton, Scratch_Scattering, Scratch_Flavor, Scratch_FlavorReverse, &
-  !$ACC   Scratch_Diagonal, Scratch_CanonicalIMD, &
+  !$ACC   Scratch_Diagonal, &
   !$ACC   Scratch_MuonMassN, Scratch_MuonMassP, Scratch_MuonUN, Scratch_MuonUP, &
   !$ACC   Scratch_MuonCoeffs1, Scratch_MuonCoeffs23 )
 #endif
 
   PUBLIC :: InitializeCollisionCoefficients, FinalizeCollisionCoefficients
-  PUBLIC :: GetAcceptedEmAbChi
+  PUBLIC :: EstimateCollisionCoefficientsBytesPerPoint
+  PUBLIC :: GetAcceptedEmAbChi, CopyCollisionPointCache
   PUBLIC :: ComputeCollisionStage_EOSAndDnu0_Point
+  PUBLIC :: ComputeCollisionStage_EmAbECIso_Point
+  PUBLIC :: ComputeCollisionStage_PairScatOpacities_Point
   PUBLIC :: ComputeCollisionStage_ConventionalOpacities_Point
   PUBLIC :: ComputeCollisionStage_LeptonicTables_Point
   PUBLIC :: ComputeCollisionStage_DirectLeptonPair
@@ -161,6 +167,31 @@ MODULE TwoMoment_CollisionCoefficientsModule
 
 CONTAINS
 
+
+
+  INTEGER(INT64) FUNCTION EstimateCollisionCoefficientsBytesPerPoint &
+    ( nE_G, nSpecies, nE, GeneralNES, UseLeptonTables )
+    ! Exact per-point device/host scratch footprint (bytes) of module arrays for
+    ! GPU pool sizing without hardcoded batch-count limits.
+    INTEGER, INTENT(in) :: nE_G, nSpecies, nE
+    LOGICAL, INTENT(in) :: GeneralNES, UseLeptonTables(5)
+
+    INTEGER(INT64) :: nE64, nS64, nE2, nECFine64, RealCount
+
+    nE64      = INT( MAX( 1, nE_G ), INT64 )
+    nS64      = INT( MAX( 2, nSpecies ), INT64 )
+    nE2       = nE64 * nE64
+    nECFine64 = INT( MAX( 1, EC_nE ), INT64 )
+
+    ! Always-allocated per-point arrays:
+    ! Dnu_0_2D + Vacancy2D (2*nE_G), ElementMeans (nE*nS), ElectronChi (2*nE_G),
+    ! Iso (4*nE_G), CaptureChi (nE_G), CaptureFine (nECFine), Kernel (2*nE^2), NNSKernel (nE^2).
+    RealCount = 9_INT64 * nE64 + INT( MAX( 1, nE ), INT64 ) * nS64 + nECFine64 + 3_INT64 * nE2
+    IF ( ANY( UseLeptonTables(1:2) ) ) RealCount = RealCount + 4_INT64 * nE2
+    IF ( GeneralNES .OR. nSpecies >= 4 ) RealCount = RealCount + 2_INT64 * nE2 * nS64 + 2_INT64 * nE64 * nS64
+    IF ( nSpecies >= 4 ) RealCount = RealCount + 2_INT64 * nE64 + 10_INT64 * nE2 + 64_INT64
+    EstimateCollisionCoefficientsBytesPerPoint = 8_INT64 * RealCount
+  END FUNCTION EstimateCollisionCoefficientsBytesPerPoint
 
 
   SUBROUTINE InitializeCollisionCoefficients &
@@ -180,7 +211,7 @@ CONTAINS
     LOGICAL,  INTENT(in)  :: GeneralNES, UseLeptonTables(5), NNSWeakMagnetism, NNSManyBody
     INTEGER,  INTENT(out) :: Error
 
-    INTEGER :: nECFine, iStat, iE, iNodeE, iN_E
+    INTEGER :: nECFine, nMuonPoints, nLeptonScatPoints, nChargedTablePoints, iStat, iE, iNodeE, iN_E
     LOGICAL :: NeedAlloc
 
     Error = 1
@@ -190,11 +221,17 @@ CONTAINS
     IF ( ANY(OpacityWeights <= 0.0_DP) .OR. ANY(Couplings < 0.0_DP) .OR. ANY(NuPairCouplings < 0.0_DP) ) RETURN
     IF ( ANY(ElementWidthsMeV <= 0.0_DP) .OR. ANY(QuadWeights <= 0.0_DP) ) RETURN
 
-    nECFine = MAX( 1, EC_nE )
+    nECFine             = MAX( 1, EC_nE )
+    nMuonPoints         = MERGE( nX_P, 1, nSpecies >= 4 )
+    nLeptonScatPoints   = MERGE( nX_P, 1, GeneralNES .OR. nSpecies >= 4 )
+    nChargedTablePoints = MERGE( nX_P, 1, ANY(UseLeptonTables(1:2)) )
     NeedAlloc = .NOT. Collision_Initialized &
       .OR. Collision_nE_G /= nE_G .OR. Collision_nSpecies /= nSpecies .OR. Collision_nDOFE /= nDOFE &
       .OR. Collision_nE /= nE .OR. Collision_nFaces /= nFaces &
-      .OR. Collision_nX_P < nX_P .OR. Collision_nECFine /= nECFine
+      .OR. Collision_nX_P < nX_P .OR. Collision_nECFine /= nECFine &
+      .OR. Collision_nMuonPoints < nMuonPoints &
+      .OR. Collision_nLeptonScatPoints < nLeptonScatPoints &
+      .OR. Collision_nChargedTablePoints < nChargedTablePoints
 
     IF ( NeedAlloc ) THEN
       CALL FinalizeCollisionCoefficients()
@@ -205,30 +242,33 @@ CONTAINS
                 Collision_Couplings(2,nSpecies), Collision_NuPairCouplings(2,nSpecies), &
                 Scratch_Dnu_0_2D(nDOFE,nE,nX_P), Scratch_Vacancy2D(nDOFE,nE,nX_P), &
                 Scratch_ElementMeans(nE,nSpecies,nX_P), &
-                Scratch_ElectronChi(nE_G,2,nX_P), Scratch_MuonChi(nE_G,2,nX_P), &
+                Scratch_ElectronChi(nE_G,2,nX_P), Scratch_MuonChi(nE_G,2,nMuonPoints), &
                 Scratch_Iso(nE_G,2,2,nX_P), Scratch_CaptureChi(nE_G,nX_P), &
                 Scratch_CaptureFine(nECFine,nX_P), &
                 Scratch_Kernel(nE_G,nE_G,2,nX_P), Scratch_NNSKernel(nE_G,nE_G,nX_P), &
-                Scratch_Brem(nE_G,nE_G,1,nX_P), Scratch_ChargedLepton(nE_G,nE_G,4,nX_P), &
-                Scratch_Scattering(nE_G,nE_G,nSpecies,2,nX_P), Scratch_Flavor(nE_G,nE_G,2,3,nX_P), &
-                Scratch_FlavorReverse(nE_G,nE_G,2,2,nX_P), &
-                Scratch_Diagonal(nE_G,nSpecies,2,nX_P), Scratch_CanonicalIMD(nE_G,nE_G,2,nX_P), &
-                Scratch_MuonMassN(nX_P), Scratch_MuonMassP(nX_P), &
-                Scratch_MuonUN(nX_P), Scratch_MuonUP(nX_P), &
-                Scratch_MuonCoeffs1(nX_P), Scratch_MuonCoeffs23(nX_P), &
+                Scratch_ChargedLepton(nE_G,nE_G,4,nChargedTablePoints), &
+                Scratch_Scattering(nE_G,nE_G,nSpecies,2,nLeptonScatPoints), &
+                Scratch_Flavor(nE_G,nE_G,2,3,nMuonPoints), &
+                Scratch_FlavorReverse(nE_G,nE_G,2,2,nMuonPoints), &
+                Scratch_Diagonal(nE_G,nSpecies,2,nLeptonScatPoints), &
+                Scratch_MuonMassN(nMuonPoints), Scratch_MuonMassP(nMuonPoints), &
+                Scratch_MuonUN(nMuonPoints), Scratch_MuonUP(nMuonPoints), &
+                Scratch_MuonCoeffs1(nMuonPoints), Scratch_MuonCoeffs23(nMuonPoints), &
                 STAT=iStat )
       IF ( iStat /= 0 ) THEN
         CALL FinalizeCollisionCoefficients()
         RETURN
       END IF
-      Collision_nE_G      = nE_G
-      Collision_nSpecies      = nSpecies
-      Collision_nDOFE   = nDOFE
-      Collision_nE   = nE
-      Collision_nFaces  = nFaces
-      Collision_nX_P  = nX_P
-      Collision_nECFine = nECFine
-      Scratch_CanonicalIMD = 0.0_DP
+      Collision_nE_G                = nE_G
+      Collision_nSpecies            = nSpecies
+      Collision_nDOFE               = nDOFE
+      Collision_nE                  = nE
+      Collision_nFaces              = nFaces
+      Collision_nX_P                = nX_P
+      Collision_nECFine             = nECFine
+      Collision_nMuonPoints         = nMuonPoints
+      Collision_nLeptonScatPoints   = nLeptonScatPoints
+      Collision_nChargedTablePoints = nChargedTablePoints
     END IF
 
     Collision_UseGeneralNES       = GeneralNES
@@ -265,6 +305,7 @@ CONTAINS
       !$OMP TARGET ENTER DATA &
       !$OMP MAP( always, to: Collision_Initialized, Collision_nE_G, Collision_nSpecies, Collision_nDOFE, Collision_nE, &
       !$OMP                  Collision_nFaces, Collision_nX_P, Collision_nECFine, &
+      !$OMP                  Collision_nMuonPoints, Collision_nLeptonScatPoints, Collision_nChargedTablePoints, &
       !$OMP                  Collision_UseGeneralNES, Collision_UseLeptonTables, &
       !$OMP                  Collision_NNSWeakMagnetism, Collision_NNSManyBody, &
       !$OMP                  Collision_EnergyElement, Collision_Energy, Collision_EnergyMeV, Collision_EnergyFraction, &
@@ -274,14 +315,15 @@ CONTAINS
       !$OMP MAP( alloc: Scratch_Dnu_0_2D, Scratch_Vacancy2D, Scratch_ElementMeans, &
       !$OMP             Scratch_ElectronChi, Scratch_MuonChi, Scratch_Iso, &
       !$OMP             Scratch_CaptureChi, Scratch_CaptureFine, &
-      !$OMP             Scratch_Kernel, Scratch_NNSKernel, Scratch_Brem, &
+      !$OMP             Scratch_Kernel, Scratch_NNSKernel, &
       !$OMP             Scratch_ChargedLepton, Scratch_Scattering, Scratch_Flavor, Scratch_FlavorReverse, &
-      !$OMP             Scratch_Diagonal, Scratch_CanonicalIMD, &
+      !$OMP             Scratch_Diagonal, &
       !$OMP             Scratch_MuonMassN, Scratch_MuonMassP, Scratch_MuonUN, Scratch_MuonUP, &
       !$OMP             Scratch_MuonCoeffs1, Scratch_MuonCoeffs23 )
 #elif defined(THORNADO_OACC)
       !$ACC UPDATE DEVICE( Collision_Initialized, Collision_nE_G, Collision_nSpecies, Collision_nDOFE, Collision_nE, &
       !$ACC                Collision_nFaces, Collision_nX_P, Collision_nECFine, &
+      !$ACC                Collision_nMuonPoints, Collision_nLeptonScatPoints, Collision_nChargedTablePoints, &
       !$ACC                Collision_UseGeneralNES, Collision_UseLeptonTables, &
       !$ACC                Collision_NNSWeakMagnetism, Collision_NNSManyBody )
       !$ACC ENTER DATA COPYIN( Collision_EnergyElement, Collision_Energy, Collision_EnergyMeV, Collision_EnergyFraction, &
@@ -291,9 +333,9 @@ CONTAINS
       !$ACC CREATE( Scratch_Dnu_0_2D, Scratch_Vacancy2D, Scratch_ElementMeans, &
       !$ACC         Scratch_ElectronChi, Scratch_MuonChi, Scratch_Iso, &
       !$ACC         Scratch_CaptureChi, Scratch_CaptureFine, &
-      !$ACC         Scratch_Kernel, Scratch_NNSKernel, Scratch_Brem, &
+      !$ACC         Scratch_Kernel, Scratch_NNSKernel, &
       !$ACC         Scratch_ChargedLepton, Scratch_Scattering, Scratch_Flavor, Scratch_FlavorReverse, &
-      !$ACC         Scratch_Diagonal, Scratch_CanonicalIMD, &
+      !$ACC         Scratch_Diagonal, &
       !$ACC         Scratch_MuonMassN, Scratch_MuonMassP, Scratch_MuonUN, Scratch_MuonUP, &
       !$ACC         Scratch_MuonCoeffs1, Scratch_MuonCoeffs23 )
 #endif
@@ -331,9 +373,9 @@ CONTAINS
       !$OMP               Scratch_Dnu_0_2D, Scratch_Vacancy2D, Scratch_ElementMeans, &
       !$OMP               Scratch_ElectronChi, Scratch_MuonChi, Scratch_Iso, &
       !$OMP               Scratch_CaptureChi, Scratch_CaptureFine, &
-      !$OMP               Scratch_Kernel, Scratch_NNSKernel, Scratch_Brem, &
+      !$OMP               Scratch_Kernel, Scratch_NNSKernel, &
       !$OMP               Scratch_ChargedLepton, Scratch_Scattering, Scratch_Flavor, Scratch_FlavorReverse, &
-      !$OMP               Scratch_Diagonal, Scratch_CanonicalIMD, &
+      !$OMP               Scratch_Diagonal, &
       !$OMP               Scratch_MuonMassN, Scratch_MuonMassP, Scratch_MuonUN, Scratch_MuonUP, &
       !$OMP               Scratch_MuonCoeffs1, Scratch_MuonCoeffs23 )
 #elif defined(THORNADO_OACC)
@@ -344,9 +386,9 @@ CONTAINS
       !$ACC                   Scratch_Dnu_0_2D, Scratch_Vacancy2D, Scratch_ElementMeans, &
       !$ACC                   Scratch_ElectronChi, Scratch_MuonChi, Scratch_Iso, &
       !$ACC                   Scratch_CaptureChi, Scratch_CaptureFine, &
-      !$ACC                   Scratch_Kernel, Scratch_NNSKernel, Scratch_Brem, &
+      !$ACC                   Scratch_Kernel, Scratch_NNSKernel, &
       !$ACC                   Scratch_ChargedLepton, Scratch_Scattering, Scratch_Flavor, Scratch_FlavorReverse, &
-      !$ACC                   Scratch_Diagonal, Scratch_CanonicalIMD, &
+      !$ACC                   Scratch_Diagonal, &
       !$ACC                   Scratch_MuonMassN, Scratch_MuonMassP, Scratch_MuonUN, Scratch_MuonUP, &
       !$ACC                   Scratch_MuonCoeffs1, Scratch_MuonCoeffs23 )
 #endif
@@ -372,28 +414,60 @@ CONTAINS
     IF ( ALLOCATED(Scratch_CaptureFine) )    DEALLOCATE( Scratch_CaptureFine )
     IF ( ALLOCATED(Scratch_Kernel) )         DEALLOCATE( Scratch_Kernel )
     IF ( ALLOCATED(Scratch_NNSKernel) )      DEALLOCATE( Scratch_NNSKernel )
-    IF ( ALLOCATED(Scratch_Brem) )           DEALLOCATE( Scratch_Brem )
     IF ( ALLOCATED(Scratch_ChargedLepton) )  DEALLOCATE( Scratch_ChargedLepton )
     IF ( ALLOCATED(Scratch_Scattering) )     DEALLOCATE( Scratch_Scattering )
     IF ( ALLOCATED(Scratch_Flavor) )         DEALLOCATE( Scratch_Flavor )
     IF ( ALLOCATED(Scratch_FlavorReverse) )      DEALLOCATE( Scratch_FlavorReverse )
     IF ( ALLOCATED(Scratch_Diagonal) )       DEALLOCATE( Scratch_Diagonal )
-    IF ( ALLOCATED(Scratch_CanonicalIMD) )   DEALLOCATE( Scratch_CanonicalIMD )
     IF ( ALLOCATED(Scratch_MuonMassN) )      DEALLOCATE( Scratch_MuonMassN )
     IF ( ALLOCATED(Scratch_MuonMassP) )      DEALLOCATE( Scratch_MuonMassP )
     IF ( ALLOCATED(Scratch_MuonUN) )         DEALLOCATE( Scratch_MuonUN )
     IF ( ALLOCATED(Scratch_MuonUP) )         DEALLOCATE( Scratch_MuonUP )
     IF ( ALLOCATED(Scratch_MuonCoeffs1) )    DEALLOCATE( Scratch_MuonCoeffs1 )
     IF ( ALLOCATED(Scratch_MuonCoeffs23) )   DEALLOCATE( Scratch_MuonCoeffs23 )
-    Collision_Initialized = .FALSE.
-    Collision_nE_G          = 0
-    Collision_nSpecies          = 0
-    Collision_nDOFE       = 0
-    Collision_nE       = 0
-    Collision_nFaces      = 0
-    Collision_nX_P      = 0
-    Collision_nECFine     = 1
+    Collision_Initialized         = .FALSE.
+    Collision_nE_G                = 0
+    Collision_nSpecies            = 0
+    Collision_nDOFE               = 0
+    Collision_nE                  = 0
+    Collision_nFaces              = 0
+    Collision_nX_P                = 0
+    Collision_nECFine             = 1
+    Collision_nMuonPoints         = 0
+    Collision_nLeptonScatPoints   = 0
+    Collision_nChargedTablePoints = 0
   END SUBROUTINE FinalizeCollisionCoefficients
+
+
+  SUBROUTINE CopyCollisionPointCache( iDst, iSrc )
+    ! Copy iteration-persistent opacity caches from active point iSrc to iDst
+    ! during GPU in-place tail-swap compaction. Ephemeral scratch is skipped.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER, INTENT(in) :: iDst, iSrc
+
+    Scratch_ElectronChi(:,:,iDst) = Scratch_ElectronChi(:,:,iSrc)
+    Scratch_Iso(:,:,:,iDst)       = Scratch_Iso(:,:,:,iSrc)
+    Scratch_CaptureChi(:,iDst)    = Scratch_CaptureChi(:,iSrc)
+    IF ( Collision_nLeptonScatPoints > 1 ) THEN
+      Scratch_Scattering(:,:,:,:,iDst) = Scratch_Scattering(:,:,:,:,iSrc)
+      Scratch_Diagonal(:,:,:,iDst)     = Scratch_Diagonal(:,:,:,iSrc)
+    END IF
+    IF ( Collision_nMuonPoints > 1 ) THEN
+      Scratch_MuonChi(:,:,iDst)          = Scratch_MuonChi(:,:,iSrc)
+      Scratch_Flavor(:,:,:,:,iDst)       = Scratch_Flavor(:,:,:,:,iSrc)
+      Scratch_FlavorReverse(:,:,:,:,iDst) = Scratch_FlavorReverse(:,:,:,:,iSrc)
+      Scratch_MuonMassN(iDst)            = Scratch_MuonMassN(iSrc)
+      Scratch_MuonMassP(iDst)            = Scratch_MuonMassP(iSrc)
+      Scratch_MuonUN(iDst)               = Scratch_MuonUN(iSrc)
+      Scratch_MuonUP(iDst)               = Scratch_MuonUP(iSrc)
+      Scratch_MuonCoeffs1(iDst)          = Scratch_MuonCoeffs1(iSrc)
+      Scratch_MuonCoeffs23(iDst)         = Scratch_MuonCoeffs23(iSrc)
+    END IF
+  END SUBROUTINE CopyCollisionPointCache
 
 
   PURE REAL(DP) FUNCTION GetAcceptedEmAbChi( iX, iN_E, iS, EmAbElectron, EmAbMuon )
@@ -470,6 +544,9 @@ CONTAINS
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
 #endif
     INTEGER,  INTENT(in)    :: iX
     REAL(DP), INTENT(in)    :: D_In, Ye, Ym, V(3), Cap, SpecificEnergy
@@ -727,76 +804,80 @@ CONTAINS
   END SUBROUTINE ComputeDiscreteDnu_0
 
 
-  SUBROUTINE ComputeCollisionStage_ConventionalOpacities_Point &
+  SUBROUTINE ComputeCollisionStage_EmAbECIso_Point &
     ( iX, D, T, Ye, Ym, T_In, Ye_In, CollectProcessSources, ReuseNonMuon, ReuseMuon, &
-      EmAbECIsoEnabled, SpectralEnabled, NumberWeights, &
-      Dnu_0, Vacancies, StructuralZero, &
-      kT, Log10T, HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonZeroCap, &
+      EmAbECIsoEnabled, SpectralEnabled, Dnu_0, &
       Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
+      TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
       SigmaByProcess, Error )
-    ! Stage 2a: initialize rate accumulators for point iX and evaluate/assemble all
-    ! conventional opacities (electron EmAb, Iso, nuclear EC, NNS, legacy NES, Pair,
-    ! NuPair, Brem). Reuses cached EmAb_e/EC/Iso when ReuseNonMuon=.TRUE., and
-    ! preserves cached MuonChi/MuonDiagonal/FlavorRev when ReuseMuon=.TRUE.
+    ! Stage 2a-i: initialize rate accumulators for point iX and evaluate electron EmAb,
+    ! nuclear EC, and Iso scattering. Reuses cached tables when ReuseNonMuon=.TRUE.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
     INTEGER,  INTENT(in)    :: iX
     REAL(DP), INTENT(in)    :: D, T, Ye, Ym, T_In, Ye_In
     LOGICAL,  INTENT(in)    :: CollectProcessSources, ReuseNonMuon, ReuseMuon
     LOGICAL,  INTENT(in)    :: EmAbECIsoEnabled(4), SpectralEnabled(nCollisionProcesses)
-    REAL(DP), INTENT(in)    :: NumberWeights(:), Dnu_0(:), Vacancies(:)
-    LOGICAL,  INTENT(in)    :: StructuralZero(:)
-    REAL(DP), INTENT(in)    :: kT, Log10T
-    LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
-    REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonZeroCap
+    REAL(DP), INTENT(in)    :: Dnu_0(:)
     REAL(DP), INTENT(out)   :: Chi(:), Sigma(:)
     REAL(DP), INTENT(out)   :: ScatGain(:,:,:,:), ScatLoss(:,:,:,:)
     REAL(DP), INTENT(out)   :: PairGain(:,:,:,:), PairLoss(:,:,:,:)
     REAL(DP), INTENT(out)   :: FlavorGain(:,:,:,:), FlavorLoss(:,:,:,:)
+    REAL(DP), INTENT(out)   :: TotalScatGain(:,:,:), TotalScatLoss(:,:,:)
+    REAL(DP), INTENT(out)   :: TotalPairGain(:,:,:), TotalPairLoss(:,:,:)
     REAL(DP), INTENT(out)   :: SigmaByProcess(:,:)
     INTEGER,  INTENT(out)   :: Error
 
-    REAL(DP) :: Odds(nMaxEnergySpeciesNodes), InvOdds(nMaxEnergySpeciesNodes)
-    REAL(DP) :: FourPiE2, KernelScale
+    REAL(DP) :: FourPiE2
     INTEGER  :: nE_G, nSpecies, nES, iN_E, iS, iChiral, iES
-    LOGICAL  :: InteriorDnu_0
 
     Error    = 1
-    nE_G       = Collision_nE_G
+    nE_G     = Collision_nE_G
     nSpecies = Collision_nSpecies
-    nES    = nE_G * nSpecies
-    IF ( nES > nMaxEnergySpeciesNodes .OR. SIZE(NumberWeights) /= nES ) RETURN
+    nES      = nE_G * nSpecies
+    IF ( nES > nMaxEnergySpeciesNodes .OR. SIZE(Dnu_0) /= nES ) RETURN
 
     Chi   = 0.0_DP
     Sigma = 0.0_DP
-    ! Zero only enabled process slices (disabled slices are never read by CombineCollisionRates
-    ! or ComputeCollisionSources, avoiding wasted memory bandwidth on inactive channels).
-    IF ( SpectralEnabled(iProc_NNS) ) THEN
-      ScatGain(:,:,:,iScat_NNS) = 0.0_DP
-      ScatLoss(:,:,:,iScat_NNS) = 0.0_DP
+    IF ( SpectralEnabled(iProc_NNS) .OR. SpectralEnabled(iProc_NES) .OR. SpectralEnabled(iProc_NMS) ) THEN
+      TotalScatGain = 0.0_DP
+      TotalScatLoss = 0.0_DP
     END IF
-    IF ( SpectralEnabled(iProc_NES) ) THEN
-      ScatGain(:,:,:,iScat_NES) = 0.0_DP
-      ScatLoss(:,:,:,iScat_NES) = 0.0_DP
+    IF ( SpectralEnabled(iProc_Pair) .OR. SpectralEnabled(iProc_NuPair) .OR. SpectralEnabled(iProc_Brem) ) THEN
+      TotalPairGain = 0.0_DP
+      TotalPairLoss = 0.0_DP
     END IF
-    IF ( SpectralEnabled(iProc_NMS) ) THEN
-      ScatGain(:,:,:,iScat_NMS) = 0.0_DP
-      ScatLoss(:,:,:,iScat_NMS) = 0.0_DP
-    END IF
-    IF ( SpectralEnabled(iProc_Pair) ) THEN
-      PairGain(:,:,:,iPair_Pair) = 0.0_DP
-      PairLoss(:,:,:,iPair_Pair) = 0.0_DP
-    END IF
-    IF ( SpectralEnabled(iProc_NuPair) ) THEN
-      PairGain(:,:,:,iPair_NuPair) = 0.0_DP
-      PairLoss(:,:,:,iPair_NuPair) = 0.0_DP
-    END IF
-    IF ( SpectralEnabled(iProc_Brem) ) THEN
-      PairGain(:,:,:,iPair_Brem) = 0.0_DP
-      PairLoss(:,:,:,iPair_Brem) = 0.0_DP
+    IF ( CollectProcessSources ) THEN
+      IF ( SpectralEnabled(iProc_NNS) ) THEN
+        ScatGain(:,:,:,iScat_NNS) = 0.0_DP
+        ScatLoss(:,:,:,iScat_NNS) = 0.0_DP
+      END IF
+      IF ( SpectralEnabled(iProc_NES) ) THEN
+        ScatGain(:,:,:,iScat_NES) = 0.0_DP
+        ScatLoss(:,:,:,iScat_NES) = 0.0_DP
+      END IF
+      IF ( SpectralEnabled(iProc_NMS) ) THEN
+        ScatGain(:,:,:,iScat_NMS) = 0.0_DP
+        ScatLoss(:,:,:,iScat_NMS) = 0.0_DP
+      END IF
+      IF ( SpectralEnabled(iProc_Pair) ) THEN
+        PairGain(:,:,:,iPair_Pair) = 0.0_DP
+        PairLoss(:,:,:,iPair_Pair) = 0.0_DP
+      END IF
+      IF ( SpectralEnabled(iProc_NuPair) ) THEN
+        PairGain(:,:,:,iPair_NuPair) = 0.0_DP
+        PairLoss(:,:,:,iPair_NuPair) = 0.0_DP
+      END IF
+      IF ( SpectralEnabled(iProc_Brem) ) THEN
+        PairGain(:,:,:,iPair_Brem) = 0.0_DP
+        PairLoss(:,:,:,iPair_Brem) = 0.0_DP
+      END IF
     END IF
     IF ( nSpecies >= 4 ) THEN
       IF ( SpectralEnabled(iProc_LFE) ) THEN
@@ -811,16 +892,16 @@ CONTAINS
         FlavorGain(:,:,:,iFlav_IMD) = 0.0_DP
         FlavorLoss(:,:,:,iFlav_IMD) = 0.0_DP
       END IF
+      IF ( EmAbECIsoEnabled(2) .AND. .NOT. ReuseMuon ) Scratch_MuonChi(:,:,iX) = 0.0_DP
+      IF ( ( SpectralEnabled(iProc_LFE) .OR. SpectralEnabled(iProc_LFC) ) .AND. .NOT. ReuseMuon ) THEN
+        Scratch_FlavorReverse(:,:,:,:,iX) = 0.0_DP
+      END IF
     END IF
-    IF ( EmAbECIsoEnabled(2) .AND. .NOT. ReuseMuon ) Scratch_MuonChi(:,:,iX) = 0.0_DP
     IF ( SpectralEnabled(iProc_NES) .AND. Collision_UseGeneralNES .AND. .NOT. ReuseNonMuon ) THEN
       Scratch_Diagonal(:,:,1,iX) = 0.0_DP
     END IF
     IF ( SpectralEnabled(iProc_NMS) .AND. .NOT. ReuseMuon ) THEN
       Scratch_Diagonal(:,:,2,iX) = 0.0_DP
-    END IF
-    IF ( ( SpectralEnabled(iProc_LFE) .OR. SpectralEnabled(iProc_LFC) ) .AND. .NOT. ReuseMuon ) THEN
-      Scratch_FlavorReverse(:,:,:,:,iX) = 0.0_DP
     END IF
 
     ! Electron EmAb and Iso tables (reused when (T, Ye, Ye+Ym) is bit-identical)
@@ -855,7 +936,7 @@ CONTAINS
         iChiral = 1 + MOD(iS + 1, 2)
         DO iN_E = 1, nE_G
           iES        = (iS - 1) * nE_G + iN_E
-          FourPiE2    = 4.0_DP * Pi * Collision_Energy(iN_E)**2
+          FourPiE2   = 4.0_DP * Pi * Collision_Energy(iN_E)**2
           Sigma(iES) = FourPiE2 * Scratch_Iso(iN_E,iChiral,1,iX)
         END DO
       END DO
@@ -865,6 +946,56 @@ CONTAINS
       SigmaByProcess           = 0.0_DP
       SigmaByProcess(:,iC_Iso) = Sigma
     END IF
+
+    Error = 0
+  END SUBROUTINE ComputeCollisionStage_EmAbECIso_Point
+
+
+  SUBROUTINE ComputeCollisionStage_PairScatOpacities_Point &
+    ( iX, D, T, Ye, Ym, CollectProcessSources, &
+      SpectralEnabled, NumberWeights, Dnu_0, Vacancies, StructuralZero, &
+      kT, Log10T, HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonZeroCap, &
+      Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
+      TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
+      SigmaByProcess, Error )
+    ! Stage 2a-ii: evaluate and assemble conventional scattering and pair kernels
+    ! (NNS, legacy NES, Pair, NuPair, Brem) directly into TotalScat/TotalPair
+    ! (and diagnostic per-process arrays only when CollectProcessSources=.TRUE.).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
+    INTEGER,  INTENT(in)    :: iX
+    REAL(DP), INTENT(in)    :: D, T, Ye, Ym
+    LOGICAL,  INTENT(in)    :: CollectProcessSources
+    LOGICAL,  INTENT(in)    :: SpectralEnabled(nCollisionProcesses)
+    REAL(DP), INTENT(in)    :: NumberWeights(:), Dnu_0(:), Vacancies(:)
+    LOGICAL,  INTENT(in)    :: StructuralZero(:)
+    REAL(DP), INTENT(in)    :: kT, Log10T
+    LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
+    REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonZeroCap
+    REAL(DP), INTENT(inout) :: Sigma(:)
+    REAL(DP), INTENT(inout) :: ScatGain(:,:,:,:), ScatLoss(:,:,:,:)
+    REAL(DP), INTENT(inout) :: PairGain(:,:,:,:), PairLoss(:,:,:,:)
+    REAL(DP), INTENT(inout) :: TotalScatGain(:,:,:), TotalScatLoss(:,:,:)
+    REAL(DP), INTENT(inout) :: TotalPairGain(:,:,:), TotalPairLoss(:,:,:)
+    REAL(DP), INTENT(inout) :: SigmaByProcess(:,:)
+    INTEGER,  INTENT(out)   :: Error
+
+    REAL(DP) :: Odds(nMaxEnergySpeciesNodes), InvOdds(nMaxEnergySpeciesNodes)
+    REAL(DP) :: KernelScale
+    INTEGER  :: nE_G, nSpecies, nES
+    LOGICAL  :: InteriorDnu_0
+
+    Error    = 1
+    nE_G     = Collision_nE_G
+    nSpecies = Collision_nSpecies
+    nES      = nE_G * nSpecies
+    IF ( nES > nMaxEnergySpeciesNodes .OR. SIZE(NumberWeights) /= nES ) RETURN
 
     IF ( .NOT. ( SpectralEnabled(iProc_NNS) &
                  .OR. ( SpectralEnabled(iProc_NES) .AND. .NOT. Collision_UseGeneralNES ) &
@@ -883,7 +1014,7 @@ CONTAINS
     END IF
     IF ( InteriorDnu_0 ) THEN
       Odds(1:nES)    = Dnu_0 / Vacancies
-      InvOdds(1:nES) = Vacancies    / Dnu_0
+      InvOdds(1:nES) = Vacancies / Dnu_0
     ELSE
       Odds(1:nES)    = 0.0_DP
       InvOdds(1:nES) = 0.0_DP
@@ -897,10 +1028,10 @@ CONTAINS
       IF ( Error /= 0 ) RETURN
       KernelScale = GetCollisionKernelScale( iProc_NNS )
       CALL AssembleScatteringRates &
-        ( iScat_NNS, .FALSE., .FALSE., KernelScale, Scratch_Kernel(:,:,:,iX), &
+        ( iScat_NNS, .FALSE., .FALSE., CollectProcessSources, KernelScale, Scratch_Kernel(:,:,:,iX), &
           Collision_Couplings, NumberWeights, Collision_OpacityWeights, Collision_Energy, T, &
           Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds(1:nES), InvOdds(1:nES), &
-          ScatGain, ScatLoss, Error )
+          ScatGain, ScatLoss, TotalScatGain, TotalScatLoss, Error )
       IF ( Error /= 0 ) RETURN
       CALL AddScatteringDiagonal &
         ( iProc_NNS, Scratch_Kernel(:,:,:,iX), Collision_Couplings, KernelScale, &
@@ -916,10 +1047,10 @@ CONTAINS
       IF ( Error /= 0 ) RETURN
       KernelScale = GetCollisionKernelScale( iProc_NES )
       CALL AssembleScatteringRates &
-        ( iScat_NES, .FALSE., .TRUE., KernelScale, Scratch_Kernel(:,:,:,iX), &
+        ( iScat_NES, .FALSE., .TRUE., CollectProcessSources, KernelScale, Scratch_Kernel(:,:,:,iX), &
           Collision_Couplings, NumberWeights, Collision_OpacityWeights, Collision_Energy, T, &
           Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds(1:nES), InvOdds(1:nES), &
-          ScatGain, ScatLoss, Error )
+          ScatGain, ScatLoss, TotalScatGain, TotalScatLoss, Error )
       IF ( Error /= 0 ) RETURN
       CALL AddScatteringDiagonal &
         ( iProc_NES, Scratch_Kernel(:,:,:,iX), Collision_Couplings, KernelScale, &
@@ -934,9 +1065,10 @@ CONTAINS
           Scratch_Kernel(:,:,:,iX), Error )
       IF ( Error /= 0 ) RETURN
       CALL AssemblePairRates &
-        ( iPair_Pair, .TRUE., GetCollisionKernelScale(iProc_Pair), Scratch_Kernel(:,:,:,iX), &
-          Collision_Couplings, NumberWeights, Collision_OpacityWeights, Dnu_0, Vacancies, &
-          StructuralZero, InteriorDnu_0, Odds(1:nES), PairGain, PairLoss, Error )
+        ( iPair_Pair, .TRUE., CollectProcessSources, GetCollisionKernelScale(iProc_Pair), &
+          Scratch_Kernel(:,:,:,iX), Collision_Couplings, NumberWeights, Collision_OpacityWeights, &
+          Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds(1:nES), &
+          PairGain, PairLoss, TotalPairGain, TotalPairLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
@@ -948,26 +1080,73 @@ CONTAINS
           Scratch_Kernel(:,:,:,iX), Error )
       IF ( Error /= 0 ) RETURN
       CALL AssemblePairRates &
-        ( iPair_NuPair, .TRUE., GetCollisionKernelScale(iProc_NuPair), Scratch_Kernel(:,:,:,iX), &
-          Collision_NuPairCouplings, NumberWeights, Collision_OpacityWeights, Dnu_0, Vacancies, &
-          StructuralZero, InteriorDnu_0, Odds(1:nES), PairGain, PairLoss, Error )
+        ( iPair_NuPair, .TRUE., CollectProcessSources, GetCollisionKernelScale(iProc_NuPair), &
+          Scratch_Kernel(:,:,:,iX), Collision_NuPairCouplings, NumberWeights, Collision_OpacityWeights, &
+          Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds(1:nES), &
+          PairGain, PairLoss, TotalPairGain, TotalPairLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
-    ! 5. Brem
+    ! 5. Brem (uses Scratch_Kernel(:,:,2,iX) as single-pair table workspace)
     IF ( SpectralEnabled(iProc_Brem) ) THEN
       Scratch_Kernel(:,:,:,iX) = 0.0_DP
-      CALL ComputeBremKernel( D, T, Ye, Ym, Log10T, Scratch_Brem(:,:,:,iX), &
+      CALL ComputeBremKernel( D, T, Ye, Ym, Log10T, Scratch_Kernel(:,:,2,iX), &
                               Scratch_Kernel(:,:,1,iX), Error )
       IF ( Error /= 0 ) RETURN
       CALL AssemblePairRates &
-        ( iPair_Brem, .FALSE., GetCollisionKernelScale(iProc_Brem), Scratch_Kernel(:,:,:,iX), &
-          Collision_Couplings, NumberWeights, Collision_OpacityWeights, Dnu_0, Vacancies, &
-          StructuralZero, InteriorDnu_0, Odds(1:nES), PairGain, PairLoss, Error )
+        ( iPair_Brem, .FALSE., CollectProcessSources, GetCollisionKernelScale(iProc_Brem), &
+          Scratch_Kernel(:,:,:,iX), Collision_Couplings, NumberWeights, Collision_OpacityWeights, &
+          Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds(1:nES), &
+          PairGain, PairLoss, TotalPairGain, TotalPairLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
     Error = 0
+  END SUBROUTINE ComputeCollisionStage_PairScatOpacities_Point
+
+
+  SUBROUTINE ComputeCollisionStage_ConventionalOpacities_Point &
+    ( iX, D, T, Ye, Ym, T_In, Ye_In, CollectProcessSources, ReuseNonMuon, ReuseMuon, &
+      EmAbECIsoEnabled, SpectralEnabled, NumberWeights, &
+      Dnu_0, Vacancies, StructuralZero, &
+      kT, Log10T, HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonZeroCap, &
+      Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
+      TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
+      SigmaByProcess, Error )
+    ! Combined CPU wrapper for Stage 2a-i (EmAb/EC/Iso) + Stage 2a-ii (NNS/NES/Pair/NuPair/Brem).
+    INTEGER,  INTENT(in)    :: iX
+    REAL(DP), INTENT(in)    :: D, T, Ye, Ym, T_In, Ye_In
+    LOGICAL,  INTENT(in)    :: CollectProcessSources, ReuseNonMuon, ReuseMuon
+    LOGICAL,  INTENT(in)    :: EmAbECIsoEnabled(4), SpectralEnabled(nCollisionProcesses)
+    REAL(DP), INTENT(in)    :: NumberWeights(:), Dnu_0(:), Vacancies(:)
+    LOGICAL,  INTENT(in)    :: StructuralZero(:)
+    REAL(DP), INTENT(in)    :: kT, Log10T
+    LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
+    REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonZeroCap
+    REAL(DP), INTENT(out)   :: Chi(:), Sigma(:)
+    REAL(DP), INTENT(out)   :: ScatGain(:,:,:,:), ScatLoss(:,:,:,:)
+    REAL(DP), INTENT(out)   :: PairGain(:,:,:,:), PairLoss(:,:,:,:)
+    REAL(DP), INTENT(out)   :: FlavorGain(:,:,:,:), FlavorLoss(:,:,:,:)
+    REAL(DP), INTENT(out)   :: TotalScatGain(:,:,:), TotalScatLoss(:,:,:)
+    REAL(DP), INTENT(out)   :: TotalPairGain(:,:,:), TotalPairLoss(:,:,:)
+    REAL(DP), INTENT(out)   :: SigmaByProcess(:,:)
+    INTEGER,  INTENT(out)   :: Error
+
+    CALL ComputeCollisionStage_EmAbECIso_Point &
+      ( iX, D, T, Ye, Ym, T_In, Ye_In, CollectProcessSources, ReuseNonMuon, ReuseMuon, &
+        EmAbECIsoEnabled, SpectralEnabled, Dnu_0, &
+        Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
+        TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
+        SigmaByProcess, Error )
+    IF ( Error /= 0 ) RETURN
+
+    CALL ComputeCollisionStage_PairScatOpacities_Point &
+      ( iX, D, T, Ye, Ym, CollectProcessSources, &
+        SpectralEnabled, NumberWeights, Dnu_0, Vacancies, StructuralZero, &
+        kT, Log10T, HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonZeroCap, &
+        Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
+        TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
+        SigmaByProcess, Error )
   END SUBROUTINE ComputeCollisionStage_ConventionalOpacities_Point
 
 
@@ -980,6 +1159,9 @@ CONTAINS
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
 #endif
     INTEGER,  INTENT(in)  :: iX
     LOGICAL,  INTENT(in)  :: SpectralEnabled(nCollisionProcesses), ReuseNonMuon, ReuseMuon
@@ -1092,6 +1274,9 @@ CONTAINS
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
+#endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
 #endif
     INTEGER,  INTENT(in)  :: iX, iE1, iE3
     LOGICAL,  INTENT(in)  :: SpectralEnabled(nCollisionProcesses), ReuseNonMuon, ReuseMuon
@@ -1380,6 +1565,9 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
     INTEGER,  INTENT(in)    :: iX
     REAL(DP), INTENT(in)    :: T
     LOGICAL,  INTENT(in)    :: BoundMuonCoefficients, CollectProcessSources
@@ -1392,8 +1580,8 @@ CONTAINS
     REAL(DP), INTENT(inout) :: ScatGain(:,:,:,:), ScatLoss(:,:,:,:)
     REAL(DP), INTENT(inout) :: PairGain(:,:,:,:), PairLoss(:,:,:,:)
     REAL(DP), INTENT(inout) :: FlavorGain(:,:,:,:), FlavorLoss(:,:,:,:)
-    REAL(DP), INTENT(out)   :: TotalScatGain(:,:,:), TotalScatLoss(:,:,:)
-    REAL(DP), INTENT(out)   :: TotalPairGain(:,:,:), TotalPairLoss(:,:,:)
+    REAL(DP), INTENT(inout) :: TotalScatGain(:,:,:), TotalScatLoss(:,:,:)
+    REAL(DP), INTENT(inout) :: TotalPairGain(:,:,:), TotalPairLoss(:,:,:)
     REAL(DP), INTENT(out)   :: TotalFlavScatGain(:,:,:), TotalFlavScatLoss(:,:,:)
     REAL(DP), INTENT(inout) :: SigmaByProcess(:,:)
     LOGICAL,  INTENT(out)   :: PreserveIMDProduction, HasCombinedRates
@@ -1408,12 +1596,12 @@ CONTAINS
     INTEGER  :: nE_G, nSpecies, nES, iE1, iE2, iS, iS1, iS2, iChiral, iES_1, iES_2, iES, iChannel
 
     Error    = 1
-    nE_G       = Collision_nE_G
+    nE_G     = Collision_nE_G
     nSpecies = Collision_nSpecies
-    nES    = nE_G * nSpecies
+    nES      = nE_G * nSpecies
     IF ( nES > nMaxEnergySpeciesNodes .OR. SIZE(NumberWeights) /= nES ) RETURN
 
-    IF ( EmAbECIsoEnabled(2) ) THEN
+    IF ( EmAbECIsoEnabled(2) .AND. nSpecies >= 4 ) THEN
       Chi(2*nE_G+1:3*nE_G) = Scratch_MuonChi(1:nE_G,1,iX)
       Chi(3*nE_G+1:4*nE_G) = Scratch_MuonChi(1:nE_G,2,iX)
     END IF
@@ -1430,7 +1618,7 @@ CONTAINS
       END IF
       IF ( InteriorDnu_0 ) THEN
         Odds(1:nES)    = Dnu_0 / Vacancies
-        InvOdds(1:nES) = Vacancies    / Dnu_0
+        InvOdds(1:nES) = Vacancies / Dnu_0
       ELSE
         Odds(1:nES)    = 0.0_DP
         InvOdds(1:nES) = 0.0_DP
@@ -1438,53 +1626,52 @@ CONTAINS
 
       IF ( LeptonEnabled(1) ) THEN
         CALL AssembleScatteringRates &
-          ( iScat_NES, .TRUE., .FALSE., 1.0_DP, Scratch_Scattering(:,:,:,1,iX), &
+          ( iScat_NES, .TRUE., .FALSE., CollectProcessSources, 1.0_DP, Scratch_Scattering(:,:,:,1,iX), &
             Collision_Couplings, NumberWeights, Collision_OpacityWeights, Collision_Energy, T, &
             Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds(1:nES), InvOdds(1:nES), &
-            ScatGain, ScatLoss, Error )
+            ScatGain, ScatLoss, TotalScatGain, TotalScatLoss, Error )
         IF ( Error /= 0 ) RETURN
       END IF
 
       IF ( LeptonEnabled(2) ) THEN
         CALL AssembleScatteringRates &
-          ( iScat_NMS, .TRUE., .FALSE., 1.0_DP, Scratch_Scattering(:,:,:,2,iX), &
+          ( iScat_NMS, .TRUE., .FALSE., CollectProcessSources, 1.0_DP, Scratch_Scattering(:,:,:,2,iX), &
             Collision_Couplings, NumberWeights, Collision_OpacityWeights, Collision_Energy, T, &
             Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds(1:nES), InvOdds(1:nES), &
-            ScatGain, ScatLoss, Error )
+            ScatGain, ScatLoss, TotalScatGain, TotalScatLoss, Error )
         IF ( Error /= 0 ) RETURN
       END IF
 
-      IF ( LeptonEnabled(3) ) THEN
+      IF ( LeptonEnabled(3) .AND. nSpecies >= 4 ) THEN
         CALL AssembleFlavorTransferRates &
           ( iX, iFlav_LFE, NumberWeights, Dnu_0, Vacancies, StructuralZero, &
             InteriorDnu_0, Odds(1:nES), InvOdds(1:nES), FlavorGain, FlavorLoss, Error )
         IF ( Error /= 0 ) RETURN
       END IF
 
-      IF ( LeptonEnabled(4) ) THEN
+      IF ( LeptonEnabled(4) .AND. nSpecies >= 4 ) THEN
         CALL AssembleFlavorTransferRates &
           ( iX, iFlav_LFC, NumberWeights, Dnu_0, Vacancies, StructuralZero, &
             InteriorDnu_0, Odds(1:nES), InvOdds(1:nES), FlavorGain, FlavorLoss, Error )
         IF ( Error /= 0 ) RETURN
       END IF
 
-      IF ( LeptonEnabled(5) ) THEN
+      IF ( LeptonEnabled(5) .AND. nSpecies >= 4 ) THEN
         DO iChiral = 1, 2
           iS1 = iChiral
           iS2 = 5 - iChiral
           DO iE2 = 1, nE_G
-            iES_2    = (iS2 - 1) * nE_G + iE2
+            iES_2 = (iS2 - 1) * nE_G + iE2
             wE2   = Collision_OpacityWeights(iE2)
             OddsB = Odds(iES_2)
             DO iE1 = 1, nE_G
-              iES_1        = (iS1 - 1) * nE_G + iE1
+              iES_1     = (iS1 - 1) * nE_G + iE1
               KernelVal = Scratch_Flavor(iE1,iE2,3-iChiral,iFlav_IMD,iX)
               IF ( KernelVal < 0.0_DP ) THEN
                 Error = 2
                 RETURN
               END IF
-              RawLoss = KernelVal * (NumberWeights(iES_1) * wE2)
-              Scratch_CanonicalIMD(iE1,iE2,iChiral,iX) = RawLoss
+              RawLoss    = KernelVal * (NumberWeights(iES_1) * wE2)
               EventRatio = Odds(iES_1) * OddsB
               IF ( InteriorDnu_0 .AND. EventRatio >= TINY(1.0_DP) ) THEN
                 FlavorLoss(iE1,iE2,iChiral,iFlav_IMD) = RawLoss
@@ -1492,8 +1679,8 @@ CONTAINS
               ELSE
                 PairZero(1)    = StructuralZero(iES_1)
                 PairZero(2)    = StructuralZero(iES_2)
-                PairDnu_0(1)  = Dnu_0(iES_1)
-                PairDnu_0(2)  = Dnu_0(iES_2)
+                PairDnu_0(1)   = Dnu_0(iES_1)
+                PairDnu_0(2)   = Dnu_0(iES_2)
                 PairVacancy(1) = Vacancies(iES_1)
                 PairVacancy(2) = Vacancies(iES_2)
                 CALL BalanceReactionPair &
@@ -1523,21 +1710,33 @@ CONTAINS
     END IF
 
     PreserveIMDProduction = BoundMuonCoefficients
-    IF ( BoundMuonCoefficients ) THEN
+    IF ( BoundMuonCoefficients .AND. nSpecies >= 4 ) THEN
       CALL BoundMuonCollisionCoefficients &
         ( nE_G, nSpecies, ElectronChemPot, MuonChemPot, ThermalEnergy, &
-          Dnu_0, Vacancies, LogFermiDirac, LogFermiDiracVacancy, &
-          Scratch_CanonicalIMD(:,:,:,iX), SpectralEnabled(iProc_IMD), &
+          NumberWeights, Dnu_0, Vacancies, LogFermiDirac, LogFermiDiracVacancy, &
+          Scratch_Flavor(:,:,:,iFlav_IMD,iX), SpectralEnabled(iProc_IMD), &
           Chi, FlavorGain, FlavorLoss, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
-    CALL CombineCollisionRates &
-      ( nE_G, nSpecies, SpectralEnabled, &
-        ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
-        TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
-        TotalFlavScatGain, TotalFlavScatLoss, &
-        HasCombinedRates, HasAnyScat, HasAnyPair, HasAnyFlavScat )
+    ! TotalScatGain/Loss and TotalPairGain/Loss are already accumulated directly;
+    ! combine LFE + LFC into TotalFlavScatGain/Loss when muons are active.
+    HasAnyScat = SpectralEnabled(iProc_NNS) .OR. SpectralEnabled(iProc_NES) .OR. SpectralEnabled(iProc_NMS)
+    HasAnyPair = SpectralEnabled(iProc_Pair) .OR. SpectralEnabled(iProc_NuPair) .OR. SpectralEnabled(iProc_Brem)
+    HasAnyFlavScat = ( nSpecies >= 4 ) .AND. ( SpectralEnabled(iProc_LFE) .OR. SpectralEnabled(iProc_LFC) )
+    IF ( HasAnyFlavScat ) THEN
+      IF ( SpectralEnabled(iProc_LFE) .AND. SpectralEnabled(iProc_LFC) ) THEN
+        TotalFlavScatGain = FlavorGain(:,:,:,iFlav_LFE) + FlavorGain(:,:,:,iFlav_LFC)
+        TotalFlavScatLoss = FlavorLoss(:,:,:,iFlav_LFE) + FlavorLoss(:,:,:,iFlav_LFC)
+      ELSE IF ( SpectralEnabled(iProc_LFE) ) THEN
+        TotalFlavScatGain = FlavorGain(:,:,:,iFlav_LFE)
+        TotalFlavScatLoss = FlavorLoss(:,:,:,iFlav_LFE)
+      ELSE
+        TotalFlavScatGain = FlavorGain(:,:,:,iFlav_LFC)
+        TotalFlavScatLoss = FlavorLoss(:,:,:,iFlav_LFC)
+      END IF
+    END IF
+    HasCombinedRates = .TRUE.
 
     RatesReady         = .TRUE.
     ActualCoefficients = .TRUE.
@@ -1547,25 +1746,28 @@ CONTAINS
 
 
   SUBROUTINE AssembleScatteringRates &
-    ( iScattering, IsPerSpecies, UseCouplings, KernelScale, Kernel, Couplings, &
+    ( iScattering, IsPerSpecies, UseCouplings, CollectProcessSources, KernelScale, Kernel, Couplings, &
       NumberWeights, OpacityWeights, Energy, T, Dnu_0, Vacancies, StructuralZero, &
-      InteriorDnu_0, Odds, InvOdds, ScatGain, ScatLoss, Error )
+      InteriorDnu_0, Odds, InvOdds, ScatGain, ScatLoss, TotalScatGain, TotalScatLoss, Error )
     ! Shared assembly for within-species scattering (NNS, general/legacy NES, NMS).
+    ! Accumulates directly into TotalScatGain/Loss; populates per-process ScatGain/Loss
+    ! only when CollectProcessSources=.TRUE.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)    :: iScattering
-    LOGICAL,  INTENT(in)    :: IsPerSpecies, UseCouplings, InteriorDnu_0, StructuralZero(:)
+    LOGICAL,  INTENT(in)    :: IsPerSpecies, UseCouplings, CollectProcessSources, InteriorDnu_0, StructuralZero(:)
     REAL(DP), INTENT(in)    :: KernelScale, Kernel(:,:,:), Couplings(:,:)
     REAL(DP), INTENT(in)    :: NumberWeights(:), OpacityWeights(:), Energy(:), T
     REAL(DP), INTENT(in)    :: Dnu_0(:), Vacancies(:), Odds(:), InvOdds(:)
     REAL(DP), INTENT(inout) :: ScatGain(:,:,:,:), ScatLoss(:,:,:,:)
+    REAL(DP), INTENT(inout) :: TotalScatGain(:,:,:), TotalScatLoss(:,:,:)
     INTEGER,  INTENT(out)   :: Error
 
     INTEGER  :: nE_G, nSpecies, iS, iE1, iE2, iES_1, iES_2, iComponent
-    REAL(DP) :: c1, c2, wE2, InvOddsB, K1, K2, RawLoss, RawGain, MicroRatio
+    REAL(DP) :: c1, c2, wE2, InvOddsB, K1, K2, RawLoss, RawGain, MicroRatio, GainVal, LossVal
     REAL(DP) :: PairDnu_0(2), PairVacancy(2)
     LOGICAL  :: PairZero(2)
 
@@ -1576,7 +1778,7 @@ CONTAINS
       c1    = Couplings(1,iS)
       c2    = Couplings(2,iS)
       DO iE2 = 1, nE_G - 1
-        iES_2       = (iS - 1) * nE_G + iE2
+        iES_2    = (iS - 1) * nE_G + iE2
         wE2      = OpacityWeights(iE2)
         InvOddsB = InvOdds(iES_2)
         DO iE1 = iE2 + 1, nE_G
@@ -1616,8 +1818,8 @@ CONTAINS
           END IF
 
           IF ( InteriorDnu_0 ) THEN
-            ScatLoss(iE1,iE2,iS,iScattering) = RawLoss
-            ScatGain(iE1,iE2,iS,iScattering) = RawLoss * (Odds(iES_1) * InvOddsB)
+            LossVal = RawLoss
+            GainVal = RawLoss * (Odds(iES_1) * InvOddsB)
           ELSE
             RawGain = 0.0_DP
             IF ( Dnu_0(iES_1) == 0.0_DP .AND. Dnu_0(iES_2) == 0.0_DP ) THEN
@@ -1626,14 +1828,20 @@ CONTAINS
             END IF
             PairZero(1)    = StructuralZero(iES_1)
             PairZero(2)    = StructuralZero(iES_2)
-            PairDnu_0(1)  = Dnu_0(iES_1)
-            PairDnu_0(2)  = Dnu_0(iES_2)
+            PairDnu_0(1)   = Dnu_0(iES_1)
+            PairDnu_0(2)   = Dnu_0(iES_2)
             PairVacancy(1) = Vacancies(iES_1)
             PairVacancy(2) = Vacancies(iES_2)
             CALL BalanceReactionPair &
               ( .FALSE., .FALSE., PairZero, RawGain, RawLoss, PairDnu_0, PairVacancy, &
-                ScatGain(iE1,iE2,iS,iScattering), ScatLoss(iE1,iE2,iS,iScattering), Error )
+                GainVal, LossVal, Error )
             IF ( Error /= 0 ) RETURN
+          END IF
+          TotalScatGain(iE1,iE2,iS) = TotalScatGain(iE1,iE2,iS) + GainVal
+          TotalScatLoss(iE1,iE2,iS) = TotalScatLoss(iE1,iE2,iS) + LossVal
+          IF ( CollectProcessSources ) THEN
+            ScatGain(iE1,iE2,iS,iScattering) = GainVal
+            ScatLoss(iE1,iE2,iS,iScattering) = LossVal
           END IF
         END DO
       END DO
@@ -1643,27 +1851,31 @@ CONTAINS
 
 
   SUBROUTINE AssemblePairRates &
-    ( iPairChannel, UseCouplings, KernelScale, Kernel, Couplings, NumberWeights, OpacityWeights, &
-      Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds, PairGain, PairLoss, Error )
+    ( iPairChannel, UseCouplings, CollectProcessSources, KernelScale, Kernel, Couplings, &
+      NumberWeights, OpacityWeights, Dnu_0, Vacancies, StructuralZero, InteriorDnu_0, Odds, &
+      PairGain, PairLoss, TotalPairGain, TotalPairLoss, Error )
     ! Shared assembly for within-family pair processes (Pair, NuPair, Brem).
+    ! Accumulates directly into TotalPairGain/Loss; populates per-process PairGain/Loss
+    ! only when CollectProcessSources=.TRUE.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)    :: iPairChannel
-    LOGICAL,  INTENT(in)    :: UseCouplings, InteriorDnu_0, StructuralZero(:)
+    LOGICAL,  INTENT(in)    :: UseCouplings, CollectProcessSources, InteriorDnu_0, StructuralZero(:)
     REAL(DP), INTENT(in)    :: KernelScale, Kernel(:,:,:), Couplings(:,:)
     REAL(DP), INTENT(in)    :: NumberWeights(:), OpacityWeights(:), Dnu_0(:), Vacancies(:), Odds(:)
     REAL(DP), INTENT(inout) :: PairGain(:,:,:,:), PairLoss(:,:,:,:)
+    REAL(DP), INTENT(inout) :: TotalPairGain(:,:,:), TotalPairLoss(:,:,:)
     INTEGER,  INTENT(out)   :: Error
 
     INTEGER  :: nE_G, nFamilies, iFamily, iS1, iS2, iE1, iE2, iES_1, iES_2, iE_Lo, iE_Hi, k1, k2
-    REAL(DP) :: c1, c2, wE2, OddsB, KVal, KVal2, RawLoss, EventRatio
+    REAL(DP) :: c1, c2, wE2, OddsB, KVal, KVal2, RawLoss, EventRatio, GainVal, LossVal
     REAL(DP) :: PairDnu_0(2), PairVacancy(2)
     LOGICAL  :: PairZero(2)
 
-    nE_G        = SIZE(OpacityWeights)
+    nE_G      = SIZE(OpacityWeights)
     nFamilies = SIZE(Couplings, 2) / 2
     DO iFamily = 1, nFamilies
       iS1 = 2 * iFamily - 1
@@ -1671,11 +1883,11 @@ CONTAINS
       c1  = Couplings(1,iS1)
       c2  = Couplings(2,iS1)
       DO iE2 = 1, nE_G
-        iES_2    = (iS2 - 1) * nE_G + iE2
+        iES_2 = (iS2 - 1) * nE_G + iE2
         wE2   = OpacityWeights(iE2)
         OddsB = Odds(iES_2)
         DO iE1 = 1, nE_G
-          iES_1  = (iS1 - 1) * nE_G + iE1
+          iES_1 = (iS1 - 1) * nE_G + iE1
           iE_Lo = MIN(iE1, iE2)
           iE_Hi = MAX(iE1, iE2)
           IF ( UseCouplings ) THEN
@@ -1709,19 +1921,25 @@ CONTAINS
 
           EventRatio = Odds(iES_1) * OddsB
           IF ( InteriorDnu_0 .AND. EventRatio >= TINY(1.0_DP) ) THEN
-            PairLoss(iE1,iE2,iFamily,iPairChannel) = RawLoss
-            PairGain(iE1,iE2,iFamily,iPairChannel) = RawLoss * EventRatio
+            LossVal = RawLoss
+            GainVal = RawLoss * EventRatio
           ELSE
             PairZero(1)    = StructuralZero(iES_1)
             PairZero(2)    = StructuralZero(iES_2)
-            PairDnu_0(1)  = Dnu_0(iES_1)
-            PairDnu_0(2)  = Dnu_0(iES_2)
+            PairDnu_0(1)   = Dnu_0(iES_1)
+            PairDnu_0(2)   = Dnu_0(iES_2)
             PairVacancy(1) = Vacancies(iES_1)
             PairVacancy(2) = Vacancies(iES_2)
             CALL BalanceReactionPair &
               ( .TRUE., .FALSE., PairZero, 0.0_DP, RawLoss, PairDnu_0, PairVacancy, &
-                PairGain(iE1,iE2,iFamily,iPairChannel), PairLoss(iE1,iE2,iFamily,iPairChannel), Error )
+                GainVal, LossVal, Error )
             IF ( Error /= 0 ) RETURN
+          END IF
+          TotalPairGain(iE1,iE2,iFamily) = TotalPairGain(iE1,iE2,iFamily) + GainVal
+          TotalPairLoss(iE1,iE2,iFamily) = TotalPairLoss(iE1,iE2,iFamily) + LossVal
+          IF ( CollectProcessSources ) THEN
+            PairGain(iE1,iE2,iFamily,iPairChannel) = GainVal
+            PairLoss(iE1,iE2,iFamily,iPairChannel) = LossVal
           END IF
         END DO
       END DO
@@ -1841,7 +2059,7 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     REAL(DP), INTENT(in)    :: D, T, Ye, Ym, Log10T
-    REAL(DP), INTENT(inout) :: KernelWorkspace(:,:,:)
+    REAL(DP), INTENT(inout) :: KernelWorkspace(:,:)
     REAL(DP), INTENT(out)   :: Kernel(:,:)
     INTEGER,  INTENT(out)   :: Error
 
@@ -1863,14 +2081,14 @@ CONTAINS
       IF ( Fractions(iPairChannel) == 0.0_DP ) CYCLE
       Coordinate(1) = LOG10( D * Fractions(iPairChannel) / (Gram / Centimeter**3) )
       CALL ComputeAlignedOpacityTable( Process=5, Component=1, Enabled=.TRUE., &
-                                       Coordinate=Coordinate, Kernel=KernelWorkspace(:,:,1), Error=Error )
+                                       Coordinate=Coordinate, Kernel=KernelWorkspace, Error=Error )
       IF ( Error /= 0 ) RETURN
       IF ( iPairChannel == 3 ) THEN
         BremPairWeight = BremPairWeight_np
       ELSE
         BremPairWeight = 1.0_DP
       END IF
-      Kernel = Kernel + BremPairWeight * KernelWorkspace(:,:,1)
+      Kernel = Kernel + BremPairWeight * KernelWorkspace
     END DO
     Error = 0
   END SUBROUTINE ComputeBremKernel
@@ -2057,8 +2275,8 @@ CONTAINS
 
   SUBROUTINE BoundMuonCollisionCoefficients &
     ( nE_G, nSpecies, ElectronChemPot, MuonChemPot, ThermalEnergy, &
-      Dnu_0, Vacancies, LogFermiDirac, LogFermiDiracVacancy, &
-      CanonicalIMD, HaveIMD, Chi, FlavorGain, FlavorLoss, Error )
+      NumberWeights, Dnu_0, Vacancies, LogFermiDirac, LogFermiDiracVacancy, &
+      IMDKernel, HaveIMD, Chi, FlavorGain, FlavorLoss, Error )
     ! Apply bounded muon normalization (C) to muon EmAb and IMD while preserving exact
     ! discrete detailed balance against Dnu_0.
 #if defined(THORNADO_OMP_OL)
@@ -2066,10 +2284,13 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+#if defined(_CRAYFTN)
+    !DIR$ NOINLINE
+#endif
     INTEGER,  INTENT(in)    :: nE_G, nSpecies
     REAL(DP), INTENT(in)    :: ElectronChemPot, MuonChemPot, ThermalEnergy
-    REAL(DP), INTENT(in)    :: Dnu_0(:), Vacancies(:), LogFermiDirac(:), LogFermiDiracVacancy(:)
-    REAL(DP), INTENT(in)    :: CanonicalIMD(:,:,:)
+    REAL(DP), INTENT(in)    :: NumberWeights(:), Dnu_0(:), Vacancies(:), LogFermiDirac(:), LogFermiDiracVacancy(:)
+    REAL(DP), INTENT(in)    :: IMDKernel(:,:,:)
     LOGICAL,  INTENT(in)    :: HaveIMD
     REAL(DP), INTENT(inout) :: Chi(:), FlavorGain(:,:,:,:), FlavorLoss(:,:,:,:)
     INTEGER,  INTENT(out)   :: Error
@@ -2108,12 +2329,12 @@ CONTAINS
 
     IF ( HaveIMD ) THEN
       LogOdds   = 0.0_DP
-      OddsNode   = 0.0_DP
+      OddsNode  = 0.0_DP
       ValidOdds = .FALSE.
       DO iES = 1, MIN(4, nSpecies) * nE_G
         IF ( Dnu_0(iES) < 0.0_DP .OR. Vacancies(iES) <= 0.0_DP ) RETURN
         IF ( Dnu_0(iES) > 0.0_DP ) THEN
-          OddsNode(iES)   = Dnu_0(iES) / Vacancies(iES)
+          OddsNode(iES)  = Dnu_0(iES) / Vacancies(iES)
           LogOdds(iES)   = LOG(Dnu_0(iES)) - LOG(Vacancies(iES))
           ValidOdds(iES) = .TRUE.
         END IF
@@ -2128,7 +2349,7 @@ CONTAINS
           SecondNode = (iS2 - 1) * nE_G + iE2
           DO iE1 = 1, nE_G
             FirstNode = (iS1 - 1) * nE_G + iE1
-            RawLoss  = CanonicalIMD(iE1,iE2,iChiral)
+            RawLoss   = IMDKernel(iE1,iE2,3-iChiral) * (NumberWeights(FirstNode) * Collision_OpacityWeights(iE2))
             IF ( RawLoss == 0.0_DP ) CYCLE
             IF ( RawLoss < 0.0_DP ) RETURN
             IF ( .NOT. (ValidOdds(FirstNode) .AND. ValidOdds(SecondNode)) ) THEN
