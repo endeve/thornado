@@ -3259,7 +3259,7 @@ CONTAINS
     USE wlInterpolationUtilitiesModule, ONLY: Index1D
     USE wlLeptonicOpacityTableIOModule, ONLY: GetLoadedLeptonicTables
     USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
-      iProc_IMD, iOp_Config, iOp_MuonMethod, iOp_Init, iReason_InvalidInput, iReason_MuonMethod, &
+      iProc_IMD, iStage_Config, iStage_MuonMethod, iStage_Init, iReason_InvalidInput, iReason_MuonMethod, &
       DescribeBalancedStatus
     USE TwoMoment_CollisionCoefficientsModule, ONLY: &
       InitializeCollisionCoefficients, EstimateCollisionCoefficientsBytesPerPoint, GetAcceptedEmAbChi
@@ -3296,7 +3296,7 @@ CONTAINS
     INTEGER  :: iN_X, iX, iN_E, iS, iES, iE, iComponent, iProcess, iGroup, iFamily, iRow, Error
     INTEGER  :: MPIError, ProcessRank, Loc_LeptonNumber(nSpecies)
     LOGICAL  :: Enabled(9), EmAbECIso(4), ActiveMatter(6), BoundMuonPt, Accepted, HasFlux
-    INTEGER  :: StatusCode, OpCode, ReasonCode, WorkCounts(nWorkCounts)
+    INTEGER  :: StatusCode, StageCode, ReasonCode, WorkCounts(nWorkCounts)
     REAL(DP) :: WorkSeconds(nWorkTimers), Roots(3), V_In(3)
     REAL(DP) :: T_Out, Ye_Out, Ym_Out, E_Out, V_Out(3), MatterTransfer(6)
     REAL(DP) :: LimitingMoments(7), InitRadNorm(6), FirstRadScale(6), FamilySource(3)
@@ -3306,7 +3306,7 @@ CONTAINS
     INTEGER  :: RadTest(4,6), ConsTest(7), SrcTest(7)
 
     ! Failure capture (host-only diagnostic dump; zero derived types).
-    INTEGER  :: FailedPoint, FailedStatusCode, FailedOpCode, FailedReasonCode
+    INTEGER  :: FailedPoint, FailedStatusCode, FailedStageCode, FailedReasonCode
     INTEGER  :: FailedWorkCounts(nWorkCounts), FailedConsTest(7), FailedSrcTest(7)
     REAL(DP) :: FailedWorkSeconds(nWorkTimers), FailedRoots(3), FailedRadNorm(4,6)
     REAL(DP) :: FailedConsRes(7), FailedConsScale(7), FailedSrcRes(7), FailedSrcScale(7)
@@ -3335,7 +3335,7 @@ CONTAINS
 
     FailedPoint       = 0
     FailedStatusCode  = 1
-    FailedOpCode      = iOp_Config
+    FailedStageCode      = iStage_Config
     FailedReasonCode  = iReason_InvalidInput
     FailedOperation   = ''
     FailedReason      = ''
@@ -3372,7 +3372,7 @@ CONTAINS
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
     IF ( ComputeCollisionChecks ) THEN
       FailedStatusCode = 1
-      FailedOpCode     = iOp_Config
+      FailedStageCode     = iStage_Config
       FailedReasonCode = iReason_InvalidInput
       FailedOperation  = 'SolveNeutrinoMatterCoupling_Balanced'
       FailedReason     = 'ComputeCollisionChecks per-process diagnostics are host-only on GPU builds'
@@ -3478,9 +3478,9 @@ CONTAINS
         EnergyElement, EnergyFraction, Widths / MeV, Error )
     IF ( Error /= 0 ) THEN
       FailedStatusCode = Error
-      FailedOpCode     = iOp_Init
+      FailedStageCode     = iStage_Init
       FailedReasonCode = iReason_InvalidInput
-      CALL DescribeBalancedStatus( FailedOpCode, FailedReasonCode, FailedOperation, FailedReason )
+      CALL DescribeBalancedStatus( FailedStageCode, FailedReasonCode, FailedOperation, FailedReason )
       CALL AbortStage()
     END IF
 
@@ -3488,9 +3488,9 @@ CONTAINS
       ( nE_G, nSpecies, M_History, nX_P, ComputeCollisionChecks, Error )
     IF ( Error /= 0 ) THEN
       FailedStatusCode = Error
-      FailedOpCode     = iOp_Init
+      FailedStageCode     = iStage_Init
       FailedReasonCode = iReason_InvalidInput
-      CALL DescribeBalancedStatus( FailedOpCode, FailedReasonCode, FailedOperation, FailedReason )
+      CALL DescribeBalancedStatus( FailedStageCode, FailedReasonCode, FailedOperation, FailedReason )
       CALL AbortStage()
     END IF
 
@@ -3645,7 +3645,7 @@ CONTAINS
         IF ( EmAbECIso(2) .AND. Loc_MuonMethod /= 2 ) THEN
           FailInt(:,iN_X)  = 0
           FailInt(1,iN_X)  = 1
-          FailInt(2,iN_X)  = iOp_MuonMethod
+          FailInt(2,iN_X)  = iStage_MuonMethod
           FailInt(3,iN_X)  = iReason_MuonMethod
           FailReal(:,iN_X) = Zero
           FailedFlag(iN_X) = 1
@@ -3733,7 +3733,7 @@ CONTAINS
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
       !$OMP FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_dt ) &
       !$OMP PRIVATE( iN_X, iN_E, iS, iES, &
-      !$OMP          Roots, EmAbECIso, Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
+      !$OMP          Roots, EmAbECIso, Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
       !$OMP          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
       !$OMP          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
       !$OMP          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
@@ -3743,7 +3743,7 @@ CONTAINS
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_dt ) &
       !$ACC PRIVATE( iN_X, iN_E, iS, iES, &
-      !$ACC          Roots, EmAbECIso, Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
+      !$ACC          Roots, EmAbECIso, Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
       !$ACC          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
       !$ACC          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
       !$ACC          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
@@ -3761,7 +3761,7 @@ CONTAINS
         IF ( FailedFlag(iN_X) /= 0 ) CYCLE
 
         CALL GetBalancedPointResult &
-          ( iX, Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
+          ( iX, Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
             T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
             LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
             SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
@@ -3769,7 +3769,7 @@ CONTAINS
 
         IF ( StatusCode /= 0 .OR. .NOT. Accepted ) THEN
           FailInt(1,iN_X)                             = StatusCode
-          FailInt(2,iN_X)                             = OpCode
+          FailInt(2,iN_X)                             = StageCode
           FailInt(3,iN_X)                             = ReasonCode
           FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
           FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
@@ -3858,7 +3858,7 @@ CONTAINS
     !$OMP PARALLEL DO SCHEDULE(DYNAMIC, 4) &
     !$OMP PRIVATE( iX, iN_E, iS, iES, iComponent, iProcess, iGroup, iFamily, iRow, &
     !$OMP          Roots, Enabled, EmAbECIso, ActiveMatter, BoundMuonPt, V_In, &
-    !$OMP          Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
+    !$OMP          Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
     !$OMP          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
     !$OMP          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
     !$OMP          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
@@ -3912,7 +3912,7 @@ CONTAINS
       IF ( EmAbECIso(2) .AND. Loc_MuonMethod /= 2 ) THEN
         FailInt(:,iN_X)  = 0
         FailInt(1,iN_X)  = 1
-        FailInt(2,iN_X)  = iOp_MuonMethod
+        FailInt(2,iN_X)  = iStage_MuonMethod
         FailInt(3,iN_X)  = iReason_MuonMethod
         FailReal(:,iN_X) = Zero
         FailedFlag(iN_X) = 1
@@ -3969,7 +3969,7 @@ CONTAINS
           MaxWallTime, StartTick, TickRate )
 
       CALL GetBalancedPointResult &
-        ( iX, Accepted, StatusCode, OpCode, ReasonCode, WorkCounts, &
+        ( iX, Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
           T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
           LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
           SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
@@ -3977,7 +3977,7 @@ CONTAINS
 
       IF ( StatusCode /= 0 .OR. .NOT. Accepted ) THEN
         FailInt(1,iN_X)                             = StatusCode
-        FailInt(2,iN_X)                             = OpCode
+        FailInt(2,iN_X)                             = StageCode
         FailInt(3,iN_X)                             = ReasonCode
         FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
         FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
@@ -4122,7 +4122,7 @@ CONTAINS
         IF ( FailedFlag(iN_X) == 0 ) CYCLE
         FailedPoint      = iN_X
         FailedStatusCode = FailInt(1,iN_X)
-        FailedOpCode     = FailInt(2,iN_X)
+        FailedStageCode     = FailInt(2,iN_X)
         FailedReasonCode = FailInt(3,iN_X)
         FailedWorkCounts = FailInt(4:3+nWorkCounts,iN_X)
         FailedConsTest   = FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)
@@ -4148,7 +4148,7 @@ CONTAINS
                             Opacity_Mask(iOp_EmAb_Muon,iN_X), &
                             use_EC_table > 0 .AND. Opacity_Mask(iOp_ECTable,iN_X), &
                             Opacity_Mask(iOp_Iso,iN_X) ]
-        CALL DescribeBalancedStatus( FailedOpCode, FailedReasonCode, FailedOperation, FailedReason )
+        CALL DescribeBalancedStatus( FailedStageCode, FailedReasonCode, FailedOperation, FailedReason )
         EXIT
       END DO
     END IF

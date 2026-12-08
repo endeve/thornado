@@ -54,13 +54,13 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   ! Integer operation and reason codes returned by GPU/CPU solver routines and
   ! decoded to diagnostic strings on the host only via DescribeBalancedStatus.
   INTEGER, PARAMETER, PUBLIC :: &
-    iOp_None          = 0, &
-    iOp_Config        = 1, &
-    iOp_MuonMethod    = 2, &
-    iOp_Init          = 3, &
-    iOp_EOSRecovery   = 4, &
-    iOp_EvalCoefficients     = 5, &
-    iOp_BalancedStage = 6
+    iStage_None          = 0, &
+    iStage_Config        = 1, &
+    iStage_MuonMethod    = 2, &
+    iStage_Init          = 3, &
+    iStage_EOSRecovery   = 4, &
+    iStage_EvalCoefficients     = 5, &
+    iStage_BalancedStage = 6
 
   INTEGER, PARAMETER, PUBLIC :: &
     iReason_None               = 0,  &
@@ -119,24 +119,24 @@ CONTAINS
 
 
 
-  SUBROUTINE DescribeBalancedStatus( OpCode, ReasonCode, Operation, Reason )
-    ! Host-only routine mapping integer OpCode and ReasonCode returned by GPU/CPU
+  SUBROUTINE DescribeBalancedStatus( StageCode, ReasonCode, Operation, Reason )
+    ! Host-only routine mapping integer StageCode and ReasonCode returned by GPU/CPU
     ! solver procedures to human-readable diagnostic strings for failure reports.
-    INTEGER,          INTENT(in)  :: OpCode, ReasonCode
+    INTEGER,          INTENT(in)  :: StageCode, ReasonCode
     CHARACTER(LEN=*), INTENT(out) :: Operation, Reason
 
-    SELECT CASE ( OpCode )
-    CASE ( iOp_Config )
+    SELECT CASE ( StageCode )
+    CASE ( iStage_Config )
       Operation = 'configuration'
-    CASE ( iOp_MuonMethod )
+    CASE ( iStage_MuonMethod )
       Operation = 'method-2 muon EmAb'
-    CASE ( iOp_Init )
+    CASE ( iStage_Init )
       Operation = 'balanced solver initialization'
-    CASE ( iOp_EOSRecovery )
+    CASE ( iStage_EOSRecovery )
       Operation = 'existing EOS temperature recovery'
-    CASE ( iOp_EvalCoefficients )
+    CASE ( iStage_EvalCoefficients )
       Operation = 'physical EOS, limited target and coefficient evaluation'
-    CASE ( iOp_BalancedStage )
+    CASE ( iStage_BalancedStage )
       Operation = 'balanced coupled Anderson stage'
     CASE DEFAULT
       Operation = 'balanced coupled Anderson solver'
@@ -435,7 +435,7 @@ CONTAINS
 
 
   PURE SUBROUTINE BalanceReactionPair &
-    ( IsPair, PreserveGain, StructuralZero, RawGain, RawLoss, &
+    ( IsPair, PreserveGain, EquilibriumIsZero, InputGain, InputLoss, &
       Dnu_0, Vacancies, Gain, Loss, Error )
     ! Design eq:processbalance: preserve one canonical microscopic rate and
     ! compute the opposite rate from Dnu_0/Vacancies without overflow.
@@ -444,25 +444,25 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    LOGICAL,  INTENT(in)  :: IsPair, PreserveGain, StructuralZero(2)
-    REAL(DP), INTENT(in)  :: RawGain, RawLoss, Dnu_0(2), Vacancies(2)
+    LOGICAL,  INTENT(in)  :: IsPair, PreserveGain, EquilibriumIsZero(2)
+    REAL(DP), INTENT(in)  :: InputGain, InputLoss, Dnu_0(2), Vacancies(2)
     REAL(DP), INTENT(out) :: Gain, Loss
     INTEGER,  INTENT(out) :: Error
 
-    REAL(DP) :: RawCoeff, F1, F2, LargeF, SmallF, Num, Den, VacancyRatio, Prod, Val
+    REAL(DP) :: InputRate, F1, F2, LargeF, SmallF, Num, Den, VacancyRatio, Prod, Val
 
     Gain  = Zero
     Loss  = Zero
     Error = 1
-    IF ( MIN( RawGain, RawLoss, MINVAL( Dnu_0 ), MINVAL( Vacancies ) ) < Zero ) RETURN
+    IF ( MIN( InputGain, InputLoss, MINVAL( Dnu_0 ), MINVAL( Vacancies ) ) < Zero ) RETURN
     IF ( MAXVAL( Dnu_0 ) > One .OR. MAXVAL( Vacancies ) > One ) RETURN
     IF ( IsPair .AND. PreserveGain ) RETURN
-    IF ( ANY( StructuralZero .AND. Dnu_0 /= Zero ) ) RETURN
+    IF ( ANY( EquilibriumIsZero .AND. Dnu_0 /= Zero ) ) RETURN
 
     Error = 4
     IF ( ANY( Vacancies <= Zero ) ) RETURN
-    Gain = RawGain
-    Loss = RawLoss
+    Gain = InputGain
+    Loss = InputLoss
 
     IF ( ( .NOT. IsPair ) .AND. ALL( Dnu_0 == Zero ) ) THEN
       Error = 0
@@ -473,16 +473,16 @@ CONTAINS
       Error = 0
       RETURN
     END IF
-    IF ( ANY( StructuralZero ) ) THEN
-      IF ( IsPair .OR. ( StructuralZero(1) .AND. .NOT. StructuralZero(2) ) ) Gain = Zero
-      IF ( ( .NOT. IsPair ) .AND. StructuralZero(2) .AND. .NOT. StructuralZero(1) ) Loss = Zero
+    IF ( ANY( EquilibriumIsZero ) ) THEN
+      IF ( IsPair .OR. ( EquilibriumIsZero(1) .AND. .NOT. EquilibriumIsZero(2) ) ) Gain = Zero
+      IF ( ( .NOT. IsPair ) .AND. EquilibriumIsZero(2) .AND. .NOT. EquilibriumIsZero(1) ) Loss = Zero
       Error = 0
       RETURN
     END IF
 
     IF ( IsPair ) THEN
-      RawCoeff = RawLoss
-      IF ( Dnu_0(1) == Zero .OR. Dnu_0(2) == Zero .OR. RawCoeff == Zero ) THEN
+      InputRate = InputLoss
+      IF ( Dnu_0(1) == Zero .OR. Dnu_0(2) == Zero .OR. InputRate == Zero ) THEN
         Gain  = Zero
         Error = 0
         RETURN
@@ -492,20 +492,20 @@ CONTAINS
       LargeF = MAX( F1, F2 )
       SmallF = MIN( F1, F2 )
       IF ( LargeF > One ) THEN
-        IF ( RawCoeff > HUGE( One ) / LargeF ) THEN
+        IF ( InputRate > HUGE( One ) / LargeF ) THEN
           IF ( SmallF >= One ) RETURN
-          Prod = RawCoeff * SmallF
+          Prod = InputRate * SmallF
           IF ( Prod > HUGE( One ) / LargeF ) RETURN
           Val = Prod * LargeF
         ELSE
-          Prod = RawCoeff * LargeF
+          Prod = InputRate * LargeF
           IF ( SmallF > One ) THEN
             IF ( Prod > HUGE( One ) / SmallF ) RETURN
           END IF
           Val = Prod * SmallF
         END IF
       ELSE
-        Val = ( RawCoeff * LargeF ) * SmallF
+        Val = ( InputRate * LargeF ) * SmallF
       END IF
       Gain  = Val
       Error = 0
@@ -513,18 +513,18 @@ CONTAINS
     END IF
 
     IF ( PreserveGain ) THEN
-      RawCoeff = RawGain
+      InputRate = InputGain
       Num      = Dnu_0(2)
       Den      = Dnu_0(1)
       VacancyRatio = Vacancies(1) / Vacancies(2)
     ELSE
-      RawCoeff = RawLoss
+      InputRate = InputLoss
       Num      = Dnu_0(1)
       Den      = Dnu_0(2)
       VacancyRatio = Vacancies(2) / Vacancies(1)
     END IF
     IF ( Den <= Zero ) RETURN
-    IF ( Num == Zero .OR. RawCoeff == Zero ) THEN
+    IF ( Num == Zero .OR. InputRate == Zero ) THEN
       IF ( PreserveGain ) THEN
         Loss = Zero
       ELSE
@@ -534,12 +534,12 @@ CONTAINS
       RETURN
     END IF
 
-    IF ( RawCoeff >= TINY( One ) / Num ) THEN
-      Prod = RawCoeff * Num
+    IF ( InputRate >= TINY( One ) / Num ) THEN
+      Prod = InputRate * Num
       IF ( Prod > HUGE( One ) * Den ) RETURN
       Val = Prod / Den
     ELSE
-      Val = ( MIN( RawCoeff, Num ) / Den ) * MAX( RawCoeff, Num )
+      Val = ( MIN( InputRate, Num ) / Den ) * MAX( InputRate, Num )
     END IF
     IF ( VacancyRatio > One ) THEN
       IF ( Val > HUGE( One ) / VacancyRatio ) RETURN
@@ -554,7 +554,7 @@ CONTAINS
   END SUBROUTINE BalanceReactionPair
 
 
-  PURE SUBROUTINE BalanceEmissionCoefficient( nFactors, EmissionFactors, TargetValue, StructuralZero, Chi, Error )
+  PURE SUBROUTINE BalanceEmissionCoefficient( nFactors, EmissionFactors, TargetValue, EquilibriumIsZero, Chi, Error )
     ! Canonical EmAb/EC normalization: Chi = PRODUCT(EmissionFactors) / TargetValue.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -563,7 +563,7 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)  :: nFactors
     REAL(DP), INTENT(in)  :: EmissionFactors(nFactors), TargetValue
-    LOGICAL,  INTENT(in)  :: StructuralZero
+    LOGICAL,  INTENT(in)  :: EquilibriumIsZero
     REAL(DP), INTENT(out) :: Chi
     INTEGER,  INTENT(out) :: Error
 
@@ -580,7 +580,7 @@ CONTAINS
     END DO
 
     Error = 4
-    IF ( StructuralZero ) THEN
+    IF ( EquilibriumIsZero ) THEN
       IF ( TargetValue /= Zero ) RETURN
       DO iFactor = 1, nFactors
         IF ( EmissionFactors(iFactor) == Zero ) THEN

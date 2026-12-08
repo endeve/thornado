@@ -4497,7 +4497,7 @@ CONTAINS
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
              ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
-             LocalOffset, LOG10(V_T + LocalOffset), V_P, dVbary_P )
+             LocalOffset, LOG10(V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + LocalOffset), V_P, dVbary_P )
 
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
@@ -4528,7 +4528,7 @@ CONTAINS
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
              ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
-             OS_V, LOG10(V_T), V_P, dVbary_P )
+             OS_V, V_T(iD:iD+1,iT:iT+1,iYp:iYp+1), V_P, dVbary_P )
 
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
@@ -4557,7 +4557,7 @@ CONTAINS
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
              ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
-             OS_V, LOG10(V_T), V_P, dVbary_P )
+             OS_V, V_T(iD:iD+1,iT:iT+1,iYp:iYp+1), V_P, dVbary_P )
 
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &

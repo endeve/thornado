@@ -2387,13 +2387,13 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: InitialProjectionRate(:,:)
     REAL(DP), ALLOCATABLE :: ProjectionResidual(:)
     REAL(DP), ALLOCATABLE :: ProjectionHeatingRate(:)
-    REAL(DP), ALLOCATABLE :: ConservationHandoffCheckRate(:,:)
+    REAL(DP), ALLOCATABLE :: CollisionConservationCheckRate(:,:)
 
     CALL GetNeutrinoMatterSolverConvergenceDiagnostics &
            ( InnerIterations, OuterIterations, FirstResidual, &
              MatterResidualRate, InitialProjectionRate, AcceptedResidual, &
              ProjectionResidual, ProjectionHeatingRate, ProjectionStatus, &
-             ConservationHandoffCheckRate )
+             CollisionConservationCheckRate )
 
     OPEN( NEWUNIT = Unit, FILE = TRIM(FileName), STATUS = 'OLD', &
           POSITION = 'APPEND', ACTION = 'WRITE' )
@@ -2405,7 +2405,7 @@ CONTAINS
         FirstResidual(i), AcceptedResidual(i), &
         MAXVAL( ABS( MatterResidualRate(:,i) ) ), &
         MAXVAL( ABS( InitialProjectionRate(:,i) ) ), &
-        MAXVAL( ABS( ConservationHandoffCheckRate(:,i) ) )
+        MAXVAL( ABS( CollisionConservationCheckRate(:,i) ) )
     END DO
 
     CLOSE(Unit)
@@ -2414,7 +2414,7 @@ CONTAINS
       ( InnerIterations, OuterIterations, ProjectionStatus, &
         FirstResidual, AcceptedResidual, MatterResidualRate, &
         InitialProjectionRate, ProjectionResidual, &
-        ProjectionHeatingRate, ConservationHandoffCheckRate )
+        ProjectionHeatingRate, CollisionConservationCheckRate )
 
   END SUBROUTINE WriteSolverDiagnostics
 

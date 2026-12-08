@@ -48,11 +48,11 @@ MODULE StandaloneMatterDiagnosticsModule
     ComputeMeanInverseMeanFreePaths_OrderV, &
     ComputeTransportOpacityFromConserved_OrderV, &
     GetNeutrinoMatterSolverConvergenceDiagnostics, &
-    nQ, nC, nConservationHandoffCheck, &
-    iCHC_InputConversion_L, iCHC_PrimitivePair_L, &
-    iCHC_FinalConversion_L, iCHC_MappedPair_L, iCHC_ReturnedPair_L, &
-    iCHC_InputConversion_E, iCHC_PrimitivePair_E, &
-    iCHC_FinalConversion_E, iCHC_MappedPair_E, iCHC_ReturnedPair_E
+    nQ, nC, nCollisionConservationCheck, &
+    iCCC_InputConversion_L, iCCC_PrimitivePair_L, &
+    iCCC_FinalConversion_L, iCCC_MappedPair_L, iCCC_ReturnedPair_L, &
+    iCCC_InputConversion_E, iCCC_PrimitivePair_E, &
+    iCCC_FinalConversion_E, iCCC_MappedPair_E, iCCC_ReturnedPair_E
   USE TwoMoment_DiscretizationModule_Collisions_Neutrinos, ONLY: &
     nLeptonFamilies, nLeptonFlavorCheck, &
     iLFC_InputConversion, iLFC_EntryProjection, &
@@ -1815,7 +1815,7 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: &
       CollisionRecoveryRadiationResidualRelativeFinal(:), &
       CollisionRecoveryMatterHeatingRateFinal(:)
-    REAL(DP), ALLOCATABLE :: ConservationHandoffCheckRateFinal(:,:)
+    REAL(DP), ALLOCATABLE :: CollisionConservationCheckRateFinal(:,:)
 
     IF( iZ_E0(3) /= iZ_B0(3) .OR. iZ_E0(4) /= iZ_B0(4) ) THEN
       ERROR STOP 'WriteStandaloneMatterDiagnostics supports only 1D runs.'
@@ -1837,7 +1837,7 @@ CONTAINS
              CollisionRecoveryRadiationResidualRelativeFinal, &
              CollisionRecoveryMatterHeatingRateFinal, &
              CollisionRecoveryStatusFinal, &
-             ConservationHandoffCheckRateFinal )
+             CollisionConservationCheckRateFinal )
 
     ALLOCATE( MeanInvMFP(nC,nSpecies,nX_G) )
     ALLOCATE( EmAb_RateDecomposition(nEmAbRateDecomposition,nSpecies,nX_G) )
@@ -2373,11 +2373,11 @@ CONTAINS
              IMEX_Stage_FluidState, IMEX_Stage_RadiationState, &
              MatterEquationResidual_Rate_Final, &
              InitialRadiationLimiter_Rate_Final, &
-             ConservationHandoffCheckRateFinal )
+             CollisionConservationCheckRateFinal )
 
-    CALL WriteSolverConservationHandoffCheck &
+    CALL WriteCollisionConservationCheck &
            ( TRIM( FileName ) // '.solver_conservation_handoff', &
-             iZ_B0, iZ_E0, ConservationHandoffCheckRateFinal, &
+             iZ_B0, iZ_E0, CollisionConservationCheckRateFinal, &
              InitialRadiationLimiter_Rate_Final, &
              MatterEquationResidual_Rate_Final )
 
@@ -2401,7 +2401,7 @@ CONTAINS
         RadiationResidualRelativeFinal, &
         CollisionRecoveryRadiationResidualRelativeFinal, &
         CollisionRecoveryMatterHeatingRateFinal, &
-        CollisionRecoveryStatusFinal, ConservationHandoffCheckRateFinal )
+        CollisionRecoveryStatusFinal, CollisionConservationCheckRateFinal )
 
   END SUBROUTINE WriteStandaloneMatterDiagnostics
 
@@ -2820,7 +2820,7 @@ CONTAINS
     ( FileName, TimeStep, iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, &
       StageFluidState, StageRadiationState, &
       MatterEquationResidual_Rate_Final, &
-      InitialRadiationLimiter_Rate_Final, ConservationHandoffCheckRateFinal )
+      InitialRadiationLimiter_Rate_Final, CollisionConservationCheckRateFinal )
 
     CHARACTER(*), INTENT(in) :: FileName
     REAL(DP),     INTENT(in) :: TimeStep
@@ -2835,7 +2835,7 @@ CONTAINS
     REAL(DP), INTENT(in) :: StageRadiationState(:,:,:,:,:,:,:,:,:)
     REAL(DP), INTENT(in) :: MatterEquationResidual_Rate_Final(:,:)
     REAL(DP), INTENT(in) :: InitialRadiationLimiter_Rate_Final(:,:)
-    REAL(DP), INTENT(in) :: ConservationHandoffCheckRateFinal(:,:)
+    REAL(DP), INTENT(in) :: CollisionConservationCheckRateFinal(:,:)
 
     INTEGER  :: iN_X, iNodeX, iStage, iStageCandidate, iX1, Unit
     REAL(DP) :: aII, DirectEnergy, DirectLepton
@@ -2846,7 +2846,7 @@ CONTAINS
     REAL(DP) :: RadiationEnergyA, RadiationEnergyB
     REAL(DP) :: RadiationLeptonA, RadiationLeptonB
     REAL(DP) :: AngularCoordinateMeasure, StageTimeStep, VolumeWeight
-    REAL(DP) :: Handoff(nConservationHandoffCheck)
+    REAL(DP) :: Handoff(nCollisionConservationCheck)
 
     iStage = 0
     DO iStageCandidate = 1, SIZE( StageFluidState, 6 )
@@ -2898,7 +2898,7 @@ CONTAINS
       OuterLepton = OuterLepton + VolumeWeight &
         * MatterEquationResidual_Rate_Final(iQ_Le,iN_X) * StageTimeStep
       Handoff = Handoff + VolumeWeight &
-        * ConservationHandoffCheckRateFinal(:,iN_X) * StageTimeStep
+        * CollisionConservationCheckRateFinal(:,iN_X) * StageTimeStep
     END DO
     END DO
 
@@ -2913,43 +2913,43 @@ CONTAINS
       ' retained_stage_minus_returned_closure'
     WRITE(Unit,'(A,1X,12(ES24.16E3,1X))') 'energy_erg', &
       DirectEnergy / Erg, &
-      Handoff(iCHC_InputConversion_E) / Erg, &
-      Handoff(iCHC_PrimitivePair_E) / Erg, &
-      Handoff(iCHC_FinalConversion_E) / Erg, &
-      Handoff(iCHC_MappedPair_E) / Erg, &
-      Handoff(iCHC_ReturnedPair_E) / Erg, &
+      Handoff(iCCC_InputConversion_E) / Erg, &
+      Handoff(iCCC_PrimitivePair_E) / Erg, &
+      Handoff(iCCC_FinalConversion_E) / Erg, &
+      Handoff(iCCC_MappedPair_E) / Erg, &
+      Handoff(iCCC_ReturnedPair_E) / Erg, &
       LimiterEnergy / Erg, OuterEnergy / Erg, &
-      ( Handoff(iCHC_PrimitivePair_E) + OuterEnergy ) / Erg, &
-      ( Handoff(iCHC_MappedPair_E) - Handoff(iCHC_PrimitivePair_E) &
-          - Handoff(iCHC_InputConversion_E) &
-          - Handoff(iCHC_FinalConversion_E) ) / Erg, &
-      ( Handoff(iCHC_ReturnedPair_E) - Handoff(iCHC_MappedPair_E) ) / Erg, &
-      ( DirectEnergy - Handoff(iCHC_ReturnedPair_E) ) / Erg
+      ( Handoff(iCCC_PrimitivePair_E) + OuterEnergy ) / Erg, &
+      ( Handoff(iCCC_MappedPair_E) - Handoff(iCCC_PrimitivePair_E) &
+          - Handoff(iCCC_InputConversion_E) &
+          - Handoff(iCCC_FinalConversion_E) ) / Erg, &
+      ( Handoff(iCCC_ReturnedPair_E) - Handoff(iCCC_MappedPair_E) ) / Erg, &
+      ( DirectEnergy - Handoff(iCCC_ReturnedPair_E) ) / Erg
     WRITE(Unit,'(A,1X,12(ES24.16E3,1X))') 'lepton', &
       DirectLepton, &
-      Handoff(iCHC_InputConversion_L), &
-      Handoff(iCHC_PrimitivePair_L), &
-      Handoff(iCHC_FinalConversion_L), &
-      Handoff(iCHC_MappedPair_L), &
-      Handoff(iCHC_ReturnedPair_L), &
+      Handoff(iCCC_InputConversion_L), &
+      Handoff(iCCC_PrimitivePair_L), &
+      Handoff(iCCC_FinalConversion_L), &
+      Handoff(iCCC_MappedPair_L), &
+      Handoff(iCCC_ReturnedPair_L), &
       LimiterLepton, OuterLepton, &
-      Handoff(iCHC_PrimitivePair_L) + OuterLepton, &
-      Handoff(iCHC_MappedPair_L) - Handoff(iCHC_PrimitivePair_L) &
-        - Handoff(iCHC_InputConversion_L) - Handoff(iCHC_FinalConversion_L), &
-      Handoff(iCHC_ReturnedPair_L) - Handoff(iCHC_MappedPair_L), &
-      DirectLepton - Handoff(iCHC_ReturnedPair_L)
+      Handoff(iCCC_PrimitivePair_L) + OuterLepton, &
+      Handoff(iCCC_MappedPair_L) - Handoff(iCCC_PrimitivePair_L) &
+        - Handoff(iCCC_InputConversion_L) - Handoff(iCCC_FinalConversion_L), &
+      Handoff(iCCC_ReturnedPair_L) - Handoff(iCCC_MappedPair_L), &
+      DirectLepton - Handoff(iCCC_ReturnedPair_L)
     CLOSE(Unit)
 
   END SUBROUTINE WriteSolverConservationCheck
 
 
-  SUBROUTINE WriteSolverConservationHandoffCheck &
-    ( FileName, iZ_B0, iZ_E0, ConservationHandoffCheckRateFinal, &
+  SUBROUTINE WriteCollisionConservationCheck &
+    ( FileName, iZ_B0, iZ_E0, CollisionConservationCheckRateFinal, &
       InitialRadiationLimiterRateFinal, MatterEquationResidualRateFinal )
 
     CHARACTER(*), INTENT(in) :: FileName
     INTEGER, INTENT(in) :: iZ_B0(4), iZ_E0(4)
-    REAL(DP), INTENT(in) :: ConservationHandoffCheckRateFinal(:,:)
+    REAL(DP), INTENT(in) :: CollisionConservationCheckRateFinal(:,:)
     REAL(DP), INTENT(in) :: InitialRadiationLimiterRateFinal(:,:)
     REAL(DP), INTENT(in) :: MatterEquationResidualRateFinal(:,:)
 
@@ -2983,55 +2983,55 @@ CONTAINS
       Radius = NodeCoordinate( MeshX(1), iX1, iNodeX )
       WRITE(Unit,'(2(I0,1X),21(ES24.16E3,1X))') &
         iX1 - iZ_B0(2) + 1, iNodeX, Radius / Centimeter, &
-        ConservationHandoffCheckRateFinal(iCHC_InputConversion_L,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_InputConversion_L,iN_X) &
           / ( One / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_PrimitivePair_L,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_PrimitivePair_L,iN_X) &
           / ( One / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_FinalConversion_L,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_FinalConversion_L,iN_X) &
           / ( One / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_MappedPair_L,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_MappedPair_L,iN_X) &
           / ( One / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_ReturnedPair_L,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_ReturnedPair_L,iN_X) &
           / ( One / Centimeter**3 / Second ), &
         InitialRadiationLimiterRateFinal(iQ_Le,iN_X) &
           / ( One / Centimeter**3 / Second ), &
         MatterEquationResidualRateFinal(iQ_Le,iN_X) &
           / ( One / Centimeter**3 / Second ), &
-        ( ConservationHandoffCheckRateFinal(iCHC_PrimitivePair_L,iN_X) &
+        ( CollisionConservationCheckRateFinal(iCCC_PrimitivePair_L,iN_X) &
             + MatterEquationResidualRateFinal(iQ_Le,iN_X) ) &
           / ( One / Centimeter**3 / Second ), &
-        ( ConservationHandoffCheckRateFinal(iCHC_MappedPair_L,iN_X) &
-            - ConservationHandoffCheckRateFinal(iCHC_PrimitivePair_L,iN_X) &
-            - ConservationHandoffCheckRateFinal(iCHC_InputConversion_L,iN_X) &
-            - ConservationHandoffCheckRateFinal(iCHC_FinalConversion_L,iN_X) ) &
+        ( CollisionConservationCheckRateFinal(iCCC_MappedPair_L,iN_X) &
+            - CollisionConservationCheckRateFinal(iCCC_PrimitivePair_L,iN_X) &
+            - CollisionConservationCheckRateFinal(iCCC_InputConversion_L,iN_X) &
+            - CollisionConservationCheckRateFinal(iCCC_FinalConversion_L,iN_X) ) &
           / ( One / Centimeter**3 / Second ), &
-        ( ConservationHandoffCheckRateFinal(iCHC_ReturnedPair_L,iN_X) &
-            - ConservationHandoffCheckRateFinal(iCHC_MappedPair_L,iN_X) ) &
+        ( CollisionConservationCheckRateFinal(iCCC_ReturnedPair_L,iN_X) &
+            - CollisionConservationCheckRateFinal(iCCC_MappedPair_L,iN_X) ) &
           / ( One / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_InputConversion_E,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_InputConversion_E,iN_X) &
           / ( Erg / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_PrimitivePair_E,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_PrimitivePair_E,iN_X) &
           / ( Erg / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_FinalConversion_E,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_FinalConversion_E,iN_X) &
           / ( Erg / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_MappedPair_E,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_MappedPair_E,iN_X) &
           / ( Erg / Centimeter**3 / Second ), &
-        ConservationHandoffCheckRateFinal(iCHC_ReturnedPair_E,iN_X) &
+        CollisionConservationCheckRateFinal(iCCC_ReturnedPair_E,iN_X) &
           / ( Erg / Centimeter**3 / Second ), &
         InitialRadiationLimiterRateFinal(iQ_E,iN_X) &
           / ( Erg / Centimeter**3 / Second ), &
         MatterEquationResidualRateFinal(iQ_E,iN_X) &
           / ( Erg / Centimeter**3 / Second ), &
-        ( ConservationHandoffCheckRateFinal(iCHC_PrimitivePair_E,iN_X) &
+        ( CollisionConservationCheckRateFinal(iCCC_PrimitivePair_E,iN_X) &
             + MatterEquationResidualRateFinal(iQ_E,iN_X) ) &
           / ( Erg / Centimeter**3 / Second ), &
-        ( ConservationHandoffCheckRateFinal(iCHC_MappedPair_E,iN_X) &
-            - ConservationHandoffCheckRateFinal(iCHC_PrimitivePair_E,iN_X) &
-            - ConservationHandoffCheckRateFinal(iCHC_InputConversion_E,iN_X) &
-            - ConservationHandoffCheckRateFinal(iCHC_FinalConversion_E,iN_X) ) &
+        ( CollisionConservationCheckRateFinal(iCCC_MappedPair_E,iN_X) &
+            - CollisionConservationCheckRateFinal(iCCC_PrimitivePair_E,iN_X) &
+            - CollisionConservationCheckRateFinal(iCCC_InputConversion_E,iN_X) &
+            - CollisionConservationCheckRateFinal(iCCC_FinalConversion_E,iN_X) ) &
           / ( Erg / Centimeter**3 / Second ), &
-        ( ConservationHandoffCheckRateFinal(iCHC_ReturnedPair_E,iN_X) &
-            - ConservationHandoffCheckRateFinal(iCHC_MappedPair_E,iN_X) ) &
+        ( CollisionConservationCheckRateFinal(iCCC_ReturnedPair_E,iN_X) &
+            - CollisionConservationCheckRateFinal(iCCC_MappedPair_E,iN_X) ) &
           / ( Erg / Centimeter**3 / Second )
 
     END DO
@@ -3039,7 +3039,7 @@ CONTAINS
 
     CLOSE(Unit)
 
-  END SUBROUTINE WriteSolverConservationHandoffCheck
+  END SUBROUTINE WriteCollisionConservationCheck
 
 
   SUBROUTINE WriteIMEXStageCheck &

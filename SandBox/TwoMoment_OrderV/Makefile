@@ -306,7 +306,27 @@ ProgenitorModule.o: \
   ProgenitorModule.F90
 
 ifeq ($(PE_ENV),CRAY)
+wlLeptonPhotonGasEOS.o: FLAGS += -h ipa1
+wlEOSComponentsThermodynamicsModule.o: FLAGS += -h ipa1
+wlEosTemperatureCombinedInversionModule.o: FLAGS += -h ipa1
+wlEosTemperatureSeparateInversionModule.o: FLAGS += -h ipa1
+wlEOSComponentsCombinedInversionModule.o: FLAGS += -h ipa1
+wlEOSComponentsSeparateInversionModule.o: FLAGS += -h ipa1
+wlSoundSpeedModule.o: FLAGS += -h ipa1
+wlGeneralLeptonScatteringModule.o: FLAGS += -h ipa1
+wlGeneralLeptonScatteringModuleThornadoInterface.o: FLAGS += -h ipa1
+wlSemiLeptonicPhysicsModule2D.o: FLAGS += -h ipa1
+EquationOfStateModule_TABLE.o: FLAGS += -h ipa1
+Euler_UtilitiesModule_Relativistic.o: FLAGS += -h ipa1
+Euler_CharacteristicDecompositionModule_Relativistic_IDEAL.o: FLAGS += -h ipa1
+Euler_SlopeLimiterModule_Relativistic_IDEAL.o: FLAGS += -h ipa1
+Euler_SlopeLimiterModule_Relativistic_TABLE.o: FLAGS += -h ipa1
+Euler_dgDiscretizationModule.o: FLAGS += -h ipa1
+Euler_XCFC_UtilitiesModule.o: FLAGS += -h ipa1
+TwoMoment_UtilitiesModule.o: FLAGS += -h ipa1
 TwoMoment_PositivityLimiterModule.o: FLAGS += -h ipa1
 TwoMoment_NeutrinoMatterSolverModule.o: FLAGS += -h ipa1
-Euler_XCFC_UtilitiesModule.o: FLAGS += -h ipa1
+TwoMoment_BalancedCollisionModule_OrderV.o: FLAGS += -h ipa1
+TwoMoment_CollisionCoefficientsModule.o: FLAGS += -h ipa1
+TwoMoment_BalancedSolverModule_OrderV.o: FLAGS += -h ipa1
 endif

@@ -122,25 +122,25 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
   PUBLIC :: iLFC_CollisionSource, iLFC_FixedPointMap
   PUBLIC :: iLFC_MapProjection, iLFC_FixedPointResidual
   PUBLIC :: iLFC_EquationResidual
-  PUBLIC :: nConservationHandoffCheck
-  PUBLIC :: iCHC_InputConversion_L, iCHC_PrimitivePair_L
-  PUBLIC :: iCHC_FinalConversion_L, iCHC_MappedPair_L, iCHC_ReturnedPair_L
-  PUBLIC :: iCHC_InputConversion_E, iCHC_PrimitivePair_E
-  PUBLIC :: iCHC_FinalConversion_E, iCHC_MappedPair_E, iCHC_ReturnedPair_E
+  PUBLIC :: nCollisionConservationCheck
+  PUBLIC :: iCCC_InputConversion_L, iCCC_PrimitivePair_L
+  PUBLIC :: iCCC_FinalConversion_L, iCCC_MappedPair_L, iCCC_ReturnedPair_L
+  PUBLIC :: iCCC_InputConversion_E, iCCC_PrimitivePair_E
+  PUBLIC :: iCCC_FinalConversion_E, iCCC_MappedPair_E, iCCC_ReturnedPair_E
 #endif
 
 #if defined( TWOMOMENT_ORDER_V )
-  INTEGER, PARAMETER :: iCHC_InputConversion_L = 1
-  INTEGER, PARAMETER :: iCHC_PrimitivePair_L   = 2
-  INTEGER, PARAMETER :: iCHC_FinalConversion_L = 3
-  INTEGER, PARAMETER :: iCHC_MappedPair_L      = 4
-  INTEGER, PARAMETER :: iCHC_ReturnedPair_L    = 5
-  INTEGER, PARAMETER :: iCHC_InputConversion_E = 6
-  INTEGER, PARAMETER :: iCHC_PrimitivePair_E   = 7
-  INTEGER, PARAMETER :: iCHC_FinalConversion_E = 8
-  INTEGER, PARAMETER :: iCHC_MappedPair_E      = 9
-  INTEGER, PARAMETER :: iCHC_ReturnedPair_E    = 10
-  INTEGER, PARAMETER :: nConservationHandoffCheck  = 10
+  INTEGER, PARAMETER :: iCCC_InputConversion_L = 1
+  INTEGER, PARAMETER :: iCCC_PrimitivePair_L   = 2
+  INTEGER, PARAMETER :: iCCC_FinalConversion_L = 3
+  INTEGER, PARAMETER :: iCCC_MappedPair_L      = 4
+  INTEGER, PARAMETER :: iCCC_ReturnedPair_L    = 5
+  INTEGER, PARAMETER :: iCCC_InputConversion_E = 6
+  INTEGER, PARAMETER :: iCCC_PrimitivePair_E   = 7
+  INTEGER, PARAMETER :: iCCC_FinalConversion_E = 8
+  INTEGER, PARAMETER :: iCCC_MappedPair_E      = 9
+  INTEGER, PARAMETER :: iCCC_ReturnedPair_E    = 10
+  INTEGER, PARAMETER :: nCollisionConservationCheck  = 10
 #endif
 
   INTEGER               :: nE_G, nX_G
@@ -179,7 +179,7 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
     CollisionRecoveryRadiationResidual_Relative_Final(:)
   REAL(DP), ALLOCATABLE :: CollisionRecoveryMatterHeating_Rate_Final(:)
   INTEGER,  ALLOCATABLE :: CollisionRecoveryStatus_Final(:)
-  REAL(DP), ALLOCATABLE :: ConservationHandoffCheck_Rate_Final(:,:)
+  REAL(DP), ALLOCATABLE :: CollisionConservationCheck_Rate_Final(:,:)
   REAL(DP), ALLOCATABLE :: LeptonFlavorCheck_Rate_Final(:,:,:)
 #endif
 
@@ -196,7 +196,7 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
   REAL(DP), ALLOCATABLE :: &
     CollisionRecoveryMatterHeating_Rate_Final_Last(:)
   INTEGER,  ALLOCATABLE :: CollisionRecoveryStatus_Final_Last(:)
-  REAL(DP), ALLOCATABLE :: ConservationHandoffCheck_Rate_Final_Last(:,:)
+  REAL(DP), ALLOCATABLE :: CollisionConservationCheck_Rate_Final_Last(:,:)
   REAL(DP), ALLOCATABLE :: LeptonFlavorCheck_Rate_Final_Last(:,:,:)
 #endif
 
@@ -339,7 +339,7 @@ CONTAINS
       DEALLOCATE( CollisionRecoveryRadiationResidual_Relative_Final_Last )
       DEALLOCATE( CollisionRecoveryMatterHeating_Rate_Final_Last )
       DEALLOCATE( CollisionRecoveryStatus_Final_Last )
-      DEALLOCATE( ConservationHandoffCheck_Rate_Final_Last )
+      DEALLOCATE( CollisionConservationCheck_Rate_Final_Last )
       DEALLOCATE( LeptonFlavorCheck_Rate_Final_Last )
 #endif
     END IF
@@ -359,7 +359,7 @@ CONTAINS
         CollisionRecoveryRadiationResidualRelativeFinal, &
         CollisionRecoveryMatterHeatingRateFinal, &
         CollisionRecoveryStatusFinal, &
-        ConservationHandoffCheckRateFinal, LeptonFlavorCheckRateFinal &
+        CollisionConservationCheckRateFinal, LeptonFlavorCheckRateFinal &
 #endif
       )
 
@@ -375,7 +375,7 @@ CONTAINS
     REAL(DP), ALLOCATABLE, INTENT(out) :: &
       CollisionRecoveryMatterHeatingRateFinal(:)
     INTEGER,  ALLOCATABLE, INTENT(out) :: CollisionRecoveryStatusFinal(:)
-    REAL(DP), ALLOCATABLE, INTENT(out) :: ConservationHandoffCheckRateFinal(:,:)
+    REAL(DP), ALLOCATABLE, INTENT(out) :: CollisionConservationCheckRateFinal(:,:)
     REAL(DP), ALLOCATABLE, INTENT(out), OPTIONAL :: &
       LeptonFlavorCheckRateFinal(:,:,:)
 #endif
@@ -403,8 +403,8 @@ CONTAINS
               MOLD = CollisionRecoveryMatterHeating_Rate_Final_Last )
     ALLOCATE( CollisionRecoveryStatusFinal, &
               MOLD = CollisionRecoveryStatus_Final_Last )
-    ALLOCATE( ConservationHandoffCheckRateFinal, &
-              MOLD = ConservationHandoffCheck_Rate_Final_Last )
+    ALLOCATE( CollisionConservationCheckRateFinal, &
+              MOLD = CollisionConservationCheck_Rate_Final_Last )
     IF( PRESENT( LeptonFlavorCheckRateFinal ) ) &
       ALLOCATE( LeptonFlavorCheckRateFinal, &
                 MOLD = LeptonFlavorCheck_Rate_Final_Last )
@@ -422,7 +422,7 @@ CONTAINS
     CollisionRecoveryMatterHeatingRateFinal &
       = CollisionRecoveryMatterHeating_Rate_Final_Last
     CollisionRecoveryStatusFinal = CollisionRecoveryStatus_Final_Last
-    ConservationHandoffCheckRateFinal = ConservationHandoffCheck_Rate_Final_Last
+    CollisionConservationCheckRateFinal = CollisionConservationCheck_Rate_Final_Last
     IF( PRESENT( LeptonFlavorCheckRateFinal ) ) &
       LeptonFlavorCheckRateFinal = LeptonFlavorCheck_Rate_Final_Last
 #endif
@@ -965,7 +965,7 @@ CONTAINS
 
 #if defined( TWOMOMENT_ORDER_V )
     IF( RetainSolverConvergenceDiagnostics ) &
-      CALL InitializeConservationHandoffCheck()
+      CALL InitializeCollisionConservationCheck()
 #endif
 
     ! --- Neutrino-Matter Coupling Solve ---
@@ -1689,11 +1689,11 @@ CONTAINS
 #endif
         IF ( Cached_RetainDiag ) THEN
 #if   defined(THORNADO_OMP_OL)
-          !$OMP TARGET EXIT DATA MAP( release: ConservationHandoffCheck_Rate_Final )
+          !$OMP TARGET EXIT DATA MAP( release: CollisionConservationCheck_Rate_Final )
 #elif defined(THORNADO_OACC  )
-          !$ACC EXIT DATA DELETE( ConservationHandoffCheck_Rate_Final )
+          !$ACC EXIT DATA DELETE( CollisionConservationCheck_Rate_Final )
 #endif
-          DEALLOCATE( ConservationHandoffCheck_Rate_Final )
+          DEALLOCATE( CollisionConservationCheck_Rate_Final )
         END IF
         DEALLOCATE( MatterEquationResidual_Rate_Final, InitialRadiationLimiter_Rate_Final, &
                     RadiationResidual_Relative_Final, CollisionRecoveryRadiationResidual_Relative_Final, &
@@ -1753,8 +1753,8 @@ CONTAINS
                   (nLeptonFamilies,nLeptonFlavorCheck,nX_G) )
       IF( RetainSolverConvergenceDiagnostics ) &
         ALLOCATE &
-          ( ConservationHandoffCheck_Rate_Final &
-              (nConservationHandoffCheck,nX_G) )
+          ( CollisionConservationCheck_Rate_Final &
+              (nCollisionConservationCheck,nX_G) )
 #endif
       ALLOCATE( nIterations_Prim (nZ_G) )
 
@@ -1807,9 +1807,9 @@ CONTAINS
 #endif
       IF( RetainSolverConvergenceDiagnostics )THEN
 #if   defined(THORNADO_OMP_OL)
-        !$OMP TARGET ENTER DATA MAP( alloc: ConservationHandoffCheck_Rate_Final )
+        !$OMP TARGET ENTER DATA MAP( alloc: CollisionConservationCheck_Rate_Final )
 #elif defined(THORNADO_OACC  )
-        !$ACC ENTER DATA CREATE( ConservationHandoffCheck_Rate_Final )
+        !$ACC ENTER DATA CREATE( CollisionConservationCheck_Rate_Final )
 #endif
       END IF
 #endif
@@ -1844,7 +1844,7 @@ CONTAINS
     CollisionRecoveryStatus_Final(1:nX_G) = -2
     LeptonFlavorCheck_Rate_Final(:,:,1:nX_G) = Zero
     IF( RetainSolverConvergenceDiagnostics ) &
-      ConservationHandoffCheck_Rate_Final(:,1:nX_G) = Zero
+      CollisionConservationCheck_Rate_Final(:,1:nX_G) = Zero
 #endif
     nIterations_Prim (1:nZ_G) = 0
 
@@ -1882,7 +1882,7 @@ CONTAINS
     !$OMP                     CollisionRecoveryRadiationResidual_Relative_Final, &
     !$OMP                     CollisionRecoveryMatterHeating_Rate_Final, &
     !$OMP                     CollisionRecoveryStatus_Final, &
-    !$OMP                     ConservationHandoffCheck_Rate_Final, &
+    !$OMP                     CollisionConservationCheck_Rate_Final, &
     !$OMP                     LeptonFlavorCheck_Rate_Final )
 #elif defined(THORNADO_OACC  )
     !$ACC UPDATE HOST( MatterEquationResidual_Rate_Final, &
@@ -1891,7 +1891,7 @@ CONTAINS
     !$ACC              CollisionRecoveryRadiationResidual_Relative_Final, &
     !$ACC              CollisionRecoveryMatterHeating_Rate_Final, &
     !$ACC              CollisionRecoveryStatus_Final, &
-    !$ACC              ConservationHandoffCheck_Rate_Final, &
+    !$ACC              CollisionConservationCheck_Rate_Final, &
     !$ACC              LeptonFlavorCheck_Rate_Final )
 #endif
     END IF
@@ -1923,7 +1923,7 @@ CONTAINS
           DEALLOCATE( CollisionRecoveryRadiationResidual_Relative_Final_Last )
           DEALLOCATE( CollisionRecoveryMatterHeating_Rate_Final_Last )
           DEALLOCATE( CollisionRecoveryStatus_Final_Last )
-          DEALLOCATE( ConservationHandoffCheck_Rate_Final_Last )
+          DEALLOCATE( CollisionConservationCheck_Rate_Final_Last )
           DEALLOCATE( LeptonFlavorCheck_Rate_Final_Last )
 #endif
         END IF
@@ -1940,8 +1940,8 @@ CONTAINS
         ALLOCATE( CollisionRecoveryRadiationResidual_Relative_Final_Last(nX_G) )
         ALLOCATE( CollisionRecoveryMatterHeating_Rate_Final_Last(nX_G) )
         ALLOCATE( CollisionRecoveryStatus_Final_Last(nX_G) )
-        ALLOCATE( ConservationHandoffCheck_Rate_Final_Last &
-                    (nConservationHandoffCheck,nX_G) )
+        ALLOCATE( CollisionConservationCheck_Rate_Final_Last &
+                    (nCollisionConservationCheck,nX_G) )
         ALLOCATE( LeptonFlavorCheck_Rate_Final_Last &
                     (nLeptonFamilies,nLeptonFlavorCheck,nX_G) )
 #endif
@@ -1963,7 +1963,7 @@ CONTAINS
         = CollisionRecoveryMatterHeating_Rate_Final(1:nX_G)
       CollisionRecoveryStatus_Final_Last &
         = CollisionRecoveryStatus_Final(1:nX_G)
-      ConservationHandoffCheck_Rate_Final_Last = ConservationHandoffCheck_Rate_Final(:,1:nX_G)
+      CollisionConservationCheck_Rate_Final_Last = CollisionConservationCheck_Rate_Final(:,1:nX_G)
       LeptonFlavorCheck_Rate_Final_Last = LeptonFlavorCheck_Rate_Final(:,:,1:nX_G)
 #endif
 
@@ -2242,7 +2242,7 @@ CONTAINS
 
 
 #if defined( TWOMOMENT_ORDER_V )
-  SUBROUTINE InitializeConservationHandoffCheck
+  SUBROUTINE InitializeCollisionConservationCheck
 
     INTEGER :: iE, iN_E, iN_X, iNodeE, iS
     REAL(DP) :: PhaseWeight2, PhaseWeight3
@@ -2257,7 +2257,7 @@ CONTAINS
     !$ACC PRIVATE( iE, iNodeE, iS, PhaseWeight2, PhaseWeight3, &
     !$ACC          V_d_1, V_d_2, V_d_3, vDotI ) &
     !$ACC PRESENT( GE_N, EnergyQuadratureWeight_N, GX_N, PF_N, PR_N, &
-    !$ACC          ConservationHandoffCheck_Rate_Final )
+    !$ACC          CollisionConservationCheck_Rate_Final )
 #elif defined(THORNADO_OMP   )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iE, iNodeE, iS, PhaseWeight2, PhaseWeight3, &
@@ -2265,7 +2265,7 @@ CONTAINS
 #endif
     DO iN_X = 1, nX_G
 
-      ConservationHandoffCheck_Rate_Final(:,iN_X) = Zero
+      CollisionConservationCheck_Rate_Final(:,iN_X) = Zero
 
       V_d_1 = GX_N(iN_X,iGF_Gm_dd_11) * PF_N(iN_X,iPF_V1) &
                 / SpeedOfLight
@@ -2287,12 +2287,12 @@ CONTAINS
               + V_d_2 * PR_N(iN_E,iS,iN_X,iPR_I2) &
               + V_d_3 * PR_N(iN_E,iS,iN_X,iPR_I3)
 
-        ConservationHandoffCheck_Rate_Final(iCHC_InputConversion_L,iN_X) &
-          = ConservationHandoffCheck_Rate_Final(iCHC_InputConversion_L,iN_X) &
+        CollisionConservationCheck_Rate_Final(iCCC_InputConversion_L,iN_X) &
+          = CollisionConservationCheck_Rate_Final(iCCC_InputConversion_L,iN_X) &
               + PhaseWeight2 * LeptonNumber(iS) &
                   * ( PR_N(iN_E,iS,iN_X,iPR_D) + vDotI )
-        ConservationHandoffCheck_Rate_Final(iCHC_InputConversion_E,iN_X) &
-          = ConservationHandoffCheck_Rate_Final(iCHC_InputConversion_E,iN_X) &
+        CollisionConservationCheck_Rate_Final(iCCC_InputConversion_E,iN_X) &
+          = CollisionConservationCheck_Rate_Final(iCCC_InputConversion_E,iN_X) &
               + PhaseWeight3 &
                   * ( PR_N(iN_E,iS,iN_X,iPR_D) + 2.0_DP * vDotI )
 
@@ -2301,7 +2301,7 @@ CONTAINS
 
     END DO
 
-  END SUBROUTINE InitializeConservationHandoffCheck
+  END SUBROUTINE InitializeCollisionConservationCheck
 #endif
 
 
@@ -2451,7 +2451,7 @@ CONTAINS
 
 #if defined( TWOMOMENT_ORDER_V )
     IF( RetainSolverConvergenceDiagnostics ) &
-      CALL FinalizeConservationHandoffCheck &
+      CALL FinalizeCollisionConservationCheck &
              ( iZ_B1, iZ_E1, dt, U_F, U_R, dU_F, dU_R, &
                MatterCoupling_Mask_N )
 #endif
@@ -2460,7 +2460,7 @@ CONTAINS
 
 
 #if defined( TWOMOMENT_ORDER_V )
-  SUBROUTINE FinalizeConservationHandoffCheck &
+  SUBROUTINE FinalizeCollisionConservationCheck &
     ( iZ_B1, iZ_E1, dt, U_F, U_R, dU_F, dU_R, MatterCoupling_Mask_N )
 
     INTEGER, INTENT(in) :: iZ_B1(4), iZ_E1(4)
@@ -2530,7 +2530,7 @@ CONTAINS
     !$ACC PRESENT( nX, GE_N, EnergyQuadratureWeight_N, GX_N, &
     !$ACC          CF_N, PF_N, CR_N, PR_N, U_F, U_R, &
     !$ACC          dU_F, dU_R, MatterCoupling_Mask_N, &
-    !$ACC          ConservationHandoffCheck_Rate_Final )
+    !$ACC          CollisionConservationCheck_Rate_Final )
 #elif defined(THORNADO_OMP   )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iSpatial, iNodeX, iX1, iX2, iX3, iE, iNodeE, &
@@ -2551,7 +2551,7 @@ CONTAINS
     DO iN_X = 1, nX_G
 
       IF( .NOT. MatterCoupling_Mask_N(iN_X) )THEN
-        ConservationHandoffCheck_Rate_Final(:,iN_X) = Zero
+        CollisionConservationCheck_Rate_Final(:,iN_X) = Zero
         CYCLE
       END IF
 
@@ -2563,9 +2563,9 @@ CONTAINS
       iX3 = iX_B0(3) + iSpatial / nX(2)
 
       PrimitiveInitialL = &
-        ConservationHandoffCheck_Rate_Final(iCHC_InputConversion_L,iN_X)
+        CollisionConservationCheck_Rate_Final(iCCC_InputConversion_L,iN_X)
       PrimitiveInitialE = &
-        ConservationHandoffCheck_Rate_Final(iCHC_InputConversion_E,iN_X)
+        CollisionConservationCheck_Rate_Final(iCCC_InputConversion_E,iN_X)
       ConservedInitialL = Zero
       ConservedInitialE = Zero
       PrimitiveFinalL = Zero
@@ -2669,30 +2669,30 @@ CONTAINS
       ReturnedMatterChangeL = dt * dU_F(iNodeX,iX1,iX2,iX3,iCF_Ne)
       ReturnedMatterChangeE = dt * dU_F(iNodeX,iX1,iX2,iX3,iCF_E)
 
-      ConservationHandoffCheck_Rate_Final(iCHC_InputConversion_L,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_InputConversion_L,iN_X) &
         = ( PrimitiveInitialL - ConservedInitialL ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_PrimitivePair_L,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_PrimitivePair_L,iN_X) &
         = ( MatterChangeL + PrimitiveFinalL - PrimitiveInitialL ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_FinalConversion_L,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_FinalConversion_L,iN_X) &
         = ( ConservedFinalL - PrimitiveFinalL ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_MappedPair_L,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_MappedPair_L,iN_X) &
         = ( MatterChangeL + ConservedFinalL - ConservedInitialL ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_ReturnedPair_L,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_ReturnedPair_L,iN_X) &
         = ( ReturnedMatterChangeL + ReturnedFinalL - ConservedInitialL ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_InputConversion_E,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_InputConversion_E,iN_X) &
         = ( PrimitiveInitialE - ConservedInitialE ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_PrimitivePair_E,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_PrimitivePair_E,iN_X) &
         = ( MatterChangeE + PrimitiveFinalE - PrimitiveInitialE ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_FinalConversion_E,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_FinalConversion_E,iN_X) &
         = ( ConservedFinalE - PrimitiveFinalE ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_MappedPair_E,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_MappedPair_E,iN_X) &
         = ( MatterChangeE + ConservedFinalE - ConservedInitialE ) / dt
-      ConservationHandoffCheck_Rate_Final(iCHC_ReturnedPair_E,iN_X) &
+      CollisionConservationCheck_Rate_Final(iCCC_ReturnedPair_E,iN_X) &
         = ( ReturnedMatterChangeE + ReturnedFinalE - ConservedInitialE ) / dt
 
     END DO
 
-  END SUBROUTINE FinalizeConservationHandoffCheck
+  END SUBROUTINE FinalizeCollisionConservationCheck
 #endif
 
 
