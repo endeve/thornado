@@ -1569,7 +1569,7 @@ CONTAINS
     END DO
     IF ( nStillActive == 0 ) RETURN
 
-    ! --- Kernel 3b: frozen-coefficient conserved map + piecewise-affine lepton correction ---
+    ! --- Kernel 3b-i: capped radiation loss + species number-moment correction ---
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap )
@@ -1579,7 +1579,20 @@ CONTAINS
 #endif
     DO iX = 1, nActive
       IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
-      CALL BalancedStage_ConservedMap_Point( iX, nE_G, nS, dt, Cap )
+      CALL BalancedStage_ConservedMap_Part1_Point( iX, nE_G, nS, dt, Cap )
+    END DO
+
+    ! --- Kernel 3b-ii: piecewise-affine lepton exchange + finite momentum balance ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( nActive, nE_G, nS, dt, Cap )
+#endif
+    DO iX = 1, nActive
+      IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
+      CALL BalancedStage_ConservedMap_Part2_Point( iX, nE_G, nS, dt, Cap )
     END DO
 
     ! --- Kernel 4: unified single-C2P constrained Anderson advance ---
@@ -1819,7 +1832,9 @@ CONTAINS
         ( iX, nE_G, nS, dt, Cap, Rtol, SourceTolerance, MaxUpdates )
       IF ( Balanced_PointStatus(iX) /= 1 ) EXIT
 
-      CALL BalancedStage_ConservedMap_Point( iX, nE_G, nS, dt, Cap )
+      CALL BalancedStage_ConservedMap_Part1_Point( iX, nE_G, nS, dt, Cap )
+      IF ( Balanced_PointStatus(iX) /= 1 ) EXIT
+      CALL BalancedStage_ConservedMap_Part2_Point( iX, nE_G, nS, dt, Cap )
       IF ( Balanced_PointStatus(iX) /= 1 ) EXIT
 
       CALL BalancedStage_AdvanceStep_Point &
@@ -2204,8 +2219,8 @@ CONTAINS
   END SUBROUTINE BalancedStage_ResidualAccept_Point
 
 
-  SUBROUTINE BalancedStage_ConservedMap_Point( iX, nE_G, nSpecies, dt, Cap )
-    ! Kernel 3b body: frozen-coefficient conserved map + piecewise-affine lepton correction.
+  SUBROUTINE BalancedStage_ConservedMap_Part1_Point( iX, nE_G, nSpecies, dt, Cap )
+    ! Kernel 3b-i body: capped radiation loss + species number-moment correction.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -2217,11 +2232,39 @@ CONTAINS
     INTEGER :: Error, EvalReason
 
     Balanced_AdmissibleState(:,iX) = Balanced_State(:,iX)
-    CALL FormConservedMap &
-      ( iX, nE_G, nSpecies, dt, Cap, Balanced_Enabled(:,iX), Balanced_ActiveMatter(:,iX), &
+    CALL FormConservedMap_ProposalAndMoments &
+      ( iX, nE_G, nSpecies, dt, Cap, Balanced_Enabled(:,iX), &
         Balanced_nGroups(iX), Balanced_SpeciesGroup(:,iX), Balanced_GroupSpeciesCount(:,iX), &
         Balanced_GroupSpecies(:,:,iX), Balanced_GroupHasPair(:,iX), Balanced_GroupHasFlavor(:,iX), &
-        Balanced_PreserveIMDProduction(iX), Balanced_HasAnyPair(iX), Balanced_HasAnyFlavorScat(iX), &
+        Balanced_HasAnyPair(iX), Balanced_HasAnyFlavorScat(iX), &
+        Balanced_PhysicalV(:,iX), Error, EvalReason )
+    IF ( Error /= 0 ) THEN
+      Balanced_WorkCounts(iWork_NumberBlockSolves,iX) = Balanced_WorkCounts(iWork_NumberBlockSolves,iX) + 1
+      Balanced_StatusCode(iX)  = Error
+      Balanced_OpCode(iX)      = iOp_BalancedStage
+      Balanced_ReasonCode(iX)  = EvalReason
+      Balanced_PointStatus(iX) = -1
+    END IF
+  END SUBROUTINE BalancedStage_ConservedMap_Part1_Point
+
+
+  SUBROUTINE BalancedStage_ConservedMap_Part2_Point( iX, nE_G, nSpecies, dt, Cap )
+    ! Kernel 3b-ii body: piecewise-affine lepton exchange + finite momentum balance.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in) :: iX, nE_G, nSpecies
+    REAL(DP), INTENT(in) :: dt, Cap
+
+    INTEGER :: Error, EvalReason
+
+    CALL FormConservedMap_LeptonAndMomentum &
+      ( iX, nE_G, nSpecies, dt, Cap, Balanced_Enabled(:,iX), Balanced_ActiveMatter(:,iX), &
+        Balanced_nGroups(iX), Balanced_SpeciesGroup(:,iX), Balanced_GroupSpeciesCount(:,iX), &
+        Balanced_GroupSpecies(:,:,iX), Balanced_GroupHasFlavor(:,iX), &
+        Balanced_PreserveIMDProduction(iX), Balanced_HasAnyFlavorScat(iX), &
         Balanced_PhysicalT(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
         Balanced_MuonChemPot(iX), Balanced_OutMuonZeroCap(iX), &
         Balanced_MuonDestruction(:,iX), Balanced_ResidualConservation(:,iX), Error, EvalReason )
@@ -2242,7 +2285,7 @@ CONTAINS
     END IF
 
     Balanced_CandidateStep(:,iX) = Balanced_MapChange(:,iX)
-  END SUBROUTINE BalancedStage_ConservedMap_Point
+  END SUBROUTINE BalancedStage_ConservedMap_Part2_Point
 
 
   SUBROUTINE BalancedStage_AdvanceStep_Point &
@@ -2253,6 +2296,8 @@ CONTAINS
     ! On Iter >= 1 tests algebraic raw-map bounds first; when admissible, forms and
     ! decodes the constrained Anderson iterate directly (1 C2P+EOS per iter instead of 2),
     ! falling back to raw-map midpoint restriction only when algebraic bounds or Anderson fail.
+    ! Single call sites to RestrictPrimaryCandidate and AdvanceConstrainedAnderson
+    ! keep GPU device-LTO kernel size compact.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -2262,32 +2307,14 @@ CONTAINS
     REAL(DP), INTENT(in) :: dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
 
     INTEGER  :: Error, iES, iFP0, nES
-    LOGICAL  :: RawAlgebraicOK
-    REAL(DP) :: CandidateT, YeTry, YmTry, YpTry, BetaTry(3), BetaNorm, ConservedTry(4)
+    LOGICAL  :: WasInitialHistory, RawAlgebraicOK, NeedRestrict
+    REAL(DP) :: CandidateT, GuessT, YeTry, YmTry, YpTry, BetaTry(3), BetaNorm, ConservedTry(4)
 
-    CandidateT = Balanced_PhysicalT(iX)
+    CandidateT        = Balanced_PhysicalT(iX)
+    WasInitialHistory = ( Balanced_nHistoryPoint(iX) == 0 )
 
-    IF ( Balanced_nHistoryPoint(iX) == 0 ) THEN
-      CALL RestrictPrimaryCandidate &
-        ( iX, nE_G, nSpecies, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
-          Balanced_E_In(iX), Balanced_V_In(:,iX), &
-          Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
-          CandidateT, .FALSE., .TRUE., &
-          Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
-          Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
-          Balanced_SelectedT(iX), Balanced_HasSelectedT(iX), Balanced_WorkCounts(:,iX), Error )
-      IF ( Error /= 0 ) THEN
-        Balanced_StatusCode(iX)  = Error
-        Balanced_OpCode(iX)      = iOp_BalancedStage
-        Balanced_ReasonCode(iX)  = iReason_RestrictFailed
-        Balanced_PointStatus(iX) = -1
-        RETURN
-      END IF
-      Balanced_MapValue(:,iX)       = Balanced_State(:,iX)
-      Balanced_MapChange(:,iX)      = Balanced_CandidateStep(:,iX)
-      Balanced_HistoryValue(:,1,iX) = Balanced_MapValue(:,iX)
-      Balanced_HistoryChange(:,1,iX)= Balanced_MapChange(:,iX)
-      Balanced_nHistoryPoint(iX)    = 1
+    IF ( WasInitialHistory ) THEN
+      NeedRestrict = .TRUE.
     ELSE
       ! Cheap algebraic admissibility check on full raw map (zero C2P / EOS calls).
       nES            = nE_G * nSpecies
@@ -2312,46 +2339,47 @@ CONTAINS
           END IF
         END DO
       END IF
+      NeedRestrict = .NOT. RawAlgebraicOK
+    END IF
 
-      IF ( RawAlgebraicOK ) THEN
-        CALL AdvanceConstrainedAnderson &
-          ( iX, nE_G, nSpecies, dt, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
-            Balanced_E_In(iX), Balanced_V_In(:,iX), &
-            Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
-            .FALSE., CandidateT, Balanced_nHistoryPoint(iX), Balanced_SpeciesScale(:,iX), Balanced_SourceScale(:,iX), &
-            Balanced_ResidualConservationInventory(:,iX), &
-            Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
-            Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
-            Balanced_SelectedT(iX), Balanced_HasSelectedT(iX), Balanced_WorkCounts(:,iX), Error )
-      ELSE
-        CALL RestrictPrimaryCandidate &
-          ( iX, nE_G, nSpecies, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
-            Balanced_E_In(iX), Balanced_V_In(:,iX), &
-            Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
-            CandidateT, .FALSE., .TRUE., &
-            Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
-            Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
-            Balanced_SelectedT(iX), Balanced_HasSelectedT(iX), Balanced_WorkCounts(:,iX), Error )
-        IF ( Error /= 0 ) THEN
-          Balanced_StatusCode(iX)  = Error
-          Balanced_OpCode(iX)      = iOp_BalancedStage
-          Balanced_ReasonCode(iX)  = iReason_RestrictFailed
-          Balanced_PointStatus(iX) = -1
-          RETURN
-        END IF
-        Balanced_MapValue(:,iX)  = Balanced_State(:,iX)
-        Balanced_MapChange(:,iX) = Balanced_CandidateStep(:,iX)
-        Balanced_State(:,iX)     = Balanced_AdmissibleState(:,iX)
-        CALL AdvanceConstrainedAnderson &
-          ( iX, nE_G, nSpecies, dt, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
-            Balanced_E_In(iX), Balanced_V_In(:,iX), &
-            Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
-            .TRUE., Balanced_SelectedT(iX), Balanced_nHistoryPoint(iX), Balanced_SpeciesScale(:,iX), Balanced_SourceScale(:,iX), &
-            Balanced_ResidualConservationInventory(:,iX), &
-            Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
-            Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
-            Balanced_SelectedT(iX), Balanced_HasSelectedT(iX), Balanced_WorkCounts(:,iX), Error )
+    IF ( NeedRestrict ) THEN
+      CALL RestrictPrimaryCandidate &
+        ( iX, nE_G, nSpecies, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
+          Balanced_E_In(iX), Balanced_V_In(:,iX), &
+          Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+          CandidateT, .FALSE., .TRUE., &
+          Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
+          Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
+          Balanced_SelectedT(iX), Balanced_HasSelectedT(iX), Balanced_WorkCounts(:,iX), Error )
+      IF ( Error /= 0 ) THEN
+        Balanced_StatusCode(iX)  = Error
+        Balanced_OpCode(iX)      = iOp_BalancedStage
+        Balanced_ReasonCode(iX)  = iReason_RestrictFailed
+        Balanced_PointStatus(iX) = -1
+        RETURN
       END IF
+      Balanced_MapValue(:,iX)  = Balanced_State(:,iX)
+      Balanced_MapChange(:,iX) = Balanced_CandidateStep(:,iX)
+      IF ( WasInitialHistory ) THEN
+        Balanced_HistoryValue(:,1,iX)  = Balanced_MapValue(:,iX)
+        Balanced_HistoryChange(:,1,iX) = Balanced_MapChange(:,iX)
+        Balanced_nHistoryPoint(iX)     = 1
+      ELSE
+        Balanced_State(:,iX) = Balanced_AdmissibleState(:,iX)
+      END IF
+    END IF
+
+    IF ( .NOT. WasInitialHistory ) THEN
+      GuessT = MERGE( Balanced_SelectedT(iX), CandidateT, NeedRestrict )
+      CALL AdvanceConstrainedAnderson &
+        ( iX, nE_G, nSpecies, dt, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
+          Balanced_E_In(iX), Balanced_V_In(:,iX), &
+          Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+          NeedRestrict, GuessT, Balanced_nHistoryPoint(iX), Balanced_SpeciesScale(:,iX), Balanced_SourceScale(:,iX), &
+          Balanced_ResidualConservationInventory(:,iX), &
+          Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
+          Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
+          Balanced_SelectedT(iX), Balanced_HasSelectedT(iX), Balanced_WorkCounts(:,iX), Error )
       IF ( Error /= 0 ) THEN
         Balanced_StatusCode(iX)  = Error
         Balanced_OpCode(iX)      = iOp_BalancedStage
@@ -2908,13 +2936,11 @@ CONTAINS
   END SUBROUTINE ComputeLeptonConservation
 
 
-  SUBROUTINE FormConservedMap &
-    ( iX, nE_G, nSpecies, dt, Cap, Enabled, ActiveMatter, &
+  SUBROUTINE FormConservedMap_ProposalAndMoments &
+    ( iX, nE_G, nSpecies, dt, Cap, Enabled, &
       nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasPair, GroupHasFlavor, &
-      PreserveIMDProd, HasAnyPair, HasAnyFlavScat, &
-      PhysT, PhysYm, PhysV, MuM, MuonZeroCap, MuonDestruction, ResConservation, Error, ReasonCode )
-    ! Frozen-coefficient single coupled map: capped loss -> number-moment ->
-    ! piecewise-affine lepton exchange -> finite momentum balance.
+      HasAnyPair, HasAnyFlavScat, PhysV, Error, ReasonCode )
+    ! Frozen-coefficient single coupled map part 1: capped radiation loss + species number-moment correction.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -2923,39 +2949,21 @@ CONTAINS
     INTEGER,  INTENT(in)  :: iX, nE_G, nSpecies, nGroups
     INTEGER,  INTENT(in)  :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
     INTEGER,  INTENT(in)  :: GroupSpecies(nMaxSpecies,nMaxSpecies)
-    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), ActiveMatter(6)
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses)
     LOGICAL,  INTENT(in)  :: GroupHasPair(nMaxSpecies), GroupHasFlavor(nMaxSpecies)
-    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasAnyPair, HasAnyFlavScat
-    REAL(DP), INTENT(in)  :: dt, Cap, PhysT, PhysYm, PhysV(3), MuM, MuonZeroCap
-    REAL(DP), INTENT(in)  :: MuonDestruction(2), ResConservation(6)
+    LOGICAL,  INTENT(in)  :: HasAnyPair, HasAnyFlavScat
+    REAL(DP), INTENT(in)  :: dt, Cap, PhysV(3)
     INTEGER,  INTENT(out) :: Error, ReasonCode
 
-    INTEGER  :: iES, iComponent, iFP0, nES
+    INTEGER  :: iES, nES
     LOGICAL  :: MovingFrame
-    REAL(DP) :: Beta(3), FamilyChargeChange(3), PressureBeforeLoc(3,3), UnitTensorBefore(3,3)
+    REAL(DP) :: Beta(3), PressureBeforeLoc(3,3), UnitTensorBefore(3,3)
     REAL(DP) :: PressureInc(3,3), UnitP(3,3), RatioBefore(3), NormBefore
     REAL(DP) :: InuProposal(3), PrimitiveStepLoc(4), InuRatioLoc(3), ConservedStepLoc(4)
-    REAL(DP) :: ConservedMoment(3), DensChg, DensAfter
-    REAL(DP) :: ConservedCorrection(4), MuonResp(2), MuonCap, MuonDeg
+    REAL(DP) :: ConservedCorrection(4)
 
-    nES      = nE_G * nSpecies
-    ReasonCode = iReason_MapFailed
-    MuonResp   = Zero
-    IF ( ActiveMatter(2) ) THEN
-      MuonCap = MuonZeroCap
-      IF ( PhysYm /= Zero .AND. MuM /= Zero ) THEN
-        MuonDeg = ABS( MuM ) / ( BoltzmannConstant * PhysT )
-        IF ( MuonDeg > Zero ) MuonCap = ABS( PhysYm ) / TANH( MuonDeg )
-      END IF
-      IF ( MuonCap > Zero ) THEN
-        MuonResp = dt * MuonDestruction / MuonCap
-      ELSE IF ( ANY( MuonDestruction > Zero ) ) THEN
-        Error      = 3
-        ReasonCode = iReason_MapFailed
-        RETURN
-      END IF
-    END IF
-
+    nES         = nE_G * nSpecies
+    ReasonCode  = iReason_MapFailed
     Beta        = PhysV
     MovingFrame = ANY( Beta /= Zero )
 
@@ -3050,6 +3058,56 @@ CONTAINS
         Balanced_ConservedFluxStep(:,iES,iX) = Balanced_ProposalConserved(2:4,iES,iX) - Balanced_ConservedChange(2:4,iES,iX)
       END IF
     END DO
+    Error      = 0
+    ReasonCode = iReason_OK
+  END SUBROUTINE FormConservedMap_ProposalAndMoments
+
+
+  SUBROUTINE FormConservedMap_LeptonAndMomentum &
+    ( iX, nE_G, nSpecies, dt, Cap, Enabled, ActiveMatter, &
+      nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, GroupHasFlavor, &
+      PreserveIMDProd, HasAnyFlavScat, &
+      PhysT, PhysYm, PhysV, MuM, MuonZeroCap, MuonDestruction, ResConservation, Error, ReasonCode )
+    ! Frozen-coefficient single coupled map part 2: piecewise-affine lepton exchange + finite momentum balance.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: iX, nE_G, nSpecies, nGroups
+    INTEGER,  INTENT(in)  :: SpeciesGroup(nMaxSpecies), GroupSpeciesCount(nMaxSpecies)
+    INTEGER,  INTENT(in)  :: GroupSpecies(nMaxSpecies,nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses), ActiveMatter(6)
+    LOGICAL,  INTENT(in)  :: GroupHasFlavor(nMaxSpecies)
+    LOGICAL,  INTENT(in)  :: PreserveIMDProd, HasAnyFlavScat
+    REAL(DP), INTENT(in)  :: dt, Cap, PhysT, PhysYm, PhysV(3), MuM, MuonZeroCap
+    REAL(DP), INTENT(in)  :: MuonDestruction(2), ResConservation(6)
+    INTEGER,  INTENT(out) :: Error, ReasonCode
+
+    INTEGER  :: iES, iComponent, iFP0, nES
+    REAL(DP) :: Beta(3), FamilyChargeChange(3)
+    REAL(DP) :: ConservedMoment(3), DensChg, DensAfter
+    REAL(DP) :: ConservedCorrection(4), MuonResp(2), MuonCap, MuonDeg
+
+    nES        = nE_G * nSpecies
+    ReasonCode = iReason_MapFailed
+    MuonResp   = Zero
+    IF ( ActiveMatter(2) ) THEN
+      MuonCap = MuonZeroCap
+      IF ( PhysYm /= Zero .AND. MuM /= Zero ) THEN
+        MuonDeg = ABS( MuM ) / ( BoltzmannConstant * PhysT )
+        IF ( MuonDeg > Zero ) MuonCap = ABS( PhysYm ) / TANH( MuonDeg )
+      END IF
+      IF ( MuonCap > Zero ) THEN
+        MuonResp = dt * MuonDestruction / MuonCap
+      ELSE IF ( ANY( MuonDestruction > Zero ) ) THEN
+        Error      = 3
+        ReasonCode = iReason_MapFailed
+        RETURN
+      END IF
+    END IF
+
+    Beta = PhysV
 
     CALL CorrectSharedLeptonExchange &
       ( iX, nE_G, nSpecies, Enabled, dt, Cap, &
@@ -3097,7 +3155,7 @@ CONTAINS
     Balanced_MapChange(:,iX) = Balanced_MapValue(:,iX) - Balanced_State(:,iX)
     Error      = 0
     ReasonCode = iReason_OK
-  END SUBROUTINE FormConservedMap
+  END SUBROUTINE FormConservedMap_LeptonAndMomentum
 
 
   SUBROUTINE ComputeCappedRadiationLoss &
@@ -3974,16 +4032,17 @@ CONTAINS
     REAL(DP), INTENT(out) :: DnuCorrection(nE_G*nSpecies), FamilyChange(3)
     INTEGER,  INTENT(out) :: Error, ReasonCode
 
-    INTEGER  :: nES, iGroup, iLocal, iS, iES, iFamily, iFlavor, iChiral, iE1, iE2, nBreakpoints, Piece
+    INTEGER  :: nES, iGroup, iLocal, iS, iES, iFamily, iFlavor, iChiral, iE1, iE2, nBreakpoints, Piece, iPass
     INTEGER  :: FamilyCount(nTotalFamilies), SingleBreakpointNode(3), SingleFamilyNode(1)
-    INTEGER  :: nB1, nB2, i1, i2, s1, s2, nCandBrk, nFinBrk, iE_Lo, iE_Hi, iMid
+    INTEGER  :: nB1, nB2, i1, i2, s1, s2, nCandBrk, nFinBrk, iE_Lo, iE_Hi, iMid, ProbeStage
     LOGICAL  :: HasFlav, FoundRoot, FlavorOverflow, SingleBreakCap(3), Have1, Have2, Pick1, UseMatResp
+    LOGICAL  :: ProbeRightLimit, WriteToRef, SkipDnuCur
     REAL(DP) :: TotMuonResp, MuonChgFac, FlavorSourceWeight, MuonSrcW
     REAL(DP) :: MuonSrcRef, MuonSrcNext, MuonDiffStep, MuonCorr, MuonPropChg
     REAL(DP) :: CompSrc(3), Defect(3), ChargeParameter(3), GrpRes, GrpPopMeas, DnuFraction
-    REAL(DP) :: InvSlope, FlavorBound, ExchLo, ExchHi, BndTerm, Lambda(2), LambdaSlope(2), RefLambda(2)
+    REAL(DP) :: InvSlope, FlavorBound, ExchLo, ExchHi, BndTerm, Lambda(2), LambdaSlope(2), RefLambda(2), ProbeLambda(2)
     REAL(DP) :: CurExch, CurVal, NextCur, ExchDir, BreakpointExchange, LinCur, QuadCur, NextConstr, EndExch
-    REAL(DP) :: Val1, Val2, MidExch, MidCur, MuonSrcMid, MidConstr
+    REAL(DP) :: Val1, Val2, MidConstr, ProbeExch, ProbeCur, ProbeMuonSrc, ProbeConstr
     REAL(DP) :: UnbRef, UnbNext, RootFrac, NextExch, ExchW, ConstV, LinV, QuadV, SelExch, BefVal
     REAL(DP) :: SingleBreak(3), SingleVal(3), SingleSlope(4), SingleActiveSlope(1), SingleDeparture
 
@@ -4024,27 +4083,40 @@ CONTAINS
         IF ( FamilyCount(2) /= 2 * nE_G ) RETURN
       END IF
 
-      CALL ComputeSharedFamilySources &
-        ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, GroupHasFlavor(iGroup), &
-          PreserveIMDProd, HasAnyFlavScat, NumberWeights, CompSrc )
+      DO iPass = 1, 2
+        CALL ComputeSharedFamilySources &
+          ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, GroupHasFlavor(iGroup), &
+            PreserveIMDProd, HasAnyFlavScat, NumberWeights, CompSrc )
+        IF ( iPass == 2 ) THEN
+          IF ( TotMuonResp > Zero .AND. FamilyCount(2) > 0 ) THEN
+            MuonCorr        = ( TimeStep * CompSrc(2) - MuonChange ) / ( One + TotMuonResp )
+            MuonPropChg     = MuonChange + MuonCorr
+            FamilyChange(1) = FamilyChange(1) + TimeStep * CompSrc(1) + MuonResponse(2) * MuonCorr
+            FamilyChange(2) = FamilyChange(2) + MuonPropChg
+            FamilyChange(3) = FamilyChange(3) + TimeStep * CompSrc(3)
+          ELSE
+            FamilyChange = FamilyChange + TimeStep * CompSrc
+          END IF
+          EXIT
+        END IF
 
-      Defect     = -TimeStep * CompSrc
-      GrpRes     = Zero
-      GrpPopMeas = Zero
-      DO iLocal = 1, GroupSpeciesCount(iGroup)
-        iS = GroupSpecies(iLocal, iGroup)
-        iFamily = ( iS + 1 ) / 2
-        DO iES = (iS - 1) * nE_G + 1, iS * nE_G
-          Defect(iFamily) = Defect(iFamily) + Balanced_ChargeSign(iES) * NumberWeights(iES) * ConservedNumberChange(iES)
-          GrpRes     = GrpRes     + NumberWeights(iES) * ABS( NumberResidual(iES) )
-          GrpPopMeas = GrpPopMeas + NumberWeights(iES) * NumberFactor(iES) * Balanced_CapDnu(iES,iX)
+        Defect     = -TimeStep * CompSrc
+        GrpRes     = Zero
+        GrpPopMeas = Zero
+        DO iLocal = 1, GroupSpeciesCount(iGroup)
+          iS = GroupSpecies(iLocal, iGroup)
+          iFamily = ( iS + 1 ) / 2
+          DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+            Defect(iFamily) = Defect(iFamily) + Balanced_ChargeSign(iES) * NumberWeights(iES) * ConservedNumberChange(iES)
+            GrpRes     = GrpRes     + NumberWeights(iES) * ABS( NumberResidual(iES) )
+            GrpPopMeas = GrpPopMeas + NumberWeights(iES) * NumberFactor(iES) * Balanced_CapDnu(iES,iX)
+          END DO
         END DO
-      END DO
 
-      IF ( ALL( Defect == Zero ) .AND. .NOT. ANY( MuonResponse > Zero ) ) THEN
-        FamilyChange = FamilyChange + TimeStep * CompSrc
-        CYCLE
-      END IF
+        IF ( ALL( Defect == Zero ) .AND. .NOT. ANY( MuonResponse > Zero ) ) THEN
+          FamilyChange = FamilyChange + TimeStep * CompSrc
+          EXIT
+        END IF
 
       GrpRes = MAX( GrpRes, MAXVAL( ABS( Defect ) ) )
       DO iLocal = 1, GroupSpeciesCount(iGroup)
@@ -4134,317 +4206,354 @@ CONTAINS
         END DO
         IF ( ExchLo > ExchHi ) RETURN
 
-        CurExch = MAX( ExchLo, MIN( Zero, ExchHi ) )
-        CALL InvertFlavorChargePaths &
-          ( FamilyCount, Balanced_Breakpoint(:,:,iX), Balanced_ChargeValue(:,:,iX), Balanced_ChargeSlope(:,:,iX), &
-            MuonChgFac, CurExch, .TRUE., Lambda, LambdaSlope, Error )
-        IF ( Error /= 0 ) RETURN
-        CALL EvaluateFlavorDnu &
-          ( nES, FamilyCount, Balanced_FamilyNode(:,:,iX), DnuProposal, ProposalDeparture, &
-            Balanced_NodeDirection(:,iX), Balanced_ChargeSign, NumberWeights, Balanced_Chi(:,iX), Balanced_Dnu_0(:,iX), &
-            TimeStep, DnuMax, Lambda, Balanced_DnuRef(:,iX), MuonResponse(2) > Zero, MuonSrcRef )
-        CALL EvaluateFlavorCurrent &
-          ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, HasAnyFlavScat, &
-            DnuProposal, ProposalDeparture, DnuMax, Balanced_DnuRef(:,iX), Lambda, CurVal )
+        ! Single-call-site state machine evaluating InvertFlavorChargePaths,
+        ! EvaluateFlavorDnu, and EvaluateFlavorCurrent across all probe stages
+        ! (0: initial point, 1: piece-1 upper edge, 2: last finite breakpoint,
+        !  3: binary search midpoint, 4: bracket left edge, 5: bracket right edge).
+        CurExch         = MAX( ExchLo, MIN( Zero, ExchHi ) )
+        ProbeStage      = 0
+        ProbeExch       = CurExch
+        ProbeRightLimit = .TRUE.
+        WriteToRef      = .TRUE.
+        SkipDnuCur      = .FALSE.
+        FoundRoot       = .FALSE.
+        ConstV          = Zero
+        ExchDir         = One
+        iE_Lo           = 1
+        iE_Hi           = 2
+        nCandBrk        = 0
+        nFinBrk         = 0
 
-        IF ( MuonResponse(2) > Zero ) THEN
-          ConstV = CurExch - FlavorSourceWeight * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChange )
-        ELSE
-          ConstV = CurExch - TimeStep * CurVal
-        END IF
-        FoundRoot = ( ConstV == Zero )
-        IF ( FoundRoot ) ChargeParameter(1:2) = Lambda
-        ExchDir = MERGE( -One, One, ConstV > Zero )
-
-        IF ( .NOT. FoundRoot ) THEN
-          EndExch = MERGE( ExchLo, ExchHi, ExchDir < Zero )
-          nB1     = 2 * FamilyCount(1) + 1
-          nB2     = 2 * FamilyCount(2) + 1
-          IF ( ExchDir > Zero ) THEN
-            i1 = 1
-            s1 = 1
-            i2 = nB2
-            s2 = -1
-          ELSE
-            i1 = nB1
-            s1 = -1
-            i2 = 1
-            s2 = 1
-          END IF
-
-          ! Merge the two monotone family breakpoint lists in O(nE_G) strictly inside (CurExch, EndExch).
-          nCandBrk                  = 1
-          Balanced_FlavorBreakpoints(1,iX)   = CurExch
-          DO
-            Have1 = .FALSE.
-            DO WHILE ( i1 >= 1 .AND. i1 <= nB1 )
-              Val1 = Balanced_ChargeValue(i1,1,iX)
-              IF ( ExchDir > Zero ) THEN
-                IF ( Val1 <= CurExch ) THEN
-                  i1 = i1 + s1
-                ELSE IF ( Val1 < EndExch ) THEN
-                  Have1 = .TRUE.
-                  EXIT
-                ELSE
-                  i1 = nB1 + 1
-                END IF
-              ELSE
-                IF ( Val1 >= CurExch ) THEN
-                  i1 = i1 + s1
-                ELSE IF ( Val1 > EndExch ) THEN
-                  Have1 = .TRUE.
-                  EXIT
-                ELSE
-                  i1 = 0
-                END IF
-              END IF
-            END DO
-
-            Have2 = .FALSE.
-            DO WHILE ( i2 >= 1 .AND. i2 <= nB2 )
-              Val2 = -MuonChgFac * Balanced_ChargeValue(i2,2,iX)
-              IF ( ExchDir > Zero ) THEN
-                IF ( Val2 <= CurExch ) THEN
-                  i2 = i2 + s2
-                ELSE IF ( Val2 < EndExch ) THEN
-                  Have2 = .TRUE.
-                  EXIT
-                ELSE
-                  i2 = 0
-                END IF
-              ELSE
-                IF ( Val2 >= CurExch ) THEN
-                  i2 = i2 + s2
-                ELSE IF ( Val2 > EndExch ) THEN
-                  Have2 = .TRUE.
-                  EXIT
-                ELSE
-                  i2 = nB2 + 1
-                END IF
-              END IF
-            END DO
-
-            IF ( .NOT. Have1 .AND. .NOT. Have2 ) EXIT
-            IF ( Have1 .AND. Have2 ) THEN
-              Pick1 = MERGE( Val1 <= Val2, Val1 >= Val2, ExchDir > Zero )
-            ELSE
-              Pick1 = Have1
-            END IF
-            IF ( Pick1 ) THEN
-              BreakpointExchange = Val1
-              i1      = i1 + s1
-            ELSE
-              BreakpointExchange = Val2
-              i2      = i2 + s2
-            END IF
-            IF ( ( ExchDir > Zero .AND. BreakpointExchange > Balanced_FlavorBreakpoints(nCandBrk,iX) ) &
-                 .OR. ( ExchDir < Zero .AND. BreakpointExchange < Balanced_FlavorBreakpoints(nCandBrk,iX) ) ) THEN
-              nCandBrk                      = nCandBrk + 1
-              Balanced_FlavorBreakpoints(nCandBrk,iX) = BreakpointExchange
-            END IF
-          END DO
-          IF ( ( ExchDir > Zero .AND. EndExch > Balanced_FlavorBreakpoints(nCandBrk,iX) ) &
-               .OR. ( ExchDir < Zero .AND. EndExch < Balanced_FlavorBreakpoints(nCandBrk,iX) ) ) THEN
-            nCandBrk                      = nCandBrk + 1
-            Balanced_FlavorBreakpoints(nCandBrk,iX) = EndExch
-          END IF
-
-          Error = 2
-          IF ( nCandBrk < 2 ) RETURN
-
-          ! Locate the unique bracketed piece [iE_Lo, iE_Hi] using fast-path piece 1
-          ! followed by O(log nE_G) monotone binary search.
-          iE_Lo      = 1
-          iE_Hi      = 2
-          NextExch = Balanced_FlavorBreakpoints(2,iX)
+        DO
           CALL InvertFlavorChargePaths &
             ( FamilyCount, Balanced_Breakpoint(:,:,iX), Balanced_ChargeValue(:,:,iX), Balanced_ChargeSlope(:,:,iX), &
-              MuonChgFac, NextExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error )
+              MuonChgFac, ProbeExch, ProbeRightLimit, ProbeLambda, LambdaSlope, Error )
           IF ( Error /= 0 ) RETURN
-          CALL EvaluateFlavorDnu &
-            ( nES, FamilyCount, Balanced_FamilyNode(:,:,iX), DnuProposal, ProposalDeparture, &
-              Balanced_NodeDirection(:,iX), Balanced_ChargeSign, NumberWeights, Balanced_Chi(:,iX), Balanced_Dnu_0(:,iX), &
-              TimeStep, DnuMax, Lambda, Balanced_DnuNext(:,iX), MuonResponse(2) > Zero, MuonSrcNext )
-          CALL EvaluateFlavorCurrent &
-            ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, HasAnyFlavScat, &
-              DnuProposal, ProposalDeparture, DnuMax, Balanced_DnuNext(:,iX), Lambda, NextCur )
-          IF ( MuonResponse(2) > Zero ) THEN
-            NextConstr = ExchDir * ( NextExch - FlavorSourceWeight * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext - MuonChange ) )
-          ELSE
-            NextConstr = ExchDir * ( NextExch - TimeStep * NextCur )
-          END IF
-          Error = 2
-          IF ( .NOT. IsFiniteDP( NextConstr ) ) RETURN
 
-          IF ( NextConstr < Zero ) THEN
-            IF ( nCandBrk == 2 ) THEN
-              FoundRoot = .FALSE.
-            ELSE
-              nFinBrk = nCandBrk
-              IF ( ABS( Balanced_FlavorBreakpoints(nCandBrk,iX) ) == HUGE( One ) .AND. nCandBrk >= 3 ) nFinBrk = nCandBrk - 1
-
-              IF ( nFinBrk > 2 ) THEN
-                MidExch = Balanced_FlavorBreakpoints(nFinBrk,iX)
-                CALL InvertFlavorChargePaths &
-                  ( FamilyCount, Balanced_Breakpoint(:,:,iX), Balanced_ChargeValue(:,:,iX), Balanced_ChargeSlope(:,:,iX), &
-                    MuonChgFac, MidExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error )
-                IF ( Error /= 0 ) RETURN
-                CALL EvaluateFlavorDnu &
-                  ( nES, FamilyCount, Balanced_FamilyNode(:,:,iX), DnuProposal, ProposalDeparture, &
-                    Balanced_NodeDirection(:,iX), Balanced_ChargeSign, NumberWeights, Balanced_Chi(:,iX), &
-                      Balanced_Dnu_0(:,iX), &
-                    TimeStep, DnuMax, Lambda, Balanced_DnuNext(:,iX), MuonResponse(2) > Zero, MuonSrcMid )
-                CALL EvaluateFlavorCurrent &
-                  ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, HasAnyFlavScat, &
-                    DnuProposal, ProposalDeparture, DnuMax, Balanced_DnuNext(:,iX), Lambda, MidCur )
-                IF ( MuonResponse(2) > Zero ) THEN
-                  MidConstr = ExchDir * ( MidExch - FlavorSourceWeight * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid &
-                    - MuonChange ) )
-                ELSE
-                  MidConstr = ExchDir * ( MidExch - TimeStep * MidCur )
-                END IF
-                Error = 2
-                IF ( .NOT. IsFiniteDP( MidConstr ) ) RETURN
-              ELSE
-                MidConstr = NextConstr
-              END IF
-
-              IF ( MidConstr >= Zero ) THEN
-                iE_Lo = 2
-                iE_Hi = nFinBrk
-                DO WHILE ( iE_Hi - iE_Lo > 1 )
-                  iMid    = ( iE_Lo + iE_Hi ) / 2
-                  MidExch = Balanced_FlavorBreakpoints(iMid,iX)
-                  CALL InvertFlavorChargePaths &
-                    ( FamilyCount, Balanced_Breakpoint(:,:,iX), Balanced_ChargeValue(:,:,iX), Balanced_ChargeSlope(:,:,iX), &
-                      MuonChgFac, MidExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error )
-                  IF ( Error /= 0 ) RETURN
-                  CALL EvaluateFlavorDnu &
-                    ( nES, FamilyCount, Balanced_FamilyNode(:,:,iX), DnuProposal, ProposalDeparture, &
-                      Balanced_NodeDirection(:,iX), Balanced_ChargeSign, NumberWeights, Balanced_Chi(:,iX), &
-                        Balanced_Dnu_0(:,iX), &
-                      TimeStep, DnuMax, Lambda, Balanced_DnuNext(:,iX), MuonResponse(2) > Zero, MuonSrcMid )
-                  CALL EvaluateFlavorCurrent &
-                    ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, HasAnyFlavScat, &
-                      DnuProposal, ProposalDeparture, DnuMax, Balanced_DnuNext(:,iX), Lambda, MidCur )
-                  IF ( MuonResponse(2) > Zero ) THEN
-                    MidConstr = ExchDir * ( MidExch - FlavorSourceWeight * TimeStep * MidCur - MuonSrcW * ( MuonSrcMid &
-                      - MuonChange ) )
-                  ELSE
-                    MidConstr = ExchDir * ( MidExch - TimeStep * MidCur )
-                  END IF
-                  Error = 2
-                  IF ( .NOT. IsFiniteDP( MidConstr ) ) RETURN
-                  IF ( MidConstr >= Zero ) THEN
-                    iE_Hi = iMid
-                  ELSE
-                    iE_Lo = iMid
-                  END IF
-                END DO
-                FoundRoot = .TRUE.
-              ELSE IF ( nFinBrk < nCandBrk ) THEN
-                iE_Lo       = nFinBrk
-                iE_Hi       = nCandBrk
-                FoundRoot = .TRUE.
-              ELSE
-                FoundRoot = .FALSE.
-              END IF
-            END IF
-          ELSE
-            FoundRoot = .TRUE.
+          IF ( .NOT. SkipDnuCur ) THEN
+            CALL EvaluateFlavorDnu &
+              ( nES, FamilyCount, Balanced_FamilyNode(:,:,iX), DnuProposal, ProposalDeparture, &
+                Balanced_NodeDirection(:,iX), Balanced_ChargeSign, NumberWeights, Balanced_Chi(:,iX), Balanced_Dnu_0(:,iX), &
+                TimeStep, DnuMax, ProbeLambda, Balanced_DnuNext(:,iX), MuonResponse(2) > Zero, ProbeMuonSrc )
+            IF ( WriteToRef ) Balanced_DnuRef(:,iX) = Balanced_DnuNext(:,iX)
+            CALL EvaluateFlavorCurrent &
+              ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, HasAnyFlavScat, &
+                DnuProposal, ProposalDeparture, DnuMax, Balanced_DnuNext(:,iX), ProbeLambda, ProbeCur )
           END IF
 
-          IF ( FoundRoot ) THEN
-            CurExch  = Balanced_FlavorBreakpoints(iE_Lo,iX)
-            NextExch = Balanced_FlavorBreakpoints(iE_Hi,iX)
-            CALL InvertFlavorChargePaths &
-              ( FamilyCount, Balanced_Breakpoint(:,:,iX), Balanced_ChargeValue(:,:,iX), Balanced_ChargeSlope(:,:,iX), &
-                MuonChgFac, CurExch, ( ExchDir > Zero ), RefLambda, LambdaSlope, Error )
-            IF ( Error /= 0 ) RETURN
-            IF ( iE_Lo > 1 ) THEN
-              CALL EvaluateFlavorDnu &
-                ( nES, FamilyCount, Balanced_FamilyNode(:,:,iX), DnuProposal, ProposalDeparture, &
-                  Balanced_NodeDirection(:,iX), Balanced_ChargeSign, NumberWeights, Balanced_Chi(:,iX), &
-                    Balanced_Dnu_0(:,iX), &
-                  TimeStep, DnuMax, RefLambda, Balanced_DnuRef(:,iX), MuonResponse(2) > Zero, MuonSrcRef )
-              CALL EvaluateFlavorCurrent &
-                ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, HasAnyFlavScat, &
-                  DnuProposal, ProposalDeparture, DnuMax, Balanced_DnuRef(:,iX), RefLambda, CurVal )
-              CALL InvertFlavorChargePaths &
-                ( FamilyCount, Balanced_Breakpoint(:,:,iX), Balanced_ChargeValue(:,:,iX), Balanced_ChargeSlope(:,:,iX), &
-                  MuonChgFac, NextExch, ( ExchDir > Zero ), Lambda, LambdaSlope, Error )
-              IF ( Error /= 0 ) RETURN
-              CALL EvaluateFlavorDnu &
-                ( nES, FamilyCount, Balanced_FamilyNode(:,:,iX), DnuProposal, ProposalDeparture, &
-                  Balanced_NodeDirection(:,iX), Balanced_ChargeSign, NumberWeights, Balanced_Chi(:,iX), &
-                    Balanced_Dnu_0(:,iX), &
-                  TimeStep, DnuMax, Lambda, Balanced_DnuNext(:,iX), MuonResponse(2) > Zero, MuonSrcNext )
-              CALL EvaluateFlavorCurrent &
-                ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, HasAnyFlavScat, &
-                  DnuProposal, ProposalDeparture, DnuMax, Balanced_DnuNext(:,iX), Lambda, NextCur )
-            END IF
-
-            Balanced_DnuDelta(:,iX) = Zero
-            DO iFamily = 1, 2
-              DO iLocal = 1, FamilyCount(iFamily)
-                iES    = Balanced_FamilyNode(iLocal,iFamily,iX)
-                UnbRef  = DnuProposal(iES) + Balanced_NodeDirection(iES,iX) * RefLambda(iFamily)
-                UnbNext = DnuProposal(iES) + Balanced_NodeDirection(iES,iX) * Lambda(iFamily)
-                Balanced_DnuDelta(iES,iX) = Balanced_DnuNext(iES,iX) - Balanced_DnuRef(iES,iX)
-                IF ( UnbRef >= Zero .AND. UnbRef <= DnuMax .AND. UnbNext >= Zero .AND. UnbNext <= DnuMax ) &
-                  Balanced_DnuDelta(iES,iX) = Balanced_NodeDirection(iES,iX) * ( Lambda(iFamily) - RefLambda(iFamily) )
-              END DO
-            END DO
-
-            CALL EvaluateFlavorFinitePolynomial &
-              ( iX, iGroup, nE_G, Enabled, SpeciesGroup, HasAnyFlavScat, &
-                Balanced_DnuRef(:,iX), Balanced_DnuDelta(:,iX), LinCur, QuadCur )
-
-            ExchW        = NextExch - CurExch
-            MuonDiffStep = Zero
+          IF ( ProbeStage == 0 ) THEN
+            RefLambda  = ProbeLambda
+            CurVal     = ProbeCur
+            MuonSrcRef = ProbeMuonSrc
             IF ( MuonResponse(2) > Zero ) THEN
-              DO iLocal = 1, FamilyCount(2)
-                iES    = Balanced_FamilyNode(iLocal,2,iX)
-                UnbRef  = DnuProposal(iES) + Balanced_NodeDirection(iES,iX) * RefLambda(2)
-                UnbNext = DnuProposal(iES) + Balanced_NodeDirection(iES,iX) * Lambda(2)
-                BefVal  = MAX( Zero, UnbNext ) - MAX( Zero, UnbRef )
-                IF ( UnbRef >= Zero .AND. UnbNext >= Zero ) &
-                  BefVal = Balanced_NodeDirection(iES,iX) * ( Lambda(2) - RefLambda(2) )
-                MuonDiffStep = MuonDiffStep + Balanced_ChargeSign(iES) * NumberWeights(iES) * NumberFactor(iES) * BefVal
-              END DO
-              ConstV     = ExchDir * ( CurExch - FlavorSourceWeight * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChange ) )
-              LinV       = ExchDir * FlavorSourceWeight * ( ExchW - TimeStep * LinCur ) &
-                         - ExchDir * ( FlavorSourceWeight * MuonResponse(2) ) * MuonDiffStep
-              QuadV      = -ExchDir * FlavorSourceWeight * TimeStep * QuadCur
-              NextConstr = ExchDir * ( NextExch - FlavorSourceWeight * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext &
-                - MuonChange ) )
+              ConstV = CurExch - FlavorSourceWeight * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChange )
             ELSE
-              ConstV     = ExchDir * ( CurExch - TimeStep * CurVal )
-              LinV       = ExchDir * ( ExchW - TimeStep * LinCur )
-              QuadV      = -ExchDir * TimeStep * QuadCur
-              NextConstr = ExchDir * ( NextExch - TimeStep * NextCur )
+              ConstV = CurExch - TimeStep * CurVal
+            END IF
+            FoundRoot = ( ConstV == Zero )
+            IF ( FoundRoot ) THEN
+              ChargeParameter(1:2) = ProbeLambda
+              EXIT
+            END IF
+            ExchDir = MERGE( -One, One, ConstV > Zero )
+            EndExch = MERGE( ExchLo, ExchHi, ExchDir < Zero )
+            nB1     = 2 * FamilyCount(1) + 1
+            nB2     = 2 * FamilyCount(2) + 1
+            IF ( ExchDir > Zero ) THEN
+              i1 = 1
+              s1 = 1
+              i2 = nB2
+              s2 = -1
+            ELSE
+              i1 = nB1
+              s1 = -1
+              i2 = 1
+              s2 = 1
+            END IF
+
+            ! Merge the two monotone family breakpoint lists in O(nE_G) strictly inside (CurExch, EndExch).
+            nCandBrk                         = 1
+            Balanced_FlavorBreakpoints(1,iX) = CurExch
+            DO
+              Have1 = .FALSE.
+              DO WHILE ( i1 >= 1 .AND. i1 <= nB1 )
+                Val1 = Balanced_ChargeValue(i1,1,iX)
+                IF ( ExchDir > Zero ) THEN
+                  IF ( Val1 <= CurExch ) THEN
+                    i1 = i1 + s1
+                  ELSE IF ( Val1 < EndExch ) THEN
+                    Have1 = .TRUE.
+                    EXIT
+                  ELSE
+                    i1 = nB1 + 1
+                  END IF
+                ELSE
+                  IF ( Val1 >= CurExch ) THEN
+                    i1 = i1 + s1
+                  ELSE IF ( Val1 > EndExch ) THEN
+                    Have1 = .TRUE.
+                    EXIT
+                  ELSE
+                    i1 = 0
+                  END IF
+                END IF
+              END DO
+
+              Have2 = .FALSE.
+              DO WHILE ( i2 >= 1 .AND. i2 <= nB2 )
+                Val2 = -MuonChgFac * Balanced_ChargeValue(i2,2,iX)
+                IF ( ExchDir > Zero ) THEN
+                  IF ( Val2 <= CurExch ) THEN
+                    i2 = i2 + s2
+                  ELSE IF ( Val2 < EndExch ) THEN
+                    Have2 = .TRUE.
+                    EXIT
+                  ELSE
+                    i2 = 0
+                  END IF
+                ELSE
+                  IF ( Val2 >= CurExch ) THEN
+                    i2 = i2 + s2
+                  ELSE IF ( Val2 > EndExch ) THEN
+                    Have2 = .TRUE.
+                    EXIT
+                  ELSE
+                    i2 = nB2 + 1
+                  END IF
+                END IF
+              END DO
+
+              IF ( .NOT. Have1 .AND. .NOT. Have2 ) EXIT
+              IF ( Have1 .AND. Have2 ) THEN
+                Pick1 = MERGE( Val1 <= Val2, Val1 >= Val2, ExchDir > Zero )
+              ELSE
+                Pick1 = Have1
+              END IF
+              IF ( Pick1 ) THEN
+                BreakpointExchange = Val1
+                i1 = i1 + s1
+              ELSE
+                BreakpointExchange = Val2
+                i2 = i2 + s2
+              END IF
+              IF ( ( ExchDir > Zero .AND. BreakpointExchange > Balanced_FlavorBreakpoints(nCandBrk,iX) ) &
+                   .OR. ( ExchDir < Zero .AND. BreakpointExchange < Balanced_FlavorBreakpoints(nCandBrk,iX) ) ) THEN
+                nCandBrk                                = nCandBrk + 1
+                Balanced_FlavorBreakpoints(nCandBrk,iX) = BreakpointExchange
+              END IF
+            END DO
+            IF ( ( ExchDir > Zero .AND. EndExch > Balanced_FlavorBreakpoints(nCandBrk,iX) ) &
+                 .OR. ( ExchDir < Zero .AND. EndExch < Balanced_FlavorBreakpoints(nCandBrk,iX) ) ) THEN
+              nCandBrk                                = nCandBrk + 1
+              Balanced_FlavorBreakpoints(nCandBrk,iX) = EndExch
             END IF
 
             Error = 2
-            IF ( .NOT. IsFiniteDP( ConstV ) .OR. .NOT. IsFiniteDP( LinV ) &
-                 .OR. .NOT. IsFiniteDP( QuadV ) .OR. .NOT. IsFiniteDP( NextConstr ) ) RETURN
-            IF ( ConstV > Zero .OR. LinV <= Zero ) RETURN
-            IF ( NextConstr < Zero ) THEN
-              FoundRoot = .FALSE.
+            IF ( nCandBrk < 2 ) RETURN
+
+            iE_Lo           = 1
+            iE_Hi           = 2
+            ProbeStage      = 1
+            ProbeExch       = Balanced_FlavorBreakpoints(2,iX)
+            ProbeRightLimit = ( ExchDir > Zero )
+            WriteToRef      = .FALSE.
+            SkipDnuCur      = .FALSE.
+          ELSE IF ( ProbeStage == 1 ) THEN
+            Lambda      = ProbeLambda
+            NextCur     = ProbeCur
+            MuonSrcNext = ProbeMuonSrc
+            IF ( MuonResponse(2) > Zero ) THEN
+              ProbeConstr = ExchDir * ( ProbeExch - FlavorSourceWeight * TimeStep * ProbeCur &
+                            - MuonSrcW * ( ProbeMuonSrc - MuonChange ) )
             ELSE
-              IF ( NextConstr == Zero ) THEN
-                RootFrac = One
-              ELSE
-                CALL SolveMonotoneChargeQuadratic( ConstV, LinV, QuadV, RootFrac, Error )
-                IF ( Error /= 0 ) RETURN
-              END IF
-              SelExch = CurExch + RootFrac * ExchW
-              CALL InvertFlavorChargePaths &
-                ( FamilyCount, Balanced_Breakpoint(:,:,iX), Balanced_ChargeValue(:,:,iX), Balanced_ChargeSlope(:,:,iX), &
-                  MuonChgFac, SelExch, .TRUE., Lambda, LambdaSlope, Error )
-              IF ( Error /= 0 ) RETURN
-              ChargeParameter(1:2) = Lambda
+              ProbeConstr = ExchDir * ( ProbeExch - TimeStep * ProbeCur )
             END IF
+            Error = 2
+            IF ( .NOT. IsFiniteDP( ProbeConstr ) ) RETURN
+            NextConstr = ProbeConstr
+            IF ( NextConstr >= Zero ) THEN
+              FoundRoot       = .TRUE.
+              ProbeStage      = 4
+              ProbeExch       = Balanced_FlavorBreakpoints(1,iX)
+              ProbeRightLimit = ( ExchDir > Zero )
+              WriteToRef      = .TRUE.
+              SkipDnuCur      = .TRUE.
+            ELSE IF ( nCandBrk == 2 ) THEN
+              FoundRoot = .FALSE.
+              EXIT
+            ELSE
+              nFinBrk = nCandBrk
+              IF ( ABS( Balanced_FlavorBreakpoints(nCandBrk,iX) ) == HUGE( One ) .AND. nCandBrk >= 3 ) &
+                nFinBrk = nCandBrk - 1
+              IF ( nFinBrk > 2 ) THEN
+                ProbeStage      = 2
+                ProbeExch       = Balanced_FlavorBreakpoints(nFinBrk,iX)
+                ProbeRightLimit = ( ExchDir > Zero )
+                WriteToRef      = .FALSE.
+                SkipDnuCur      = .FALSE.
+              ELSE IF ( nFinBrk < nCandBrk ) THEN
+                iE_Lo           = nFinBrk
+                iE_Hi           = nCandBrk
+                FoundRoot       = .TRUE.
+                ProbeStage      = 4
+                ProbeExch       = Balanced_FlavorBreakpoints(iE_Lo,iX)
+                ProbeRightLimit = ( ExchDir > Zero )
+                WriteToRef      = .TRUE.
+                SkipDnuCur      = .FALSE.
+              ELSE
+                FoundRoot = .FALSE.
+                EXIT
+              END IF
+            END IF
+          ELSE IF ( ProbeStage == 2 ) THEN
+            IF ( MuonResponse(2) > Zero ) THEN
+              MidConstr = ExchDir * ( ProbeExch - FlavorSourceWeight * TimeStep * ProbeCur &
+                          - MuonSrcW * ( ProbeMuonSrc - MuonChange ) )
+            ELSE
+              MidConstr = ExchDir * ( ProbeExch - TimeStep * ProbeCur )
+            END IF
+            Error = 2
+            IF ( .NOT. IsFiniteDP( MidConstr ) ) RETURN
+            IF ( MidConstr >= Zero ) THEN
+              iE_Lo = 2
+              iE_Hi = nFinBrk
+              IF ( iE_Hi - iE_Lo > 1 ) THEN
+                iMid            = ( iE_Lo + iE_Hi ) / 2
+                ProbeStage      = 3
+                ProbeExch       = Balanced_FlavorBreakpoints(iMid,iX)
+                ProbeRightLimit = ( ExchDir > Zero )
+                WriteToRef      = .FALSE.
+                SkipDnuCur      = .FALSE.
+              ELSE
+                FoundRoot       = .TRUE.
+                ProbeStage      = 4
+                ProbeExch       = Balanced_FlavorBreakpoints(iE_Lo,iX)
+                ProbeRightLimit = ( ExchDir > Zero )
+                WriteToRef      = .TRUE.
+                SkipDnuCur      = .FALSE.
+              END IF
+            ELSE IF ( nFinBrk < nCandBrk ) THEN
+              iE_Lo           = nFinBrk
+              iE_Hi           = nCandBrk
+              FoundRoot       = .TRUE.
+              ProbeStage      = 4
+              ProbeExch       = Balanced_FlavorBreakpoints(iE_Lo,iX)
+              ProbeRightLimit = ( ExchDir > Zero )
+              WriteToRef      = .TRUE.
+              SkipDnuCur      = .FALSE.
+            ELSE
+              FoundRoot = .FALSE.
+              EXIT
+            END IF
+          ELSE IF ( ProbeStage == 3 ) THEN
+            IF ( MuonResponse(2) > Zero ) THEN
+              MidConstr = ExchDir * ( ProbeExch - FlavorSourceWeight * TimeStep * ProbeCur &
+                          - MuonSrcW * ( ProbeMuonSrc - MuonChange ) )
+            ELSE
+              MidConstr = ExchDir * ( ProbeExch - TimeStep * ProbeCur )
+            END IF
+            Error = 2
+            IF ( .NOT. IsFiniteDP( MidConstr ) ) RETURN
+            IF ( MidConstr >= Zero ) THEN
+              iE_Hi = iMid
+            ELSE
+              iE_Lo = iMid
+            END IF
+            IF ( iE_Hi - iE_Lo > 1 ) THEN
+              iMid      = ( iE_Lo + iE_Hi ) / 2
+              ProbeExch = Balanced_FlavorBreakpoints(iMid,iX)
+            ELSE
+              FoundRoot       = .TRUE.
+              ProbeStage      = 4
+              ProbeExch       = Balanced_FlavorBreakpoints(iE_Lo,iX)
+              ProbeRightLimit = ( ExchDir > Zero )
+              WriteToRef      = .TRUE.
+              SkipDnuCur      = .FALSE.
+            END IF
+          ELSE IF ( ProbeStage == 4 ) THEN
+            RefLambda = ProbeLambda
+            CurExch   = Balanced_FlavorBreakpoints(iE_Lo,iX)
+            NextExch  = Balanced_FlavorBreakpoints(iE_Hi,iX)
+            IF ( SkipDnuCur ) THEN
+              EXIT
+            ELSE
+              CurVal          = ProbeCur
+              MuonSrcRef      = ProbeMuonSrc
+              ProbeStage      = 5
+              ProbeExch       = NextExch
+              ProbeRightLimit = ( ExchDir > Zero )
+              WriteToRef      = .FALSE.
+              SkipDnuCur      = .FALSE.
+            END IF
+          ELSE
+            Lambda      = ProbeLambda
+            NextCur     = ProbeCur
+            MuonSrcNext = ProbeMuonSrc
+            EXIT
+          END IF
+        END DO
+
+        IF ( FoundRoot .AND. ConstV /= Zero ) THEN
+          Balanced_DnuDelta(:,iX) = Zero
+          DO iFamily = 1, 2
+            DO iLocal = 1, FamilyCount(iFamily)
+              iES     = Balanced_FamilyNode(iLocal,iFamily,iX)
+              UnbRef  = DnuProposal(iES) + Balanced_NodeDirection(iES,iX) * RefLambda(iFamily)
+              UnbNext = DnuProposal(iES) + Balanced_NodeDirection(iES,iX) * Lambda(iFamily)
+              Balanced_DnuDelta(iES,iX) = Balanced_DnuNext(iES,iX) - Balanced_DnuRef(iES,iX)
+              IF ( UnbRef >= Zero .AND. UnbRef <= DnuMax .AND. UnbNext >= Zero .AND. UnbNext <= DnuMax ) &
+                Balanced_DnuDelta(iES,iX) = Balanced_NodeDirection(iES,iX) * ( Lambda(iFamily) - RefLambda(iFamily) )
+            END DO
+          END DO
+
+          CALL EvaluateFlavorFinitePolynomial &
+            ( iX, iGroup, nE_G, Enabled, SpeciesGroup, HasAnyFlavScat, &
+              Balanced_DnuRef(:,iX), Balanced_DnuDelta(:,iX), LinCur, QuadCur )
+
+          ExchW        = NextExch - CurExch
+          MuonDiffStep = Zero
+          IF ( MuonResponse(2) > Zero ) THEN
+            DO iLocal = 1, FamilyCount(2)
+              iES     = Balanced_FamilyNode(iLocal,2,iX)
+              UnbRef  = DnuProposal(iES) + Balanced_NodeDirection(iES,iX) * RefLambda(2)
+              UnbNext = DnuProposal(iES) + Balanced_NodeDirection(iES,iX) * Lambda(2)
+              BefVal  = MAX( Zero, UnbNext ) - MAX( Zero, UnbRef )
+              IF ( UnbRef >= Zero .AND. UnbNext >= Zero ) &
+                BefVal = Balanced_NodeDirection(iES,iX) * ( Lambda(2) - RefLambda(2) )
+              MuonDiffStep = MuonDiffStep + Balanced_ChargeSign(iES) * NumberWeights(iES) * NumberFactor(iES) * BefVal
+            END DO
+            ConstV     = ExchDir * ( CurExch - FlavorSourceWeight * TimeStep * CurVal - MuonSrcW * ( MuonSrcRef - MuonChange ) )
+            LinV       = ExchDir * FlavorSourceWeight * ( ExchW - TimeStep * LinCur ) &
+                       - ExchDir * ( FlavorSourceWeight * MuonResponse(2) ) * MuonDiffStep
+            QuadV      = -ExchDir * FlavorSourceWeight * TimeStep * QuadCur
+            NextConstr = ExchDir * ( NextExch - FlavorSourceWeight * TimeStep * NextCur - MuonSrcW * ( MuonSrcNext &
+              - MuonChange ) )
+          ELSE
+            ConstV     = ExchDir * ( CurExch - TimeStep * CurVal )
+            LinV       = ExchDir * ( ExchW - TimeStep * LinCur )
+            QuadV      = -ExchDir * TimeStep * QuadCur
+            NextConstr = ExchDir * ( NextExch - TimeStep * NextCur )
+          END IF
+
+          Error = 2
+          IF ( .NOT. IsFiniteDP( ConstV ) .OR. .NOT. IsFiniteDP( LinV ) &
+               .OR. .NOT. IsFiniteDP( QuadV ) .OR. .NOT. IsFiniteDP( NextConstr ) ) RETURN
+          IF ( ConstV > Zero .OR. LinV <= Zero ) RETURN
+          IF ( NextConstr < Zero ) THEN
+            FoundRoot = .FALSE.
+          ELSE
+            IF ( NextConstr == Zero ) THEN
+              RootFrac = One
+            ELSE
+              CALL SolveMonotoneChargeQuadratic( ConstV, LinV, QuadV, RootFrac, Error )
+              IF ( Error /= 0 ) RETURN
+            END IF
+            SelExch = CurExch + RootFrac * ExchW
+            CALL InvertFlavorChargePaths &
+              ( FamilyCount, Balanced_Breakpoint(:,:,iX), Balanced_ChargeValue(:,:,iX), Balanced_ChargeSlope(:,:,iX), &
+                MuonChgFac, SelExch, .TRUE., Lambda, LambdaSlope, Error )
+            IF ( Error /= 0 ) RETURN
+            ChargeParameter(1:2) = Lambda
           END IF
         END IF
         Error = 2
@@ -4464,32 +4573,20 @@ CONTAINS
           END IF
         END IF
         DO iLocal = 1, FamilyCount(iFamily)
-          iES                       = Balanced_FamilyNode(iLocal,iFamily,iX)
-          DnuCorrection(iES) = Balanced_NodeDirection(iES,iX) * ChargeParameter(iFamily)
+          iES                        = Balanced_FamilyNode(iLocal,iFamily,iX)
+          DnuCorrection(iES)         = Balanced_NodeDirection(iES,iX) * ChargeParameter(iFamily)
           BefVal                     = DnuProposal(iES) + DnuCorrection(iES)
           IF ( BefVal < Zero ) THEN
             DnuCorrection(iES) = -DnuProposal(iES)
-            BefVal                     = Zero
+            BefVal             = Zero
           END IF
-          Balanced_CapDnu(iES,iX) = MIN( DnuMax, BefVal )
+          Balanced_CapDnu(iES,iX)       = MIN( DnuMax, BefVal )
           Balanced_CapDeparture(iES,iX) = ProposalDeparture(iES) + DnuCorrection(iES)
           IF ( BefVal >= DnuMax ) Balanced_CapDeparture(iES,iX) = DnuMax - Balanced_Dnu_0(iES,iX)
           IF ( BefVal == Zero )   Balanced_CapDeparture(iES,iX) = -Balanced_Dnu_0(iES,iX)
         END DO
       END DO
-
-      CALL ComputeSharedFamilySources &
-        ( iX, iGroup, nE_G, nES, Enabled, SpeciesGroup, GroupHasFlavor(iGroup), &
-          PreserveIMDProd, HasAnyFlavScat, NumberWeights, CompSrc )
-      IF ( TotMuonResp > Zero .AND. FamilyCount(2) > 0 ) THEN
-        MuonCorr        = ( TimeStep * CompSrc(2) - MuonChange ) / ( One + TotMuonResp )
-        MuonPropChg     = MuonChange + MuonCorr
-        FamilyChange(1) = FamilyChange(1) + TimeStep * CompSrc(1) + MuonResponse(2) * MuonCorr
-        FamilyChange(2) = FamilyChange(2) + MuonPropChg
-        FamilyChange(3) = FamilyChange(3) + TimeStep * CompSrc(3)
-      ELSE
-        FamilyChange = FamilyChange + TimeStep * CompSrc
-      END IF
+      END DO ! iPass = 1, 2
     END DO
 
     ! 2. Reaction-free (EmAb-only) species node by node
@@ -5288,10 +5385,12 @@ CONTAINS
     INTEGER,  INTENT(out)   :: Error
 
     INTEGER  :: iES, iS, iField, iCol, iFP, iFirst, iLast, HistoryIndex, RecIters
+    LOGICAL  :: UseRawState
     REAL(DP) :: SpeciesDenominator, ImpProdScale, MomScale, MomNorm, CoefficientFraction, MapT
     REAL(DP) :: RowMax, RowTerm, RowSumSq, AlphaCol
 
-    Error = 0
+    Error       = 0
+    UseRawState = .FALSE.
 
     IF ( nHistory == Balanced_nHistory ) THEN
       DO iCol = 1, Balanced_nHistory - 1
@@ -5313,122 +5412,104 @@ CONTAINS
       DO iFP = 1, Balanced_nVariables
         Balanced_State(iFP,iX) = Balanced_MapValue(iFP,iX)
       END DO
-      IF ( .NOT. RawAlreadyDecoded ) THEN
-        PhysT = TemperatureGuess
-        CALL DecodeConservedState &
-          ( iX, nE_G, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
-            Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, .TRUE., &
-            PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandidateLimitingMoments, RecIters, Error )
-        WorkCounts(iWork_RecoverySteps) = WorkCounts(iWork_RecoverySteps) + RecIters
-        IF ( Error == 0 ) THEN
-          SelectedT    = PhysT
-          HasSelectedT = .TRUE.
-        END IF
-      END IF
-      RETURN
+      UseRawState = .TRUE.
     END IF
 
-    DO iFP = 1, Balanced_nVariables
-      Balanced_RowScale(iFP,iX) = Zero
-    END DO
-    DO iS = 1, nSpecies
-      iFirst = ( iS - 1 ) * nE_G + 1
-      iLast  = iS * nE_G
-      RowMax = Zero
-      DO iES = iFirst, iLast
-        RowTerm = SQRT( Balanced_NumberWeight(iES,iX) )
-        Balanced_RowScale((iES-1)*nConservedMoments + 1, iX) = RowTerm
-        RowTerm = RowTerm * dt * Balanced_Production(iES,iX) / ( One + dt * Balanced_Relaxation(iES,iX) )
-        Balanced_RowScale((iES-1)*nConservedMoments + 2, iX) = RowTerm
-        IF ( ABS( RowTerm ) > RowMax ) RowMax = ABS( RowTerm )
+    IF ( .NOT. UseRawState ) THEN
+      DO iFP = 1, Balanced_nVariables
+        Balanced_RowScale(iFP,iX) = Zero
       END DO
-      IF ( RowMax == Zero ) THEN
-        ImpProdScale = Zero
-      ELSE
-        RowSumSq = Zero
+      DO iS = 1, nSpecies
+        iFirst = ( iS - 1 ) * nE_G + 1
+        iLast  = iS * nE_G
+        RowMax = Zero
         DO iES = iFirst, iLast
-          RowTerm  = Balanced_RowScale((iES-1)*nConservedMoments + 2, iX) / RowMax
-          RowSumSq = RowSumSq + RowTerm * RowTerm
+          RowTerm = SQRT( Balanced_NumberWeight(iES,iX) )
+          Balanced_RowScale((iES-1)*nConservedMoments + 1, iX) = RowTerm
+          RowTerm = RowTerm * dt * Balanced_Production(iES,iX) / ( One + dt * Balanced_Relaxation(iES,iX) )
+          Balanced_RowScale((iES-1)*nConservedMoments + 2, iX) = RowTerm
+          IF ( ABS( RowTerm ) > RowMax ) RowMax = ABS( RowTerm )
         END DO
-        ImpProdScale = RowMax * SQRT( RowSumSq )
-      END IF
-      SpeciesDenominator = MAX( SpeciesScale(iS), ImpProdScale )
-      DO iES = iFirst, iLast
-        RowTerm = SpeciesDenominator / Balanced_RowScale((iES-1)*nConservedMoments + 1, iX)
-        Balanced_RowScale((iES-1)*nConservedMoments+1:iES*nConservedMoments, iX) = RowTerm
+        IF ( RowMax == Zero ) THEN
+          ImpProdScale = Zero
+        ELSE
+          RowSumSq = Zero
+          DO iES = iFirst, iLast
+            RowTerm  = Balanced_RowScale((iES-1)*nConservedMoments + 2, iX) / RowMax
+            RowSumSq = RowSumSq + RowTerm * RowTerm
+          END DO
+          ImpProdScale = RowMax * SQRT( RowSumSq )
+        END IF
+        SpeciesDenominator = MAX( SpeciesScale(iS), ImpProdScale )
+        DO iES = iFirst, iLast
+          RowTerm = SpeciesDenominator / Balanced_RowScale((iES-1)*nConservedMoments + 1, iX)
+          Balanced_RowScale((iES-1)*nConservedMoments+1:iES*nConservedMoments, iX) = RowTerm
+        END DO
       END DO
-    END DO
 
-    DO iField = 1, nActiveFamilies
-      Balanced_RowScale(Balanced_FamilyOffset+iField,iX) = MAX( SourceScale(iField), &
-        ABS( Balanced_State(Balanced_FamilyOffset+iField,iX) ) )
-    END DO
+      DO iField = 1, nActiveFamilies
+        Balanced_RowScale(Balanced_FamilyOffset+iField,iX) = MAX( SourceScale(iField), &
+          ABS( Balanced_State(Balanced_FamilyOffset+iField,iX) ) )
+      END DO
 
-    MomScale = MAXVAL( ConservationInventory(5:7) )
-    DO iCol = 1, HistoryIndex
-      MomNorm  = ComputeFluxNorm_Scalar( Balanced_HistoryValue(Balanced_MomentumOffset+1:Balanced_nVariables,iCol,iX) )
-      MomScale = MAX( MomScale, MomNorm )
-      MomNorm  = ComputeFluxNorm_Scalar( Balanced_HistoryChange(Balanced_MomentumOffset+1:Balanced_nVariables,iCol,iX) )
-      MomScale = MAX( MomScale, MomNorm )
-    END DO
-    Balanced_RowScale(Balanced_MomentumOffset+1:Balanced_nVariables,iX) = MomScale
+      MomScale = MAXVAL( ConservationInventory(5:7) )
+      DO iCol = 1, HistoryIndex
+        MomNorm  = ComputeFluxNorm_Scalar( Balanced_HistoryValue(Balanced_MomentumOffset+1:Balanced_nVariables,iCol,iX) )
+        MomScale = MAX( MomScale, MomNorm )
+        MomNorm  = ComputeFluxNorm_Scalar( Balanced_HistoryChange(Balanced_MomentumOffset+1:Balanced_nVariables,iCol,iX) )
+        MomScale = MAX( MomScale, MomNorm )
+      END DO
+      Balanced_RowScale(Balanced_MomentumOffset+1:Balanced_nVariables,iX) = MomScale
 
-    DO iFP = 1, Balanced_nVariables
-      IF ( Balanced_RowScale(iFP,iX) == Zero ) THEN
-        IF ( ANY( Balanced_HistoryChange(iFP,1:HistoryIndex,iX) /= Zero ) ) THEN
-          Error = 2
-          RETURN
+      DO iFP = 1, Balanced_nVariables
+        IF ( Balanced_RowScale(iFP,iX) == Zero ) THEN
+          IF ( ANY( Balanced_HistoryChange(iFP,1:HistoryIndex,iX) /= Zero ) ) THEN
+            Error = 2
+            RETURN
+          END IF
+        END IF
+      END DO
+
+      CALL SolveLS_FP_Scaled_Point &
+        ( Balanced_nVariables, Balanced_nHistory, HistoryIndex, Balanced_RowScale(:,iX), &
+          Balanced_HistoryChange(:,:,iX), Balanced_HistoryValue(:,:,iX), Balanced_AndersonA(:,:,iX), &
+          Balanced_AndersonB(:,iX), Balanced_AndersonAlpha(:,iX), Balanced_CandidateStep(:,iX), Error )
+      IF ( Error /= 0 ) RETURN
+
+      DO iFP = 1, Balanced_nVariables
+        Balanced_AdmissibleState(iFP,iX) = Balanced_MapValue(iFP,iX)
+        Balanced_CandidateStep(iFP,iX)   = Zero
+      END DO
+      DO iCol = 1, HistoryIndex - 1
+        AlphaCol = Balanced_AndersonAlpha(iCol,iX)
+        DO iFP = 1, Balanced_nVariables
+          Balanced_CandidateStep(iFP,iX) = Balanced_CandidateStep(iFP,iX) &
+            + AlphaCol * ( Balanced_HistoryValue(iFP,iCol,iX) - Balanced_MapValue(iFP,iX) )
+        END DO
+      END DO
+
+      CALL BoundAndersonCoefficientFraction( iX, CoefficientFraction, Error )
+      IF ( Error /= 0 ) RETURN
+      IF ( CoefficientFraction == Zero ) THEN
+        DO iFP = 1, Balanced_nVariables
+          Balanced_State(iFP,iX) = Balanced_MapValue(iFP,iX)
+        END DO
+        UseRawState = .TRUE.
+      ELSE
+        DO iFP = 1, Balanced_nVariables
+          Balanced_CandidateStep(iFP,iX) = CoefficientFraction * Balanced_CandidateStep(iFP,iX)
+        END DO
+        IF ( ALL( Balanced_AdmissibleState(:,iX) + Balanced_CandidateStep(:,iX) == Balanced_AdmissibleState(:,iX) ) ) THEN
+          DO iFP = 1, Balanced_nVariables
+            Balanced_State(iFP,iX)         = Balanced_MapValue(iFP,iX)
+            Balanced_CandidateStep(iFP,iX) = Zero
+          END DO
+          UseRawState = .TRUE.
         END IF
       END IF
-    END DO
-
-    CALL SolveLS_FP_Scaled_Point &
-      ( Balanced_nVariables, Balanced_nHistory, HistoryIndex, Balanced_RowScale(:,iX), &
-        Balanced_HistoryChange(:,:,iX), Balanced_HistoryValue(:,:,iX), Balanced_AndersonA(:,:,iX), &
-        Balanced_AndersonB(:,iX), Balanced_AndersonAlpha(:,iX), Balanced_CandidateStep(:,iX), Error )
-    IF ( Error /= 0 ) RETURN
-
-    DO iFP = 1, Balanced_nVariables
-      Balanced_AdmissibleState(iFP,iX) = Balanced_MapValue(iFP,iX)
-      Balanced_CandidateStep(iFP,iX)   = Zero
-    END DO
-    DO iCol = 1, HistoryIndex - 1
-      AlphaCol = Balanced_AndersonAlpha(iCol,iX)
-      DO iFP = 1, Balanced_nVariables
-        Balanced_CandidateStep(iFP,iX) = Balanced_CandidateStep(iFP,iX) &
-          + AlphaCol * ( Balanced_HistoryValue(iFP,iCol,iX) - Balanced_MapValue(iFP,iX) )
-      END DO
-    END DO
-
-    CALL BoundAndersonCoefficientFraction( iX, CoefficientFraction, Error )
-    IF ( Error /= 0 ) RETURN
-    IF ( CoefficientFraction == Zero ) THEN
-      DO iFP = 1, Balanced_nVariables
-        Balanced_State(iFP,iX) = Balanced_MapValue(iFP,iX)
-      END DO
-      IF ( .NOT. RawAlreadyDecoded ) THEN
-        PhysT = TemperatureGuess
-        CALL DecodeConservedState &
-          ( iX, nE_G, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
-            Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, .TRUE., &
-            PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandidateLimitingMoments, RecIters, Error )
-        WorkCounts(iWork_RecoverySteps) = WorkCounts(iWork_RecoverySteps) + RecIters
-        IF ( Error == 0 ) THEN
-          SelectedT    = PhysT
-          HasSelectedT = .TRUE.
-        END IF
-      END IF
-      RETURN
     END IF
 
-    DO iFP = 1, Balanced_nVariables
-      Balanced_CandidateStep(iFP,iX) = CoefficientFraction * Balanced_CandidateStep(iFP,iX)
-    END DO
-    IF ( ALL( Balanced_AdmissibleState(:,iX) + Balanced_CandidateStep(:,iX) == Balanced_AdmissibleState(:,iX) ) ) THEN
-      DO iFP = 1, Balanced_nVariables
-        Balanced_State(iFP,iX)         = Balanced_MapValue(iFP,iX)
-        Balanced_CandidateStep(iFP,iX) = Zero
-      END DO
+    IF ( UseRawState ) THEN
       IF ( .NOT. RawAlreadyDecoded ) THEN
         PhysT = TemperatureGuess
         CALL DecodeConservedState &
