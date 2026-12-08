@@ -1953,6 +1953,11 @@ CONTAINS
 
     IF ( .NOT. NestedSolverStorageAllocated ) CALL AllocateNestedSolverStorage()
     CALL SetOpacityMask( nX_G, nDOFX, D, T, Ye, Ym, Opacity_Mask )
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM( Opacity_Mask )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE HOST( Opacity_Mask )
+#endif
 
     PatchHasCollisions &
       =     ( nSpecies >= iNuE_Bar .AND. &
@@ -2139,6 +2144,11 @@ CONTAINS
     REAL(DP) :: Numerator(nC)
     IF ( .NOT. NestedSolverStorageAllocated ) CALL AllocateNestedSolverStorage()
     CALL SetOpacityMask( nX_G, nDOFX, D, T, Ye, Ym, Opacity_Mask )
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM( Opacity_Mask )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE HOST( Opacity_Mask )
+#endif
 
     ! This is an instantaneous diagnostic.  The final state is therefore
     ! both the evaluation state and the EC-table reference state.
@@ -3270,7 +3280,8 @@ CONTAINS
       iTime_Source, iTime_ConservedMap, iTime_Admissibility, &
       EstimateBalancedSolverBytesPerPoint, &
       InitializeBalancedSolverStorage, SetBalancedPointInput, SetBalancedNodeMoments, &
-      GetBalancedPointResult, GetBalancedNodeMoments, GetBalancedPointProcessSource, &
+      GetBalancedPointResult, GetBalancedPointAcceptedResult, &
+      GetBalancedPointFailureResult, GetBalancedNodeMoments, GetBalancedPointProcessSource, &
       GetBalancedPointProcessMoments, &
       BalancedBatch_InitializeAll, BalancedBatch_StepIteration, &
       BalancedBatch_FinalizeAll, BalancedBatch_MarkWallExceeded, &
@@ -3302,7 +3313,7 @@ CONTAINS
     REAL(DP) :: LimitingMoments(7), InitRadNorm(6), FirstRadScale(6), FamilySource(3)
     REAL(DP) :: SpScale(6), RadNorm(4,6), ConservationResidual(7), ConsScale(7), SourceResidual(7), SrcScale(7)
     REAL(DP) :: SrcByProc(7,nC), OccOut, FluxOut(3), DepOut, TotNatInc(4), NatInOut(4)
-    REAL(DP) :: ChiVal, Denom, Charge, Beta(3), Vel(3), RadSrc(4), MatterRate(nQ)
+    REAL(DP) :: ChiVal, Denom, FirstResLoc, FinalResLoc, Charge, Beta(3), Vel(3), RadSrc(4), MatterRate(nQ)
     INTEGER  :: RadTest(4,6), ConsTest(7), SrcTest(7)
 
     ! Failure capture (host-only diagnostic dump; zero derived types).
@@ -3383,7 +3394,7 @@ CONTAINS
     IF ( ALLOCATED( CollisionRadiationIncrement ) ) THEN
       IF ( SIZE( CollisionRadiationIncrement, 1 ) /= nE_G &
            .OR. SIZE( CollisionRadiationIncrement, 2 ) /= nSpecies &
-           .OR. SIZE( CollisionRadiationIncrement, 3 ) /= nX_G ) THEN
+           .OR. SIZE( CollisionRadiationIncrement, 3 ) < nX_G ) THEN
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET EXIT DATA MAP( release: CollisionRadiationIncrement, &
         !$OMP                                CollisionFluidIncrement, AcceptedEmAbRate )
@@ -3729,59 +3740,42 @@ CONTAINS
       CALL BalancedBatch_FinalizeAll( nChunk, .FALSE. )
 
       ! --- Unpack finished chunk 1:nChunk back to global Thornado arrays ---
+      ! Keep accepted unpack lean (~25 private scalars/small vectors) to avoid
+      ! gfx90a VGPR spill; copy failure diagnostics in a separate cold-path loop.
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
       !$OMP FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_dt ) &
       !$OMP PRIVATE( iN_X, iN_E, iS, iES, &
-      !$OMP          Roots, EmAbECIso, Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
+      !$OMP          Roots, EmAbECIso, Accepted, StatusCode, iRow, &
       !$OMP          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
-      !$OMP          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
-      !$OMP          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
-      !$OMP          SourceResidual, SrcScale, SrcTest, &
-      !$OMP          OccOut, FluxOut, DepOut, TotNatInc, NatInOut, ChiVal, Denom )
+      !$OMP          LimitingMoments, FirstResLoc, FinalResLoc, &
+      !$OMP          OccOut, FluxOut, DepOut, TotNatInc, NatInOut, ChiVal )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_dt ) &
       !$ACC PRIVATE( iN_X, iN_E, iS, iES, &
-      !$ACC          Roots, EmAbECIso, Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
+      !$ACC          Roots, EmAbECIso, Accepted, StatusCode, iRow, &
       !$ACC          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
-      !$ACC          LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
-      !$ACC          SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
-      !$ACC          SourceResidual, SrcScale, SrcTest, &
-      !$ACC          OccOut, FluxOut, DepOut, TotNatInc, NatInOut, ChiVal, Denom ) &
+      !$ACC          LimitingMoments, FirstResLoc, FinalResLoc, &
+      !$ACC          OccOut, FluxOut, DepOut, TotNatInc, NatInOut, ChiVal ) &
       !$ACC PRESENT( ChunkGlobal, Opacity_Mask, D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$ACC          Dnu, I1, I2, I3, Nnu, F1, F2, F3, &
       !$ACC          IterInner, IterOuter, FinalInner, FinalOuter, &
       !$ACC          FirstResidual, FinalResidual, ClipRate, FlavorCheck, &
       !$ACC          CollisionRadiationIncrement, CollisionFluidIncrement, AcceptedEmAbRate, &
-      !$ACC          FailInt, FailReal, FailedFlag )
+      !$ACC          FailedFlag )
 #endif
       DO iX = 1, nChunk
         iN_X = ChunkGlobal(iX)
         IF ( FailedFlag(iN_X) /= 0 ) CYCLE
 
-        CALL GetBalancedPointResult &
-          ( iX, Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
+        CALL GetBalancedPointAcceptedResult &
+          ( iX, Loc_nSpecies, Accepted, StatusCode, iRow, &
             T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
-            LimitingMoments, InitRadNorm, FirstRadScale, FamilySource, &
-            SpScale, RadNorm, RadTest, ConservationResidual, ConsScale, ConsTest, &
-            SourceResidual, SrcScale, SrcTest )
+            LimitingMoments, FirstResLoc, FinalResLoc )
 
         IF ( StatusCode /= 0 .OR. .NOT. Accepted ) THEN
-          FailInt(1,iN_X)                             = StatusCode
-          FailInt(2,iN_X)                             = StageCode
-          FailInt(3,iN_X)                             = ReasonCode
-          FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
-          FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
-          FailInt(11+nWorkCounts:17+nWorkCounts,iN_X) = SrcTest
-          DO iS = 1, 6
-            FailReal(4*(iS-1)+1:4*iS, iN_X) = RadNorm(:,iS)
-          END DO
-          FailReal(25:31,iN_X) = ConservationResidual
-          FailReal(32:38,iN_X) = ConsScale
-          FailReal(39:45,iN_X) = SourceResidual
-          FailReal(46:52,iN_X) = SrcScale
-          FailedFlag(iN_X)     = 2
+          FailedFlag(iN_X) = 2
           CYCLE
         END IF
 
@@ -3817,16 +3811,12 @@ CONTAINS
         CollisionFluidIncrement(iN_X,iCF_S2) = -D(iN_X) * Roots(2) * MatterTransfer(5)
         CollisionFluidIncrement(iN_X,iCF_S3) = -D(iN_X) * Roots(3) * MatterTransfer(6)
 
-        DO iS = 1, Loc_nSpecies
-          Denom = FirstRadScale(iS)
-          IF ( Denom > Zero ) FirstResidual(iN_X) = MAX( FirstResidual(iN_X), InitRadNorm(iS) / Denom )
-          Denom = SpScale(iS)
-          IF ( Denom > Zero ) FinalResidual(iN_X) = MAX( FinalResidual(iN_X), MAXVAL( RadNorm(:,iS) ) / Denom )
-        END DO
+        FirstResidual(iN_X) = MAX( FirstResidual(iN_X), FirstResLoc )
+        FinalResidual(iN_X) = MAX( FinalResidual(iN_X), FinalResLoc )
 
-        IterInner(iN_X)  = WorkCounts(iWork_Updates)
+        IterInner(iN_X)  = iRow
         IterOuter(iN_X)  = 1
-        FinalInner(iN_X) = WorkCounts(iWork_Updates)
+        FinalInner(iN_X) = iRow
         FinalOuter(iN_X) = 1
 
         DO iS = 1, Loc_nSpecies
@@ -3847,6 +3837,44 @@ CONTAINS
             F3(iN_E,iS,iN_X)  = Roots(3) * ( NatInOut(4) + TotNatInc(4) )
           END DO
         END DO
+      END DO
+
+      ! Cold-path failure-diagnostic copy: only populates FailInt/FailReal for
+      ! points flagged FailedFlag(iN_X) == 2 above.
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP FIRSTPRIVATE( nChunk ) &
+      !$OMP PRIVATE( iN_X, iS, StatusCode, StageCode, ReasonCode, WorkCounts, &
+      !$OMP          RadNorm, ConservationResidual, ConsScale, ConsTest, &
+      !$OMP          SourceResidual, SrcScale, SrcTest )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC FIRSTPRIVATE( nChunk ) &
+      !$ACC PRIVATE( iN_X, iS, StatusCode, StageCode, ReasonCode, WorkCounts, &
+      !$ACC          RadNorm, ConservationResidual, ConsScale, ConsTest, &
+      !$ACC          SourceResidual, SrcScale, SrcTest ) &
+      !$ACC PRESENT( ChunkGlobal, FailInt, FailReal, FailedFlag )
+#endif
+      DO iX = 1, nChunk
+        iN_X = ChunkGlobal(iX)
+        IF ( FailedFlag(iN_X) /= 2 ) CYCLE
+        CALL GetBalancedPointFailureResult &
+          ( iX, StatusCode, StageCode, ReasonCode, WorkCounts, &
+            RadNorm, ConservationResidual, ConsScale, ConsTest, &
+            SourceResidual, SrcScale, SrcTest )
+        FailInt(1,iN_X)                             = StatusCode
+        FailInt(2,iN_X)                             = StageCode
+        FailInt(3,iN_X)                             = ReasonCode
+        FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
+        FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
+        FailInt(11+nWorkCounts:17+nWorkCounts,iN_X) = SrcTest
+        DO iS = 1, 6
+          FailReal(4*(iS-1)+1:4*iS, iN_X) = RadNorm(:,iS)
+        END DO
+        FailReal(25:31,iN_X) = ConservationResidual
+        FailReal(32:38,iN_X) = ConsScale
+        FailReal(39:45,iN_X) = SourceResidual
+        FailReal(46:52,iN_X) = SrcScale
       END DO
     END DO
 #else
@@ -5886,7 +5914,7 @@ CONTAINS
     REAL(DP) :: Inu_u_1_Input, Inu_u_2_Input, Inu_u_3_Input
     REAL(DP) :: DeltaInu_u_1, DeltaInu_u_2, DeltaInu_u_3
     REAL(DP) :: DeltaLepton, DeltaLeptonElectron
-    REAL(DP) :: DeltaLeptonMuon, DeltaLeptonTau, DeltaNumber
+    REAL(DP) :: DeltaLeptonMuon, DeltaLeptonTau, DeltaNnu
     REAL(DP) :: InputLeptonElectron, InputLeptonMuon, InputLeptonTau
     REAL(DP) :: DeltaEnergy, DeltaMomentum1, DeltaMomentum2, DeltaMomentum3
     REAL(DP) :: DeltaFnu_d_1, DeltaFnu_d_2, DeltaFnu_d_3
@@ -5899,21 +5927,21 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE FIRSTPRIVATE( DnuMax ) &
     !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, &
     !$OMP          DeltaLepton, DeltaLeptonElectron, &
-    !$OMP          DeltaLeptonMuon, DeltaLeptonTau, DeltaNumber, DeltaEnergy, &
+    !$OMP          DeltaLeptonMuon, DeltaLeptonTau, DeltaEnergy, &
     !$OMP          InputLeptonElectron, InputLeptonMuon, InputLeptonTau, &
     !$OMP          DeltaMomentum1, DeltaMomentum2, DeltaMomentum3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG FIRSTPRIVATE( DnuMax ) &
     !$ACC PRIVATE( V_d_1, V_d_2, V_d_3, &
     !$ACC          DeltaLepton, DeltaLeptonElectron, &
-    !$ACC          DeltaLeptonMuon, DeltaLeptonTau, DeltaNumber, DeltaEnergy, &
+    !$ACC          DeltaLeptonMuon, DeltaLeptonTau, DeltaEnergy, &
     !$ACC          InputLeptonElectron, InputLeptonMuon, InputLeptonTau, &
     !$ACC          DeltaMomentum1, DeltaMomentum2, DeltaMomentum3 )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO FIRSTPRIVATE( DnuMax ) &
     !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, &
     !$OMP          DeltaLepton, DeltaLeptonElectron, &
-    !$OMP          DeltaLeptonMuon, DeltaLeptonTau, DeltaNumber, DeltaEnergy, &
+    !$OMP          DeltaLeptonMuon, DeltaLeptonTau, DeltaNnu, DeltaEnergy, &
     !$OMP          InputLeptonElectron, InputLeptonMuon, InputLeptonTau, &
     !$OMP          DeltaMomentum1, DeltaMomentum2, DeltaMomentum3, &
     !$OMP          Dnu_Input, DeltaDnu, &
@@ -5945,7 +5973,7 @@ CONTAINS
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( Dnu_Input, DeltaDnu, &
+    !$OMP PRIVATE( Dnu_Input, DeltaDnu, DeltaNnu, &
     !$OMP          Inu_u_1_Input, Inu_u_2_Input, Inu_u_3_Input, &
     !$OMP          DeltaInu_u_1, DeltaInu_u_2, DeltaInu_u_3, &
     !$OMP          DeltaFnu_d_1, DeltaFnu_d_2, DeltaFnu_d_3, &
@@ -5960,7 +5988,7 @@ CONTAINS
     !$OMP                 DeltaMomentum1, DeltaMomentum2, DeltaMomentum3 )
 #elif defined(THORNADO_OACC)
     !$ACC LOOP VECTOR COLLAPSE(2) &
-    !$ACC PRIVATE( Dnu_Input, DeltaDnu, &
+    !$ACC PRIVATE( Dnu_Input, DeltaDnu, DeltaNnu, &
     !$ACC          Inu_u_1_Input, Inu_u_2_Input, Inu_u_3_Input, &
     !$ACC          DeltaInu_u_1, DeltaInu_u_2, DeltaInu_u_3, &
     !$ACC          DeltaFnu_d_1, DeltaFnu_d_2, DeltaFnu_d_3, &
@@ -5986,15 +6014,15 @@ CONTAINS
             + V_u_1(iN_X) * Gm_dd_11(iN_X) * Inu_u_1_Input &
             + V_u_2(iN_X) * Gm_dd_22(iN_X) * Inu_u_2_Input &
             + V_u_3(iN_X) * Gm_dd_33(iN_X) * Inu_u_3_Input
-          DeltaNumber = ( Nnu_Input - Nnu_Conserved(iN_E,iS,iN_X) ) &
-                          * W2_S(iN_E) * LeptonNumber(iS)
+          DeltaNnu = ( Nnu_Input - Nnu_Conserved(iN_E,iS,iN_X) ) &
+                       * W2_S(iN_E) * LeptonNumber(iS)
           SELECT CASE( ( iS + 1 ) / 2 )
             CASE( 1 )
-              InputLeptonElectron = InputLeptonElectron + DeltaNumber
+              InputLeptonElectron = InputLeptonElectron + DeltaNnu
             CASE( 2 )
-              InputLeptonMuon = InputLeptonMuon + DeltaNumber
+              InputLeptonMuon = InputLeptonMuon + DeltaNnu
             CASE( 3 )
-              InputLeptonTau = InputLeptonTau + DeltaNumber
+              InputLeptonTau = InputLeptonTau + DeltaNnu
           END SELECT
 
           CALL ProjectPrimitiveRadiationMoment_OrderV &
@@ -6039,15 +6067,15 @@ CONTAINS
               = V_d_3 * DeltaDnu &
                   + Gnu_Limited_d_3 - Gnu_Input_d_3
 
-            DeltaNumber = ( Nnu_Limited - Nnu_Input ) &
-                            * W2_S(iN_E) * LeptonNumber(iS)
+            DeltaNnu = ( Nnu_Limited - Nnu_Input ) &
+                         * W2_S(iN_E) * LeptonNumber(iS)
             SELECT CASE( ( iS + 1 ) / 2 )
               CASE( 1 )
-                DeltaLeptonElectron = DeltaLeptonElectron + DeltaNumber
+                DeltaLeptonElectron = DeltaLeptonElectron + DeltaNnu
               CASE( 2 )
-                DeltaLeptonMuon = DeltaLeptonMuon + DeltaNumber
+                DeltaLeptonMuon = DeltaLeptonMuon + DeltaNnu
               CASE( 3 )
-                DeltaLeptonTau = DeltaLeptonTau + DeltaNumber
+                DeltaLeptonTau = DeltaLeptonTau + DeltaNnu
             END SELECT
 
             DeltaEnergy = DeltaEnergy &
@@ -7068,7 +7096,9 @@ CONTAINS
         WRITE(ERROR_UNIT,'(A)') 'ERROR: Accepted EmAb source requested without an accepted solve.'
         CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
       END IF
-      IF(ANY(SHAPE(AcceptedEmAbRate) /= [nE_G,nSpecies,nX_G]))THEN
+      IF( SIZE(AcceptedEmAbRate,1) /= nE_G &
+          .OR. SIZE(AcceptedEmAbRate,2) /= nSpecies &
+          .OR. SIZE(AcceptedEmAbRate,3) < nX_G )THEN
         WRITE(ERROR_UNIT,'(A)') 'ERROR: Accepted EmAb source has inconsistent dimensions.'
         CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
       END IF
@@ -7247,28 +7277,22 @@ CONTAINS
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
     !$OMP FIRSTPRIVATE( ComputeRadiationCollisionRHS, UseAcceptedEmAbRate ) &
-    !$OMP PRIVATE( k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
-    !$OMP          I_d_1, I_d_2, I_d_3, V_d_1, V_d_2, V_d_3, &
-    !$OMP          L_u_1, L_u_2, L_u_3, L_d_1, L_d_2, L_d_3, &
+    !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, &
     !$OMP          RN, RG1, RG2, RG3, RN_Total, RG1_Total, RG2_Total, &
-    !$OMP          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, Q0, Q0Correction, Q0Term, LinearRN, iN_E, iP, iG )
+    !$OMP          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
     !$ACC FIRSTPRIVATE( ComputeRadiationCollisionRHS, UseAcceptedEmAbRate ) &
-    !$ACC PRIVATE( k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
-    !$ACC          I_d_1, I_d_2, I_d_3, V_d_1, V_d_2, V_d_3, &
-    !$ACC          L_u_1, L_u_2, L_u_3, L_d_1, L_d_2, L_d_3, &
+    !$ACC PRIVATE( V_d_1, V_d_2, V_d_3, &
     !$ACC          RN, RG1, RG2, RG3, RN_Total, RG1_Total, RG2_Total, &
-    !$ACC          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, Q0, Q0Correction, Q0Term, LinearRN, iN_E, iP, iG ) &
+    !$ACC          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP ) &
     !$ACC PRESENT( Q_SP, QLm_SP, RadiationCollisionRHS )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(2) &
     !$OMP FIRSTPRIVATE( ComputeRadiationCollisionRHS, UseAcceptedEmAbRate ) &
-    !$OMP PRIVATE( k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
-    !$OMP          I_d_1, I_d_2, I_d_3, V_d_1, V_d_2, V_d_3, &
-    !$OMP          L_u_1, L_u_2, L_u_3, L_d_1, L_d_2, L_d_3, &
+    !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, &
     !$OMP          RN, RG1, RG2, RG3, RN_Total, RG1_Total, RG2_Total, &
-    !$OMP          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, Q0, Q0Correction, Q0Term, LinearRN, iN_E, iP, iG )
+    !$OMP          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP )
 #endif
     DO iN_X = 1, nX_G
     DO iS   = 1, nSpecies
@@ -7278,8 +7302,6 @@ CONTAINS
         V_d_1 = Gm_dd_11(iN_X) * V_u_1(iN_X)
         V_d_2 = Gm_dd_22(iN_X) * V_u_2(iN_X)
         V_d_3 = Gm_dd_33(iN_X) * V_u_3(iN_X)
-        Q0=Zero
-        Q0Correction=Zero
 
         DO iN_E = 1, nE_G
 

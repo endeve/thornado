@@ -225,6 +225,7 @@ MODULE OpacityModule_TABLE
     !$OMP DECLARE TARGET &
     !$OMP ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
     !$OMP   LogEtas_T, MuBs_T, UseGeneralNES, &
+    !$OMP   IsoTableLoaded, IsoIncludesNucleonScattering, &
     !$OMP   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
     !$OMP   OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, &
     !$OMP   OS_Pair, OS_Brem,                               &
@@ -256,6 +257,7 @@ MODULE OpacityModule_TABLE
     !$ACC DECLARE CREATE &
     !$ACC ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
     !$ACC   LogEtas_T, MuBs_T, UseGeneralNES, &
+    !$ACC   IsoTableLoaded, IsoIncludesNucleonScattering, &
     !$ACC   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
     !$ACC   OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, &
     !$ACC   OS_Pair, OS_Brem,                               &
@@ -1849,6 +1851,8 @@ CONTAINS
                       1:OPACITIES % Scat_Brem % nOpacities) )
     Brem_AT = 0.0d0
 
+    use_EC_table = OPACITIES % EmAb % nuclei_EC_table
+
     CALL DeAllocateOpacityTable( OPACITIES )
 
     ! --- weak magentism arrays ---
@@ -1900,6 +1904,7 @@ CONTAINS
     !$OMP                  Op_MinD, Op_MaxD, &
     !$OMP                  NNS_Xi_Nu_N, NNS_Xi_Nu_P, &
     !$OMP                  NNS_Xi_NuBar_N, NNS_Xi_NuBar_P )
+    !$OMP TARGET UPDATE TO( use_EC_table, IsoTableLoaded, IsoIncludesNucleonScattering )
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE &
     !$ACC ( LogEs_T, LogDs_T, LogTs_T, Ys_T,            &
@@ -1923,7 +1928,8 @@ CONTAINS
     !$ACC   LFC_MinD, LFC_MaxD, IMD_MinD, IMD_MaxD, &
     !$ACC   Op_MinD, Op_MaxD, &
     !$ACC   NNS_Xi_Nu_N, NNS_Xi_Nu_P, &
-    !$ACC   NNS_Xi_NuBar_N, NNS_Xi_NuBar_P )
+    !$ACC   NNS_Xi_NuBar_N, NNS_Xi_NuBar_P, &
+    !$ACC   use_EC_table, IsoTableLoaded, IsoIncludesNucleonScattering )
 #endif
 
     IF(ALLOCATED( MuonCC_QuadratureNodes ))THEN
@@ -1935,8 +1941,6 @@ CONTAINS
     !$ACC ( MuonCC_QuadratureNodes, MuonCC_QuadratureWeights )
 #endif
     END IF
-
-    use_EC_table = OPACITIES % EmAb % nuclei_EC_table
 
     IF(use_EC_table .gt. 0)THEN
 
@@ -2325,8 +2329,6 @@ CONTAINS
 
   IF(Use_OpacityTables)THEN
 
-    use_EC_table = OPACITIES % EmAb % nuclei_EC_table
-
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: LogEs_T, LogDs_T, LogTs_T, Ys_T, LogEtas_T, MuBs_T, &
@@ -2338,6 +2340,7 @@ CONTAINS
     !$OMP               EmAb_Nuclei_MinD, EmAb_Nuclei_MaxD, &
     !$OMP               EmAb_MinD, EmAb_MaxD, &
     !$OMP               EmAb_Muon_MinD, EmAb_Muon_MaxD, &
+    !$OMP               EmAb_Muon_Method, nE_Muon_2D, &
     !$OMP               Iso_MinD, Iso_MaxD, &
     !$OMP               NNS_MinD, NNS_MaxD, &
     !$OMP               NES_MinD, NES_MaxD, &
@@ -2776,16 +2779,18 @@ CONTAINS
 
     QueryOpacity &
         = ( D >= Op_MinD .AND. D <= Op_MaxD ) &
-            .AND. (      QueryOpacity_EmAb( D ) &
-                    .OR. QueryOpacity_Iso ( D ) &
-                    .OR. QueryOpacity_NNS ( D ) &
-                    .OR. QueryOpacity_NES ( D ) &
-                    .OR. QueryOpacity_Pair( D ) &
-                    .OR. QueryOpacity_Brem( D ) &
-                    .OR. QueryOpacity_NMS ( D ) &
-                    .OR. QueryOpacity_LFE ( D ) &
-                    .OR. QueryOpacity_LFC ( D ) &
-                    .OR. QueryOpacity_IMD ( D ) )
+            .AND. (      QueryOpacity_EmAb     ( D ) &
+                    .OR. QueryOpacity_EmAb_Muon( D ) &
+                    .OR. QueryOpacity_Iso      ( D ) &
+                    .OR. QueryOpacity_NNS      ( D ) &
+                    .OR. QueryOpacity_NES      ( D ) &
+                    .OR. QueryOpacity_Pair     ( D ) &
+                    .OR. QueryOpacity_NuPair   ( D ) &
+                    .OR. QueryOpacity_Brem     ( D ) &
+                    .OR. QueryOpacity_NMS      ( D ) &
+                    .OR. QueryOpacity_LFE      ( D ) &
+                    .OR. QueryOpacity_LFC      ( D ) &
+                    .OR. QueryOpacity_IMD      ( D ) )
 
   END FUNCTION QueryOpacity
 

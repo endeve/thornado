@@ -83,7 +83,7 @@ MODULE TwoMoment_PositivityLimiterModule
     PositivityLimiter_nPT_X(nPLSlots) = 0, PositivityLimiter_NextEvict = 1
   LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied
   LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:)     :: PositivityLimiter_ApplyEnergyLimiter
-  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:)       :: PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K
   REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:)     :: PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, &
     PositivityLimiter_h_d_2_Q, PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P
   REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter_Energy_K, PositivityLimiter_dEnergy_K
@@ -96,7 +96,7 @@ MODULE TwoMoment_PositivityLimiterModule
 
   LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter2_RealizableCellAverage, PositivityLimiter2_LimiterApplied
   LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:)     :: PositivityLimiter2_ApplyEnergyLimiter
-  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:)       :: PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K
   REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:)     :: PositivityLimiter2_h_d_1_Q, PositivityLimiter2_h_d_1_P, &
     PositivityLimiter2_h_d_2_Q, PositivityLimiter2_h_d_2_P, PositivityLimiter2_h_d_3_Q, PositivityLimiter2_h_d_3_P
   REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter2_Energy_K, PositivityLimiter2_dEnergy_K
@@ -111,10 +111,10 @@ MODULE TwoMoment_PositivityLimiterModule
 
 #if defined(THORNADO_OMP_OL)
   !$OMP DECLARE &
-  !$OMP TARGET( Min_1, Max_1, Min_2, W_Factor, nPT_Z )
+  !$OMP TARGET( Min_1, Max_1, Min_2, W_Factor, nPT_Z, nPT_X )
 #elif defined(THORNADO_OACC)
   !$ACC DECLARE &
-  !$ACC CREATE( Min_1, Max_1, Min_2, W_Factor, nPT_Z )
+  !$ACC CREATE( Min_1, Max_1, Min_2, W_Factor, nPT_Z, nPT_X )
 #endif
 
 CONTAINS
@@ -694,8 +694,8 @@ CONTAINS
         iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter_LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter_ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-      ALLOCATE( PositivityLimiter_Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-      ALLOCATE( PositivityLimiter_Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_Theta_1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_Theta_2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter_Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter_dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter_Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
@@ -755,8 +755,8 @@ CONTAINS
         iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter2_LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter2_ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-      ALLOCATE( PositivityLimiter2_Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-      ALLOCATE( PositivityLimiter2_Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_Theta_1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_Theta_2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter2_Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter2_dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
       ALLOCATE( PositivityLimiter2_Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
@@ -960,8 +960,8 @@ CONTAINS
       LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
       ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies)
     REAL(DP), INTENT(inout) :: &
-      Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
-      Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      Theta_1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      Theta_2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
       Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
       dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
       Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
@@ -1005,19 +1005,24 @@ CONTAINS
 #endif
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) ASYNC
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) ASYNC &
+    !$ACC PRESENT( iZ_B0, iZ_E0, Theta_1_K, Theta_2_K )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(3)
+    !$OMP PARALLEL DO COLLAPSE(5)
 #endif
+    DO iS  = 1, nSpecies
     DO iZ4 = iZ_B0(4), iZ_E0(4)
     DO iZ3 = iZ_B0(3), iZ_E0(3)
     DO iZ2 = iZ_B0(2), iZ_E0(2)
+    DO iZ1 = iZ_B0(1), iZ_E0(1)
 
-      Theta_1_K(iZ2,iZ3,iZ4) = One
-      Theta_2_K(iZ2,iZ3,iZ4) = One
+      Theta_1_K(iZ1,iZ2,iZ3,iZ4,iS) = One
+      Theta_2_K(iZ1,iZ2,iZ3,iZ4,iS) = One
 
+    END DO
+    END DO
     END DO
     END DO
     END DO
@@ -1207,7 +1212,7 @@ CONTAINS
 
           LimiterApplied(iZ1,iZ2,iZ3,iZ4,iS) = .TRUE.
 
-          Theta_1_K(iZ2,iZ3,iZ4) = MIN( Theta_1, Theta_1_K(iZ2,iZ3,iZ4) )
+          Theta_1_K(iZ1,iZ2,iZ3,iZ4,iS) = Theta_1
 
         END IF
 
@@ -1319,7 +1324,7 @@ CONTAINS
 
           LimiterApplied(iZ1,iZ2,iZ3,iZ4,iS) = .TRUE.
 
-          Theta_2_K(iZ2,iZ3,iZ4) = MIN( Theta_2, Theta_2_K(iZ2,iZ3,iZ4) )
+          Theta_2_K(iZ1,iZ2,iZ3,iZ4,iS) = Theta_2
 
         END IF
 
@@ -1442,49 +1447,37 @@ CONTAINS
     IF( PRESENT( uDR_Option ) )THEN
 
 #if   defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+      !$OMP PRIVATE( iS, iZ1, Theta_1, Theta_2 )
 #elif defined(THORNADO_OACC  )
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRESENT( uDR_Option, iZ_B0, iZ_E0 )
+      !$ACC PRIVATE( iS, iZ1, Theta_1, Theta_2 ) &
+      !$ACC PRESENT( uDR_Option, iZ_B0, iZ_E0, Theta_1_K, Theta_2_K, ApplyEnergyLimiter, dEnergy_K )
 #elif defined(THORNADO_OMP   )
-      !$OMP PARALLEL DO COLLAPSE(3)
+      !$OMP PARALLEL DO COLLAPSE(3) &
+      !$OMP PRIVATE( iS, iZ1, Theta_1, Theta_2 )
 #endif
       DO iZ4 = iZ_B0(4), iZ_E0(4)
       DO iZ3 = iZ_B0(3), iZ_E0(3)
       DO iZ2 = iZ_B0(2), iZ_E0(2)
 
-        uDR_Option(iZ2,iZ3,iZ4,iDR_PL_Theta_1) = Theta_1_K(iZ2,iZ3,iZ4)
-        uDR_Option(iZ2,iZ3,iZ4,iDR_PL_Theta_2) = Theta_2_K(iZ2,iZ3,iZ4)
+        Theta_1 = One
+        Theta_2 = One
         uDR_Option(iZ2,iZ3,iZ4,iDR_PL_dEnergy) = Zero
+        DO iS = 1, nSpecies
+          DO iZ1 = iZ_B0(1), iZ_E0(1)
+            Theta_1 = MIN( Theta_1, Theta_1_K(iZ1,iZ2,iZ3,iZ4,iS) )
+            Theta_2 = MIN( Theta_2, Theta_2_K(iZ1,iZ2,iZ3,iZ4,iS) )
+            IF( ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS) )THEN
+              uDR_Option(iZ2,iZ3,iZ4,iDR_PL_dEnergy) &
+                = uDR_Option(iZ2,iZ3,iZ4,iDR_PL_dEnergy) &
+                    + dEnergy_K(iZ1,iZ2,iZ3,iZ4,iS)
+            END IF
+          END DO
+        END DO
+        uDR_Option(iZ2,iZ3,iZ4,iDR_PL_Theta_1) = Theta_1
+        uDR_Option(iZ2,iZ3,iZ4,iDR_PL_Theta_2) = Theta_2
 
-      END DO
-      END DO
-      END DO
-
-#if   defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
-#elif defined(THORNADO_OACC  )
-      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-      !$ACC PRESENT( uDR_Option, iZ_B0, iZ_E0, ApplyEnergyLimiter, dEnergy_K )
-#elif defined(THORNADO_OMP   )
-      !$OMP PARALLEL DO COLLAPSE(4)
-#endif
-      DO iS  = 1, nSpecies
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
-      DO iZ1 = iZ_B0(1), iZ_E0(1)
-
-        IF( ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS) )THEN
-
-          uDR_Option(iZ2,iZ3,iZ4,iDR_PL_dEnergy) &
-            = uDR_Option(iZ2,iZ3,iZ4,iDR_PL_dEnergy) &
-                + dEnergy_K(iZ1,iZ2,iZ3,iZ4,iS)
-
-        END IF
-
-      END DO
-      END DO
       END DO
       END DO
       END DO
@@ -1493,10 +1486,12 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: iZ_B0, iZ_E0, GE, GX, U_F, U_R )
+    !$OMP MAP( release: iZ_B0, iZ_E0, GE, GX, U_F ) &
+    !$OMP MAP( from: U_R )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA ASYNC &
-    !$ACC DELETE( iZ_B0, iZ_E0, GE, GX, U_F, U_R )
+    !$ACC DELETE( iZ_B0, iZ_E0, GE, GX, U_F ) &
+    !$ACC COPYOUT( U_R )
 
     !$ACC WAIT
 #endif

@@ -139,7 +139,7 @@ CONTAINS
     LOGICAL,  INTENT(out) :: ExchangeFromRecovery, Bypass
 
     REAL(DP) :: Forward(4), Exchange(4), ZeroBeta(3), FluxNorm
-    REAL(DP) :: Recovered(4), Projected(4), ProjectionDerivative(4,4)
+    REAL(DP) :: Recovered(4), Projected(4)
     REAL(DP) :: ProjectionNative(4), ProjectionFrame(4)
     LOGICAL  :: MovingFrame, InsideCone
     INTEGER  :: iBin, iField, BinIterations, BinError
@@ -192,7 +192,7 @@ CONTAINS
         ExchangeDefect(:,iBin)          = Zero
       ELSE
         CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), Cap, &
-                                          Projected(1), Projected(2:4), ProjectionDerivative )
+                                          Projected(1), Projected(2:4) )
         IncomingPrimitive(:,iBin) = Projected
         CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
                                      Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
@@ -2966,6 +2966,11 @@ CONTAINS
   SUBROUTINE ComputeEddingtonTensorComponents_ud &
     ( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
       k_ud_11, k_ud_12, k_ud_13, k_ud_22, k_ud_23, k_ud_33 )
+#if   defined( THORNADO_OMP_OL )
+    !$OMP DECLARE TARGET
+#elif defined( THORNADO_OACC   )
+    !$ACC ROUTINE SEQ
+#endif
 
     REAL(DP), INTENT(in)  :: &
       D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33
@@ -3077,6 +3082,11 @@ CONTAINS
     ( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
       l_uud_111, l_uud_121, l_uud_131, l_uud_221, l_uud_231, l_uud_331, &
       l_uud_222, l_uud_223, l_uud_333, l_uud_332 )
+#if   defined( THORNADO_OMP_OL )
+    !$OMP DECLARE TARGET
+#elif defined( THORNADO_OACC   )
+    !$ACC ROUTINE SEQ
+#endif
 
     REAL(DP), INTENT(in)  :: &
       D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33
@@ -3148,6 +3158,11 @@ CONTAINS
     ( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
       l_udd_111, l_udd_121, l_udd_131, l_udd_221, l_udd_231, l_udd_331, &
       l_udd_222, l_udd_223, l_udd_333, l_udd_332 )
+#if   defined( THORNADO_OMP_OL )
+    !$OMP DECLARE TARGET
+#elif defined( THORNADO_OACC   )
+    !$ACC ROUTINE SEQ
+#endif
 
     REAL(DP), INTENT(in)  :: &
       D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33
@@ -3287,21 +3302,6 @@ CONTAINS
 
     REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:) :: V_u_X1, V_d_X1, V_u_K, V_d_K, dV_u_dX1, dV_d_dX1
 
-    ALLOCATE( GX_K    (nDOFX   ,nGF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)-1:iX_E0(1)+1) )
-    ALLOCATE( GX_F    (nDOFX_X1,nGF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
-    ALLOCATE( h_d_F   (nDOFX_X1,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
-    ALLOCATE( h_d_K   (nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
-    ALLOCATE( dh_d_dX1(nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
-    ALLOCATE( U_F_K   (nDOFX   ,nCF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)-1:iX_E0(1)+1) )
-    ALLOCATE( U_F_L   (nDOFX_X1,nCF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
-    ALLOCATE( U_F_R   (nDOFX_X1,nCF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
-    ALLOCATE( V_u_X1  (nDOFX_X1,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
-    ALLOCATE( V_d_X1  (nDOFX_X1,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
-    ALLOCATE( V_u_K   (nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
-    ALLOCATE( V_d_K   (nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
-    ALLOCATE( dV_u_dX1(nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
-    ALLOCATE( dV_d_dX1(nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
-
     IF(iX_E0(1) .EQ. iX_B0(1))THEN
 
 #if   defined( THORNADO_OMP_OL )
@@ -3332,6 +3332,21 @@ CONTAINS
 
       RETURN
     END IF
+
+    ALLOCATE( GX_K    (nDOFX   ,nGF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)-1:iX_E0(1)+1) )
+    ALLOCATE( GX_F    (nDOFX_X1,nGF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
+    ALLOCATE( h_d_F   (nDOFX_X1,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
+    ALLOCATE( h_d_K   (nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
+    ALLOCATE( dh_d_dX1(nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
+    ALLOCATE( U_F_K   (nDOFX   ,nCF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)-1:iX_E0(1)+1) )
+    ALLOCATE( U_F_L   (nDOFX_X1,nCF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
+    ALLOCATE( U_F_R   (nDOFX_X1,nCF,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
+    ALLOCATE( V_u_X1  (nDOFX_X1,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
+    ALLOCATE( V_d_X1  (nDOFX_X1,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)+1) )
+    ALLOCATE( V_u_K   (nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
+    ALLOCATE( V_d_K   (nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
+    ALLOCATE( dV_u_dX1(nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
+    ALLOCATE( dV_d_dX1(nDOFX   ,3  ,iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3),iX_B0(1)  :iX_E0(1)  ) )
 
     nX    = iX_E0 - iX_B0 + 1 ! --- Number of Elements per Spatial Dimension
     nX_X1 = nX + [ 1, 0, 0 ]  ! --- Number of X1 Faces per Spatial Dimension
@@ -3808,21 +3823,6 @@ CONTAINS
 
     REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:) :: V_u_X2, V_d_X2, V_u_K, V_d_K, dV_u_dX2, dV_d_dX2
 
-    ALLOCATE( GX_K    (nDOFX   ,nGF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)-1:iX_E0(2)+1) )
-    ALLOCATE( GX_F    (nDOFX_X2,nGF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
-    ALLOCATE( h_d_F   (nDOFX_X2,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
-    ALLOCATE( h_d_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
-    ALLOCATE( dh_d_dX2(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
-    ALLOCATE( U_F_K   (nDOFX   ,nCF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)-1:iX_E0(2)+1) )
-    ALLOCATE( U_F_L   (nDOFX_X2,nCF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
-    ALLOCATE( U_F_R   (nDOFX_X2,nCF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
-    ALLOCATE( V_u_X2  (nDOFX_X2,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
-    ALLOCATE( V_d_X2  (nDOFX_X2,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
-    ALLOCATE( V_u_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
-    ALLOCATE( V_d_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
-    ALLOCATE( dV_u_dX2(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
-    ALLOCATE( dV_d_dX2(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
-
     IF(iX_E0(2) .EQ. iX_B0(2))THEN
 
 #if   defined( THORNADO_OMP_OL )
@@ -3853,6 +3853,21 @@ CONTAINS
 
       RETURN
     END IF
+
+    ALLOCATE( GX_K    (nDOFX   ,nGF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)-1:iX_E0(2)+1) )
+    ALLOCATE( GX_F    (nDOFX_X2,nGF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
+    ALLOCATE( h_d_F   (nDOFX_X2,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
+    ALLOCATE( h_d_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
+    ALLOCATE( dh_d_dX2(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
+    ALLOCATE( U_F_K   (nDOFX   ,nCF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)-1:iX_E0(2)+1) )
+    ALLOCATE( U_F_L   (nDOFX_X2,nCF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
+    ALLOCATE( U_F_R   (nDOFX_X2,nCF,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
+    ALLOCATE( V_u_X2  (nDOFX_X2,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
+    ALLOCATE( V_d_X2  (nDOFX_X2,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)+1) )
+    ALLOCATE( V_u_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
+    ALLOCATE( V_d_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
+    ALLOCATE( dV_u_dX2(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
+    ALLOCATE( dV_d_dX2(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(3):iX_E0(3),iX_B0(2)  :iX_E0(2)  ) )
 
     nX    = iX_E0 - iX_B0 + 1 ! --- Number of Elements per Spatial Dimension
     nX_X2 = nX + [ 0, 1, 0 ]  ! --- Number of X2 Faces per Spatial Dimension
@@ -4330,21 +4345,6 @@ CONTAINS
 
     REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:) :: V_u_X3, V_d_X3, V_u_K, V_d_K, dV_u_dX3, dV_d_dX3
 
-    ALLOCATE( GX_K    (nDOFX   ,nGF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)-1:iX_E0(3)+1) )
-    ALLOCATE( GX_F    (nDOFX_X3,nGF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
-    ALLOCATE( h_d_F   (nDOFX_X3,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
-    ALLOCATE( h_d_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
-    ALLOCATE( dh_d_dX3(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
-    ALLOCATE( U_F_K   (nDOFX   ,nCF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)-1:iX_E0(3)+1) )
-    ALLOCATE( U_F_L   (nDOFX_X3,nCF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
-    ALLOCATE( U_F_R   (nDOFX_X3,nCF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
-    ALLOCATE( V_u_X3  (nDOFX_X3,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
-    ALLOCATE( V_d_X3  (nDOFX_X3,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
-    ALLOCATE( V_u_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
-    ALLOCATE( V_d_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
-    ALLOCATE( dV_u_dX3(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
-    ALLOCATE( dV_d_dX3(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
-
     IF(iX_E0(3) .EQ. iX_B0(3))THEN
 
 #if   defined( THORNADO_OMP_OL )
@@ -4375,6 +4375,21 @@ CONTAINS
 
       RETURN
     END IF
+
+    ALLOCATE( GX_K    (nDOFX   ,nGF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)-1:iX_E0(3)+1) )
+    ALLOCATE( GX_F    (nDOFX_X3,nGF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
+    ALLOCATE( h_d_F   (nDOFX_X3,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
+    ALLOCATE( h_d_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
+    ALLOCATE( dh_d_dX3(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
+    ALLOCATE( U_F_K   (nDOFX   ,nCF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)-1:iX_E0(3)+1) )
+    ALLOCATE( U_F_L   (nDOFX_X3,nCF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
+    ALLOCATE( U_F_R   (nDOFX_X3,nCF,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
+    ALLOCATE( V_u_X3  (nDOFX_X3,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
+    ALLOCATE( V_d_X3  (nDOFX_X3,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)+1) )
+    ALLOCATE( V_u_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
+    ALLOCATE( V_d_K   (nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
+    ALLOCATE( dV_u_dX3(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
+    ALLOCATE( dV_d_dX3(nDOFX   ,3  ,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3)  :iX_E0(3)  ) )
 
     nX    = iX_E0 - iX_B0 + 1 ! --- Number of Elements per Spatial Dimension
     nX_X3 = nX + [ 0, 0, 1 ]  ! --- Number of X3 Faces per Spatial Dimension

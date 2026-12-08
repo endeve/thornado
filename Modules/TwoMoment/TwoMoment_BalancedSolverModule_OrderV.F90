@@ -325,7 +325,8 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   PUBLIC :: EstimateBalancedSolverBytesPerPoint
   PUBLIC :: InitializeBalancedSolverStorage, FinalizeBalancedSolverStorage
   PUBLIC :: SetBalancedPointInput, SetBalancedNodeMoments
-  PUBLIC :: GetBalancedPointResult, GetBalancedNodeMoments
+  PUBLIC :: GetBalancedPointResult, GetBalancedPointAcceptedResult
+  PUBLIC :: GetBalancedPointFailureResult, GetBalancedNodeMoments
   PUBLIC :: GetBalancedPointProcessSource, GetBalancedPointProcessMoments
   PUBLIC :: GetBalancedPointDiagnostics
   PUBLIC :: BalancedBatch_InitializeAll, BalancedBatch_StepIteration
@@ -959,6 +960,87 @@ CONTAINS
     SourceScale          = Balanced_SourceScale(:,iX)
     SourceTest           = Balanced_SourceTest(:,iX)
   END SUBROUTINE GetBalancedPointResult
+
+
+  SUBROUTINE GetBalancedPointAcceptedResult &
+    ( iX, nSpeciesIn, Accepted, StatusCode, UpdatesCount, &
+      T_Out, Ye_Out, Ym_Out, E_Out, V_Out, MatterTransfer, &
+      LimitingMoments, FirstResOut, FinalResOut )
+    ! Lean GPU-friendly accepted-point result accessor avoiding >130 DP of
+    ! private failure-diagnostic arrays in the GPU chunk unpack kernel.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: iX, nSpeciesIn
+    LOGICAL,  INTENT(out) :: Accepted
+    INTEGER,  INTENT(out) :: StatusCode, UpdatesCount
+    REAL(DP), INTENT(out) :: T_Out, Ye_Out, Ym_Out, E_Out, V_Out(3)
+    REAL(DP), INTENT(out) :: MatterTransfer(6), LimitingMoments(7)
+    REAL(DP), INTENT(out) :: FirstResOut, FinalResOut
+
+    INTEGER  :: iS, iF
+    REAL(DP) :: Denom, MaxRad
+
+    Accepted     = ( Balanced_PointStatus(iX) == 2 )
+    StatusCode   = Balanced_StatusCode(iX)
+    UpdatesCount = Balanced_WorkCounts(iWork_Updates,iX)
+    T_Out        = Balanced_PhysicalT(iX)
+    Ye_Out       = Balanced_PhysicalYe(iX)
+    Ym_Out       = Balanced_PhysicalYm(iX)
+    E_Out        = Balanced_PhysicalE(iX)
+    V_Out        = Balanced_PhysicalV(:,iX)
+    MatterTransfer  = Balanced_MatterTransfer(:,iX)
+    LimitingMoments = Balanced_LimitingMoments(:,iX)
+
+    FirstResOut = Zero
+    FinalResOut = Zero
+    DO iS = 1, nSpeciesIn
+      Denom = Balanced_FirstRadiationScale(iS,iX)
+      IF ( Denom > Zero ) FirstResOut = MAX( FirstResOut, Balanced_InitialRadiationNorm(iS,iX) / Denom )
+      Denom = Balanced_SpeciesScale(iS,iX)
+      IF ( Denom > Zero ) THEN
+        MaxRad = Zero
+        DO iF = 1, 4
+          MaxRad = MAX( MaxRad, Balanced_RadiationNorm(iF,iS,iX) )
+        END DO
+        FinalResOut = MAX( FinalResOut, MaxRad / Denom )
+      END IF
+    END DO
+  END SUBROUTINE GetBalancedPointAcceptedResult
+
+
+  SUBROUTINE GetBalancedPointFailureResult &
+    ( iX, StatusCode, StageCode, ReasonCode, WorkCounts, &
+      RadiationNorm, ConservationResidual, ConservationScale, ConservationTest, &
+      SourceResidual, SourceScale, SourceTest )
+    ! Cold-path failure-diagnostic accessor invoked only when a point fails.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: iX
+    INTEGER,  INTENT(out) :: StatusCode, StageCode, ReasonCode, WorkCounts(nWorkCounts)
+    REAL(DP), INTENT(out) :: RadiationNorm(4,6)
+    REAL(DP), INTENT(out) :: ConservationResidual(7), ConservationScale(7)
+    INTEGER,  INTENT(out) :: ConservationTest(7)
+    REAL(DP), INTENT(out) :: SourceResidual(7), SourceScale(7)
+    INTEGER,  INTENT(out) :: SourceTest(7)
+
+    StatusCode           = Balanced_StatusCode(iX)
+    StageCode            = Balanced_StageCode(iX)
+    ReasonCode           = Balanced_ReasonCode(iX)
+    WorkCounts           = Balanced_WorkCounts(:,iX)
+    RadiationNorm        = Balanced_RadiationNorm(:,:,iX)
+    ConservationResidual = Balanced_ConservationResidual(:,iX)
+    ConservationScale    = Balanced_ConservationScale(:,iX)
+    ConservationTest     = Balanced_ConservationTest(:,iX)
+    SourceResidual       = Balanced_SourceResidual(:,iX)
+    SourceScale          = Balanced_SourceScale(:,iX)
+    SourceTest           = Balanced_SourceTest(:,iX)
+  END SUBROUTINE GetBalancedPointFailureResult
 
 
   SUBROUTINE GetBalancedPointProcessMoments( iX, SourceByProcess )
@@ -4121,11 +4203,11 @@ CONTAINS
     INTEGER,  INTENT(in) :: iX_Start, iX_End, nE_G, nSpecies, MaxRecoveryIterations
     REAL(DP), INTENT(in) :: dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
 
-    INTEGER  :: iX, Error, FailReason, iES, iS, iField, iCol, iFP, iFP0, iFirst, iLast, nES
+    INTEGER  :: iX, Error, FailReason, iES, iS, iField, iCol, iFP, iFP0, iFirst, iLast
     INTEGER  :: iStepPhase, HistoryIndex, RecIters, iFamily, iC, TestStatus, CheckErr, RefLeptonTest(3)
-    LOGICAL  :: WasInitialHistory, FixedPointAlgebraicOK, NeedRestrict, UseFixedPointState
-    LOGICAL  :: AllowZeroAcc, UseFixedPointMap, RestrictOnce, ConsPass
-    REAL(DP) :: CandidateT, GuessT, TempGuess, MapT, YeTry, YmTry, YpTry, BetaTry(3), BetaNorm, ConservedTry(4)
+    LOGICAL  :: WasInitialHistory, UseFixedPointState
+    LOGICAL  :: AllowZeroAcc, UseFixedPointMap, ConsPass
+    REAL(DP) :: CandidateT, TempGuess, MapT
     REAL(DP) :: StepFrac, NextFrac, RecT, RefLeptonResidual(3), RefLeptonInventory(3), LeptonRes(3), LeptonInv(3)
     REAL(DP) :: SpeciesDenominator, ImpProdScale, MomScale, MomNorm, CoefficientFraction
     REAL(DP) :: RowMax, RowTerm, RowSumSq, AlphaCol
@@ -4133,11 +4215,11 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( Error, FailReason, iES, iS, iField, iCol, iFP, iFP0, iFirst, iLast, nES, &
+    !$OMP PRIVATE( Error, FailReason, iES, iS, iField, iCol, iFP, iFP0, iFirst, iLast, &
     !$OMP          iStepPhase, HistoryIndex, RecIters, iFamily, iC, TestStatus, CheckErr, &
-    !$OMP          RefLeptonTest, WasInitialHistory, FixedPointAlgebraicOK, NeedRestrict, UseFixedPointState, &
-    !$OMP          AllowZeroAcc, UseFixedPointMap, RestrictOnce, ConsPass, CandidateT, GuessT, TempGuess, &
-    !$OMP          MapT, YeTry, YmTry, YpTry, BetaTry, BetaNorm, ConservedTry, StepFrac, NextFrac, &
+    !$OMP          RefLeptonTest, WasInitialHistory, UseFixedPointState, &
+    !$OMP          AllowZeroAcc, UseFixedPointMap, ConsPass, CandidateT, TempGuess, &
+    !$OMP          MapT, StepFrac, NextFrac, &
     !$OMP          RecT, RefLeptonResidual, RefLeptonInventory, LeptonRes, LeptonInv, &
     !$OMP          SpeciesDenominator, ImpProdScale, MomScale, MomNorm, CoefficientFraction, &
     !$OMP          RowMax, RowTerm, RowSumSq, AlphaCol, NAnchor, NStep, NEnd, ScaleT, FluxNorm, &
@@ -4146,11 +4228,11 @@ CONTAINS
     !$OMP               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( Error, FailReason, iES, iS, iField, iCol, iFP, iFP0, iFirst, iLast, nES, &
+    !$ACC PRIVATE( Error, FailReason, iES, iS, iField, iCol, iFP, iFP0, iFirst, iLast, &
     !$ACC          iStepPhase, HistoryIndex, RecIters, iFamily, iC, TestStatus, CheckErr, &
-    !$ACC          RefLeptonTest, WasInitialHistory, FixedPointAlgebraicOK, NeedRestrict, UseFixedPointState, &
-    !$ACC          AllowZeroAcc, UseFixedPointMap, RestrictOnce, ConsPass, CandidateT, GuessT, TempGuess, &
-    !$ACC          MapT, YeTry, YmTry, YpTry, BetaTry, BetaNorm, ConservedTry, StepFrac, NextFrac, &
+    !$ACC          RefLeptonTest, WasInitialHistory, UseFixedPointState, &
+    !$ACC          AllowZeroAcc, UseFixedPointMap, ConsPass, CandidateT, TempGuess, &
+    !$ACC          MapT, StepFrac, NextFrac, &
     !$ACC          RecT, RefLeptonResidual, RefLeptonInventory, LeptonRes, LeptonInv, &
     !$ACC          SpeciesDenominator, ImpProdScale, MomScale, MomNorm, CoefficientFraction, &
     !$ACC          RowMax, RowTerm, RowSumSq, AlphaCol, NAnchor, NStep, NEnd, ScaleT, FluxNorm, &
@@ -4161,55 +4243,25 @@ CONTAINS
     DO iX = iX_Start, iX_End
       IF ( Balanced_PointStatus(iX) /= 1 ) CYCLE
 
-      nES               = nE_G * nSpecies
       CandidateT        = Balanced_PhysicalT(iX)
       WasInitialHistory = ( Balanced_nHistoryPoint(iX) == 0 )
-
-      IF ( WasInitialHistory ) THEN
-        NeedRestrict = .TRUE.
-      ELSE
-        ! Cheap algebraic admissibility check on full raw map (zero C2P / EOS calls).
-        FixedPointAlgebraicOK = .TRUE.
-        YeTry = Balanced_Ye_In(iX) - Balanced_MapValue(Balanced_FamilyOffset + 1, iX)
-        YmTry = Balanced_Ym_In(iX) - Balanced_MapValue(Balanced_FamilyOffset + 2, iX)
-        YpTry = YeTry + YmTry
-        IF ( YeTry < Ye_Min .OR. YeTry > Ye_Max .OR. YmTry < Ym_Min .OR. YmTry > Ym_Max &
-             .OR. YpTry < Yp_Min .OR. YpTry > Yp_Max ) FixedPointAlgebraicOK = .FALSE.
-        IF ( FixedPointAlgebraicOK ) THEN
-          BetaTry  = Balanced_V_In(:,iX) - Balanced_MapValue(Balanced_MomentumOffset+1:Balanced_nVariables, iX)
-          BetaNorm = ComputeFluxNorm_Scalar( BetaTry )
-          IF ( .NOT. ( BetaNorm <= V_Max .AND. BetaNorm < One ) ) FixedPointAlgebraicOK = .FALSE.
-        END IF
-        IF ( FixedPointAlgebraicOK ) THEN
-          DO iES = 1, nES
-            iFP0         = nConservedMoments * ( iES - 1 )
-            ConservedTry = Balanced_IncomingConserved(:,iES,iX) + Balanced_MapValue(iFP0+1:iFP0+4, iX)
-            IF ( .NOT. ( ConservedTry(1) >= ComputeFluxNorm_Scalar( ConservedTry(2:4) ) ) ) THEN
-              FixedPointAlgebraicOK = .FALSE.
-              EXIT
-            END IF
-          END DO
-        END IF
-        NeedRestrict = .NOT. FixedPointAlgebraicOK
-      END IF
-
-      Error      = 0
-      FailReason = iReason_None
+      Error             = 0
+      FailReason        = iReason_None
 
       ! Two-phase loop sharing one RecoverPrimitiveState call site:
-      !   Phase 1 (when NeedRestrict): raw-map midpoint admissibility restriction.
-      !   Phase 2 (when .NOT. WasInitialHistory): constrained Anderson acceleration + recovery/restrict.
+      !   Phase 1 (always): raw-map midpoint admissibility restriction (C2P + EOS) so
+      !     Balanced_MapValue is verified admissible before entering Anderson history
+      !     or serving as the Phase-2 anchor.
+      !   Phase 2 (when .NOT. WasInitialHistory): constrained Anderson acceleration
+      !     anchored at the verified Balanced_MapValue.
       DO iStepPhase = 1, 2
         IF ( iStepPhase == 1 ) THEN
-          IF ( .NOT. NeedRestrict ) CYCLE
-          FailReason   = iReason_RestrictFailed
-          AllowZeroAcc = .FALSE.
-          UseFixedPointMap    = .TRUE.
-          RestrictOnce = .FALSE.
-          TempGuess    = CandidateT
+          FailReason       = iReason_RestrictFailed
+          AllowZeroAcc     = .FALSE.
+          UseFixedPointMap = .TRUE.
+          TempGuess        = CandidateT
         ELSE
-          FailReason  = iReason_AndersonFailed
-          GuessT      = MERGE( Balanced_GuessT(iX), CandidateT, NeedRestrict )
+          FailReason         = iReason_AndersonFailed
           UseFixedPointState = .FALSE.
 
           IF ( Balanced_nHistoryPoint(iX) == Balanced_nHistory ) THEN
@@ -4368,19 +4420,11 @@ CONTAINS
             END IF
           END IF
 
-          IF ( UseFixedPointState ) THEN
-            IF ( NeedRestrict ) EXIT
-            AllowZeroAcc = .FALSE.
-            UseFixedPointMap    = .TRUE.
-            RestrictOnce = .TRUE.
-            TempGuess    = GuessT
-          ELSE
-            MapT         = MERGE( Balanced_GuessT(iX), GuessT, NeedRestrict )
-            AllowZeroAcc = .TRUE.
-            UseFixedPointMap    = .FALSE.
-            RestrictOnce = .FALSE.
-            TempGuess    = MapT
-          END IF
+          IF ( UseFixedPointState ) EXIT
+          MapT             = Balanced_GuessT(iX)
+          AllowZeroAcc     = .TRUE.
+          UseFixedPointMap = .FALSE.
+          TempGuess        = MapT
         END IF
 
         ! Shared single-call-site admissibility restriction and RecoverPrimitiveState block.
@@ -4398,18 +4442,16 @@ CONTAINS
 
         IF ( Error == 0 ) THEN
           DO
-            IF ( .NOT. RestrictOnce ) THEN
-              IF ( UseFixedPointMap .AND. StepFrac == One ) THEN
-                DO iFP = 1, Balanced_nVariables
-                  Balanced_State(iFP,iX) = Balanced_MapValue(iFP,iX)
-                END DO
-              ELSE
-                DO iFP = 1, Balanced_nVariables
-                  Balanced_State(iFP,iX) = Balanced_AdmissibleState(iFP,iX) + StepFrac * Balanced_CandidateStep(iFP,iX)
-                END DO
-              END IF
-              Balanced_WorkCounts(iWork_AdmissibilityProbes,iX) = Balanced_WorkCounts(iWork_AdmissibilityProbes,iX) + 1
+            IF ( UseFixedPointMap .AND. StepFrac == One ) THEN
+              DO iFP = 1, Balanced_nVariables
+                Balanced_State(iFP,iX) = Balanced_MapValue(iFP,iX)
+              END DO
+            ELSE
+              DO iFP = 1, Balanced_nVariables
+                Balanced_State(iFP,iX) = Balanced_AdmissibleState(iFP,iX) + StepFrac * Balanced_CandidateStep(iFP,iX)
+              END DO
             END IF
+            Balanced_WorkCounts(iWork_AdmissibilityProbes,iX) = Balanced_WorkCounts(iWork_AdmissibilityProbes,iX) + 1
             Balanced_PhysicalT(iX) = TempGuess
             Error                  = 0
 
@@ -4453,14 +4495,6 @@ CONTAINS
                 Balanced_PhysicalT(iX) = Zero
               END IF
               RecT = Balanced_PhysicalT(iX)
-            END IF
-
-            IF ( RestrictOnce ) THEN
-              IF ( Error == 0 ) THEN
-                Balanced_GuessT(iX)    = RecT
-                Balanced_HasGuessT(iX) = .TRUE.
-              END IF
-              EXIT
             END IF
 
             IF ( Error == 0 ) THEN

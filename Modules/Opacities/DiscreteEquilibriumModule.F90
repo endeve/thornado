@@ -59,16 +59,15 @@ CONTAINS
     ! One ordinary contraction followed, only if necessary, by its existing
     ! reconstruction-roundoff correction and a second verification.
     INTEGER, PARAMETER :: nLimiterChecks = 2
-    INTEGER, PARAMETER :: nDOFEMax      = 16
-    INTEGER, PARAMETER :: nElementsMax      = 512
+    INTEGER, PARAMETER :: nDOFEMax       = 16
 
     INTEGER  :: nDOFE, nE, nFaces, iE, iNodeE, iFace, iCheck
     INTEGER  :: nReconstructionOperations
     LOGICAL  :: HaveVacancies
     REAL(DP) :: EnergyScale, TotalWeight, MeanCorrection, VacancyMeanCorrection, LocalWeight
-    REAL(DP) :: LowerBound, MinVacancy, UpperVacancy
+    REAL(DP) :: LowerBound, MinVacancy, UpperVacancy, CurrVacancyMean, NextVacancyMean
     REAL(DP) :: MinimumValue, MaximumValue, FaceValue, Theta, Denominator, RatioValue
-    REAL(DP) :: Original(nDOFEMax), VacancyMeans(nElementsMax)
+    REAL(DP) :: Original(nDOFEMax)
     REAL(DP) :: UnitRoundoff, GammaValue, ReconstructionMagnitude, FaceRoundoff
     REAL(DP) :: SafeNumerator, UnderflowMargin
 
@@ -79,7 +78,7 @@ CONTAINS
     nFaces        = SIZE( Reconstruction, 1 )
     HaveVacancies = PRESENT( Vacancies_Option )
 
-    IF ( MIN( nDOFE, nE ) < 1 .OR. nDOFE > nDOFEMax .OR. nE > nElementsMax ) RETURN
+    IF ( MIN( nDOFE, nE ) < 1 .OR. nDOFE > nDOFEMax ) RETURN
     IF ( SIZE( Dnu_0, 1 ) /= nDOFE .OR. SIZE( Dnu_0, 2 ) /= nE &
          .OR. SIZE( QuadratureWeights ) /= nDOFE &
          .OR. SIZE( Reconstruction, 2 ) /= nDOFE &
@@ -135,32 +134,27 @@ CONTAINS
       IF ( TotalWeight <= Zero ) RETURN
       ElementMeans(iE) = Dnu_0(1,iE) + MeanCorrection / TotalWeight
       IF ( HaveVacancies ) THEN
-        VacancyMeans(iE) = Vacancies_Option(1,iE) + VacancyMeanCorrection / TotalWeight
-        IF ( VacancyMeans(iE) < Half ) THEN
-          IF ( VacancyMeans(iE) < MinVacancy ) THEN
-            VacancyMeans(iE)       = MinVacancy
+        CurrVacancyMean = Vacancies_Option(1,iE) + VacancyMeanCorrection / TotalWeight
+        IF ( CurrVacancyMean < Half ) THEN
+          IF ( CurrVacancyMean < MinVacancy ) THEN
             Vacancies_Option(:,iE) = MinVacancy
-            ElementMeans(iE)          = UpperCap
-            Dnu_0(:,iE)         = UpperCap
+            ElementMeans(iE)       = UpperCap
+            Dnu_0(:,iE)            = UpperCap
           ELSE
-            ElementMeans(iE) = One - VacancyMeans(iE)
+            ElementMeans(iE) = One - CurrVacancyMean
           END IF
         ELSE
           IF ( ElementMeans(iE) > UpperCap ) THEN
-            ElementMeans(iE)          = UpperCap
-            Dnu_0(:,iE)         = UpperCap
-            VacancyMeans(iE)       = MinVacancy
+            ElementMeans(iE)       = UpperCap
+            Dnu_0(:,iE)            = UpperCap
             Vacancies_Option(:,iE) = MinVacancy
-          ELSE
-            VacancyMeans(iE) = One - ElementMeans(iE)
           END IF
         END IF
       ELSE
         IF ( ElementMeans(iE) > UpperCap ) THEN
-          ElementMeans(iE)  = UpperCap
-          Dnu_0(:,iE) = UpperCap
+          ElementMeans(iE) = UpperCap
+          Dnu_0(:,iE)      = UpperCap
         END IF
-        VacancyMeans(iE) = One - ElementMeans(iE)
       END IF
     END DO
 
@@ -172,11 +166,52 @@ CONTAINS
     ! Flush-To-Zero (FTZ) modes under aggressive -O3 never collapse the margin to 0.
     UnderflowMargin           = REAL( nReconstructionOperations, DP ) * TINY( One )
 
+    ! Stream CurrVacancyMean / NextVacancyMean over ascending iE without a
+    ! 512-element per-thread GPU stack buffer; Vacancies_Option(:,iE) and
+    ! Vacancies_Option(:,iE+1) are still untouched post-Pass-1 values when read.
+    CurrVacancyMean = One - ElementMeans(1)
+    IF ( HaveVacancies .AND. ElementMeans(1) > Half ) THEN
+      EnergyScale = Zero
+      DO iNodeE = 1, nDOFE
+        EnergyScale = MAX( EnergyScale, Energy(iNodeE,1) )
+      END DO
+      TotalWeight           = Zero
+      VacancyMeanCorrection = Zero
+      DO iNodeE = 1, nDOFE
+        LocalWeight = QuadratureWeights(iNodeE) * ( Energy(iNodeE,1) / EnergyScale )**2
+        TotalWeight = TotalWeight + LocalWeight
+        IF ( iNodeE > 1 ) &
+          VacancyMeanCorrection = VacancyMeanCorrection &
+            + LocalWeight * ( Vacancies_Option(iNodeE,1) - Vacancies_Option(1,1) )
+      END DO
+      CurrVacancyMean = Vacancies_Option(1,1) + VacancyMeanCorrection / TotalWeight
+      IF ( CurrVacancyMean >= Half ) CurrVacancyMean = One - ElementMeans(1)
+    END IF
+
     DO iE = 1, nE
-      LowerBound = Zero
+      LowerBound      = Zero
+      NextVacancyMean = One
       IF ( iE < nE ) THEN
-        LowerBound   = ElementMeans(iE+1)
-        UpperVacancy = VacancyMeans(iE+1)
+        LowerBound      = ElementMeans(iE+1)
+        NextVacancyMean = One - ElementMeans(iE+1)
+        IF ( HaveVacancies .AND. ElementMeans(iE+1) > Half ) THEN
+          EnergyScale = Zero
+          DO iNodeE = 1, nDOFE
+            EnergyScale = MAX( EnergyScale, Energy(iNodeE,iE+1) )
+          END DO
+          TotalWeight           = Zero
+          VacancyMeanCorrection = Zero
+          DO iNodeE = 1, nDOFE
+            LocalWeight = QuadratureWeights(iNodeE) * ( Energy(iNodeE,iE+1) / EnergyScale )**2
+            TotalWeight = TotalWeight + LocalWeight
+            IF ( iNodeE > 1 ) &
+              VacancyMeanCorrection = VacancyMeanCorrection &
+                + LocalWeight * ( Vacancies_Option(iNodeE,iE+1) - Vacancies_Option(1,iE+1) )
+          END DO
+          NextVacancyMean = Vacancies_Option(1,iE+1) + VacancyMeanCorrection / TotalWeight
+          IF ( NextVacancyMean >= Half ) NextVacancyMean = One - ElementMeans(iE+1)
+        END IF
+        UpperVacancy = NextVacancyMean
       ELSE IF ( nE > 1 ) THEN
         IF ( ElementMeans(nE-1) > Zero ) &
           LowerBound = ElementMeans(nE) * ( ElementMeans(nE) / ElementMeans(nE-1) )
@@ -185,12 +220,12 @@ CONTAINS
         UpperVacancy = One
       END IF
 
-      IF ( HaveVacancies .AND. VacancyMeans(iE) < Half ) THEN
+      IF ( HaveVacancies .AND. CurrVacancyMean < Half ) THEN
         ! Degenerate cell (mean F0 > 1/2): limit identically in vacancy space
         ! V = 1 - F0 in [MinVacancy, UpperVacancy] so all face reconstructions
         ! and roundoff margins retain full relative precision near F0 -> 1.
         Error = 2
-        IF ( VacancyMeans(iE) < MinVacancy .OR. VacancyMeans(iE) > UpperVacancy ) RETURN
+        IF ( CurrVacancyMean < MinVacancy .OR. CurrVacancyMean > UpperVacancy ) RETURN
 
         MinimumValue = MinVacancy
         MaximumValue = UpperVacancy
@@ -209,20 +244,20 @@ CONTAINS
 
         Theta = One
         IF ( MinimumValue < MinVacancy ) THEN
-          Denominator = VacancyMeans(iE) - MinimumValue
+          Denominator = CurrVacancyMean - MinimumValue
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( VacancyMeans(iE) - MinVacancy ) / Denominator )
+            Theta = MIN( Theta, ( CurrVacancyMean - MinVacancy ) / Denominator )
         END IF
         IF ( MaximumValue > UpperVacancy ) THEN
-          Denominator = MaximumValue - VacancyMeans(iE)
+          Denominator = MaximumValue - CurrVacancyMean
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( UpperVacancy - VacancyMeans(iE) ) / Denominator )
+            Theta = MIN( Theta, ( UpperVacancy - CurrVacancyMean ) / Denominator )
         END IF
 
         DO iCheck = 1, nLimiterChecks
           IF ( Theta < One ) THEN
             DO iNodeE = 1, nDOFE
-              Vacancies_Option(iNodeE,iE) = VacancyMeans(iE) + Theta * ( Original(iNodeE) - VacancyMeans(iE) )
+              Vacancies_Option(iNodeE,iE) = CurrVacancyMean + Theta * ( Original(iNodeE) - CurrVacancyMean )
             END DO
           END IF
 
@@ -239,7 +274,7 @@ CONTAINS
 
           FaceRoundoff = Zero
           DO iFace = 1, nFaces
-            ReconstructionMagnitude = ABS( VacancyMeans(iE) ) + ABS( Original(1) )
+            ReconstructionMagnitude = ABS( CurrVacancyMean ) + ABS( Original(1) )
             DO iNodeE = 2, nDOFE
               ReconstructionMagnitude = ReconstructionMagnitude &
                 + ABS( Reconstruction(iFace,iNodeE) ) * ( ABS( Original(iNodeE) ) + ABS( Original(1) ) )
@@ -248,14 +283,14 @@ CONTAINS
           END DO
 
           IF ( MinimumValue < MinVacancy ) THEN
-            SafeNumerator = MAX( Zero, ( VacancyMeans(iE) - MinVacancy ) - FaceRoundoff )
-            Denominator   = VacancyMeans(iE) - MinimumValue
+            SafeNumerator = MAX( Zero, ( CurrVacancyMean - MinVacancy ) - FaceRoundoff )
+            Denominator   = CurrVacancyMean - MinimumValue
             RatioValue    = SafeNumerator / Denominator
             Theta         = MIN( Theta, RatioValue )
           END IF
           IF ( MaximumValue > UpperVacancy ) THEN
-            SafeNumerator = MAX( Zero, ( UpperVacancy - VacancyMeans(iE) ) - FaceRoundoff )
-            Denominator   = MaximumValue - VacancyMeans(iE)
+            SafeNumerator = MAX( Zero, ( UpperVacancy - CurrVacancyMean ) - FaceRoundoff )
+            Denominator   = MaximumValue - CurrVacancyMean
             RatioValue    = SafeNumerator / Denominator
             Theta         = MIN( Theta, RatioValue )
           END IF
@@ -347,6 +382,7 @@ CONTAINS
           END DO
         END IF
       END IF
+      CurrVacancyMean = NextVacancyMean
     END DO
 
     Error = 0

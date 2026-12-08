@@ -359,5 +359,5 @@ endif
 
 ifeq ($(PE_ENV),CRAY)
 TwoMoment_PositivityLimiterModule.o : TwoMoment_PositivityLimiterModule.F90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) -h ipa1 $(DEFINES) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS) $(F90FLAGS)) -h ipa1 $(DEFINES) $< -o $@
 endif

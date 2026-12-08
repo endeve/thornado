@@ -44,7 +44,8 @@ MODULE EquationOfStateModule_TABLE
   USE wlLeptonPhotonGasEOS, ONLY: &
     LeptonGasType, PhotonGasType, &
     LeptonGasEOS,  PhotonGasEOS , &
-    GetPhotonLeptonGasEOS, ComputePairLeptonFraction, ComputePairDegeneracy, &
+    GetPhotonLeptonGasEOS, EvaluateLeptonChemicalPotential, &
+    ComputePairLeptonFraction, ComputePairDegeneracy, &
     PairSymmetricEtaMin
   USE wlEosConstantsModule, ONLY: kmev
   USE wlHelmIOModuleHDF, ONLY: &
@@ -690,6 +691,7 @@ CONTAINS
     !$OMP   P_T, S_T, E_T, Mp_T, Mn_T, Xp_T, Xn_T, Xa_T, &
     !$OMP   Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
     !$OMP   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
+    !$OMP TARGET ENTER DATA MAP( to: HelmTableElectrons, HelmTableMuons )
     !$OMP TARGET ENTER DATA MAP( always, to: &
     !$OMP   HelmTableElectrons % t, HelmTableElectrons % d, &
     !$OMP   HelmTableElectrons % f, HelmTableElectrons % fd, &
@@ -738,12 +740,18 @@ CONTAINS
     !$OMP   HelmTableElectrons % nPointsTemp, &
     !$OMP   HelmTableElectrons % mintemp, HelmTableElectrons % maxtemp, &
     !$OMP   HelmTableElectrons % mindens, HelmTableElectrons % maxdens, &
+    !$OMP   HelmTableElectrons % Log10MinTemp, HelmTableElectrons % Log10TempStep, &
+    !$OMP   HelmTableElectrons % Log10MinDens, HelmTableElectrons % Log10DensStep, &
+    !$OMP   HelmTableElectrons % Log10PairTempMin, HelmTableElectrons % Log10PairTempSpan, &
     !$OMP   HelmTableElectrons % lepton_mass, &
     !$OMP   HelmTableElectrons % ThermalConstant, HelmTableElectrons % HbarC, &
     !$OMP   HelmTableElectrons % NumberPerMass, HelmTableElectrons % DensityScale, &
     !$OMP   HelmTableMuons % nPointsDen, HelmTableMuons % nPointsTemp, &
     !$OMP   HelmTableMuons % mintemp, HelmTableMuons % maxtemp, &
     !$OMP   HelmTableMuons % mindens, HelmTableMuons % maxdens, &
+    !$OMP   HelmTableMuons % Log10MinTemp, HelmTableMuons % Log10TempStep, &
+    !$OMP   HelmTableMuons % Log10MinDens, HelmTableMuons % Log10DensStep, &
+    !$OMP   HelmTableMuons % Log10PairTempMin, HelmTableMuons % Log10PairTempSpan, &
     !$OMP   HelmTableMuons % ThermalConstant, HelmTableMuons % HbarC, &
     !$OMP   HelmTableMuons % NumberPerMass, HelmTableMuons % DensityScale, &
     !$OMP   HelmTableMuons % lepton_mass )
@@ -758,7 +766,7 @@ CONTAINS
     !$ACC   P_T, S_T, E_T, Mp_T, Mn_T, Xp_T, Xn_T, Xa_T, &
     !$ACC   Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
     !$ACC   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
-    !$ACC UPDATE DEVICE( HelmTableElectrons, HelmTableMuons )
+    !$ACC ENTER DATA COPYIN( HelmTableElectrons, HelmTableMuons )
     !$ACC ENTER DATA COPYIN( &
     !$ACC   HelmTableElectrons % t, HelmTableElectrons % d, &
     !$ACC   HelmTableElectrons % f, HelmTableElectrons % fd, &
@@ -867,6 +875,7 @@ CONTAINS
     !$OMP   HelmTableMuons % PairD2LogA0dT2, &
     !$OMP   HelmTableMuons % PairDLogA0dT, &
     !$OMP   HelmTableMuons % FreeEnergyDeparture )
+    !$OMP TARGET EXIT DATA MAP( release: HelmTableElectrons, HelmTableMuons )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA DELETE( &
     !$ACC   HelmTableElectrons % t, HelmTableElectrons % d, &
@@ -911,6 +920,7 @@ CONTAINS
     !$ACC   HelmTableMuons % PairD2LogA0dT2, &
     !$ACC   HelmTableMuons % PairDLogA0dT, &
     !$ACC   HelmTableMuons % FreeEnergyDeparture )
+    !$ACC EXIT DATA DELETE( HelmTableElectrons, HelmTableMuons )
 #endif
 
     DEALLOCATE( D_T, T_T, Yp_T )
@@ -2373,13 +2383,8 @@ CONTAINS
 
     ELSE
 
-      ElectronGasState % t   = T  / UnitT
-      ElectronGasState % rho = D  / UnitD
-      ElectronGasState % yL  = Ye / UnitY
-
-      CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
-
-      M = ElectronGasState % mu
+      CALL EvaluateLeptonChemicalPotential &
+             ( HelmTableElectrons, T / UnitT, D / UnitD, Ye / UnitY, M )
 
     ENDIF
 
@@ -2490,11 +2495,10 @@ CONTAINS
         .OR. PRESENT( dMdYe_Option ) &
         .OR. PRESENT( dMdYm_Option )
 
-    MuonGasState % t   = T  / UnitT
-    MuonGasState % rho = D  / UnitD
-    MuonGasState % yL  = Ym / UnitY
-
     IF( ComputeDerivatives )THEN
+      MuonGasState % t   = T  / UnitT
+      MuonGasState % rho = D  / UnitD
+      MuonGasState % yL  = Ym / UnitY
       CALL LeptonGasEOS(HelmTableMuons,MuonGasState,MuDerivatives,ResponseError)
       IF( PRESENT(Error_Option) ) Error_Option = ResponseError
       IF( ResponseError /= 0 )THEN
@@ -2517,11 +2521,11 @@ CONTAINS
       IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = dMdT
       IF( PRESENT( dMdYe_Option ) ) dMdYe_Option = dMdYe
       IF( PRESENT( dMdYm_Option ) ) dMdYm_Option = dMdYm
+      M = MuonGasState % mu
     ELSE
-      CALL LeptonGasEOS( HelmTableMuons, MuonGasState )
+      CALL EvaluateLeptonChemicalPotential &
+             ( HelmTableMuons, T / UnitT, D / UnitD, Ym / UnitY, M )
     END IF
-
-    M = MuonGasState % mu
 
     M = M * UnitMl
 
@@ -4393,10 +4397,7 @@ CONTAINS
     REAL(DP) :: D_P, T_P, Yp_P, Ye_P, Ym_P, V_P
     REAL(DP) :: Ye_over_Yp, Ym_over_Yp
     REAL(DP) :: D_Cube, T_cube, Ye_Cube, Ym_Cube
-    REAL(DP) :: P_LeptPhot(2,2,2), &
-                E_LeptPhot(2,2,2), &
-                S_LeptPhot(2,2,2), &
-                Vtot(2,2,2)
+    REAL(DP) :: P_LP, E_LP, S_LP, Vtot(2,2,2)
 
     INTEGER  :: i, iD, iT, iYp, iL_D, iL_Y, iL_T
     INTEGER  :: SizeDs, SizeTs, SizeYps
@@ -4413,21 +4414,21 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
     !$OMP Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
-    !$OMP P_LeptPhot, E_LeptPhot, S_LeptPhot, Vtot ) &
+    !$OMP P_LP, E_LP, S_LP, Vtot ) &
     !$OMP MAP( to: D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
     !$OMP MAP( from: V )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
     !$ACC Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
-    !$ACC P_LeptPhot, E_LeptPhot, S_LeptPhot, Vtot ) &
+    !$ACC P_LP, E_LP, S_LP, Vtot ) &
     !$ACC COPYIN( D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
     !$ACC COPYOUT( V )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
     !$OMP Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
-    !$OMP P_LeptPhot, E_LeptPhot, S_LeptPhot, Vtot )
+    !$OMP P_LP, E_LP, S_LP, Vtot )
 #endif
     DO iP = 1, nP
 
@@ -4466,21 +4467,19 @@ CONTAINS
             CALL GetPhotonLeptonGasEOS( &
               D_Cube, T_Cube, Ye_Cube, Ym_Cube, &
               HelmTableElectrons, HelmTableMuons, &
-              P_LeptPhot(iL_D,iL_T,iL_Y), &
-              E_LeptPhot(iL_D,iL_T,iL_Y), &
-              S_LeptPhot(iL_D,iL_T,iL_Y))
+              P_LP, E_LP, S_LP )
+
+            IF ( ReturnP == 1 ) THEN
+              Vtot(iL_D,iL_T,iL_Y) = V_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + P_LP
+            ELSE IF ( ReturnE == 1 ) THEN
+              Vtot(iL_D,iL_T,iL_Y) = 10.0_DP**V_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + E_LP
+            ELSE
+              Vtot(iL_D,iL_T,iL_Y) = 10.0_DP**V_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + S_LP
+            END IF
 
           END DO
         END DO
       END DO
-
-      IF ( ReturnP == 1 ) THEN
-        Vtot(:,:,:) = V_T(iD:iD+1,iT:iT+1,iYp:iYp+1)       + P_LeptPhot(:,:,:)
-      ELSE IF ( ReturnE == 1 ) THEN
-        Vtot(:,:,:) = 10.0**V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + E_LeptPhot(:,:,:)
-      ELSE
-        Vtot(:,:,:) = 10.0**V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + S_LeptPhot(:,:,:)
-      ENDIF
 
       CALL LogInterpolateSingleVariable_3D_Custom_Point &
              ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &

@@ -2185,7 +2185,7 @@ CONTAINS
     REAL(DP) :: ChemicalDiff, InputLoss, LogMaxDP, InvThermal, GainCandidate, EquilibriumRatioProd, DeltaLog, LossCandidate
     REAL(DP) :: EquilibriumRatioB, LogEquilibriumRatioB, wE2, BaseLogRatio, LogRatioError
     INTEGER  :: iES, iS, iChiral, iS1, iS2, iE1, iE2, FirstNode, SecondNode, iOff1
-    LOGICAL  :: NodeUncapped(nMaxEnergySpeciesNodes), BothUncapped
+    LOGICAL  :: FirstUncapped, SecondUncapped, BothUncapped
 
     IF ( ThermalEnergy <= 0.0_DP ) THEN
       Error = 1
@@ -2220,13 +2220,9 @@ CONTAINS
           ! for LOG(Dnu_0) - LOG(Vacancies) in the IMD upper-bound check below.
           Scratch_EquilibriumRatio(iES,iX)    = Dnu_0(iES) / Vacancies(iES)
           Scratch_InvEquilibriumRatio(iES,iX) = LOG(Dnu_0(iES)) - LOG(Vacancies(iES))
-          LogRatioError                 = ABS( ( LogFermiDirac(iES) - LogFermiDiracVacancy(iES) ) - Scratch_InvEquilibriumRatio(iES,iX) )
-          NodeUncapped(iES)       = ( LogRatioError <= UncappedRatioRoundoffFactor * EPSILON(1.0_DP) &
-                                                 * ( 1.0_DP + ABS(Scratch_InvEquilibriumRatio(iES,iX)) ) )
         ELSE
           Scratch_EquilibriumRatio(iES,iX)    = 0.0_DP
           Scratch_InvEquilibriumRatio(iES,iX) = 0.0_DP
-          NodeUncapped(iES)       = .FALSE.
         END IF
       END DO
 
@@ -2257,6 +2253,9 @@ CONTAINS
             END DO
             CYCLE
           END IF
+          LogRatioError  = ABS( ( LogFermiDirac(SecondNode) - LogFermiDiracVacancy(SecondNode) ) - LogEquilibriumRatioB )
+          SecondUncapped = ( LogRatioError <= UncappedRatioRoundoffFactor * EPSILON(1.0_DP) &
+                                              * ( 1.0_DP + ABS(LogEquilibriumRatioB) ) )
           DO iE1 = 1, nE_G
             FirstNode = iOff1 + iE1
             InputLoss   = IMDKernel(iE1,iE2,3-iChiral) * (NumberWeights(FirstNode) * wE2)
@@ -2271,8 +2270,15 @@ CONTAINS
               FlavorLoss(iE1,iE2,iChiral,iFlav_IMD) = InputLoss
               CYCLE
             END IF
-            EquilibriumRatioProd     = Scratch_EquilibriumRatio(FirstNode,iX) * EquilibriumRatioB
-            BothUncapped = NodeUncapped(FirstNode) .AND. NodeUncapped(SecondNode)
+            EquilibriumRatioProd = Scratch_EquilibriumRatio(FirstNode,iX) * EquilibriumRatioB
+            FirstUncapped = .FALSE.
+            IF ( SecondUncapped ) THEN
+              LogRatioError = ABS( ( LogFermiDirac(FirstNode) - LogFermiDiracVacancy(FirstNode) ) &
+                                   - Scratch_InvEquilibriumRatio(FirstNode,iX) )
+              FirstUncapped = ( LogRatioError <= UncappedRatioRoundoffFactor * EPSILON(1.0_DP) &
+                                                 * ( 1.0_DP + ABS(Scratch_InvEquilibriumRatio(FirstNode,iX)) ) )
+            END IF
+            BothUncapped = FirstUncapped .AND. SecondUncapped
             IF ( BothUncapped ) THEN
               IF ( EquilibriumRatioProd > 0.0_DP .AND. IsFiniteDP(EquilibriumRatioProd) ) THEN
                 GainCandidate = InputLoss * EquilibriumRatioProd

@@ -536,6 +536,11 @@ CONTAINS
 
     ALLOCATE( MatterCoupling_Mask_Diagnostic(nX_G) )
     ALLOCATE( Opacity_Mask_Diagnostic(nOp,nX_G) )
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA MAP( alloc: MatterCoupling_Mask_Diagnostic, Opacity_Mask_Diagnostic )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA CREATE( MatterCoupling_Mask_Diagnostic, Opacity_Mask_Diagnostic )
+#endif
 
     CALL SetOpacityMask &
            ( nX_G, nDOFX, PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), &
@@ -574,7 +579,17 @@ CONTAINS
       DEALLOCATE( GeneralLeptonWeight2_Diagnostic )
     END IF
 
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM( Opacity_Mask_Diagnostic )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE HOST( Opacity_Mask_Diagnostic )
+#endif
     MatterCoupling_Mask_Diagnostic = ANY( Opacity_Mask_Diagnostic, DIM = 1 )
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO( MatterCoupling_Mask_Diagnostic )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE( MatterCoupling_Mask_Diagnostic )
+#endif
 
     CALL ComputeMatterRHS_Collisions_Flattened_OrderV &
            ( PR_N(:,:,1:nX_G,iPR_D), &
@@ -589,6 +604,11 @@ CONTAINS
              EmAb_Spectrum_Option = EmAb_Spectrum_Option, &
              RadiationCollisionRHS_Option = RadiationCollisionRHS_Option )
 
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA MAP( release: MatterCoupling_Mask_Diagnostic, Opacity_Mask_Diagnostic )
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA DELETE( MatterCoupling_Mask_Diagnostic, Opacity_Mask_Diagnostic )
+#endif
     DEALLOCATE( MatterCoupling_Mask_Diagnostic )
     DEALLOCATE( Opacity_Mask_Diagnostic )
 
@@ -1205,7 +1225,7 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
 #elif defined(THORNADO_OACC  )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRESENT( uDR_Option, iX_B0, iX_E0 )
+    !$ACC PRESENT( uDR_Option, iX_B1, iX_E1 )
 #elif defined(THORNADO_OMP   )
     !$OMP PARALLEL DO COLLAPSE(3)
 #endif
@@ -1350,7 +1370,7 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
 #elif defined(THORNADO_OACC  )
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRESENT( PF_N, CF_N, GX_N )
+    !$ACC PRESENT( PF_N, AF_N, CF_N, GX_N )
 #elif defined(THORNADO_OMP   )
     !$OMP PARALLEL DO
 #endif
@@ -1861,11 +1881,35 @@ CONTAINS
     !$OMP                   nIterations_Inner, nIterations_Outer, nIterations_Prim, &
     !$OMP                   nIterations_Inner_Final, nIterations_Outer_Final, &
     !$OMP                   RelativeResidual_Inner_First )
+#if defined( TWOMOMENT_ORDER_V )
+    !$OMP TARGET UPDATE TO( MatterEquationResidual_Rate_Final, &
+    !$OMP                   InitialRadiationLimiter_Rate_Final, &
+    !$OMP                   RadiationResidual_Relative_Final, &
+    !$OMP                   CollisionRecoveryRadiationResidual_Relative_Final, &
+    !$OMP                   CollisionRecoveryMatterHeating_Rate_Final, &
+    !$OMP                   CollisionRecoveryStatus_Final, &
+    !$OMP                   LeptonFlavorCheck_Rate_Final )
+    IF( RetainSolverConvergenceDiagnostics ) THEN
+      !$OMP TARGET UPDATE TO( CollisionConservationCheck_Rate_Final )
+    END IF
+#endif
 #elif defined(THORNADO_OACC  )
     !$ACC UPDATE DEVICE( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, &
     !$ACC                nIterations_Inner, nIterations_Outer, nIterations_Prim, &
     !$ACC                nIterations_Inner_Final, nIterations_Outer_Final, &
     !$ACC                RelativeResidual_Inner_First )
+#if defined( TWOMOMENT_ORDER_V )
+    !$ACC UPDATE DEVICE( MatterEquationResidual_Rate_Final, &
+    !$ACC                InitialRadiationLimiter_Rate_Final, &
+    !$ACC                RadiationResidual_Relative_Final, &
+    !$ACC                CollisionRecoveryRadiationResidual_Relative_Final, &
+    !$ACC                CollisionRecoveryMatterHeating_Rate_Final, &
+    !$ACC                CollisionRecoveryStatus_Final, &
+    !$ACC                LeptonFlavorCheck_Rate_Final )
+    IF( RetainSolverConvergenceDiagnostics ) THEN
+      !$ACC UPDATE DEVICE( CollisionConservationCheck_Rate_Final )
+    END IF
+#endif
 #endif
 
   END SUBROUTINE InitializeCollisions
@@ -2403,7 +2447,7 @@ CONTAINS
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
     !$ACC PRIVATE( iNodeX, iNodeE, iN_X, iN_E ) &
     !$ACC PRESENT( nX, iX_B0, dU_R, CR_N, U_R, &
-    !$ACC          MatterCoupling_Mask_N )
+    !$ACC          MatterCoupling_Mask_N, CollisionRadiationIncrement )
 #elif defined(THORNADO_OMP   )
     !$OMP PARALLEL DO COLLAPSE(7) &
     !$OMP PRIVATE( iNodeX, iNodeE, iN_X, iN_E )

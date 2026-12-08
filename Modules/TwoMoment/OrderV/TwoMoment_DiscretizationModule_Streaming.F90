@@ -2978,7 +2978,7 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( iX_F, iNodeZ_E, iZ1, iZ2, iZ3, iZ4, iS, uPR_L, uPR_R, &
-    !$OMP          Flux_L, Flux_R, A, Lambda, EdgeEnergyCubed )
+    !$OMP          Flux_L, Flux_R, EdgeEnergyCubed )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iX_F, iNodeZ_E, iZ1, iZ2, iZ3, iZ4, iS, uPR_L, uPR_R, &
@@ -2994,7 +2994,7 @@ CONTAINS
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iX_F, iNodeZ_E, iZ1, iZ2, iZ3, iZ4, iS, uPR_L, uPR_R, &
-    !$OMP          Flux_L, Flux_R, A, Lambda, EdgeEnergyCubed )
+    !$OMP          Flux_L, Flux_R, EdgeEnergyCubed )
 #endif
     DO iZ_F = 1, nNodesZ_E
 

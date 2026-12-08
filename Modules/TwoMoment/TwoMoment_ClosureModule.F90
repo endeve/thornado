@@ -95,28 +95,33 @@ CONTAINS
     ! Ordinary Euclidean projection onto 0<=D<=Cap, |I|<=D. I is
     ! orthonormal. Shared with existing conservative recovery; design
     ! sec:closurebinding/incoming inverse and the linear-slope projection.
-    ! Caller checks finite/range data before use; Jac is the selected
+    ! Caller checks finite/range data before use; optional Jac is the selected
     ! ordinary branch derivative, not a generalized derivative at ties.
-    REAL(DP), INTENT(in) :: D,I(3),Cap
-    REAL(DP), INTENT(out) :: PD,PI(3),Jac(4,4)
+    REAL(DP), INTENT(in)            :: D,I(3),Cap
+    REAL(DP), INTENT(out)           :: PD,PI(3)
+    REAL(DP), INTENT(out), OPTIONAL :: Jac(4,4)
     REAL(DP) :: R,T,Unit(3),Radial,Tangent
     INTEGER :: J,L
     R=ComputeFluxNorm_Scalar(I)
-    Jac=0.0_DP
+    IF(PRESENT(Jac))Jac=0.0_DP
     IF((D>=0.0_DP).AND.((D<=Cap).AND.(R<=D)))THEN
       PD=D
       PI=I
-      DO J=1,4
-        Jac(J,J)=1.0_DP
-      END DO
+      IF(PRESENT(Jac))THEN
+        DO J=1,4
+          Jac(J,J)=1.0_DP
+        END DO
+      END IF
       RETURN
     END IF
     IF((R<=Cap).AND.(D>=Cap))THEN
       PD=Cap
       PI=I
-      DO J=2,4
-        Jac(J,J)=1.0_DP
-      END DO
+      IF(PRESENT(Jac))THEN
+        DO J=2,4
+          Jac(J,J)=1.0_DP
+        END DO
+      END IF
       RETURN
     END IF
     T=MAX(0.0_DP,MIN(Cap,0.5_DP*(D+R)))
@@ -125,6 +130,7 @@ CONTAINS
     IF(R==0.0_DP)RETURN
     Unit=I/R
     PI=T*Unit
+    IF(.NOT.PRESENT(Jac))RETURN
     Radial=0.0_DP
     IF((T>0.0_DP).AND.(T<Cap))THEN
       Jac(1,1)=0.5_DP
@@ -671,6 +677,11 @@ CONTAINS
 
 
   SUBROUTINE ComputeEddingtonFactorDerivatives( D, FF, dEFdD_FF, dEFdFF_D )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
 
     REAL(DP), INTENT(in)  :: D, FF
     REAL(DP), INTENT(out) :: dEFdD_FF ! --- wrt D, constant FF

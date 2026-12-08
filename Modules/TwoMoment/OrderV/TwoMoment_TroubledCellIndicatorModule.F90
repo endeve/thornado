@@ -859,7 +859,7 @@ CONTAINS
     CALL TimersStart( Timer_TCI_LinearAlgebra )
 
     CALL MatrixVectorMultiply &
-           ( 'T', nDOFx, nV_KX, One, N(1,iZ_B0(3),iZ_B0(4),1,1,iZ_B0(3)-1), &
+           ( 'T', nDOFx, nV_KX, One, N(1,iZ_B0(2),iZ_B0(4),1,1,iZ_B0(3)-1), &
              nDOFX, WeightsX_X2_Up, 1, Zero, N_K, 1 )
 
     CALL TimersStop( Timer_TCI_LinearAlgebra )
