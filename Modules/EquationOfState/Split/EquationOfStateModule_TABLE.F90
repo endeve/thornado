@@ -4058,8 +4058,7 @@ CONTAINS
     REAL(DP) :: D_P, T_P, Yp_P, Ye_P, Ym_P, V_P
     REAL(DP) :: Ye_over_Yp, Ym_over_Yp
     REAL(DP) :: D_Cube, T_cube, Ye_Cube, Ym_Cube
-    REAL(DP) :: Vtot(2,2,2), E_LeptPhot(2,2,2), &
-                P_LeptPhot(2,2,2), S_LeptPhot(2,2,2)
+    REAL(DP) :: Vtot(2,2,2), P_lp, E_lp, S_lp
 
     INTEGER  :: iD, iT, iYp, iL_D, iL_Y, iL_T
     INTEGER  :: SizeDs, SizeTs, SizeYps
@@ -4106,21 +4105,19 @@ CONTAINS
           CALL GetPhotonLeptonGasEOS( &
             D_Cube, T_Cube, Ye_Cube, Ym_Cube, &
             HelmTableElectrons, HelmTableMuons, &
-            P_LeptPhot(iL_D,iL_T,iL_Y), &
-            E_LeptPhot(iL_D,iL_T,iL_Y), &
-            S_LeptPhot(iL_D,iL_T,iL_Y) )
+            P_lp, E_lp, S_lp )
+
+          IF ( ReturnP == 1 ) THEN
+            Vtot(iL_D,iL_T,iL_Y) = V_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + P_lp
+          ELSE IF ( ReturnE == 1 ) THEN
+            Vtot(iL_D,iL_T,iL_Y) = 10.0**V_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + E_lp
+          ELSE
+            Vtot(iL_D,iL_T,iL_Y) = 10.0**V_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + S_lp
+          END IF
 
         END DO
       END DO
     END DO
-
-    IF ( ReturnP == 1 ) THEN
-      Vtot(:,:,:) = V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + P_LeptPhot(:,:,:)
-    ELSE IF ( ReturnE == 1 ) THEN
-      Vtot(:,:,:) = 10.0**V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + E_LeptPhot(:,:,:)
-    ELSE
-      Vtot(:,:,:) = 10.0**V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + S_LeptPhot(:,:,:)
-    ENDIF
 
     CALL LogInterpolateSingleVariable_3D_Custom_Point &
            ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
@@ -4159,8 +4156,7 @@ CONTAINS
     REAL(DP) :: D_P, T_P, Yp_P, Ye_P, Ym_P, V_P
     REAL(DP) :: Ye_over_Yp, Ym_over_Yp
     REAL(DP) :: D_Cube, T_cube, Ye_Cube, Ym_Cube
-    REAL(DP) :: Vtot(2,2,2), E_LeptPhot(2,2,2), &
-                P_LeptPhot(2,2,2), S_LeptPhot(2,2,2)
+    REAL(DP) :: Vtot(2,2,2), P_lp, E_lp, S_lp
 
     INTEGER  :: iD, iT, iYp, iL_D, iL_Y, iL_T
     INTEGER  :: SizeDs, SizeTs, SizeYps
@@ -4207,13 +4203,13 @@ CONTAINS
 
           CALL GetPhotonLeptonGasEOS( &
             D_Cube, T_Cube, Ye_Cube, Ym_Cube, HelmTableElectrons, HelmTableMuons, &
-            P_LeptPhot(iL_D,iL_T,iL_Y), E_LeptPhot(iL_D,iL_T,iL_Y), S_LeptPhot(iL_D,iL_T,iL_Y), &
-            EnergyResponse, ResponseError )
+            P_lp, E_lp, S_lp, EnergyResponse, ResponseError )
           IF( ResponseError /= 0 )THEN
             E = Zero
             IF( PRESENT(Error_Option) ) Error_Option = ResponseError
             RETURN
           END IF
+          Vtot(iL_D,iL_T,iL_Y) = 10.0**E_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + E_lp
           ! At fixed Yp corner, differentiate the composition ratios.
           RatioResponse = ( Yp_T(iYp+iL_Y-1) / Yp_P ) * ( EnergyResponse(1) - EnergyResponse(2) )
           CornerEnergyResponse(iL_D,iL_T,iL_Y,1) =  Ym_over_Yp * RatioResponse
@@ -4222,8 +4218,6 @@ CONTAINS
         END DO
       END DO
     END DO
-
-    Vtot(:,:,:) = 10.0**E_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + E_LeptPhot(:,:,:)
 
     CALL LogInterpolateSingleVariable_3D_Custom_Point &
            ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
