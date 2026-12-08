@@ -58,7 +58,7 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
     nQ, nC, &
     nLeptonFamilies, nLeptonFlavorCheck, &
     iLFC_InputConversion, iLFC_EntryProjection, &
-    iLFC_CollisionSource, iLFC_RawMap, &
+    iLFC_CollisionSource, iLFC_FixedPointMap, &
     iLFC_MapProjection, iLFC_FixedPointResidual, &
     iLFC_EquationResidual, &
     iQ_Le, iQ_Lm, iQ_E, iQ_H, iQ_M1, iQ_M2, iQ_M3
@@ -119,7 +119,7 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
   PUBLIC :: nQ, nC
   PUBLIC :: nLeptonFamilies, nLeptonFlavorCheck
   PUBLIC :: iLFC_InputConversion, iLFC_EntryProjection
-  PUBLIC :: iLFC_CollisionSource, iLFC_RawMap
+  PUBLIC :: iLFC_CollisionSource, iLFC_FixedPointMap
   PUBLIC :: iLFC_MapProjection, iLFC_FixedPointResidual
   PUBLIC :: iLFC_EquationResidual
   PUBLIC :: nConservationHandoffCheck

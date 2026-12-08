@@ -69,17 +69,7 @@ MODULE TwoMoment_ClosureModule
   END INTERFACE ClosurePolynomialDerivative_KE_BL
 
   PUBLIC :: ComputeMinerboTensor_Scalar, ComputeMinerboPressure_Scalar
-  PUBLIC :: ComputeMinerboPressureAndRatio_Scalar, ComputeMinerboPressureIncrement_Real
-
-  INTERFACE ComputeMinerboTensor_Scalar
-    MODULE PROCEDURE ComputeMinerboTensor_Real
-  END INTERFACE ComputeMinerboTensor_Scalar
-
-
-
-  INTERFACE ComputeMinerboPressure_Scalar
-    MODULE PROCEDURE ComputeMinerboPressure_Real
-  END INTERFACE ComputeMinerboPressure_Scalar
+  PUBLIC :: ComputeMinerboPressureAndRatio_Scalar, ComputeMinerboPressureIncrement_Scalar
 
 CONTAINS
 
@@ -1005,7 +995,7 @@ CONTAINS
 
 
 
-  SUBROUTINE ComputeMinerboRatio_Real( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
+  SUBROUTINE ComputeMinerboRatio_Scalar( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -1045,10 +1035,10 @@ CONTAINS
     IF ( FluxRatioNorm > One ) RETURN
     Error = 0
 
-  END SUBROUTINE ComputeMinerboRatio_Real
+  END SUBROUTINE ComputeMinerboRatio_Scalar
 
 
-  SUBROUTINE ComputeMinerboTensor_Real &
+  SUBROUTINE ComputeMinerboTensor_Scalar &
     ( Dnu, Inu_Ortho, Knu_Ortho, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -1069,22 +1059,22 @@ CONTAINS
     REAL(DP) :: FluxRatio(3), FluxRatioNorm
 
     Knu_Ortho = Zero
-    CALL ComputeMinerboRatio_Real( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
+    CALL ComputeMinerboRatio_Scalar( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
     IF ( Error /= 0 ) RETURN
-    CALL ComputeMinerboTensorFromRatio_Real( FluxRatio, FluxRatioNorm, Knu_Ortho )
+    CALL ComputeMinerboTensorFromRatio_Scalar( FluxRatio, FluxRatioNorm, Knu_Ortho )
 
-  END SUBROUTINE ComputeMinerboTensor_Real
+  END SUBROUTINE ComputeMinerboTensor_Scalar
 
 
-  SUBROUTINE ComputeMinerboTensorFromRatio_Real( FluxRatio, FluxRatioNorm, Knu_Ortho )
+  SUBROUTINE ComputeMinerboTensorFromRatio_Scalar( FluxRatio, FluxRatioNorm, Knu_Ortho )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
 
-    ! Private formula shared by ComputeMinerboTensor_Real and
-    ! ComputeMinerboPressureIncrement_Real (design closurebinding).
+    ! Private formula shared by ComputeMinerboTensor_Scalar and
+    ! ComputeMinerboPressureIncrement_Scalar (design closurebinding).
     ! FluxRatio(3) = Inu_Ortho / Dnu and FluxRatioNorm are already validated.
     ! Knu_Ortho(3,3) is normalized pressure P/Dnu.
 
@@ -1105,10 +1095,10 @@ CONTAINS
       END DO
     END DO
 
-  END SUBROUTINE ComputeMinerboTensorFromRatio_Real
+  END SUBROUTINE ComputeMinerboTensorFromRatio_Scalar
 
 
-  SUBROUTINE ComputeMinerboPressure_Real &
+  SUBROUTINE ComputeMinerboPressure_Scalar &
     ( Dnu, Inu_Ortho, Knu_Ortho, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -1124,7 +1114,7 @@ CONTAINS
 
     INTEGER :: iDim, jDim
 
-    CALL ComputeMinerboTensor_Real( Dnu, Inu_Ortho, Knu_Ortho, Error )
+    CALL ComputeMinerboTensor_Scalar( Dnu, Inu_Ortho, Knu_Ortho, Error )
     IF ( Error /= 0 ) RETURN
     DO jDim = 1, 3
       DO iDim = 1, 3
@@ -1132,7 +1122,7 @@ CONTAINS
       END DO
     END DO
 
-  END SUBROUTINE ComputeMinerboPressure_Real
+  END SUBROUTINE ComputeMinerboPressure_Scalar
 
 
   SUBROUTINE ComputeMinerboPressureAndRatio_Scalar &
@@ -1145,8 +1135,8 @@ CONTAINS
 
     ! Evaluate full Minerbo pressure P = Dnu * K, unit tensor K, FluxRatio = I/Dnu,
     ! and FluxRatioNorm in a single pass so callers that subsequently evaluate
-    ! ComputeMinerboPressureIncrement_Real can reuse (FluxRatio, FluxRatioNorm, K)
-    ! without recomputing ComputeMinerboRatio_Real on the old state.
+    ! ComputeMinerboPressureIncrement_Scalar can reuse (FluxRatio, FluxRatioNorm, K)
+    ! without recomputing ComputeMinerboRatio_Scalar on the old state.
 
     REAL(DP), INTENT(in)  :: Dnu, Inu_Ortho(3)
     REAL(DP), INTENT(out) :: Pressure_Ortho(3,3), UnitTensor_Ortho(3,3), FluxRatio(3), FluxRatioNorm
@@ -1156,9 +1146,9 @@ CONTAINS
 
     Pressure_Ortho   = Zero
     UnitTensor_Ortho = Zero
-    CALL ComputeMinerboRatio_Real( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
+    CALL ComputeMinerboRatio_Scalar( Dnu, Inu_Ortho, FluxRatio, FluxRatioNorm, Error )
     IF ( Error /= 0 ) RETURN
-    CALL ComputeMinerboTensorFromRatio_Real( FluxRatio, FluxRatioNorm, UnitTensor_Ortho )
+    CALL ComputeMinerboTensorFromRatio_Scalar( FluxRatio, FluxRatioNorm, UnitTensor_Ortho )
     DO jDim = 1, 3
       DO iDim = 1, 3
         Pressure_Ortho(iDim,jDim) = Dnu * UnitTensor_Ortho(iDim,jDim)
@@ -1168,7 +1158,7 @@ CONTAINS
   END SUBROUTINE ComputeMinerboPressureAndRatio_Scalar
 
 
-  SUBROUTINE ComputeMinerboPressureIncrement_Real &
+  SUBROUTINE ComputeMinerboPressureIncrement_Scalar &
     ( DnuOld, InuOld_Ortho, dDnu, dInu_Ortho, PressureIncrement, Error, &
       DnuNew_Option, InuNew_Ortho_Option, PressureNew_Option, TensorNew_Option, &
       RatioOld_Option, NormOld_Option, UnitTensorOld_Option )
@@ -1185,7 +1175,7 @@ CONTAINS
     ! returns the unit Minerbo pressure tensor TensorNew without recomputation.
     ! Optional RatioOld_Option/NormOld_Option/UnitTensorOld_Option allow callers
     ! that already evaluated ComputeMinerboPressureAndRatio_Scalar on the old state
-    ! to reuse it directly without recomputing ComputeMinerboRatio_Real(DnuOld).
+    ! to reuse it directly without recomputing ComputeMinerboRatio_Scalar(DnuOld).
 
     REAL(DP), INTENT(in)            :: DnuOld, InuOld_Ortho(3), dDnu, dInu_Ortho(3)
     REAL(DP), INTENT(out)           :: PressureIncrement(3,3)
@@ -1210,7 +1200,7 @@ CONTAINS
       NormOld  = NormOld_Option
       Error    = 0
     ELSE
-      CALL ComputeMinerboRatio_Real( DnuOld, InuOld_Ortho, RatioOld, NormOld, Error )
+      CALL ComputeMinerboRatio_Scalar( DnuOld, InuOld_Ortho, RatioOld, NormOld, Error )
       IF ( Error /= 0 ) RETURN
     END IF
 
@@ -1222,11 +1212,11 @@ CONTAINS
       InuNew_Ortho = InuOld_Ortho + dInu_Ortho
     END IF
 
-    CALL ComputeMinerboRatio_Real( DnuNew, InuNew_Ortho, RatioNew, NormNew, Error )
+    CALL ComputeMinerboRatio_Scalar( DnuNew, InuNew_Ortho, RatioNew, NormNew, Error )
     IF ( Error /= 0 ) RETURN
 
     IF ( DnuOld == Zero ) THEN
-      CALL ComputeMinerboTensorFromRatio_Real( RatioNew, NormNew, TensorNew )
+      CALL ComputeMinerboTensorFromRatio_Scalar( RatioNew, NormNew, TensorNew )
       PressureIncrement = DnuNew * TensorNew
       IF ( PRESENT( PressureNew_Option ) ) PressureNew_Option = PressureIncrement
       IF ( PRESENT( TensorNew_Option ) )   TensorNew_Option   = TensorNew
@@ -1236,18 +1226,18 @@ CONTAINS
       IF ( PRESENT( UnitTensorOld_Option ) ) THEN
         OldPressure = DnuOld * UnitTensorOld_Option
       ELSE
-        CALL ComputeMinerboPressure_Real( DnuOld, InuOld_Ortho, OldPressure, Error )
+        CALL ComputeMinerboPressure_Scalar( DnuOld, InuOld_Ortho, OldPressure, Error )
       END IF
       PressureIncrement = -OldPressure
       IF ( PRESENT( PressureNew_Option ) ) PressureNew_Option = Zero
       IF ( PRESENT( TensorNew_Option ) ) THEN
-        CALL ComputeMinerboTensorFromRatio_Real( RatioNew, NormNew, TensorNew )
+        CALL ComputeMinerboTensorFromRatio_Scalar( RatioNew, NormNew, TensorNew )
         TensorNew_Option = TensorNew
       END IF
       RETURN
     END IF
 
-    CALL ComputeMinerboTensorFromRatio_Real( RatioNew, NormNew, TensorNew )
+    CALL ComputeMinerboTensorFromRatio_Scalar( RatioNew, NormNew, TensorNew )
     IF ( PRESENT( TensorNew_Option ) ) TensorNew_Option = TensorNew
     IF ( PRESENT( PressureNew_Option ) ) THEN
       DO jDim = 1, 3
@@ -1263,7 +1253,7 @@ CONTAINS
       IF ( PRESENT( UnitTensorOld_Option ) ) THEN
         UnitPressureOld = UnitTensorOld_Option
       ELSE
-        CALL ComputeMinerboTensorFromRatio_Real( RatioOld, NormOld, UnitPressureOld )
+        CALL ComputeMinerboTensorFromRatio_Scalar( RatioOld, NormOld, UnitPressureOld )
       END IF
     END IF
 
@@ -1297,7 +1287,7 @@ CONTAINS
       END DO
     END DO
 
-  END SUBROUTINE ComputeMinerboPressureIncrement_Real
+  END SUBROUTINE ComputeMinerboPressureIncrement_Scalar
 
 
 END MODULE TwoMoment_ClosureModule

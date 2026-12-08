@@ -56,7 +56,7 @@ MODULE StandaloneMatterDiagnosticsModule
   USE TwoMoment_DiscretizationModule_Collisions_Neutrinos, ONLY: &
     nLeptonFamilies, nLeptonFlavorCheck, &
     iLFC_InputConversion, iLFC_EntryProjection, &
-    iLFC_CollisionSource, iLFC_RawMap, &
+    iLFC_CollisionSource, iLFC_FixedPointMap, &
     iLFC_MapProjection, iLFC_FixedPointResidual, &
     iLFC_EquationResidual
   USE TwoMoment_DiscretizationModule_Streaming, ONLY: &
@@ -843,7 +843,7 @@ CONTAINS
         = TimeStep * aII * CheckRate(iFamily,iLFC_EntryProjection)
       CollisionSource &
         = TimeStep * aII * CheckRate(iFamily,iLFC_CollisionSource)
-      RawMap = TimeStep * aII * CheckRate(iFamily,iLFC_RawMap)
+      RawMap = TimeStep * aII * CheckRate(iFamily,iLFC_FixedPointMap)
       MapProjection &
         = TimeStep * aII * CheckRate(iFamily,iLFC_MapProjection)
       FixedPointResidual &

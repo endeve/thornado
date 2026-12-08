@@ -230,7 +230,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   INTEGER, PARAMETER, PUBLIC :: iLFC_InputConversion  = 1
   INTEGER, PARAMETER, PUBLIC :: iLFC_EntryProjection  = 2
   INTEGER, PARAMETER, PUBLIC :: iLFC_CollisionSource  = 3
-  INTEGER, PARAMETER, PUBLIC :: iLFC_RawMap           = 4
+  INTEGER, PARAMETER, PUBLIC :: iLFC_FixedPointMap           = 4
   INTEGER, PARAMETER, PUBLIC :: iLFC_MapProjection    = 5
   INTEGER, PARAMETER, PUBLIC :: iLFC_FixedPointResidual = 6
   INTEGER, PARAMETER, PUBLIC :: iLFC_EquationResidual = 7
@@ -3265,9 +3265,9 @@ CONTAINS
       InitializeCollisionCoefficients, EstimateCollisionCoefficientsBytesPerPoint, GetAcceptedEmAbChi
     USE TwoMoment_BalancedSolverModule_OrderV, ONLY: &
       nWorkCounts, nWorkTimers, iWork_Updates, iWork_CoefficientEvaluations, &
-      iWork_SourceEvaluations, iWork_NumberBlockSolves, &
+      iWork_SourceEvaluations, iWork_ConservedMapSolves, &
       iWork_AdmissibilityProbes, iWork_AdmissibilityRejections, &
-      iTime_Source, iTime_NumberBlock, iTime_Admissibility, &
+      iTime_Source, iTime_ConservedMap, iTime_Admissibility, &
       EstimateBalancedSolverBytesPerPoint, &
       InitializeBalancedSolverStorage, SetBalancedPointInput, SetBalancedNodeMoments, &
       GetBalancedPointResult, GetBalancedNodeMoments, GetBalancedPointProcessSource, &
@@ -4070,7 +4070,7 @@ CONTAINS
         DO iRow = 1, Loc_nSpecies / 2
           FlavorCheck(iRow,iLFC_CollisionSource,iN_X) = D(iN_X) / AtomicMassUnit * FamilySource(iRow)
           IF ( iRow > 2 ) CYCLE
-          FlavorCheck(iRow,iLFC_RawMap,iN_X) = D(iN_X) / AtomicMassUnit * ( MatterTransfer(iRow) - SourceResidual(iRow) ) / Loc_dt
+          FlavorCheck(iRow,iLFC_FixedPointMap,iN_X) = D(iN_X) / AtomicMassUnit * ( MatterTransfer(iRow) - SourceResidual(iRow) ) / Loc_dt
           FlavorCheck(iRow,iLFC_EquationResidual, &
             iN_X) = D(iN_X) / AtomicMassUnit * ( ConservationResidual(iRow) + SourceResidual(iRow) ) / Loc_dt
           FlavorCheck(iRow,iLFC_FixedPointResidual,iN_X) = -FlavorCheck(iRow,iLFC_EquationResidual,iN_X)
@@ -4191,10 +4191,10 @@ CONTAINS
       WRITE(ERROR_UNIT,*) 'updates,opacity calculations: ', &
         FailedWorkCounts(iWork_Updates), FailedWorkCounts(iWork_CoefficientEvaluations)
       WRITE(ERROR_UNIT,'(A,4I12)') 'sources,number blocks,primary probes,rejections: ', &
-        FailedWorkCounts(iWork_SourceEvaluations), FailedWorkCounts(iWork_NumberBlockSolves), &
+        FailedWorkCounts(iWork_SourceEvaluations), FailedWorkCounts(iWork_ConservedMapSolves), &
         FailedWorkCounts(iWork_AdmissibilityProbes), FailedWorkCounts(iWork_AdmissibilityRejections)
       WRITE(ERROR_UNIT,'(A,3ES22.13E3)') 'seconds: source,number/angular block,primary probes: ', &
-        FailedWorkSeconds(iTime_Source), FailedWorkSeconds(iTime_NumberBlock), FailedWorkSeconds(iTime_Admissibility)
+        FailedWorkSeconds(iTime_Source), FailedWorkSeconds(iTime_ConservedMap), FailedWorkSeconds(iTime_Admissibility)
       WRITE(ERROR_UNIT,'(A,24ES22.13E3)') 'last evaluated radiation residual norms: ', FailedRadNorm
       WRITE(ERROR_UNIT,'(A,7ES22.13E3)') 'last evaluated conservation residuals: ', FailedConsRes
       WRITE(ERROR_UNIT,'(A,7ES22.13E3)') 'last evaluated conservation inventories: ', FailedConsScale
@@ -4599,8 +4599,8 @@ CONTAINS
         CheckRate(iFamily,iLFC_CollisionSource,iN_X) &
           = CheckRate(iFamily,iLFC_CollisionSource,iN_X) &
               + SignedWeight * CollisionRate
-        CheckRate(iFamily,iLFC_RawMap,iN_X) &
-          = CheckRate(iFamily,iLFC_RawMap,iN_X) &
+        CheckRate(iFamily,iLFC_FixedPointMap,iN_X) &
+          = CheckRate(iFamily,iLFC_FixedPointMap,iN_X) &
               + SignedWeight * ( N_Map - N_Old ) / dt
         CheckRate(iFamily,iLFC_MapProjection,iN_X) &
           = CheckRate(iFamily,iLFC_MapProjection,iN_X) &

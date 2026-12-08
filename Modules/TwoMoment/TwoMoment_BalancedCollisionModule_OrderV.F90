@@ -20,7 +20,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   USE ArrayUtilitiesModule, ONLY: IsFiniteDP
   USE TwoMoment_ClosureModule, ONLY: &
     ComputeFluxNorm_Scalar, ComputeMinerboPressure_Scalar, &
-    ComputeMinerboPressureIncrement_Real
+    ComputeMinerboPressureIncrement_Scalar
 
   IMPLICIT NONE
   PRIVATE
@@ -72,7 +72,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
     iReason_CoefficientsFailed        = 6,  &
     iReason_MuonMethod         = 7,  &
     iReason_IncomingRecovery   = 8,  &
-    iReason_InitialDecode      = 9,  &
+    iReason_InitialRecovery    = 9,  &
     iReason_InitialResidual    = 10, &
     iReason_InitialAccept      = 11, &
     iReason_MapFailed          = 12, &
@@ -80,16 +80,16 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
     iReason_AndersonFailed     = 14, &
     iReason_BudgetExhausted    = 15, &
     iReason_FinalDiagFailed    = 16, &
-    iReason_DecodeFailed       = 17, &
+    iReason_PrimitiveRecovery  = 17, &
     iReason_ConservationFailed = 18, &
     iReason_SourceFailed       = 19, &
     iReason_ZeroAdvance        = 20, &
     iReason_LeptonInvert       = 21, &
     iReason_FlavorInvert       = 22, &
-    iReason_NumberBlock        = 23, &
-    iReason_WorkspaceNotReady  = 24, &
-    iReason_StageBypass        = 25, &
-    iReason_Accepted           = 26
+    iReason_NumberMomentCorrection = 23, &
+    iReason_WorkspaceNotReady      = 24, &
+    iReason_InteractionsDisabled   = 25, &
+    iReason_Accepted               = 26
 
   ! sec:acceptanceexact binary64 conservation roundoff allowance (16 * EPSILON(1),
   ! matching ~sqrt(192)*eps for 192-term energy-species contractions) and
@@ -120,7 +120,7 @@ CONTAINS
 
 
   SUBROUTINE DescribeBalancedStatus( OpCode, ReasonCode, Operation, Reason )
-    ! Host-only decoder mapping integer OpCode and ReasonCode returned by GPU/CPU
+    ! Host-only routine mapping integer OpCode and ReasonCode returned by GPU/CPU
     ! solver procedures to human-readable diagnostic strings for failure reports.
     INTEGER,          INTENT(in)  :: OpCode, ReasonCode
     CHARACTER(LEN=*), INTENT(out) :: Operation, Reason
@@ -147,7 +147,7 @@ CONTAINS
       Reason = 'Physical equilibrium and collision coefficients evaluated.'
     CASE ( iReason_Accepted )
       Reason = 'Conserved coupled Anderson stage accepted.'
-    CASE ( iReason_StageBypass )
+    CASE ( iReason_InteractionsDisabled )
       Reason = 'Interactions disabled; incoming radiation preserved.'
     CASE ( iReason_InvalidInput )
       Reason = 'Invalid or out-of-range stage or workspace extent.'
@@ -163,8 +163,8 @@ CONTAINS
       Reason = 'The configured muon EmAb method is unsupported by this backend.'
     CASE ( iReason_IncomingRecovery )
       Reason = 'Incoming radiation recovery failed.'
-    CASE ( iReason_InitialDecode )
-      Reason = 'Initial conserved candidate decode failed.'
+    CASE ( iReason_InitialRecovery )
+      Reason = 'Initial primitive radiation and EOS recovery failed.'
     CASE ( iReason_InitialResidual )
       Reason = 'Initial conserved residual evaluation failed.'
     CASE ( iReason_InitialAccept )
@@ -179,8 +179,8 @@ CONTAINS
       Reason = 'Coupled Anderson update or coefficient evaluation budget exhausted.'
     CASE ( iReason_FinalDiagFailed )
       Reason = 'Final per-process collision source diagnostic evaluation failed.'
-    CASE ( iReason_DecodeFailed )
-      Reason = 'Candidate conserved state decode or radiation C2P recovery failed.'
+    CASE ( iReason_PrimitiveRecovery )
+      Reason = 'Candidate primitive radiation and EOS recovery failed.'
     CASE ( iReason_ConservationFailed )
       Reason = 'Matter-radiation conservation check failed.'
     CASE ( iReason_SourceFailed )
@@ -191,7 +191,7 @@ CONTAINS
       Reason = 'Piecewise-affine lepton charge inversion failed.'
     CASE ( iReason_FlavorInvert )
       Reason = 'Coupled flavor charge inversion failed.'
-    CASE ( iReason_NumberBlock )
+    CASE ( iReason_NumberMomentCorrection )
       Reason = 'Frozen-coefficient number-moment correction failed.'
     CASE ( iReason_WorkspaceNotReady )
       Reason = 'Balanced solver storage is not initialized for the requested grid.'
@@ -1660,7 +1660,7 @@ CONTAINS
     FrameRemainder    = Zero
     CALL ComputeMinerboPressure_Scalar( DnuOld, InuOld_Ortho, OldP, Error )
     IF ( Error /= 0 ) RETURN
-    CALL ComputeMinerboPressureIncrement_Real( DnuOld, InuOld_Ortho, dDnu, dInu_Ortho, PressureInc, Error, &
+    CALL ComputeMinerboPressureIncrement_Scalar( DnuOld, InuOld_Ortho, dDnu, dInu_Ortho, PressureInc, Error, &
                                                DnuNew_Option=Dnu_Option, InuNew_Ortho_Option=Inu_Ortho_Option )
     IF ( Error /= 0 ) RETURN
 
