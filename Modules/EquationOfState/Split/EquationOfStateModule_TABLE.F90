@@ -704,6 +704,7 @@ CONTAINS
     !$OMP   HelmTableElectrons % PairDensitySeries, &
     !$OMP   HelmTableElectrons % PairD2LogA0dT2, &
     !$OMP   HelmTableElectrons % PairDLogA0dT, &
+    !$OMP   HelmTableElectrons % FreeEnergyDeparture, &
     !$OMP   HelmTableMuons % t, HelmTableMuons % d, &
     !$OMP   HelmTableMuons % f, HelmTableMuons % fd, &
     !$OMP   HelmTableMuons % ft, HelmTableMuons % fdd, &
@@ -723,7 +724,8 @@ CONTAINS
     !$OMP   HelmTableMuons % PairLogA0, &
     !$OMP   HelmTableMuons % PairDensitySeries, &
     !$OMP   HelmTableMuons % PairD2LogA0dT2, &
-    !$OMP   HelmTableMuons % PairDLogA0dT )
+    !$OMP   HelmTableMuons % PairDLogA0dT, &
+    !$OMP   HelmTableMuons % FreeEnergyDeparture )
     !$OMP TARGET UPDATE TO( &
     !$OMP   HelmTableElectrons % nPointsDen, &
     !$OMP   HelmTableElectrons % nPointsTemp, &
@@ -771,6 +773,7 @@ CONTAINS
     !$ACC   HelmTableElectrons % PairDensitySeries, &
     !$ACC   HelmTableElectrons % PairD2LogA0dT2, &
     !$ACC   HelmTableElectrons % PairDLogA0dT, &
+    !$ACC   HelmTableElectrons % FreeEnergyDeparture, &
     !$ACC   HelmTableMuons % t, HelmTableMuons % d, &
     !$ACC   HelmTableMuons % f, HelmTableMuons % fd, &
     !$ACC   HelmTableMuons % ft, HelmTableMuons % fdd, &
@@ -790,7 +793,8 @@ CONTAINS
     !$ACC   HelmTableMuons % PairLogA0, &
     !$ACC   HelmTableMuons % PairDensitySeries, &
     !$ACC   HelmTableMuons % PairD2LogA0dT2, &
-    !$ACC   HelmTableMuons % PairDLogA0dT )
+    !$ACC   HelmTableMuons % PairDLogA0dT, &
+    !$ACC   HelmTableMuons % FreeEnergyDeparture )
 #endif
 
 #endif
@@ -834,6 +838,7 @@ CONTAINS
     !$OMP   HelmTableElectrons % PairDensitySeries, &
     !$OMP   HelmTableElectrons % PairD2LogA0dT2, &
     !$OMP   HelmTableElectrons % PairDLogA0dT, &
+    !$OMP   HelmTableElectrons % FreeEnergyDeparture, &
     !$OMP   HelmTableMuons % t, HelmTableMuons % d, &
     !$OMP   HelmTableMuons % f, HelmTableMuons % fd, &
     !$OMP   HelmTableMuons % ft, HelmTableMuons % fdd, &
@@ -853,7 +858,8 @@ CONTAINS
     !$OMP   HelmTableMuons % PairLogA0, &
     !$OMP   HelmTableMuons % PairDensitySeries, &
     !$OMP   HelmTableMuons % PairD2LogA0dT2, &
-    !$OMP   HelmTableMuons % PairDLogA0dT )
+    !$OMP   HelmTableMuons % PairDLogA0dT, &
+    !$OMP   HelmTableMuons % FreeEnergyDeparture )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA DELETE( &
     !$ACC   HelmTableElectrons % t, HelmTableElectrons % d, &
@@ -876,6 +882,7 @@ CONTAINS
     !$ACC   HelmTableElectrons % PairDensitySeries, &
     !$ACC   HelmTableElectrons % PairD2LogA0dT2, &
     !$ACC   HelmTableElectrons % PairDLogA0dT, &
+    !$ACC   HelmTableElectrons % FreeEnergyDeparture, &
     !$ACC   HelmTableMuons % t, HelmTableMuons % d, &
     !$ACC   HelmTableMuons % f, HelmTableMuons % fd, &
     !$ACC   HelmTableMuons % ft, HelmTableMuons % fdd, &
@@ -895,7 +902,8 @@ CONTAINS
     !$ACC   HelmTableMuons % PairLogA0, &
     !$ACC   HelmTableMuons % PairDensitySeries, &
     !$ACC   HelmTableMuons % PairD2LogA0dT2, &
-    !$ACC   HelmTableMuons % PairDLogA0dT )
+    !$ACC   HelmTableMuons % PairDLogA0dT, &
+    !$ACC   HelmTableMuons % FreeEnergyDeparture )
 #endif
 
     DEALLOCATE( D_T, T_T, Yp_T )
@@ -1428,8 +1436,13 @@ CONTAINS
     CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
            ( D, Em, Ye, Ym, T )
 
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     CALL ComputePressure_TABLE_Scalar &
            ( D, T, Ye, Ym, P )
+#else
+    CALL ComputeDependentVariableTotal_TABLE_Scalar &
+           ( D, T, Ye, Ym, P, P_T, OS_P, UnitP, 1, 0, 0 )
+#endif
 
   END SUBROUTINE ComputePressureFromPrimitive_TABLE_Scalar
 
@@ -2074,8 +2087,8 @@ CONTAINS
 #endif
 #else
 
-      CALL ComputeDependentVariableTotal_TABLE_Scalar &
-             ( D, T, Ye, Ym, E, E_T, OS_E, UnitE, 0, 1, 0, EnergyGradient, Error_Option )
+      CALL ComputeSpecificInternalEnergyAndDerivatives_TABLE_Scalar &
+             ( D, T, Ye, Ym, E, EnergyGradient, Error_Option )
 
 #endif
 
@@ -4026,7 +4039,7 @@ CONTAINS
 
   SUBROUTINE ComputeDependentVariableTotal_TABLE_Scalar &
     ( D, T, Ye, Ym, V, V_T, OS_V, Units_V, &
-    ReturnP, ReturnE, ReturnS, Derivatives_Option, Error_Option )
+    ReturnP, ReturnE, ReturnS, Error_Option )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -4039,13 +4052,7 @@ CONTAINS
     REAL(DP), INTENT(in)  :: V_T(1:,1:,1:)
     REAL(DP), INTENT(in)  :: OS_V, Units_V
     INTEGER,  INTENT(in)  :: ReturnP, ReturnE, ReturnS
-    ! Complete derivative of the same corner-based combined energy.
-    ! Composition ratios also move the lepton values at each baryon corner.
-    REAL(DP),INTENT(out),OPTIONAL::Derivatives_Option(4) ! rho,T,Ye,Ym in code units
-    INTEGER,INTENT(out),OPTIONAL::Error_Option
-    REAL(DP)::EnergyResponse(2),CornerEnergyResponse(2,2,2,2),RelativeResponse(2,2,2)
-    REAL(DP)::LocalDerivative(3),DerivativeValue,RatioResponse,CellFraction(3)
-    INTEGER::ResponseError,LocalIndex,iComposition
+    INTEGER,  INTENT(out), OPTIONAL :: Error_Option
 
     REAL(DP) :: D_P, T_P, Yp_P, Ye_P, Ym_P, V_P
     REAL(DP) :: Ye_over_Yp, Ym_over_Yp
@@ -4053,20 +4060,12 @@ CONTAINS
     REAL(DP) :: Vtot(2,2,2), E_LeptPhot(2,2,2), &
                 P_LeptPhot(2,2,2), S_LeptPhot(2,2,2)
 
-    INTEGER  :: i, iD, iT, iYp, iL_D, iL_Y, iL_T
+    INTEGER  :: iD, iT, iYp, iL_D, iL_Y, iL_T
     INTEGER  :: SizeDs, SizeTs, SizeYps
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-    IF(PRESENT(Error_Option))Error_Option=0
-    IF(PRESENT(Derivatives_Option))THEN
-      Derivatives_Option=0.0_DP
-      IF(ReturnE/=1)THEN
-        V=0.0_DP
-        IF(PRESENT(Error_Option))Error_Option=1
-        RETURN
-      END IF
-    END IF
+    IF( PRESENT(Error_Option) ) Error_Option = 0
     D_P  = D / UnitD
     T_P  = T / UnitT
     Ye_P = Ye / UnitY
@@ -4094,37 +4093,21 @@ CONTAINS
     iT  = MIN( MAX( 1, iT ) , SizeTs - 1  )
     iYp = MIN( MAX( 1, iYp ), SizeYps - 1 )
 
-    DO iL_T=1,2
-      DO iL_D=1,2
-        DO iL_Y=1,2
+    DO iL_T = 1, 2
+      DO iL_D = 1, 2
+        DO iL_Y = 1, 2
 
           T_Cube  = T_T (iT +iL_T-1)
           D_Cube  = D_T (iD +iL_D-1)
           Ye_Cube = Yp_T(iYp+iL_Y-1) * Ye_over_Yp
           Ym_Cube = Yp_T(iYp+iL_Y-1) * Ym_over_Yp
 
-          IF(PRESENT(Derivatives_Option))THEN
-            CALL GetPhotonLeptonGasEOS( &
-              D_Cube,T_Cube,Ye_Cube,Ym_Cube,HelmTableElectrons,HelmTableMuons, &
-              P_LeptPhot(iL_D,iL_T,iL_Y),E_LeptPhot(iL_D,iL_T,iL_Y),S_LeptPhot(iL_D,iL_T,iL_Y), &
-              EnergyResponse,ResponseError)
-            IF(ResponseError/=0)THEN
-              V=0.0_DP
-              IF(PRESENT(Error_Option))Error_Option=ResponseError
-              RETURN
-            END IF
-            ! At fixed Yp corner, differentiate the composition ratios.
-            RatioResponse=(Yp_T(iYp+iL_Y-1)/Yp_P)*(EnergyResponse(1)-EnergyResponse(2))
-            CornerEnergyResponse(iL_D,iL_T,iL_Y,1)=Ym_over_Yp*RatioResponse
-            CornerEnergyResponse(iL_D,iL_T,iL_Y,2)=-Ye_over_Yp*RatioResponse
-          ELSE
           CALL GetPhotonLeptonGasEOS( &
             D_Cube, T_Cube, Ye_Cube, Ym_Cube, &
             HelmTableElectrons, HelmTableMuons, &
             P_LeptPhot(iL_D,iL_T,iL_Y), &
             E_LeptPhot(iL_D,iL_T,iL_Y), &
-            S_LeptPhot(iL_D,iL_T,iL_Y))
-          END IF
+            S_LeptPhot(iL_D,iL_T,iL_Y) )
 
         END DO
       END DO
@@ -4143,25 +4126,6 @@ CONTAINS
            OS_V, LOG10(Vtot), V_P )
 
     V = V_P * Units_V
-    IF(PRESENT(Derivatives_Option))THEN
-      ! Reuse the existing WeakLib log-interpolant derivative and linear
-      ! interpolator. Never feed unlogged corner energies to a log routine.
-      CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-        (D_P,T_P,Yp_P,D_T(iD:iD+1),T_T(iT:iT+1),Yp_T(iYp:iYp+1), &
-         OS_V,LOG10(Vtot),DerivativeValue,LocalDerivative)
-      CALL GetIndexAndDelta_Log(D_P,D_T(iD:iD+1),LocalIndex,CellFraction(1))
-      CALL GetIndexAndDelta_Log(T_P,T_T(iT:iT+1),LocalIndex,CellFraction(2))
-      CALL GetIndexAndDelta_Lin(Yp_P,Yp_T(iYp:iYp+1),LocalIndex,CellFraction(3))
-      Derivatives_Option(1)=LocalDerivative(1)*Units_V/UnitD
-      Derivatives_Option(2)=LocalDerivative(2)*Units_V/UnitT
-      DO iComposition=1,2
-        RelativeResponse=CornerEnergyResponse(:,:,:,iComposition)/Vtot
-        RatioResponse=TriLinear(RelativeResponse(1,1,1),RelativeResponse(2,1,1), &
-          RelativeResponse(1,2,1),RelativeResponse(2,2,1),RelativeResponse(1,1,2),RelativeResponse(2,1,2), &
-          RelativeResponse(1,2,2),RelativeResponse(2,2,2),CellFraction(1),CellFraction(2),CellFraction(3))
-        Derivatives_Option(iComposition+2)=(LocalDerivative(3)+(V_P+OS_V)*RatioResponse)*Units_V/UnitY
-      END DO
-    END IF
 
 #else
 
@@ -4170,6 +4134,128 @@ CONTAINS
 #endif
 
   END SUBROUTINE ComputeDependentVariableTotal_TABLE_Scalar
+
+  SUBROUTINE ComputeSpecificInternalEnergyAndDerivatives_TABLE_Scalar &
+    ( D, T, Ye, Ym, E, Derivatives, Error_Option )
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    ! Complete derivative of the corner-based combined specific internal energy.
+    ! Composition ratios also move the lepton values at each baryon corner.
+    REAL(DP), INTENT(in)            :: D, T, Ye, Ym
+    REAL(DP), INTENT(out)           :: E
+    REAL(DP), INTENT(out)           :: Derivatives(4) ! rho, T, Ye, Ym in code units
+    INTEGER,  INTENT(out), OPTIONAL :: Error_Option
+
+    REAL(DP) :: EnergyResponse(2), CornerEnergyResponse(2,2,2,2), RelativeResponse(2,2,2)
+    REAL(DP) :: LocalDerivative(3), DerivativeValue, RatioResponse, CellFraction(3)
+    INTEGER  :: ResponseError, LocalIndex, iComposition
+
+    REAL(DP) :: D_P, T_P, Yp_P, Ye_P, Ym_P, V_P
+    REAL(DP) :: Ye_over_Yp, Ym_over_Yp
+    REAL(DP) :: D_Cube, T_cube, Ye_Cube, Ym_Cube
+    REAL(DP) :: Vtot(2,2,2), E_LeptPhot(2,2,2), &
+                P_LeptPhot(2,2,2), S_LeptPhot(2,2,2)
+
+    INTEGER  :: iD, iT, iYp, iL_D, iL_Y, iL_T
+    INTEGER  :: SizeDs, SizeTs, SizeYps
+
+#ifdef MICROPHYSICS_WEAKLIB
+
+    IF( PRESENT(Error_Option) ) Error_Option = 0
+    Derivatives = Zero
+
+    D_P  = D / UnitD
+    T_P  = T / UnitT
+    Ye_P = Ye / UnitY
+    Ym_P = Ym / UnitY
+    Yp_P = Ye_P + Ym_P
+
+    IF ( D_P < Eos_MinD ) THEN
+      E = Zero
+      RETURN
+    ENDIF
+
+    Ye_over_Yp = Ye_P / Yp_P
+    Ym_over_Yp = Ym_P / Yp_P
+
+    SizeDs  = SIZE( D_T  )
+    SizeTs  = SIZE( T_T  )
+    SizeYps = SIZE( Yp_T )
+
+    iD  = Index1D_Log( D_P , D_T  )
+    iT  = Index1D_Log( T_P , T_T  )
+    iYp = Index1D_Lin( Yp_P, Yp_T )
+
+    iD  = MIN( MAX( 1, iD ) , SizeDs - 1  )
+    iT  = MIN( MAX( 1, iT ) , SizeTs - 1  )
+    iYp = MIN( MAX( 1, iYp ), SizeYps - 1 )
+
+    DO iL_T = 1, 2
+      DO iL_D = 1, 2
+        DO iL_Y = 1, 2
+
+          T_Cube  = T_T (iT +iL_T-1)
+          D_Cube  = D_T (iD +iL_D-1)
+          Ye_Cube = Yp_T(iYp+iL_Y-1) * Ye_over_Yp
+          Ym_Cube = Yp_T(iYp+iL_Y-1) * Ym_over_Yp
+
+          CALL GetPhotonLeptonGasEOS( &
+            D_Cube, T_Cube, Ye_Cube, Ym_Cube, HelmTableElectrons, HelmTableMuons, &
+            P_LeptPhot(iL_D,iL_T,iL_Y), E_LeptPhot(iL_D,iL_T,iL_Y), S_LeptPhot(iL_D,iL_T,iL_Y), &
+            EnergyResponse, ResponseError )
+          IF( ResponseError /= 0 )THEN
+            E = Zero
+            IF( PRESENT(Error_Option) ) Error_Option = ResponseError
+            RETURN
+          END IF
+          ! At fixed Yp corner, differentiate the composition ratios.
+          RatioResponse = ( Yp_T(iYp+iL_Y-1) / Yp_P ) * ( EnergyResponse(1) - EnergyResponse(2) )
+          CornerEnergyResponse(iL_D,iL_T,iL_Y,1) =  Ym_over_Yp * RatioResponse
+          CornerEnergyResponse(iL_D,iL_T,iL_Y,2) = -Ye_over_Yp * RatioResponse
+
+        END DO
+      END DO
+    END DO
+
+    Vtot(:,:,:) = 10.0**E_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + E_LeptPhot(:,:,:)
+
+    CALL LogInterpolateSingleVariable_3D_Custom_Point &
+           ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
+           OS_E, LOG10(Vtot), V_P )
+
+    E = V_P * UnitE
+
+    ! Reuse the existing WeakLib log-interpolant derivative and linear
+    ! interpolator. Never feed unlogged corner energies to a log routine.
+    CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
+      ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
+        OS_E, LOG10(Vtot), DerivativeValue, LocalDerivative )
+    CALL GetIndexAndDelta_Log( D_P,  D_T (iD :iD +1), LocalIndex, CellFraction(1) )
+    CALL GetIndexAndDelta_Log( T_P,  T_T (iT :iT +1), LocalIndex, CellFraction(2) )
+    CALL GetIndexAndDelta_Lin( Yp_P, Yp_T(iYp:iYp+1), LocalIndex, CellFraction(3) )
+    Derivatives(1) = LocalDerivative(1) * UnitE / UnitD
+    Derivatives(2) = LocalDerivative(2) * UnitE / UnitT
+    DO iComposition = 1, 2
+      RelativeResponse = CornerEnergyResponse(:,:,:,iComposition) / Vtot
+      RatioResponse = TriLinear( RelativeResponse(1,1,1), RelativeResponse(2,1,1), &
+        RelativeResponse(1,2,1), RelativeResponse(2,2,1), RelativeResponse(1,1,2), RelativeResponse(2,1,2), &
+        RelativeResponse(1,2,2), RelativeResponse(2,2,2), CellFraction(1), CellFraction(2), CellFraction(3) )
+      Derivatives(iComposition+2) = ( LocalDerivative(3) + ( V_P + OS_E ) * RatioResponse ) * UnitE / UnitY
+    END DO
+
+#else
+
+    E = Zero
+    Derivatives = Zero
+
+#endif
+
+  END SUBROUTINE ComputeSpecificInternalEnergyAndDerivatives_TABLE_Scalar
 
   SUBROUTINE ComputeDependentVariableTotal_TABLE_Vector &
     ( D, T, Ye, Ym, V, V_T, OS_V, Units_V, &
@@ -4423,11 +4509,11 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-    IF(ReturnE==1)THEN
-      CALL ComputeDependentVariableTotal_TABLE_Scalar &
-        (D,T,Ye,Ym,V,V_T,OS_V,Units_V,ReturnP,ReturnE,ReturnS,Derivatives_Option=EnergyGradient)
-      dVdD=EnergyGradient(1);dVdT=EnergyGradient(2)
-      dVdYe=EnergyGradient(3);dVdYm=EnergyGradient(4)
+    IF( ReturnE == 1 )THEN
+      CALL ComputeSpecificInternalEnergyAndDerivatives_TABLE_Scalar &
+        ( D, T, Ye, Ym, V, EnergyGradient )
+      dVdD = EnergyGradient(1); dVdT = EnergyGradient(2)
+      dVdYe = EnergyGradient(3); dVdYm = EnergyGradient(4)
       RETURN
     END IF
     D_P = D / UnitD
@@ -4482,6 +4568,18 @@ CONTAINS
       END DO
     END DO
 
+    ! Evaluate electron and muon lepton states once at (D_P, T_P, Ye_P, Ym_P)
+    ! for composition derivatives across the ReturnP / ReturnS branches.
+    ElectronGasState % t   = T_P
+    ElectronGasState % rho = D_P
+    ElectronGasState % yL  = Ye_P
+    CALL LeptonGasEOS( HelmTableElectrons, ElectronGasState )
+
+    MuonGasState % t   = T_P
+    MuonGasState % rho = D_P
+    MuonGasState % yL  = Ym_P
+    CALL LeptonGasEOS( HelmTableMuons, MuonGasState )
+
     ! Now you have to calculate dVbarydYp, and if you have pressure, you
     ! have to handle the offset accordingly
     IF (ReturnP .EQ. 1) THEN
@@ -4504,51 +4602,9 @@ CONTAINS
              ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
              OS_P, LOG10(Vtot), V_P, dV_P )
 
-      ! Now calculate electron derivatives
-      ElectronGasState % t   = T_P
-      ElectronGasState % rho = D_P
-      ElectronGasState % yL  = Ye_P
-      CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
-
-      ! dVdYe = d(Vbary + Vele + Vphot Vmu)dYe = dVbarydYe + d(Vele + Vphot)dYe = dVbarydYp + dVeledYe
+      ! dVdYe = d(Vbary + Vele + Vphot + Vmu)/dYe = dVbary/dYp + dVele/dYe
       dVdYe = dVbary_P(3) + D_P/Ye_P * ElectronGasState % dpdr  ! make sure the derivative is wr2 ye, not rhoye
-
-      ! Now calculate muon derivatives
-      MuonGasState % t   = T_P
-      MuonGasState % rho = D_P
-      MuonGasState % yL  = Ym_P
-      CALL LeptonGasEOS(HelmTableMuons, MuonGasState)
-
       dVdYm = dVbary_P(3) + D_P/Ym_P * MuonGasState % dpdr  ! make sure the derivative is wr2 ym, not rhoym
-
-    ELSE IF (ReturnE .EQ. 1) THEN
-
-      Vtot(:,:,:) = 10.0**V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + E_LeptPhot(:,:,:)
-
-      ! V_P is a dummy variable below
-      CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-             ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
-             OS_V, V_T(iD:iD+1,iT:iT+1,iYp:iYp+1), V_P, dVbary_P )
-
-      ! V_P is a dummy variable below
-      CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-             ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
-             OS_V, LOG10(Vtot), V_P, dV_P )
-
-      ! Now calculate electron derivatives
-      ElectronGasState % t   = T_P
-      ElectronGasState % rho = D_P
-      ElectronGasState % yL  = Ye_P
-      CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
-
-      dVdYe = dVbary_P(3) + D_P/Ye_P * ElectronGasState % dedr
-      ! Now calculate Muon derivatives
-      MuonGasState % t   = T_P
-      MuonGasState % rho = D_P
-      MuonGasState % yL  = Ym_P
-      CALL LeptonGasEOS(HelmTableMuons, MuonGasState)
-
-      dVdYm = dVbary_P(3) + D_P/Ym_P * MuonGasState % dedr
 
     ELSE
 
@@ -4564,20 +4620,7 @@ CONTAINS
              ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
              OS_V, LOG10(Vtot), V_P, dV_P )
 
-      ! Now calculate electron derivatives
-      ElectronGasState % t   = T_P
-      ElectronGasState % rho = D_P
-      ElectronGasState % yL  = Ye_P
-      CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
-
       dVdYe = dVbary_P(3) + D_P/Ye_P * ElectronGasState % dsdr
-
-      ! Now calculate Muon derivatives
-      MuonGasState % t   = T_P
-      MuonGasState % rho = D_P
-      MuonGasState % yL  = Ym_P
-      CALL LeptonGasEOS(HelmTableMuons, MuonGasState)
-
       dVdYm = dVbary_P(3) + D_P/Ym_P * MuonGasState % dsdr
 
     END IF

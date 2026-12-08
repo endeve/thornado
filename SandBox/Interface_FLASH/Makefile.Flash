@@ -219,14 +219,14 @@ TwoMoment_BalancedCollisionModule_OrderV.o TwoMoment_BalancedSolverModule_OrderV
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $(COLLISION_FP_FLAGS) $< -o $@
 
 ifeq ($(PE_ENV),CRAY)
-EquationOfStateModule_TABLE.o: FLAGS += -h ipa1
-Euler_dgDiscretizationModule.o: FLAGS += -h ipa1
-TwoMoment_UtilitiesModule.o: FLAGS += -h ipa1
-TwoMoment_PositivityLimiterModule.o: FLAGS += -h ipa1
-TwoMoment_NeutrinoMatterSolverModule.o: FLAGS += -h ipa1
-TwoMoment_BalancedCollisionModule_OrderV.o: FLAGS += -h ipa1
-TwoMoment_CollisionCoefficientsModule.o: FLAGS += -h ipa1
-TwoMoment_BalancedSolverModule_OrderV.o: FLAGS += -h ipa1
+EquationOfStateModule_TABLE.o: private FLAGS += -h ipa1
+Euler_dgDiscretizationModule.o: private FLAGS += -h ipa1
+TwoMoment_UtilitiesModule.o: private FLAGS += -h ipa1
+TwoMoment_PositivityLimiterModule.o: private FLAGS += -h ipa1
+TwoMoment_NeutrinoMatterSolverModule.o: private FLAGS += -h ipa1
+TwoMoment_BalancedCollisionModule_OrderV.o: private FLAGS += -h ipa1
+TwoMoment_CollisionCoefficientsModule.o: private FLAGS += -h ipa1
+TwoMoment_BalancedSolverModule_OrderV.o: private FLAGS += -h ipa1
 endif
 
 .PHONY: clean
