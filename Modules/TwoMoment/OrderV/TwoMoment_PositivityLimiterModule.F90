@@ -74,10 +74,13 @@ MODULE TwoMoment_PositivityLimiterModule
   REAL(DP), ALLOCATABLE :: InterpMat_Z(:,:)
   REAL(DP), ALLOCATABLE :: InterpMat_X(:,:)
 
-  ! Persistent positivity-limiter workspace (reallocated only when bounds change).
-  LOGICAL  :: PositivityLimiter_Allocated = .FALSE.
-  INTEGER  :: PositivityLimiter_iZ_B0(4) = 0, PositivityLimiter_iZ_E0(4) = -1, PositivityLimiter_nSpecies = 0, &
-    PositivityLimiter_nPT_Z = 0, PositivityLimiter_nPT_X = 0
+  ! Two-slot persistent positivity-limiter workspace (avoids Stage-1 sw=1 vs
+  ! Stage-2 sw=0 reallocation thrash on both CPU and GPU without derived types).
+  INTEGER, PARAMETER :: nPLSlots = 2
+  LOGICAL  :: PositivityLimiter_Allocated(nPLSlots) = .FALSE.
+  INTEGER  :: PositivityLimiter_iZ_B0(4,nPLSlots) = 0, PositivityLimiter_iZ_E0(4,nPLSlots) = -1, &
+    PositivityLimiter_nSpecies(nPLSlots) = 0, PositivityLimiter_nPT_Z(nPLSlots) = 0, &
+    PositivityLimiter_nPT_X(nPLSlots) = 0, PositivityLimiter_NextEvict = 1
   LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied
   LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:)     :: PositivityLimiter_ApplyEnergyLimiter
   REAL(DP), ALLOCATABLE, DIMENSION(:,:,:)       :: PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K
@@ -88,6 +91,21 @@ MODULE TwoMoment_PositivityLimiterModule
     PositivityLimiter_G2_K, PositivityLimiter_G3_K
   REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:) :: PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_G1_Q, &
     PositivityLimiter_G1_P, PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G3_Q, PositivityLimiter_G3_P
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter_V_u_1, PositivityLimiter_V_u_2, PositivityLimiter_V_u_3
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:) :: PositivityLimiter_W2_K, PositivityLimiter_W3_K
+
+  LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter2_RealizableCellAverage, PositivityLimiter2_LimiterApplied
+  LOGICAL,  ALLOCATABLE, DIMENSION(:,:,:,:)     :: PositivityLimiter2_ApplyEnergyLimiter
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:)       :: PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:)     :: PositivityLimiter2_h_d_1_Q, PositivityLimiter2_h_d_1_P, &
+    PositivityLimiter2_h_d_2_Q, PositivityLimiter2_h_d_2_P, PositivityLimiter2_h_d_3_Q, PositivityLimiter2_h_d_3_P
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter2_Energy_K, PositivityLimiter2_dEnergy_K
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter2_Tau_Q, PositivityLimiter2_N_K, PositivityLimiter2_G1_K, &
+    PositivityLimiter2_G2_K, PositivityLimiter2_G3_K
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:) :: PositivityLimiter2_N_Q, PositivityLimiter2_N_P, PositivityLimiter2_G1_Q, &
+    PositivityLimiter2_G1_P, PositivityLimiter2_G2_Q, PositivityLimiter2_G2_P, PositivityLimiter2_G3_Q, PositivityLimiter2_G3_P
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: PositivityLimiter2_V_u_1, PositivityLimiter2_V_u_2, PositivityLimiter2_V_u_3
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:) :: PositivityLimiter2_W2_K, PositivityLimiter2_W3_K
 
   REAL(DP), PUBLIC :: dEnergyMomentum_PL_TwoMoment(nCR)
 
@@ -532,124 +550,276 @@ CONTAINS
   END SUBROUTINE InitializePositivityLimiter_TwoMoment
 
 
+  SUBROUTINE ReleasePositivityLimiterWorkspaceSlot( iSlot )
+
+    INTEGER, INTENT(in) :: iSlot
+
+    IF ( .NOT. PositivityLimiter_Allocated(iSlot) ) RETURN
+
+    IF ( iSlot == 1 ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( release: PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, &
+      !$OMP   PositivityLimiter_ApplyEnergyLimiter, &
+      !$OMP               PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, &
+      !$OMP   PositivityLimiter_dEnergy_K, &
+      !$OMP               PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
+      !$OMP   PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
+      !$OMP               PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
+      !$OMP   PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
+      !$OMP               PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, &
+      !$OMP   PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P, &
+      !$OMP               PositivityLimiter_V_u_1, PositivityLimiter_V_u_2, PositivityLimiter_V_u_3, &
+      !$OMP               PositivityLimiter_W2_K, PositivityLimiter_W3_K )
+#elif defined(THORNADO_OACC)
+      !$ACC EXIT DATA &
+      !$ACC DELETE( PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, PositivityLimiter_ApplyEnergyLimiter, &
+      !$ACC         PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, &
+      !$ACC   PositivityLimiter_dEnergy_K, &
+      !$ACC         PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
+      !$ACC   PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
+      !$ACC         PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
+      !$ACC   PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
+      !$ACC         PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, &
+      !$ACC   PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P, &
+      !$ACC         PositivityLimiter_V_u_1, PositivityLimiter_V_u_2, PositivityLimiter_V_u_3, &
+      !$ACC         PositivityLimiter_W2_K, PositivityLimiter_W3_K )
+#endif
+      DEALLOCATE( PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, PositivityLimiter_ApplyEnergyLimiter, &
+                  PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, PositivityLimiter_dEnergy_K, &
+                  PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
+                    PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
+                  PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
+                    PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
+                  PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, PositivityLimiter_h_d_2_P, &
+                    PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P, &
+                  PositivityLimiter_V_u_1, PositivityLimiter_V_u_2, PositivityLimiter_V_u_3, &
+                    PositivityLimiter_W2_K, PositivityLimiter_W3_K )
+    ELSE
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( release: PositivityLimiter2_RealizableCellAverage, PositivityLimiter2_LimiterApplied, &
+      !$OMP   PositivityLimiter2_ApplyEnergyLimiter, &
+      !$OMP               PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K, PositivityLimiter2_Energy_K, &
+      !$OMP   PositivityLimiter2_dEnergy_K, &
+      !$OMP               PositivityLimiter2_Tau_Q, PositivityLimiter2_N_Q, PositivityLimiter2_N_P, PositivityLimiter2_N_K, &
+      !$OMP   PositivityLimiter2_G1_Q, PositivityLimiter2_G1_P, PositivityLimiter2_G1_K, &
+      !$OMP               PositivityLimiter2_G2_Q, PositivityLimiter2_G2_P, PositivityLimiter2_G2_K, PositivityLimiter2_G3_Q, &
+      !$OMP   PositivityLimiter2_G3_P, PositivityLimiter2_G3_K, &
+      !$OMP               PositivityLimiter2_h_d_1_Q, PositivityLimiter2_h_d_1_P, PositivityLimiter2_h_d_2_Q, &
+      !$OMP   PositivityLimiter2_h_d_2_P, PositivityLimiter2_h_d_3_Q, PositivityLimiter2_h_d_3_P, &
+      !$OMP               PositivityLimiter2_V_u_1, PositivityLimiter2_V_u_2, PositivityLimiter2_V_u_3, &
+      !$OMP               PositivityLimiter2_W2_K, PositivityLimiter2_W3_K )
+#elif defined(THORNADO_OACC)
+      !$ACC EXIT DATA &
+      !$ACC DELETE( PositivityLimiter2_RealizableCellAverage, PositivityLimiter2_LimiterApplied, &
+      !$ACC   PositivityLimiter2_ApplyEnergyLimiter, &
+      !$ACC         PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K, PositivityLimiter2_Energy_K, &
+      !$ACC   PositivityLimiter2_dEnergy_K, &
+      !$ACC         PositivityLimiter2_Tau_Q, PositivityLimiter2_N_Q, PositivityLimiter2_N_P, PositivityLimiter2_N_K, &
+      !$ACC   PositivityLimiter2_G1_Q, PositivityLimiter2_G1_P, PositivityLimiter2_G1_K, &
+      !$ACC         PositivityLimiter2_G2_Q, PositivityLimiter2_G2_P, PositivityLimiter2_G2_K, PositivityLimiter2_G3_Q, &
+      !$ACC   PositivityLimiter2_G3_P, PositivityLimiter2_G3_K, &
+      !$ACC         PositivityLimiter2_h_d_1_Q, PositivityLimiter2_h_d_1_P, PositivityLimiter2_h_d_2_Q, &
+      !$ACC   PositivityLimiter2_h_d_2_P, PositivityLimiter2_h_d_3_Q, PositivityLimiter2_h_d_3_P, &
+      !$ACC         PositivityLimiter2_V_u_1, PositivityLimiter2_V_u_2, PositivityLimiter2_V_u_3, &
+      !$ACC         PositivityLimiter2_W2_K, PositivityLimiter2_W3_K )
+#endif
+      DEALLOCATE( PositivityLimiter2_RealizableCellAverage, PositivityLimiter2_LimiterApplied, PositivityLimiter2_ApplyEnergyLimiter, &
+                  PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K, PositivityLimiter2_Energy_K, PositivityLimiter2_dEnergy_K, &
+                  PositivityLimiter2_Tau_Q, PositivityLimiter2_N_Q, PositivityLimiter2_N_P, PositivityLimiter2_N_K, &
+                    PositivityLimiter2_G1_Q, PositivityLimiter2_G1_P, PositivityLimiter2_G1_K, &
+                  PositivityLimiter2_G2_Q, PositivityLimiter2_G2_P, PositivityLimiter2_G2_K, PositivityLimiter2_G3_Q, &
+                    PositivityLimiter2_G3_P, PositivityLimiter2_G3_K, &
+                  PositivityLimiter2_h_d_1_Q, PositivityLimiter2_h_d_1_P, PositivityLimiter2_h_d_2_Q, PositivityLimiter2_h_d_2_P, &
+                    PositivityLimiter2_h_d_3_Q, PositivityLimiter2_h_d_3_P, &
+                  PositivityLimiter2_V_u_1, PositivityLimiter2_V_u_2, PositivityLimiter2_V_u_3, &
+                    PositivityLimiter2_W2_K, PositivityLimiter2_W3_K )
+    END IF
+
+    PositivityLimiter_Allocated(iSlot) = .FALSE.
+    PositivityLimiter_iZ_B0(:,iSlot)   = 0
+    PositivityLimiter_iZ_E0(:,iSlot)   = -1
+    PositivityLimiter_nSpecies(iSlot)  = 0
+    PositivityLimiter_nPT_Z(iSlot)     = 0
+    PositivityLimiter_nPT_X(iSlot)     = 0
+
+  END SUBROUTINE ReleasePositivityLimiterWorkspaceSlot
+
+
   SUBROUTINE ReleasePositivityLimiterWorkspace
 
-    IF ( .NOT. PositivityLimiter_Allocated ) RETURN
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, &
-    !$OMP   PositivityLimiter_ApplyEnergyLimiter, &
-    !$OMP               PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, &
-    !$OMP   PositivityLimiter_dEnergy_K, &
-    !$OMP               PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
-    !$OMP   PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
-    !$OMP               PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
-    !$OMP   PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
-    !$OMP               PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, &
-    !$OMP   PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P )
-#elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA &
-    !$ACC DELETE( PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, PositivityLimiter_ApplyEnergyLimiter, &
-    !$ACC         PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, &
-    !$ACC   PositivityLimiter_dEnergy_K, &
-    !$ACC         PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
-    !$ACC   PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
-    !$ACC         PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
-    !$ACC   PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
-    !$ACC         PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, &
-    !$ACC   PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P )
-#endif
-
-    DEALLOCATE( PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, PositivityLimiter_ApplyEnergyLimiter, &
-                PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, PositivityLimiter_dEnergy_K, &
-                PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
-                  PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
-                PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
-                  PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
-                PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, PositivityLimiter_h_d_2_P, &
-                  PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P )
-
-    PositivityLimiter_Allocated = .FALSE.
-    PositivityLimiter_iZ_B0            = 0
-    PositivityLimiter_iZ_E0            = -1
-    PositivityLimiter_nSpecies            = 0
-    PositivityLimiter_nPT_Z         = 0
-    PositivityLimiter_nPT_X         = 0
+    CALL ReleasePositivityLimiterWorkspaceSlot( 1 )
+    CALL ReleasePositivityLimiterWorkspaceSlot( 2 )
+    PositivityLimiter_NextEvict = 1
 
   END SUBROUTINE ReleasePositivityLimiterWorkspace
 
 
-  SUBROUTINE EnsurePositivityLimiterWorkspace( iZ_B0, iZ_E0 )
+  SUBROUTINE EnsurePositivityLimiterWorkspace( iZ_B0, iZ_E0, iSlot )
 
-    INTEGER, INTENT(in) :: iZ_B0(4), iZ_E0(4)
+    INTEGER, INTENT(in)  :: iZ_B0(4), iZ_E0(4)
+    INTEGER, INTENT(out) :: iSlot
 
-    IF ( PositivityLimiter_Allocated ) THEN
-      IF ( ALL( PositivityLimiter_iZ_B0 == iZ_B0 ) .AND. ALL( PositivityLimiter_iZ_E0 == iZ_E0 ) &
-           .AND. PositivityLimiter_nSpecies == nSpecies .AND. PositivityLimiter_nPT_Z == nPT_Z &
-             .AND. PositivityLimiter_nPT_X == nPT_X ) RETURN
-      CALL ReleasePositivityLimiterWorkspace
+    INTEGER :: kSlot
+
+    DO kSlot = 1, nPLSlots
+      IF ( PositivityLimiter_Allocated(kSlot) ) THEN
+        IF ( ALL( PositivityLimiter_iZ_B0(:,kSlot) == iZ_B0 ) &
+             .AND. ALL( PositivityLimiter_iZ_E0(:,kSlot) == iZ_E0 ) &
+             .AND. PositivityLimiter_nSpecies(kSlot) == nSpecies &
+             .AND. PositivityLimiter_nPT_Z(kSlot) == nPT_Z &
+             .AND. PositivityLimiter_nPT_X(kSlot) == nPT_X ) THEN
+          iSlot = kSlot
+          RETURN
+        END IF
+      END IF
+    END DO
+
+    iSlot = 0
+    DO kSlot = 1, nPLSlots
+      IF ( .NOT. PositivityLimiter_Allocated(kSlot) ) THEN
+        iSlot = kSlot
+        EXIT
+      END IF
+    END DO
+    IF ( iSlot == 0 ) THEN
+      iSlot = PositivityLimiter_NextEvict
+      PositivityLimiter_NextEvict = 3 - PositivityLimiter_NextEvict
+      CALL ReleasePositivityLimiterWorkspaceSlot( iSlot )
     END IF
 
-    ALLOCATE( PositivityLimiter_RealizableCellAverage(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3), &
-      iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( PositivityLimiter_Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( PositivityLimiter_Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( PositivityLimiter_N_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_N_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_N_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G1_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G1_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G2_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G2_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G3_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G3_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_G3_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( PositivityLimiter_h_d_1_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( PositivityLimiter_h_d_1_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( PositivityLimiter_h_d_2_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( PositivityLimiter_h_d_2_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( PositivityLimiter_h_d_3_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-    ALLOCATE( PositivityLimiter_h_d_3_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
-
+    IF ( iSlot == 1 ) THEN
+      ALLOCATE( PositivityLimiter_RealizableCellAverage(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3), &
+        iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_N_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_N_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_N_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G1_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G1_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G2_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G2_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G3_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G3_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_G3_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_h_d_1_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_h_d_1_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_h_d_2_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_h_d_2_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_h_d_3_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_h_d_3_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter_V_u_1(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_V_u_2(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_V_u_3(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_W2_K(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter_W3_K(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, &
-    !$OMP   PositivityLimiter_ApplyEnergyLimiter, &
-    !$OMP             PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, &
-    !$OMP   PositivityLimiter_dEnergy_K, &
-    !$OMP             PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
-    !$OMP   PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
-    !$OMP             PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
-    !$OMP   PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
-    !$OMP             PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, &
-    !$OMP   PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( alloc: PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, &
+      !$OMP   PositivityLimiter_ApplyEnergyLimiter, &
+      !$OMP             PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, &
+      !$OMP   PositivityLimiter_dEnergy_K, &
+      !$OMP             PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
+      !$OMP   PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
+      !$OMP             PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
+      !$OMP   PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
+      !$OMP             PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, &
+      !$OMP   PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P, &
+      !$OMP             PositivityLimiter_V_u_1, PositivityLimiter_V_u_2, PositivityLimiter_V_u_3, &
+      !$OMP             PositivityLimiter_W2_K, PositivityLimiter_W3_K )
 #elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA &
-    !$ACC CREATE( PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, PositivityLimiter_ApplyEnergyLimiter, &
-    !$ACC         PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, &
-    !$ACC   PositivityLimiter_dEnergy_K, &
-    !$ACC         PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
-    !$ACC   PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
-    !$ACC         PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
-    !$ACC   PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
-    !$ACC         PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, &
-    !$ACC   PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P )
+      !$ACC ENTER DATA &
+      !$ACC CREATE( PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, PositivityLimiter_ApplyEnergyLimiter, &
+      !$ACC         PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, &
+      !$ACC   PositivityLimiter_dEnergy_K, &
+      !$ACC         PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
+      !$ACC   PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
+      !$ACC         PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
+      !$ACC   PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
+      !$ACC         PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, &
+      !$ACC   PositivityLimiter_h_d_2_P, PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P, &
+      !$ACC         PositivityLimiter_V_u_1, PositivityLimiter_V_u_2, PositivityLimiter_V_u_3, &
+      !$ACC         PositivityLimiter_W2_K, PositivityLimiter_W3_K )
 #endif
+    ELSE
+      ALLOCATE( PositivityLimiter2_RealizableCellAverage(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3), &
+        iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_LimiterApplied(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_ApplyEnergyLimiter(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_Theta_1_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_Theta_2_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_Energy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_dEnergy_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_Tau_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_N_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_N_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_N_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G1_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G1_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G1_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G2_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G2_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G2_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G3_Q(nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G3_P(nPT_Z,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_G3_K(iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_h_d_1_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_h_d_1_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_h_d_2_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_h_d_2_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_h_d_3_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_h_d_3_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+      ALLOCATE( PositivityLimiter2_V_u_1(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_V_u_2(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_V_u_3(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_W2_K(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+      ALLOCATE( PositivityLimiter2_W3_K(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( alloc: PositivityLimiter2_RealizableCellAverage, PositivityLimiter2_LimiterApplied, &
+      !$OMP   PositivityLimiter2_ApplyEnergyLimiter, &
+      !$OMP             PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K, PositivityLimiter2_Energy_K, &
+      !$OMP   PositivityLimiter2_dEnergy_K, &
+      !$OMP             PositivityLimiter2_Tau_Q, PositivityLimiter2_N_Q, PositivityLimiter2_N_P, PositivityLimiter2_N_K, &
+      !$OMP   PositivityLimiter2_G1_Q, PositivityLimiter2_G1_P, PositivityLimiter2_G1_K, &
+      !$OMP             PositivityLimiter2_G2_Q, PositivityLimiter2_G2_P, PositivityLimiter2_G2_K, PositivityLimiter2_G3_Q, &
+      !$OMP   PositivityLimiter2_G3_P, PositivityLimiter2_G3_K, &
+      !$OMP             PositivityLimiter2_h_d_1_Q, PositivityLimiter2_h_d_1_P, PositivityLimiter2_h_d_2_Q, &
+      !$OMP   PositivityLimiter2_h_d_2_P, PositivityLimiter2_h_d_3_Q, PositivityLimiter2_h_d_3_P, &
+      !$OMP             PositivityLimiter2_V_u_1, PositivityLimiter2_V_u_2, PositivityLimiter2_V_u_3, &
+      !$OMP             PositivityLimiter2_W2_K, PositivityLimiter2_W3_K )
+#elif defined(THORNADO_OACC)
+      !$ACC ENTER DATA &
+      !$ACC CREATE( PositivityLimiter2_RealizableCellAverage, PositivityLimiter2_LimiterApplied, &
+      !$ACC   PositivityLimiter2_ApplyEnergyLimiter, &
+      !$ACC         PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K, PositivityLimiter2_Energy_K, &
+      !$ACC   PositivityLimiter2_dEnergy_K, &
+      !$ACC         PositivityLimiter2_Tau_Q, PositivityLimiter2_N_Q, PositivityLimiter2_N_P, PositivityLimiter2_N_K, &
+      !$ACC   PositivityLimiter2_G1_Q, PositivityLimiter2_G1_P, PositivityLimiter2_G1_K, &
+      !$ACC         PositivityLimiter2_G2_Q, PositivityLimiter2_G2_P, PositivityLimiter2_G2_K, PositivityLimiter2_G3_Q, &
+      !$ACC   PositivityLimiter2_G3_P, PositivityLimiter2_G3_K, &
+      !$ACC         PositivityLimiter2_h_d_1_Q, PositivityLimiter2_h_d_1_P, PositivityLimiter2_h_d_2_Q, &
+      !$ACC   PositivityLimiter2_h_d_2_P, PositivityLimiter2_h_d_3_Q, PositivityLimiter2_h_d_3_P, &
+      !$ACC         PositivityLimiter2_V_u_1, PositivityLimiter2_V_u_2, PositivityLimiter2_V_u_3, &
+      !$ACC         PositivityLimiter2_W2_K, PositivityLimiter2_W3_K )
+#endif
+    END IF
 
-    PositivityLimiter_Allocated = .TRUE.
-    PositivityLimiter_iZ_B0            = iZ_B0
-    PositivityLimiter_iZ_E0            = iZ_E0
-    PositivityLimiter_nSpecies            = nSpecies
-    PositivityLimiter_nPT_Z         = nPT_Z
-    PositivityLimiter_nPT_X         = nPT_X
+    PositivityLimiter_Allocated(iSlot) = .TRUE.
+    PositivityLimiter_iZ_B0(:,iSlot)   = iZ_B0
+    PositivityLimiter_iZ_E0(:,iSlot)   = iZ_E0
+    PositivityLimiter_nSpecies(iSlot)  = nSpecies
+    PositivityLimiter_nPT_Z(iSlot)     = nPT_Z
+    PositivityLimiter_nPT_X(iSlot)     = nPT_X
 
   END SUBROUTINE EnsurePositivityLimiterWorkspace
 
@@ -711,6 +881,7 @@ CONTAINS
           iZ_B1(4):iZ_E1(4), &
           1:nDR)
 
+    INTEGER  :: iSlot
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iS, iP_Z, iP_X
     INTEGER  :: iNodeZ, iNodeE, iNodeX
     REAL(DP) :: Min_K, Max_K, Theta_1, Theta_2, Theta_P
@@ -723,23 +894,41 @@ CONTAINS
 
     CALL TimersStart( Timer_PL )
 
-    CALL EnsurePositivityLimiterWorkspace( iZ_B0, iZ_E0 )
+    CALL EnsurePositivityLimiterWorkspace( iZ_B0, iZ_E0, iSlot )
 
     N_R = nSpecies * PRODUCT( iZ_E0 - iZ_B0 + 1 )
 
     N_G = PRODUCT( iZ_E0(2:4) - iZ_B0(2:4) + 1 )
 
-    CALL ApplyPositivityLimiter_TwoMoment_Work &
-      ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
-        PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, PositivityLimiter_ApplyEnergyLimiter, &
-        PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, PositivityLimiter_dEnergy_K, &
-        PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
-          PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
-        PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
-          PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
-        PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, PositivityLimiter_h_d_2_P, &
-          PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P, &
-        uDR_Option )
+    IF ( iSlot == 1 ) THEN
+      CALL ApplyPositivityLimiter_TwoMoment_Work &
+        ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+          PositivityLimiter_RealizableCellAverage, PositivityLimiter_LimiterApplied, PositivityLimiter_ApplyEnergyLimiter, &
+          PositivityLimiter_Theta_1_K, PositivityLimiter_Theta_2_K, PositivityLimiter_Energy_K, PositivityLimiter_dEnergy_K, &
+          PositivityLimiter_Tau_Q, PositivityLimiter_N_Q, PositivityLimiter_N_P, PositivityLimiter_N_K, &
+            PositivityLimiter_G1_Q, PositivityLimiter_G1_P, PositivityLimiter_G1_K, &
+          PositivityLimiter_G2_Q, PositivityLimiter_G2_P, PositivityLimiter_G2_K, PositivityLimiter_G3_Q, &
+            PositivityLimiter_G3_P, PositivityLimiter_G3_K, &
+          PositivityLimiter_h_d_1_Q, PositivityLimiter_h_d_1_P, PositivityLimiter_h_d_2_Q, PositivityLimiter_h_d_2_P, &
+            PositivityLimiter_h_d_3_Q, PositivityLimiter_h_d_3_P, &
+          PositivityLimiter_V_u_1, PositivityLimiter_V_u_2, PositivityLimiter_V_u_3, &
+            PositivityLimiter_W2_K, PositivityLimiter_W3_K, &
+          uDR_Option )
+    ELSE
+      CALL ApplyPositivityLimiter_TwoMoment_Work &
+        ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+          PositivityLimiter2_RealizableCellAverage, PositivityLimiter2_LimiterApplied, PositivityLimiter2_ApplyEnergyLimiter, &
+          PositivityLimiter2_Theta_1_K, PositivityLimiter2_Theta_2_K, PositivityLimiter2_Energy_K, PositivityLimiter2_dEnergy_K, &
+          PositivityLimiter2_Tau_Q, PositivityLimiter2_N_Q, PositivityLimiter2_N_P, PositivityLimiter2_N_K, &
+            PositivityLimiter2_G1_Q, PositivityLimiter2_G1_P, PositivityLimiter2_G1_K, &
+          PositivityLimiter2_G2_Q, PositivityLimiter2_G2_P, PositivityLimiter2_G2_K, PositivityLimiter2_G3_Q, &
+            PositivityLimiter2_G3_P, PositivityLimiter2_G3_K, &
+          PositivityLimiter2_h_d_1_Q, PositivityLimiter2_h_d_1_P, PositivityLimiter2_h_d_2_Q, PositivityLimiter2_h_d_2_P, &
+            PositivityLimiter2_h_d_3_Q, PositivityLimiter2_h_d_3_P, &
+          PositivityLimiter2_V_u_1, PositivityLimiter2_V_u_2, PositivityLimiter2_V_u_3, &
+            PositivityLimiter2_W2_K, PositivityLimiter2_W3_K, &
+          uDR_Option )
+    END IF
 
     CALL TimersStop( Timer_PL )
 
@@ -753,6 +942,7 @@ CONTAINS
       Tau_Q, N_Q, N_P, N_K, G1_Q, G1_P, G1_K, &
       G2_Q, G2_P, G2_K, G3_Q, G3_P, G3_K, &
       h_d_1_Q, h_d_1_P, h_d_2_Q, h_d_2_P, h_d_3_Q, h_d_3_P, &
+      V_u_1, V_u_2, V_u_3, W2_K, W3_K, &
       uDR_Option )
 
     INTEGER,  INTENT(in)    :: &
@@ -792,7 +982,12 @@ CONTAINS
       h_d_2_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
       h_d_2_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
       h_d_3_Q(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
-      h_d_3_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4))
+      h_d_3_P(nPT_X,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)), &
+      V_u_1(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      V_u_2(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      V_u_3(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      W2_K(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      W3_K(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies)
     REAL(DP), INTENT(inout), OPTIONAL :: &
       uDR_Option(iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nDR)
 
@@ -1239,7 +1434,7 @@ CONTAINS
 
     CALL ApplyEnergyLimiter_TwoMoment &
            ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
-             ApplyEnergyLimiter, dEnergy_K )
+             ApplyEnergyLimiter, dEnergy_K, V_u_1, V_u_2, V_u_3, W2_K, W3_K )
 
     CALL ComputeGlobalEnergyMomentum & ! --- For Global Tally ---
            ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, EnergyMomentum_1 )
@@ -1312,7 +1507,8 @@ CONTAINS
 
 
   SUBROUTINE ApplyEnergyLimiter_TwoMoment &
-    ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, ApplyEnergyLimiter, DeltaE )
+    ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, ApplyEnergyLimiter, DeltaE, &
+      V_u_1, V_u_2, V_u_3, W2_K, W3_K )
 
     USE MeshModule, ONLY: &
       MeshE, MeshX
@@ -1364,18 +1560,16 @@ CONTAINS
     REAL(DP) :: Theta_K1, Theta_K2
     REAL(DP) :: MinTheta_K1, MinTheta_K2
 
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)   :: V_u_1, V_u_2, V_u_3
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:) :: W2_K, W3_K
+    REAL(DP), INTENT(inout) :: &
+      V_u_1(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      V_u_2(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      V_u_3(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
+      W2_K (1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3), &
+            iZ_B0(4):iZ_E0(4),nSpecies), &
+      W3_K (1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3), &
+            iZ_B0(4):iZ_E0(4),nSpecies)
 
     IF( UseEnergyLimiter ) THEN
-
-    ALLOCATE( V_u_1(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( V_u_2(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( V_u_3(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( W2_K (1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),            &
-                            iZ_B0(4):iZ_E0(4),nSpecies) )
-    ALLOCATE( W3_K (1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),            &
-                            iZ_B0(4):iZ_E0(4),nSpecies) )
 
     CALL TimersStart( Timer_PL_EnergyLimiter )
 
@@ -1386,18 +1580,16 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
     !$OMP MAP(    to: dZ1, dZ2, dZ3, dZ4 ) &
-    !$OMP MAP( alloc: V_u_1, V_u_2, V_u_3, W2_K, W3_K ) &
     !$OMP PRIVATE( iNodeX, iNodeE ) &
     !$OMP PRIVATE( ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, &
     !$OMP          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG COLLAPSE(4) ASYNC &
     !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4 ) &
-    !$ACC CREATE( V_u_1, V_u_2, V_u_3, W2_K, W3_K ) &
     !$ACC PRIVATE( ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, &
     !$ACC          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2 ) &
     !$ACC PRESENT( iZ_B0, iZ_E0, GE, GX, U_F, U_R, DeltaE, &
-    !$ACC          Weights_Q, ApplyEnergyLimiter )
+    !$ACC          Weights_Q, ApplyEnergyLimiter, V_u_1, V_u_2, V_u_3, W2_K, W3_K )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(4) &
     !$OMP PRIVATE( ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, &

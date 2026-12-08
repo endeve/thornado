@@ -1393,7 +1393,9 @@ CONTAINS
     IsoTableLoaded = Include_Iso
     IF(Include_Iso)THEN
 
-      IsoIncludesNucleonScattering = OPACITIES % Scat_Iso % np_isoenergetic > 0
+      ! Legacy pre-NNS Iso tables omit the np_isoenergetic dataset (WeakLib sets -1)
+      ! and include free-nucleon isoenergetic scattering; only explicit 0 excludes it.
+      IsoIncludesNucleonScattering = OPACITIES % Scat_Iso % np_isoenergetic /= 0
 
     ELSE
 

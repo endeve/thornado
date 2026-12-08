@@ -186,37 +186,36 @@ $(LIBNAME): $(OBJS)
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $< -o $@
 
 # The FLASH bridge does not include Makefile_TwoMoment_ObjectFiles, which
-# carries these rules in standalone builds. Preserve the same IEEE
-# arithmetic here, even when the host OPT flags enable reassociation/FMA.
+# carries these rules in standalone builds. Preserve IEEE no-reassociation
+# semantics for compensated summation in the balanced collision solver
+# while allowing FMA contraction (compensated sums are pure add/sub).
 # A site Makefile.h can supply COLLISION_FP_FLAGS for another compiler.
 ifndef COLLISION_FP_FLAGS
 COLLISION_COMPILER_VERSION := $(shell $(FCOMP) --version 2>/dev/null)
 ifneq ($(findstring GNU,$(COLLISION_COMPILER_VERSION)),)
-COLLISION_FP_FLAGS = -fno-fast-math -fprotect-parens -ffp-contract=off
+COLLISION_FP_FLAGS = -fno-fast-math -fprotect-parens
 else ifneq ($(filter %nvfortran %pgfortran,$(firstword $(FCOMP))),)
-COLLISION_FP_FLAGS = -Kieee -Mnofma
+COLLISION_FP_FLAGS = -Kieee
 else ifneq ($(findstring nvfortran,$(COLLISION_COMPILER_VERSION)),)
-COLLISION_FP_FLAGS = -Kieee -Mnofma
+COLLISION_FP_FLAGS = -Kieee
 else ifneq ($(findstring pgfortran,$(COLLISION_COMPILER_VERSION)),)
-COLLISION_FP_FLAGS = -Kieee -Mnofma
+COLLISION_FP_FLAGS = -Kieee
 else ifneq ($(findstring Intel,$(COLLISION_COMPILER_VERSION)),)
-COLLISION_FP_FLAGS = -fp-model strict -no-fma
+COLLISION_FP_FLAGS = -fp-model precise
 else ifneq ($(findstring Cray,$(COLLISION_COMPILER_VERSION)),)
-# HPE crayftn documents fp0 as disabling expression factoring/tree
-# balancing and FMA; nofma makes the contraction requirement explicit.
-COLLISION_FP_FLAGS = -hfp0 -hnofma
+# HPE crayftn -hfp1 preserves IEEE parentheses/no-reassociation needed by
+# compensated summation while permitting FMA and full loop/GPU optimization.
+COLLISION_FP_FLAGS = -hfp1
 else ifneq ($(findstring Flang,$(COLLISION_COMPILER_VERSION)),)
-COLLISION_FP_FLAGS = -fno-fast-math -ffp-contract=off
+COLLISION_FP_FLAGS = -fno-fast-math
 else ifneq ($(findstring flang,$(COLLISION_COMPILER_VERSION)),)
-COLLISION_FP_FLAGS = -fno-fast-math -ffp-contract=off
+COLLISION_FP_FLAGS = -fno-fast-math
 else
-$(error Set COLLISION_FP_FLAGS in Makefile.h to strict IEEE/no-reassociation/no-FMA flags for $(FCOMP))
+$(error Set COLLISION_FP_FLAGS in Makefile.h to IEEE no-reassociation flags for $(FCOMP))
 endif
 endif
 
-TwoMoment_BalancedCollisionModule_OrderV.o TwoMoment_BalancedSolverModule_OrderV.o \
-TwoMoment_NeutrinoMatterSolverModule.o NeutrinoLeptonInteractionsModule.o NeutrinoOpacitiesComputationModule.o \
-TimeSteppingModule_Flash.o: %.o: %.F90
+TwoMoment_BalancedCollisionModule_OrderV.o TwoMoment_BalancedSolverModule_OrderV.o: %.o: %.F90
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $(COLLISION_FP_FLAGS) $< -o $@
 
 .PHONY: clean

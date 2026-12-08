@@ -147,6 +147,9 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
   INTEGER               :: nZ(4), nX(3), nE
   INTEGER               :: iE_B0, iE_E0, iX_B0(3), iX_E0(3)
   INTEGER               :: iE_B1, iE_E1, iX_B1(3), iX_E1(3)
+  LOGICAL               :: CollisionsWorkspaceAllocated = .FALSE.
+  INTEGER               :: Cached_nE_G = 0, Cached_nX_G = 0, Cached_iE_B0 = 0
+  LOGICAL               :: Cached_RetainDiag = .FALSE.
   REAL(DP), ALLOCATABLE :: GE_N(:,:)
   REAL(DP), ALLOCATABLE :: EnergyQuadratureWeight_N(:)
   REAL(DP), ALLOCATABLE :: GX_N(:,:)
@@ -273,19 +276,20 @@ CONTAINS
 
     CALL ComputePrimitive_TwoMoment &
            ( N_P, G1_P, G2_P, G3_P, J_P, H1_P, H2_P, H3_P, &
-             PF_N(:,iPF_V1), PF_N(:,iPF_V2), PF_N(:,iPF_V3), &
-             GX_N(:,iGF_Gm_dd_11), GX_N(:,iGF_Gm_dd_22), &
-             GX_N(:,iGF_Gm_dd_33), PositionIndexZ, nIterations_Prim )
+             PF_N(1:nX_G,iPF_V1), PF_N(1:nX_G,iPF_V2), PF_N(1:nX_G,iPF_V3), &
+             GX_N(1:nX_G,iGF_Gm_dd_11), GX_N(1:nX_G,iGF_Gm_dd_22), &
+             GX_N(1:nX_G,iGF_Gm_dd_33), PositionIndexZ(1:nE_G*nSpecies*nX_G), &
+             nIterations_Prim(1:nE_G*nSpecies*nX_G) )
 
     CALL ComputeThermodynamicStates_Auxiliary_TABLE &
-           ( PF_N(:,iPF_D), PF_N(:,iPF_E), PF_N(:,iPF_Ne), PF_N(:,iPF_Nm), &
-             AF_N(:,iAF_T), AF_N(:,iAF_E), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym) )
+           ( PF_N(1:nX_G,iPF_D), PF_N(1:nX_G,iPF_E), PF_N(1:nX_G,iPF_Ne), PF_N(1:nX_G,iPF_Nm), &
+             AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_E), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym) )
 
     CALL ComputeTransportOpacity &
-           ( PF_N(:,iPF_D), AF_N(:,iAF_T), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym), &
-             GX_N(:,iGF_SqrtGm), &
-             PR_N(:,:,:,iPR_D), &
-             PR_N(:,:,:,iPR_I1), PR_N(:,:,:,iPR_I2), PR_N(:,:,:,iPR_I3), &
+           ( PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
+             GX_N(1:nX_G,iGF_SqrtGm), &
+             PR_N(:,:,1:nX_G,iPR_D), &
+             PR_N(:,:,1:nX_G,iPR_I1), PR_N(:,:,1:nX_G,iPR_I2), PR_N(:,:,1:nX_G,iPR_I3), &
              TransportOpacity_N, &
              PatchHasCollisions_Option = PatchHasCollisions )
 
@@ -462,15 +466,15 @@ CONTAINS
     CALL MapDataForDiagnostics( GE, GX, PF, PR )
 
     CALL ComputeThermodynamicStates_Auxiliary_TABLE &
-           ( PF_N(:,iPF_D), PF_N(:,iPF_E), PF_N(:,iPF_Ne), PF_N(:,iPF_Nm), &
-             AF_N(:,iAF_T), AF_N(:,iAF_E), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym) )
+           ( PF_N(1:nX_G,iPF_D), PF_N(1:nX_G,iPF_E), PF_N(1:nX_G,iPF_Ne), PF_N(1:nX_G,iPF_Nm), &
+             AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_E), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym) )
 
     CALL ComputeMeanInverseMeanFreePaths &
-           ( PF_N(:,iPF_D), AF_N(:,iAF_T), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym), &
-             GX_N(:,iGF_SqrtGm), GX_N(:,iGF_Gm_dd_11), &
-             GX_N(:,iGF_Gm_dd_22), GX_N(:,iGF_Gm_dd_33), &
-             PR_N(:,:,:,iPR_D), &
-             PR_N(:,:,:,iPR_I1), PR_N(:,:,:,iPR_I2), PR_N(:,:,:,iPR_I3), &
+           ( PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
+             GX_N(1:nX_G,iGF_SqrtGm), GX_N(1:nX_G,iGF_Gm_dd_11), &
+             GX_N(1:nX_G,iGF_Gm_dd_22), GX_N(1:nX_G,iGF_Gm_dd_33), &
+             PR_N(:,:,1:nX_G,iPR_D), &
+             PR_N(:,:,1:nX_G,iPR_I1), PR_N(:,:,1:nX_G,iPR_I2), PR_N(:,:,1:nX_G,iPR_I3), &
              MeanInvMFP )
 
     CALL FinalizeCollisions
@@ -527,27 +531,27 @@ CONTAINS
     CALL MapDataForDiagnostics( GE, GX, PF, PR )
 
     CALL ComputeThermodynamicStates_Auxiliary_TABLE &
-           ( PF_N(:,iPF_D), PF_N(:,iPF_E), PF_N(:,iPF_Ne), PF_N(:,iPF_Nm), &
-             AF_N(:,iAF_T), AF_N(:,iAF_E), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym) )
+           ( PF_N(1:nX_G,iPF_D), PF_N(1:nX_G,iPF_E), PF_N(1:nX_G,iPF_Ne), PF_N(1:nX_G,iPF_Nm), &
+             AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_E), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym) )
 
     ALLOCATE( MatterCoupling_Mask_Diagnostic(nX_G) )
     ALLOCATE( Opacity_Mask_Diagnostic(nOp,nX_G) )
 
     CALL SetOpacityMask &
-           ( nX_G, nDOFX, PF_N(:,iPF_D), AF_N(:,iAF_T), &
-             AF_N(:,iAF_Ye), AF_N(:,iAF_Ym), &
+           ( nX_G, nDOFX, PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), &
+             AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
              Opacity_Mask_Diagnostic )
 
     CALL ComputeOpacities_Packed &
-           ( PF_N(:,iPF_D), AF_N(:,iAF_T), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym), &
-             GX_N(:,iGF_SqrtGm), nX_P0 = nX_G, &
-             T0 = AF_N(:,iAF_T), Ye0 = AF_N(:,iAF_Ye), &
-             Ym0 = AF_N(:,iAF_Ym), &
+           ( PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
+             GX_N(1:nX_G,iGF_SqrtGm), nX_P0 = nX_G, &
+             T0 = AF_N(1:nX_G,iAF_T), Ye0 = AF_N(1:nX_G,iAF_Ye), &
+             Ym0 = AF_N(1:nX_G,iAF_Ym), &
              Opacity_Mask_Input = Opacity_Mask_Diagnostic )
 
     CALL ComputeRates_Packed &
-           ( PF_N(:,iPF_D), AF_N(:,iAF_T), PR_N(:,:,:,iPR_D), &
-             PR_N(:,:,:,iPR_I1), PR_N(:,:,:,iPR_I2), PR_N(:,:,:,iPR_I3), &
+           ( PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), PR_N(:,:,1:nX_G,iPR_D), &
+             PR_N(:,:,1:nX_G,iPR_I1), PR_N(:,:,1:nX_G,iPR_I2), PR_N(:,:,1:nX_G,iPR_I3), &
              nX_P0 = nX_G, Opacity_Mask_Input = Opacity_Mask_Diagnostic )
 
     IF( PRESENT(GeneralLeptonPairingResidual_Option) .OR. &
@@ -573,11 +577,11 @@ CONTAINS
     MatterCoupling_Mask_Diagnostic = ANY( Opacity_Mask_Diagnostic, DIM = 1 )
 
     CALL ComputeMatterRHS_Collisions_Flattened_OrderV &
-           ( PR_N(:,:,:,iPR_D), &
-             PR_N(:,:,:,iPR_I1), PR_N(:,:,:,iPR_I2), PR_N(:,:,:,iPR_I3), &
-             PF_N(:,iPF_V1), PF_N(:,iPF_V2), PF_N(:,iPF_V3), &
-             GX_N(:,iGF_Gm_dd_11), GX_N(:,iGF_Gm_dd_22), &
-             GX_N(:,iGF_Gm_dd_33), MatterCoupling_Mask_Diagnostic, &
+           ( PR_N(:,:,1:nX_G,iPR_D), &
+             PR_N(:,:,1:nX_G,iPR_I1), PR_N(:,:,1:nX_G,iPR_I2), PR_N(:,:,1:nX_G,iPR_I3), &
+             PF_N(1:nX_G,iPF_V1), PF_N(1:nX_G,iPF_V2), PF_N(1:nX_G,iPF_V3), &
+             GX_N(1:nX_G,iGF_Gm_dd_11), GX_N(1:nX_G,iGF_Gm_dd_22), &
+             GX_N(1:nX_G,iGF_Gm_dd_33), MatterCoupling_Mask_Diagnostic, &
              Q_Matter, &
              NNS_RateDecomposition_Option = NNS_RateDecomposition_Option, &
              QH_ByProcessSpecies_Option = QH_ByProcessSpecies_Option, &
@@ -921,14 +925,14 @@ CONTAINS
       CALL ComputePrimitive_TwoMoment &
              ( N_P, G1_P, G2_P, G3_P, &
                J_P, H1_P, H2_P, H3_P, &
-               PF_N(:,iPF_V1), &
-               PF_N(:,iPF_V2), &
-               PF_N(:,iPF_V3), &
-               GX_N(:,iGF_Gm_dd_11), &
-               GX_N(:,iGF_Gm_dd_22), &
-               GX_N(:,iGF_Gm_dd_33), &
-               PositionIndexZ, &
-               nIterations_Prim )
+               PF_N(1:nX_G,iPF_V1), &
+               PF_N(1:nX_G,iPF_V2), &
+               PF_N(1:nX_G,iPF_V3), &
+               GX_N(1:nX_G,iGF_Gm_dd_11), &
+               GX_N(1:nX_G,iGF_Gm_dd_22), &
+               GX_N(1:nX_G,iGF_Gm_dd_33), &
+               PositionIndexZ(1:nE_G*nSpecies*nX_G), &
+               nIterations_Prim(1:nE_G*nSpecies*nX_G) )
     END IF
 
 #elif defined( TWOMOMENT_RELATIVISTIC )
@@ -936,18 +940,18 @@ CONTAINS
     CALL ComputePrimitive_TwoMoment &
            ( N_P, G1_P, G2_P, G3_P, &
              J_P, H1_P, H2_P, H3_P, &
-             PF_N(:,iPF_V1), &
-             PF_N(:,iPF_V2), &
-             PF_N(:,iPF_V3), &
-             GX_N(:,iGF_Gm_dd_11), &
-             GX_N(:,iGF_Gm_dd_22), &
-             GX_N(:,iGF_Gm_dd_33), &
-             GX_N(:,iGF_Alpha   ), &
-             GX_N(:,iGF_Beta_1  ), &
-             GX_N(:,iGF_Beta_2  ), &
-             GX_N(:,iGF_Beta_3  ), &
-             PositionIndexZ, &
-             nIterations_Prim )
+             PF_N(1:nX_G,iPF_V1), &
+             PF_N(1:nX_G,iPF_V2), &
+             PF_N(1:nX_G,iPF_V3), &
+             GX_N(1:nX_G,iGF_Gm_dd_11), &
+             GX_N(1:nX_G,iGF_Gm_dd_22), &
+             GX_N(1:nX_G,iGF_Gm_dd_33), &
+             GX_N(1:nX_G,iGF_Alpha   ), &
+             GX_N(1:nX_G,iGF_Beta_1  ), &
+             GX_N(1:nX_G,iGF_Beta_2  ), &
+             GX_N(1:nX_G,iGF_Beta_3  ), &
+             PositionIndexZ(1:nE_G*nSpecies*nX_G), &
+             nIterations_Prim(1:nE_G*nSpecies*nX_G) )
 
 #endif
 
@@ -956,8 +960,8 @@ CONTAINS
     ! --- EOS Table Lookup ---
 
     CALL ComputeThermodynamicStates_Auxiliary_TABLE &
-           ( PF_N(:,iPF_D), PF_N(:,iPF_E), PF_N(:,iPF_Ne), PF_N(:,iPF_Nm), &
-             AF_N(:,iAF_T), AF_N(:,iAF_E), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym) )
+           ( PF_N(1:nX_G,iPF_D), PF_N(1:nX_G,iPF_E), PF_N(1:nX_G,iPF_Ne), PF_N(1:nX_G,iPF_Nm), &
+             AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_E), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym) )
 
 #if defined( TWOMOMENT_ORDER_V )
     IF( RetainSolverConvergenceDiagnostics ) &
@@ -970,45 +974,45 @@ CONTAINS
 
     CALL SolveNeutrinoMatterCoupling &
            ( dt, &
-             PR_N(:,:,:,iCR_N ), &
-             PR_N(:,:,:,iCR_G1), &
-             PR_N(:,:,:,iCR_G2), &
-             PR_N(:,:,:,iCR_G3), &
-             PF_N(:,iPF_V1), &
-             PF_N(:,iPF_V2), &
-             PF_N(:,iPF_V3), &
-             PF_N(:,iPF_D ), &
-             AF_N(:,iAF_T ), &
-             AF_N(:,iAF_Ye), &
-             AF_N(:,iAF_Ym), &
-             AF_N(:,iAF_E ), &
-             GX_N(:,iGF_Gm_dd_11), &
-             GX_N(:,iGF_Gm_dd_22), &
-             GX_N(:,iGF_Gm_dd_33), &
-             GX_N(:,iGF_Alpha   ), &
-             GX_N(:,iGF_Beta_1  ), &
-             GX_N(:,iGF_Beta_2  ), &
-             GX_N(:,iGF_Beta_3  ), &
-             CR_N(:,:,:,iCR_N ), &
-             CR_N(:,:,:,iCR_G1), &
-             CR_N(:,:,:,iCR_G2), &
-             CR_N(:,:,:,iCR_G3), &
-             nIterations_Inner, &
-             nIterations_Outer, &
-             nIterations_Inner_Final, &
-             nIterations_Outer_Final, &
-             RelativeResidual_Inner_First, &
+             PR_N(:,:,1:nX_G,iCR_N ), &
+             PR_N(:,:,1:nX_G,iCR_G1), &
+             PR_N(:,:,1:nX_G,iCR_G2), &
+             PR_N(:,:,1:nX_G,iCR_G3), &
+             PF_N(1:nX_G,iPF_V1), &
+             PF_N(1:nX_G,iPF_V2), &
+             PF_N(1:nX_G,iPF_V3), &
+             PF_N(1:nX_G,iPF_D ), &
+             AF_N(1:nX_G,iAF_T ), &
+             AF_N(1:nX_G,iAF_Ye), &
+             AF_N(1:nX_G,iAF_Ym), &
+             AF_N(1:nX_G,iAF_E ), &
+             GX_N(1:nX_G,iGF_Gm_dd_11), &
+             GX_N(1:nX_G,iGF_Gm_dd_22), &
+             GX_N(1:nX_G,iGF_Gm_dd_33), &
+             GX_N(1:nX_G,iGF_Alpha   ), &
+             GX_N(1:nX_G,iGF_Beta_1  ), &
+             GX_N(1:nX_G,iGF_Beta_2  ), &
+             GX_N(1:nX_G,iGF_Beta_3  ), &
+             CR_N(:,:,1:nX_G,iCR_N ), &
+             CR_N(:,:,1:nX_G,iCR_G1), &
+             CR_N(:,:,1:nX_G,iCR_G2), &
+             CR_N(:,:,1:nX_G,iCR_G3), &
+             nIterations_Inner(1:nX_G), &
+             nIterations_Outer(1:nX_G), &
+             nIterations_Inner_Final(1:nX_G), &
+             nIterations_Outer_Final(1:nX_G), &
+             RelativeResidual_Inner_First(1:nX_G), &
              MatterCoupling_Mask_N &
 #if defined( TWOMOMENT_ORDER_V )
              , RetainSolverConvergenceDiagnostics .OR. PRESENT(MatterCollisionExchange_Rate_Option) &
                  .OR. PRESENT(MatterCollisionRHS_Option), &
-               MatterEquationResidual_Rate_Final, &
-               InitialRadiationLimiter_Rate_Final, &
-               RadiationResidual_Relative_Final, &
-               CollisionRecoveryRadiationResidual_Relative_Final, &
-               CollisionRecoveryMatterHeating_Rate_Final, &
-               CollisionRecoveryStatus_Final, &
-               LeptonFlavorCheck_Rate_Final &
+               MatterEquationResidual_Rate_Final(:,1:nX_G), &
+               InitialRadiationLimiter_Rate_Final(:,1:nX_G), &
+               RadiationResidual_Relative_Final(1:nX_G), &
+               CollisionRecoveryRadiationResidual_Relative_Final(1:nX_G), &
+               CollisionRecoveryMatterHeating_Rate_Final(1:nX_G), &
+               CollisionRecoveryStatus_Final(1:nX_G), &
+               LeptonFlavorCheck_Rate_Final(:,:,1:nX_G) &
 #endif
              )
 
@@ -1057,11 +1061,11 @@ CONTAINS
         .OR. PRESENT( MatterCollisionRHS_Option ) )THEN
 
       CALL ComputeMatterRHS_Collisions_Flattened_OrderV &
-             ( PR_N(:,:,:,iCR_N ), &
-               PR_N(:,:,:,iCR_G1), PR_N(:,:,:,iCR_G2), PR_N(:,:,:,iCR_G3), &
-               PF_N(:,iPF_V1), PF_N(:,iPF_V2), PF_N(:,iPF_V3), &
-               GX_N(:,iGF_Gm_dd_11), GX_N(:,iGF_Gm_dd_22), &
-               GX_N(:,iGF_Gm_dd_33), MatterCoupling_Mask_N, &
+             ( PR_N(:,:,1:nX_G,iCR_N ), &
+               PR_N(:,:,1:nX_G,iCR_G1), PR_N(:,:,1:nX_G,iCR_G2), PR_N(:,:,1:nX_G,iCR_G3), &
+               PF_N(1:nX_G,iPF_V1), PF_N(1:nX_G,iPF_V2), PF_N(1:nX_G,iPF_V3), &
+               GX_N(1:nX_G,iGF_Gm_dd_11), GX_N(1:nX_G,iGF_Gm_dd_22), &
+               GX_N(1:nX_G,iGF_Gm_dd_33), MatterCoupling_Mask_N, &
                MatterCollisionRHS_N, &
                UseAcceptedEmAbRate_Option = UseConservedCollisionIncrements )
 
@@ -1416,12 +1420,12 @@ CONTAINS
 
 
     CALL ComputeThermodynamicStates_Primitive_TABLE &
-           ( PF_N(:,iPF_D), AF_N(:,iAF_T), AF_N(:,iAF_Ye), AF_N(:,iAF_Ym), &
-             PF_N(:,iPF_E), AF_N(:,iAF_E), PF_N(:,iPF_Ne), PF_N(:,iPF_Nm) )
+           ( PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
+             PF_N(1:nX_G,iPF_E), AF_N(1:nX_G,iAF_E), PF_N(1:nX_G,iPF_Ne), PF_N(1:nX_G,iPF_Nm) )
 
-    CALL ComputePressureFromPrimitive_TABLE & 
-           ( PF_N(:,iPF_D), PF_N(:,iPF_E), PF_N(:,iPF_Ne), PF_N(:,iPF_Nm), &
-             AF_N(:,iAF_P) )
+    CALL ComputePressureFromPrimitive_TABLE &
+           ( PF_N(1:nX_G,iPF_D), PF_N(1:nX_G,iPF_E), PF_N(1:nX_G,iPF_Ne), PF_N(1:nX_G,iPF_Nm), &
+             AF_N(1:nX_G,iAF_P) )
 
 
     DO iN_X = 1, nX_G
@@ -1617,6 +1621,7 @@ CONTAINS
     LOGICAL, INTENT(in), OPTIONAL :: ComputeFirstMomentRates_Option
 
     INTEGER :: iE, iN_X, iN_E, iNodeE, iS, iZ, nZ_G
+    LOGICAL :: NeedAlloc
 
     iE_B0 = iZ_B0(1)
     iE_E0 = iZ_E0(1)
@@ -1635,88 +1640,213 @@ CONTAINS
     nX_G = nDOFX * PRODUCT( nX )
     nZ_G = nE_G * nX_G * nSpecies
 
-    ALLOCATE( GE_N(nE_G,nGE) )
-    ALLOCATE( EnergyQuadratureWeight_N(nE_G) )
-    ALLOCATE( GX_N(nX_G,nGF) )
+    ! High-water capacity caching on nX_G avoids Stage-1 (sw=1) vs Stage-2 (sw=0)
+    ! reallocation thrash on CPU and GPU while keeping leading 1:nX_G slices contiguous.
+    NeedAlloc = ( .NOT. CollisionsWorkspaceAllocated ) &
+           .OR. ( Cached_nE_G /= nE_G ) &
+           .OR. ( Cached_nX_G < nX_G ) &
+           .OR. ( Cached_iE_B0 /= iE_B0 ) &
+           .OR. ( RetainSolverConvergenceDiagnostics .AND. .NOT. Cached_RetainDiag )
 
-    ALLOCATE( CF_N(nX_G,nCF) )
-    ALLOCATE( PF_N(nX_G,nPF) )
-    ALLOCATE( AF_N(nX_G,nAF) )
-
-    ALLOCATE( CR_N(nE_G,nSpecies,nX_G,nCR) )
-    ALLOCATE( PR_N(nE_G,nSpecies,nX_G,nCR) )
-
-    ALLOCATE( PositionIndexZ(nZ_G) )
-
-    DO iN_E = 1, nE_G
-      iE     = ( iN_E - 1 ) / nDOFE + iE_B0
-      iNodeE = MOD( iN_E - 1, nDOFE ) + 1
-      EnergyQuadratureWeight_N(iN_E) &
-        = FourPi * WeightsE(iNodeE) * MeshE % Width(iE) &
-            / ( PlanckConstant * SpeedOfLight )**3
-    END DO
-
-    iZ = 0
-    DO iN_X = 1, nX_G
-    DO iS   = 1, nSpecies
-    DO iN_E = 1, nE_G
-
-      iZ = iZ + 1
-
-      PositionIndexZ(iZ) = iN_X
-
-    END DO
-    END DO
-    END DO
-
-    ALLOCATE( nIterations_Inner(nX_G) )
-    ALLOCATE( nIterations_Outer(nX_G) )
-    ALLOCATE( nIterations_Inner_Final(nX_G) )
-    ALLOCATE( nIterations_Outer_Final(nX_G) )
-    ALLOCATE( RelativeResidual_Inner_First(nX_G) )
-#if defined( TWOMOMENT_ORDER_V )
-    ALLOCATE( MatterEquationResidual_Rate_Final(nQ,nX_G) )
-    ALLOCATE( InitialRadiationLimiter_Rate_Final(nQ,nX_G) )
-    ALLOCATE( RadiationResidual_Relative_Final(nX_G) )
-    ALLOCATE( CollisionRecoveryRadiationResidual_Relative_Final(nX_G) )
-    ALLOCATE( CollisionRecoveryMatterHeating_Rate_Final(nX_G) )
-    ALLOCATE( CollisionRecoveryStatus_Final(nX_G) )
-    ALLOCATE( LeptonFlavorCheck_Rate_Final &
-                (nLeptonFamilies,nLeptonFlavorCheck,nX_G) )
-    IF( RetainSolverConvergenceDiagnostics ) &
-      ALLOCATE &
-        ( ConservationHandoffCheck_Rate_Final &
-            (nConservationHandoffCheck,nX_G) )
+    IF ( NeedAlloc ) THEN
+      IF ( CollisionsWorkspaceAllocated ) THEN
+#if   defined(THORNADO_OMP_OL)
+        !$OMP TARGET EXIT DATA &
+        !$OMP MAP( release: iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
+        !$OMP               GE_N, EnergyQuadratureWeight_N, GX_N, &
+        !$OMP               CF_N, PF_N, AF_N, CR_N, PR_N, &
+        !$OMP               nIterations_Inner, nIterations_Outer, nIterations_Prim, &
+        !$OMP               nIterations_Inner_Final, nIterations_Outer_Final, &
+        !$OMP               RelativeResidual_Inner_First )
+#elif defined(THORNADO_OACC  )
+        !$ACC EXIT DATA &
+        !$ACC DELETE( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
+        !$ACC         GE_N, EnergyQuadratureWeight_N, GX_N, &
+        !$ACC         CF_N, PF_N, AF_N, CR_N, PR_N, &
+        !$ACC         nIterations_Inner, nIterations_Outer, nIterations_Prim, &
+        !$ACC         nIterations_Inner_Final, nIterations_Outer_Final, &
+        !$ACC         RelativeResidual_Inner_First )
 #endif
-    ALLOCATE( nIterations_Prim (nZ_G) )
-
-    nIterations_Inner(:) = 0
-    nIterations_Outer(:) = 0
-    nIterations_Inner_Final(:) = 0
-    nIterations_Outer_Final(:) = 0
-    RelativeResidual_Inner_First(:) = Zero
 #if defined( TWOMOMENT_ORDER_V )
-    MatterEquationResidual_Rate_Final(:,:) = Zero
-    InitialRadiationLimiter_Rate_Final(:,:) = Zero
-    RadiationResidual_Relative_Final(:) = Zero
-    CollisionRecoveryRadiationResidual_Relative_Final(:) = Zero
-    CollisionRecoveryMatterHeating_Rate_Final(:) = Zero
-    CollisionRecoveryStatus_Final(:) = -2
-    LeptonFlavorCheck_Rate_Final(:,:,:) = Zero
-    IF( RetainSolverConvergenceDiagnostics ) &
-      ConservationHandoffCheck_Rate_Final(:,:) = Zero
+#if   defined(THORNADO_OMP_OL)
+        !$OMP TARGET EXIT DATA &
+        !$OMP MAP( release: MatterEquationResidual_Rate_Final, &
+        !$OMP               InitialRadiationLimiter_Rate_Final, &
+        !$OMP               RadiationResidual_Relative_Final, &
+        !$OMP               CollisionRecoveryRadiationResidual_Relative_Final, &
+        !$OMP               CollisionRecoveryMatterHeating_Rate_Final, &
+        !$OMP               CollisionRecoveryStatus_Final, &
+        !$OMP               LeptonFlavorCheck_Rate_Final )
+#elif defined(THORNADO_OACC  )
+        !$ACC EXIT DATA &
+        !$ACC DELETE( MatterEquationResidual_Rate_Final, &
+        !$ACC         InitialRadiationLimiter_Rate_Final, &
+        !$ACC         RadiationResidual_Relative_Final, &
+        !$ACC         CollisionRecoveryRadiationResidual_Relative_Final, &
+        !$ACC         CollisionRecoveryMatterHeating_Rate_Final, &
+        !$ACC         CollisionRecoveryStatus_Final, &
+        !$ACC         LeptonFlavorCheck_Rate_Final )
 #endif
-    nIterations_Prim (:) = 0
+        IF ( Cached_RetainDiag ) THEN
+#if   defined(THORNADO_OMP_OL)
+          !$OMP TARGET EXIT DATA MAP( release: ConservationHandoffCheck_Rate_Final )
+#elif defined(THORNADO_OACC  )
+          !$ACC EXIT DATA DELETE( ConservationHandoffCheck_Rate_Final )
+#endif
+          DEALLOCATE( ConservationHandoffCheck_Rate_Final )
+        END IF
+        DEALLOCATE( MatterEquationResidual_Rate_Final, InitialRadiationLimiter_Rate_Final, &
+                    RadiationResidual_Relative_Final, CollisionRecoveryRadiationResidual_Relative_Final, &
+                    CollisionRecoveryMatterHeating_Rate_Final, CollisionRecoveryStatus_Final, &
+                    LeptonFlavorCheck_Rate_Final )
+#endif
+        DEALLOCATE( GE_N, EnergyQuadratureWeight_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, PositionIndexZ )
+        DEALLOCATE( nIterations_Inner, nIterations_Outer, nIterations_Inner_Final, nIterations_Outer_Final, &
+                    RelativeResidual_Inner_First, nIterations_Prim )
+        CollisionsWorkspaceAllocated = .FALSE.
+      END IF
 
-    N_P (1:nZ_G) => CR_N(:,:,:,iCR_N )
-    G1_P(1:nZ_G) => CR_N(:,:,:,iCR_G1)
-    G2_P(1:nZ_G) => CR_N(:,:,:,iCR_G2)
-    G3_P(1:nZ_G) => CR_N(:,:,:,iCR_G3)
+      ALLOCATE( GE_N(nE_G,nGE) )
+      ALLOCATE( EnergyQuadratureWeight_N(nE_G) )
+      ALLOCATE( GX_N(nX_G,nGF) )
 
-    J_P (1:nZ_G) => PR_N(:,:,:,iCR_N )
-    H1_P(1:nZ_G) => PR_N(:,:,:,iCR_G1)
-    H2_P(1:nZ_G) => PR_N(:,:,:,iCR_G2)
-    H3_P(1:nZ_G) => PR_N(:,:,:,iCR_G3)
+      ALLOCATE( CF_N(nX_G,nCF) )
+      ALLOCATE( PF_N(nX_G,nPF) )
+      ALLOCATE( AF_N(nX_G,nAF) )
+
+      ALLOCATE( CR_N(nE_G,nSpecies,nX_G,nCR) )
+      ALLOCATE( PR_N(nE_G,nSpecies,nX_G,nCR) )
+
+      ALLOCATE( PositionIndexZ(nZ_G) )
+
+      DO iN_E = 1, nE_G
+        iE     = ( iN_E - 1 ) / nDOFE + iE_B0
+        iNodeE = MOD( iN_E - 1, nDOFE ) + 1
+        EnergyQuadratureWeight_N(iN_E) &
+          = FourPi * WeightsE(iNodeE) * MeshE % Width(iE) &
+              / ( PlanckConstant * SpeedOfLight )**3
+      END DO
+
+      iZ = 0
+      DO iN_X = 1, nX_G
+      DO iS   = 1, nSpecies
+      DO iN_E = 1, nE_G
+        iZ = iZ + 1
+        PositionIndexZ(iZ) = iN_X
+      END DO
+      END DO
+      END DO
+
+      ALLOCATE( nIterations_Inner(nX_G) )
+      ALLOCATE( nIterations_Outer(nX_G) )
+      ALLOCATE( nIterations_Inner_Final(nX_G) )
+      ALLOCATE( nIterations_Outer_Final(nX_G) )
+      ALLOCATE( RelativeResidual_Inner_First(nX_G) )
+#if defined( TWOMOMENT_ORDER_V )
+      ALLOCATE( MatterEquationResidual_Rate_Final(nQ,nX_G) )
+      ALLOCATE( InitialRadiationLimiter_Rate_Final(nQ,nX_G) )
+      ALLOCATE( RadiationResidual_Relative_Final(nX_G) )
+      ALLOCATE( CollisionRecoveryRadiationResidual_Relative_Final(nX_G) )
+      ALLOCATE( CollisionRecoveryMatterHeating_Rate_Final(nX_G) )
+      ALLOCATE( CollisionRecoveryStatus_Final(nX_G) )
+      ALLOCATE( LeptonFlavorCheck_Rate_Final &
+                  (nLeptonFamilies,nLeptonFlavorCheck,nX_G) )
+      IF( RetainSolverConvergenceDiagnostics ) &
+        ALLOCATE &
+          ( ConservationHandoffCheck_Rate_Final &
+              (nConservationHandoffCheck,nX_G) )
+#endif
+      ALLOCATE( nIterations_Prim (nZ_G) )
+
+      N_P (1:nZ_G) => CR_N(:,:,:,iCR_N )
+      G1_P(1:nZ_G) => CR_N(:,:,:,iCR_G1)
+      G2_P(1:nZ_G) => CR_N(:,:,:,iCR_G2)
+      G3_P(1:nZ_G) => CR_N(:,:,:,iCR_G3)
+
+      J_P (1:nZ_G) => PR_N(:,:,:,iCR_N )
+      H1_P(1:nZ_G) => PR_N(:,:,:,iCR_G1)
+      H2_P(1:nZ_G) => PR_N(:,:,:,iCR_G2)
+      H3_P(1:nZ_G) => PR_N(:,:,:,iCR_G3)
+
+#if   defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to: iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
+      !$OMP          EnergyQuadratureWeight_N ) &
+      !$OMP MAP( alloc: GE_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, &
+      !$OMP             nIterations_Inner, nIterations_Outer, nIterations_Prim, &
+      !$OMP             nIterations_Inner_Final, nIterations_Outer_Final, &
+      !$OMP             RelativeResidual_Inner_First )
+#elif defined(THORNADO_OACC  )
+      !$ACC ENTER DATA &
+      !$ACC COPYIN( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
+      !$ACC         EnergyQuadratureWeight_N ) &
+      !$ACC CREATE( GE_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, &
+      !$ACC         nIterations_Inner, nIterations_Outer, nIterations_Prim, &
+      !$ACC         nIterations_Inner_Final, nIterations_Outer_Final, &
+      !$ACC         RelativeResidual_Inner_First )
+#endif
+#if defined( TWOMOMENT_ORDER_V )
+#if   defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( alloc: MatterEquationResidual_Rate_Final, &
+      !$OMP             InitialRadiationLimiter_Rate_Final, &
+      !$OMP             RadiationResidual_Relative_Final, &
+      !$OMP             CollisionRecoveryRadiationResidual_Relative_Final, &
+      !$OMP             CollisionRecoveryMatterHeating_Rate_Final, &
+      !$OMP             CollisionRecoveryStatus_Final, &
+      !$OMP             LeptonFlavorCheck_Rate_Final )
+#elif defined(THORNADO_OACC  )
+      !$ACC ENTER DATA &
+      !$ACC CREATE( MatterEquationResidual_Rate_Final, &
+      !$ACC         InitialRadiationLimiter_Rate_Final, &
+      !$ACC         RadiationResidual_Relative_Final, &
+      !$ACC         CollisionRecoveryRadiationResidual_Relative_Final, &
+      !$ACC         CollisionRecoveryMatterHeating_Rate_Final, &
+      !$ACC         CollisionRecoveryStatus_Final, &
+      !$ACC         LeptonFlavorCheck_Rate_Final )
+#endif
+      IF( RetainSolverConvergenceDiagnostics )THEN
+#if   defined(THORNADO_OMP_OL)
+        !$OMP TARGET ENTER DATA MAP( alloc: ConservationHandoffCheck_Rate_Final )
+#elif defined(THORNADO_OACC  )
+        !$ACC ENTER DATA CREATE( ConservationHandoffCheck_Rate_Final )
+#endif
+      END IF
+#endif
+      Cached_nE_G                  = nE_G
+      Cached_nX_G                  = nX_G
+      Cached_iE_B0                 = iE_B0
+      Cached_RetainDiag            = RetainSolverConvergenceDiagnostics
+      CollisionsWorkspaceAllocated = .TRUE.
+    END IF
+
+    N_P (1:nZ_G) => CR_N(:,:,1:nX_G,iCR_N )
+    G1_P(1:nZ_G) => CR_N(:,:,1:nX_G,iCR_G1)
+    G2_P(1:nZ_G) => CR_N(:,:,1:nX_G,iCR_G2)
+    G3_P(1:nZ_G) => CR_N(:,:,1:nX_G,iCR_G3)
+
+    J_P (1:nZ_G) => PR_N(:,:,1:nX_G,iCR_N )
+    H1_P(1:nZ_G) => PR_N(:,:,1:nX_G,iCR_G1)
+    H2_P(1:nZ_G) => PR_N(:,:,1:nX_G,iCR_G2)
+    H3_P(1:nZ_G) => PR_N(:,:,1:nX_G,iCR_G3)
+
+    nIterations_Inner(1:nX_G) = 0
+    nIterations_Outer(1:nX_G) = 0
+    nIterations_Inner_Final(1:nX_G) = 0
+    nIterations_Outer_Final(1:nX_G) = 0
+    RelativeResidual_Inner_First(1:nX_G) = Zero
+#if defined( TWOMOMENT_ORDER_V )
+    MatterEquationResidual_Rate_Final(:,1:nX_G) = Zero
+    InitialRadiationLimiter_Rate_Final(:,1:nX_G) = Zero
+    RadiationResidual_Relative_Final(1:nX_G) = Zero
+    CollisionRecoveryRadiationResidual_Relative_Final(1:nX_G) = Zero
+    CollisionRecoveryMatterHeating_Rate_Final(1:nX_G) = Zero
+    CollisionRecoveryStatus_Final(1:nX_G) = -2
+    LeptonFlavorCheck_Rate_Final(:,:,1:nX_G) = Zero
+    IF( RetainSolverConvergenceDiagnostics ) &
+      ConservationHandoffCheck_Rate_Final(:,1:nX_G) = Zero
+#endif
+    nIterations_Prim (1:nZ_G) = 0
 
     ! --- Neutrino-Matter Solver Parameter Initialization ---
     ! --- ( can be moved to the program init ) --------------
@@ -1727,52 +1857,15 @@ CONTAINS
            ( iZ_B0, iZ_E0, ComputeFirstMomentRates_Option )
 
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
-    !$OMP          nIterations_Inner, nIterations_Outer, nIterations_Prim, &
-    !$OMP          nIterations_Inner_Final, nIterations_Outer_Final, &
-    !$OMP          RelativeResidual_Inner_First ) &
-    !$OMP MAP( to: EnergyQuadratureWeight_N ) &
-    !$OMP MAP( alloc: GE_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N )
+    !$OMP TARGET UPDATE TO( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, &
+    !$OMP                   nIterations_Inner, nIterations_Outer, nIterations_Prim, &
+    !$OMP                   nIterations_Inner_Final, nIterations_Outer_Final, &
+    !$OMP                   RelativeResidual_Inner_First )
 #elif defined(THORNADO_OACC  )
-    !$ACC ENTER DATA &
-    !$ACC COPYIN( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
-    !$ACC         nIterations_Inner, nIterations_Outer, nIterations_Prim, &
-    !$ACC         nIterations_Inner_Final, nIterations_Outer_Final, &
-    !$ACC         RelativeResidual_Inner_First ) &
-    !$ACC COPYIN( EnergyQuadratureWeight_N ) &
-    !$ACC CREATE( GE_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N )
-#endif
-
-#if defined( TWOMOMENT_ORDER_V )
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: MatterEquationResidual_Rate_Final, &
-    !$OMP             InitialRadiationLimiter_Rate_Final, &
-    !$OMP             RadiationResidual_Relative_Final, &
-    !$OMP             CollisionRecoveryRadiationResidual_Relative_Final, &
-    !$OMP             CollisionRecoveryMatterHeating_Rate_Final, &
-    !$OMP             CollisionRecoveryStatus_Final, &
-    !$OMP             LeptonFlavorCheck_Rate_Final )
-#elif defined(THORNADO_OACC  )
-    !$ACC ENTER DATA &
-    !$ACC CREATE( MatterEquationResidual_Rate_Final, &
-    !$ACC         InitialRadiationLimiter_Rate_Final, &
-    !$ACC         RadiationResidual_Relative_Final, &
-    !$ACC         CollisionRecoveryRadiationResidual_Relative_Final, &
-    !$ACC         CollisionRecoveryMatterHeating_Rate_Final, &
-    !$ACC         CollisionRecoveryStatus_Final, &
-    !$ACC         LeptonFlavorCheck_Rate_Final )
-#endif
-
-    IF( RetainSolverConvergenceDiagnostics )THEN
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: ConservationHandoffCheck_Rate_Final )
-#elif defined(THORNADO_OACC  )
-    !$ACC ENTER DATA CREATE( ConservationHandoffCheck_Rate_Final )
-#endif
-    END IF
+    !$ACC UPDATE DEVICE( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, &
+    !$ACC                nIterations_Inner, nIterations_Outer, nIterations_Prim, &
+    !$ACC                nIterations_Inner_Final, nIterations_Outer_Final, &
+    !$ACC                RelativeResidual_Inner_First )
 #endif
 
   END SUBROUTINE InitializeCollisions
@@ -1804,54 +1897,17 @@ CONTAINS
     END IF
 #endif
 
+    IF( RetainSolverConvergenceDiagnostics .OR. ReportConvergenceData )THEN
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from: nIterations_Inner, nIterations_Outer, nIterations_Prim, &
-    !$OMP            nIterations_Inner_Final, nIterations_Outer_Final, &
-    !$OMP            RelativeResidual_Inner_First ) &
-    !$OMP MAP( release: iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
-    !$OMP               GE_N, EnergyQuadratureWeight_N, GX_N, &
-    !$OMP               CF_N, PF_N, AF_N, CR_N, PR_N )
+    !$OMP TARGET UPDATE FROM( nIterations_Inner, nIterations_Outer, nIterations_Prim, &
+    !$OMP                     nIterations_Inner_Final, nIterations_Outer_Final, &
+    !$OMP                     RelativeResidual_Inner_First )
 #elif defined(THORNADO_OACC  )
-    !$ACC EXIT DATA &
-    !$ACC COPYOUT( nIterations_Inner, nIterations_Outer, nIterations_Prim, &
-    !$ACC          nIterations_Inner_Final, nIterations_Outer_Final, &
-    !$ACC          RelativeResidual_Inner_First ) &
-    !$ACC DELETE( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
-    !$ACC         GE_N, EnergyQuadratureWeight_N, GX_N, &
-    !$ACC         CF_N, PF_N, AF_N, CR_N, PR_N )
-#endif
-
-#if defined( TWOMOMENT_ORDER_V )
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: MatterEquationResidual_Rate_Final, &
-    !$OMP               InitialRadiationLimiter_Rate_Final, &
-    !$OMP               RadiationResidual_Relative_Final, &
-    !$OMP               CollisionRecoveryRadiationResidual_Relative_Final, &
-    !$OMP               CollisionRecoveryMatterHeating_Rate_Final, &
-    !$OMP               CollisionRecoveryStatus_Final, &
-    !$OMP               LeptonFlavorCheck_Rate_Final )
-#elif defined(THORNADO_OACC  )
-    !$ACC EXIT DATA &
-    !$ACC DELETE( MatterEquationResidual_Rate_Final, &
-    !$ACC         InitialRadiationLimiter_Rate_Final, &
-    !$ACC         RadiationResidual_Relative_Final, &
-    !$ACC         CollisionRecoveryRadiationResidual_Relative_Final, &
-    !$ACC         CollisionRecoveryMatterHeating_Rate_Final, &
-    !$ACC         CollisionRecoveryStatus_Final, &
-    !$ACC         LeptonFlavorCheck_Rate_Final )
-#endif
-
-    IF( RetainSolverConvergenceDiagnostics )THEN
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: ConservationHandoffCheck_Rate_Final )
-#elif defined(THORNADO_OACC  )
-    !$ACC EXIT DATA DELETE( ConservationHandoffCheck_Rate_Final )
+    !$ACC UPDATE HOST( nIterations_Inner, nIterations_Outer, nIterations_Prim, &
+    !$ACC              nIterations_Inner_Final, nIterations_Outer_Final, &
+    !$ACC              RelativeResidual_Inner_First )
 #endif
     END IF
-#endif
 
     IF( RetainSolverConvergenceDiagnostics )THEN
 
@@ -1891,24 +1947,24 @@ CONTAINS
 #endif
       END IF
 
-      nIterations_Inner_Final_Last = nIterations_Inner_Final
-      nIterations_Outer_Final_Last = nIterations_Outer_Final
-      RelativeResidual_Inner_First_Last = RelativeResidual_Inner_First
+      nIterations_Inner_Final_Last = nIterations_Inner_Final(1:nX_G)
+      nIterations_Outer_Final_Last = nIterations_Outer_Final(1:nX_G)
+      RelativeResidual_Inner_First_Last = RelativeResidual_Inner_First(1:nX_G)
 #if defined( TWOMOMENT_ORDER_V )
       MatterEquationResidual_Rate_Final_Last &
-        = MatterEquationResidual_Rate_Final
+        = MatterEquationResidual_Rate_Final(:,1:nX_G)
       InitialRadiationLimiter_Rate_Final_Last &
-        = InitialRadiationLimiter_Rate_Final
+        = InitialRadiationLimiter_Rate_Final(:,1:nX_G)
       RadiationResidual_Relative_Final_Last &
-        = RadiationResidual_Relative_Final
+        = RadiationResidual_Relative_Final(1:nX_G)
       CollisionRecoveryRadiationResidual_Relative_Final_Last &
-        = CollisionRecoveryRadiationResidual_Relative_Final
+        = CollisionRecoveryRadiationResidual_Relative_Final(1:nX_G)
       CollisionRecoveryMatterHeating_Rate_Final_Last &
-        = CollisionRecoveryMatterHeating_Rate_Final
+        = CollisionRecoveryMatterHeating_Rate_Final(1:nX_G)
       CollisionRecoveryStatus_Final_Last &
-        = CollisionRecoveryStatus_Final
-      ConservationHandoffCheck_Rate_Final_Last = ConservationHandoffCheck_Rate_Final
-      LeptonFlavorCheck_Rate_Final_Last = LeptonFlavorCheck_Rate_Final
+        = CollisionRecoveryStatus_Final(1:nX_G)
+      ConservationHandoffCheck_Rate_Final_Last = ConservationHandoffCheck_Rate_Final(:,1:nX_G)
+      LeptonFlavorCheck_Rate_Final_Last = LeptonFlavorCheck_Rate_Final(:,:,1:nX_G)
 #endif
 
     END IF
@@ -1929,31 +1985,8 @@ CONTAINS
 
     END IF
 
-    DEALLOCATE( GE_N, EnergyQuadratureWeight_N, GX_N )
-    DEALLOCATE( CF_N, PF_N, AF_N )
-    DEALLOCATE( CR_N, PR_N )
-    DEALLOCATE( PositionIndexZ )
-    DEALLOCATE( nIterations_Inner )
-    DEALLOCATE( nIterations_Outer )
-    DEALLOCATE( nIterations_Inner_Final )
-    DEALLOCATE( nIterations_Outer_Final )
-    DEALLOCATE( RelativeResidual_Inner_First )
-#if defined( TWOMOMENT_ORDER_V )
-    DEALLOCATE( MatterEquationResidual_Rate_Final )
-    DEALLOCATE( InitialRadiationLimiter_Rate_Final )
-    DEALLOCATE( RadiationResidual_Relative_Final )
-    DEALLOCATE( CollisionRecoveryRadiationResidual_Relative_Final )
-    DEALLOCATE( CollisionRecoveryMatterHeating_Rate_Final )
-    DEALLOCATE( CollisionRecoveryStatus_Final )
-    IF( ALLOCATED( ConservationHandoffCheck_Rate_Final ) ) &
-      DEALLOCATE( ConservationHandoffCheck_Rate_Final )
-    DEALLOCATE( LeptonFlavorCheck_Rate_Final )
-#endif
-    DEALLOCATE( nIterations_Prim )
-
-    NULLIFY( N_P, G1_P, G2_P, G3_P )
-    NULLIFY( J_P, H1_P, H2_P, H3_P )
-
+    ! Keep persistent collision scratch arrays allocated and GPU-mapped across
+    ! matching blocks; only FinalizeNeutrinoMatterSolver per-stage cleanup runs.
     CALL FinalizeNeutrinoMatterSolver
 
   END SUBROUTINE FinalizeCollisions

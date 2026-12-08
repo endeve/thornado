@@ -74,7 +74,7 @@ MODULE TwoMoment_UtilitiesModule
   USE ArrayUtilitiesModule, ONLY: IsFiniteDP
 
 
-  USE TwoMoment_ClosureModule, ONLY: ComputeMinerboTensor_Scalar, ProjectRadiationCone_Scalar
+  USE TwoMoment_ClosureModule, ONLY: ComputeFluxNorm_Scalar, ComputeMinerboTensor_Scalar, ProjectRadiationCone_Scalar
   USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
     ComputeMovingIncrement, ComputeMovingMoments
 
@@ -111,7 +111,7 @@ MODULE TwoMoment_UtilitiesModule
 
   INTERFACE ComputePrimitive_TwoMoment
     MODULE PROCEDURE ComputePrimitive_TwoMoment_Scalar_Richardson
-    MODULE PROCEDURE ComputePrimitive_TwoMoment_Vector_Richardson
+    MODULE PROCEDURE ComputePrimitive_TwoMoment_Vector
   END INTERFACE ComputePrimitive_TwoMoment
 
 CONTAINS
@@ -138,9 +138,10 @@ CONTAINS
     INTEGER,  INTENT(out) :: TotalIterations, Error, FailureBin
     LOGICAL,  INTENT(out) :: ExchangeFromRecovery, Bypass
 
-    REAL(DP) :: Forward(4), Exchange(4), ZeroBeta(3)
+    REAL(DP) :: Forward(4), Exchange(4), ZeroBeta(3), FluxNorm
     REAL(DP) :: Recovered(4), Projected(4), ProjectionDerivative(4,4)
     REAL(DP) :: ProjectionNative(4), ProjectionFrame(4)
+    LOGICAL  :: MovingFrame, InsideCone
     INTEGER  :: iBin, iField, BinIterations, BinError
 
     Bypass                  = .FALSE.
@@ -166,35 +167,59 @@ CONTAINS
     END IF
     IF ( .NOT. ALL( IsFiniteDP( Estimate ) ) ) RETURN
 
+    MovingFrame = ( Beta(1) /= Zero .OR. Beta(2) /= Zero .OR. Beta(3) /= Zero )
     DO iBin = 1, nBins
-      CALL RecoverIncoming_TwoMoment( Native(:,iBin), Beta, Cap, MaxIterations, &
-                                      Recovered, BinIterations, BinError )
+      IF ( MovingFrame .AND. Estimate(1,iBin) > Zero .AND. Native(1,iBin) > Zero ) THEN
+        CALL RecoverIncoming_TwoMoment( Native(:,iBin), Beta, Cap, MaxIterations, &
+                                        Recovered, BinIterations, BinError, &
+                                        Estimate_Option = Estimate(:,iBin) )
+      ELSE
+        CALL RecoverIncoming_TwoMoment( Native(:,iBin), Beta, Cap, MaxIterations, &
+                                        Recovered, BinIterations, BinError )
+      END IF
       TotalIterations = TotalIterations + BinIterations
       IF ( BinError /= 0 ) THEN
         Error      = BinError
         FailureBin = iBin
         RETURN
       END IF
-      CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), Cap, &
-                                        Projected(1), Projected(2:4), ProjectionDerivative )
-      IncomingPrimitive(:,iBin) = Projected
-      CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
-                                   Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
-                                   ProjectionNative, ExchangeDefect(:,iBin), ProjectionFrame, Error )
-      IF ( Error /= 0 ) THEN
-        FailureBin = iBin
-        RETURN
+
+      FluxNorm   = ComputeFluxNorm_Scalar( Recovered(2:4) )
+      InsideCone = ( Recovered(1) >= Zero .AND. Recovered(1) <= Cap .AND. FluxNorm <= Recovered(1) )
+      IF ( InsideCone ) THEN
+        IncomingPrimitive(:,iBin)       = Recovered
+        LimitingNativeIncrement(:,iBin) = Zero
+        ExchangeDefect(:,iBin)          = Zero
+      ELSE
+        CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), Cap, &
+                                          Projected(1), Projected(2:4), ProjectionDerivative )
+        IncomingPrimitive(:,iBin) = Projected
+        CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
+                                     Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
+                                     ProjectionNative, ExchangeDefect(:,iBin), ProjectionFrame, Error )
+        IF ( Error /= 0 ) THEN
+          FailureBin = iBin
+          RETURN
+        END IF
+        LimitingNativeIncrement(:,iBin) = ProjectionNative
       END IF
-      LimitingNativeIncrement(:,iBin) = ProjectionNative
-      CALL ComputeMovingMoments( IncomingPrimitive(1,iBin), IncomingPrimitive(2:4,iBin), Beta, &
-                                 Forward, Exchange, Error )
-      IF ( Error /= 0 ) THEN
-        FailureBin = iBin
-        RETURN
+
+      IF ( MovingFrame ) THEN
+        CALL ComputeMovingMoments( IncomingPrimitive(1,iBin), IncomingPrimitive(2:4,iBin), Beta, &
+                                   Forward, Exchange, Error )
+        IF ( Error /= 0 ) THEN
+          FailureBin = iBin
+          RETURN
+        END IF
+        DO iField = 1, 4
+          NativeDefect(iField,iBin) = Forward(iField) - ( Native(iField,iBin) + LimitingNativeIncrement(iField,iBin) )
+        END DO
+      ELSE
+        DO iField = 1, 4
+          NativeDefect(iField,iBin) = IncomingPrimitive(iField,iBin) &
+                                    - ( Native(iField,iBin) + LimitingNativeIncrement(iField,iBin) )
+        END DO
       END IF
-      DO iField = 1, 4
-        NativeDefect(iField,iBin) = Forward(iField) - Native(iField,iBin)
-      END DO
     END DO
 
     ExchangeFromRecovery = .TRUE.
@@ -237,7 +262,7 @@ CONTAINS
     IF ( .NOT. IsFiniteDP( Cap ) ) RETURN
     IF ( Cap <= Zero .OR. Cap > One .OR. MaxIterations < 1 ) RETURN
 
-    CALL VectorNorm2_Kernel( 3, Beta, 1, BetaNorm )
+    BetaNorm = ComputeFluxNorm_Scalar( Beta )
     IF ( BetaNorm >= One ) RETURN
     IF ( ANY( Native /= Zero ) .AND. Native(1) <= Zero ) THEN
       Error = 6
@@ -300,6 +325,9 @@ CONTAINS
     INTEGER,  DIMENSION(:), INTENT(out), OPTIONAL :: nIterations_Option
 
     ! --- Parameters ---
+    ! Register-resident per-node Anderson C2P (M=2, MaxIterations=100, Rtol=1e-8)
+    ! using the exact Schur-complement inversion DET = 1 - v . A. Eliminates
+    ! per-call heap allocations and per-iteration host/device synchronization.
 
     INTEGER,  PARAMETER :: M = 2
     INTEGER,  PARAMETER :: MaxIterations = 100
@@ -307,285 +335,301 @@ CONTAINS
 
     ! --- Local Variables ---
 
-    INTEGER  :: nZ
-    INTEGER  :: iX, iZ
-    INTEGER  :: k, Mk, iM, i, j
+    INTEGER  :: nZ, iX, iZ, k, Mk, i
+    LOGICAL  :: CONVERGED, HasIterationsOut
+    REAL(DP) :: N_loc, G1_loc, G2_loc, G3_loc
+    REAL(DP) :: V1_loc, V2_loc, V3_loc
+    REAL(DP) :: Gm11_loc, Gm22_loc, Gm33_loc
+    REAL(DP) :: InvGm11, InvGm22, InvGm33
+    REAL(DP) :: D_loc, I1_loc, I2_loc, I3_loc, Id1, Id2, Id3
+    REAL(DP) :: k_dd(3,3), A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG
+    REAL(DP) :: UVEC(4), CVEC(4), GVEC(4,M), FVEC(4,M), GVECm(4), FVECm(4), Alpha(M)
+    REAL(DP) :: ResidualSq, NativeSq, RtolSq
 
-    REAL(DP) :: k_dd(3,3), SUM1, DET, LMAT(4,4)
-    REAL(DP) :: A_d_1, A_d_2, A_d_3
-    LOGICAL  :: CONVERGED
+    nZ               = SIZE( N, 1 )
+    RtolSq           = Rtol * Rtol
+    HasIterationsOut = PRESENT( nIterations_Option )
 
-    REAL(DP), DIMENSION(:,:,:), ALLOCATABLE :: FVEC, GVEC
-    REAL(DP), DIMENSION(:,:),   ALLOCATABLE :: CVEC, UVEC, FVECm, GVECm, Alpha
-    LOGICAL,  DIMENSION(:),     ALLOCATABLE :: ITERATE
-    INTEGER,  DIMENSION(:),     ALLOCATABLE :: nIterations
+    CALL TimersStart( Timer_Streaming_NumericalFlux_RHS )
 
-    nZ = SIZE( N, 1 )
-
-    CALL TimersStart( Timer_Streaming_NumericalFlux_InOut )
-
-    ALLOCATE( FVEC(4,M,nZ) )
-    ALLOCATE( GVEC(4,M,nZ) )
-
-    ALLOCATE( CVEC (4,nZ) )
-    ALLOCATE( UVEC (4,nZ) )
-    ALLOCATE( FVECm(4,nZ) )
-    ALLOCATE( GVECm(4,nZ) )
-    ALLOCATE( Alpha(M,nZ) )
-
-    ALLOCATE( ITERATE(nZ) )
-    ALLOCATE( nIterations(nZ) )
-
-    ITERATE = .TRUE.
-
+    IF ( HasIterationsOut ) THEN
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: ITERATE ) &
-    !$OMP MAP( alloc: FVEC, GVEC, CVEC, UVEC, &
-    !$OMP             FVECm, GVECm, Alpha, nIterations )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+      !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+      !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+      !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+      !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+      !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+      !$OMP          ResidualSq, NativeSq )
 #elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC COPYIN( ITERATE ) &
-    !$ACC CREATE( FVEC, GVEC, CVEC, UVEC, &
-    !$ACC         FVECm, GVECm, Alpha, nIterations )
-#endif
-
-    ! --- Initial Guess ---
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRESENT( CVEC, UVEC, N, G_d_1, G_d_2, G_d_3, &
-    !$ACC          D, I_u_1, I_u_2, I_u_3, &
-    !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+      !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+      !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+      !$ACC          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+      !$ACC          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+      !$ACC          ResidualSq, NativeSq ) &
+      !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+      !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
+      !$ACC          PositionIndexZ, nIterations_Option )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO
-#endif
-    DO iZ = 1, nZ
-      CVEC(iCR_N ,iZ) = N    (iZ)
-      CVEC(iCR_G1,iZ) = G_d_1(iZ)
-      CVEC(iCR_G2,iZ) = G_d_2(iZ)
-      CVEC(iCR_G3,iZ) = G_d_3(iZ)
-
-      D    (iZ) = N(iZ)
-      I_u_1(iZ) = Zero
-      I_u_2(iZ) = Zero
-      I_u_3(iZ) = Zero
-    END DO
-
-    CALL TimersStop( Timer_Streaming_NumericalFlux_InOut )
-
-    k = 0
-    DO WHILE( ANY( ITERATE ) .AND. k < MaxIterations )
-
-      k = k + 1
-      Mk = MIN( M, k )
-
-      CALL TimersStart( Timer_Streaming_NumericalFlux_RHS )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( iX, A_d_1, A_d_2, A_d_3, k_dd, DET, LMAT, SUM1 )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, A_d_1, A_d_2, A_d_3, k_dd, DET, LMAT, SUM1 ) &
-    !$ACC PRESENT( ITERATE, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, &
-    !$ACC          PositionIndexZ, D, I_u_1, I_u_2, I_u_3, &
-    !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, V_u_1, V_u_2, V_u_3 )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iX, A_d_1, A_d_2, A_d_3, k_dd, DET, LMAT, SUM1 )
+      !$OMP PARALLEL DO &
+      !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+      !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+      !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+      !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+      !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+      !$OMP          ResidualSq, NativeSq )
 #endif
       DO iZ = 1, nZ
-        IF (ITERATE(iZ)) THEN
+        N_loc  = N    (iZ)
+        G1_loc = G_d_1(iZ)
+        G2_loc = G_d_2(iZ)
+        G3_loc = G_d_3(iZ)
+        IF ( N_loc == Zero .AND. G1_loc == Zero .AND. G2_loc == Zero .AND. G3_loc == Zero ) THEN
+          D    (iZ) = Zero
+          I_u_1(iZ) = Zero
+          I_u_2(iZ) = Zero
+          I_u_3(iZ) = Zero
+          nIterations_Option(iZ) = 0
+          CYCLE
+        END IF
 
-          iX = PositionIndexZ(iZ)
+        iX       = PositionIndexZ(iZ)
+        Gm11_loc = Gm_dd_11(iX)
+        Gm22_loc = Gm_dd_22(iX)
+        Gm33_loc = Gm_dd_33(iX)
+        InvGm11  = One / Gm11_loc
+        InvGm22  = One / Gm22_loc
+        InvGm33  = One / Gm33_loc
+        V1_loc   = V_u_1(iX)
+        V2_loc   = V_u_2(iX)
+        V3_loc   = V_u_3(iX)
 
-          UVEC(iPR_D ,iZ) = D    (iZ)
-          UVEC(iPR_I1,iZ) = I_u_1(iZ) * Gm_dd_11(iX)
-          UVEC(iPR_I2,iZ) = I_u_2(iZ) * Gm_dd_22(iX)
-          UVEC(iPR_I3,iZ) = I_u_3(iZ) * Gm_dd_33(iX)
+        IF ( V1_loc == Zero .AND. V2_loc == Zero .AND. V3_loc == Zero ) THEN
+          D    (iZ) = N_loc
+          I_u_1(iZ) = G1_loc * InvGm11
+          I_u_2(iZ) = G2_loc * InvGm22
+          I_u_3(iZ) = G3_loc * InvGm33
+          nIterations_Option(iZ) = 1
+          CYCLE
+        END IF
+
+        CVEC(1) = N_loc
+        CVEC(2) = G1_loc
+        CVEC(3) = G2_loc
+        CVEC(4) = G3_loc
+        NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
+        N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
+
+        D_loc  = N_loc
+        Id1    = G1_loc
+        Id2    = G2_loc
+        Id3    = G3_loc
+        I1_loc = Id1 * InvGm11
+        I2_loc = Id2 * InvGm22
+        I3_loc = Id3 * InvGm33
+
+        k         = 0
+        CONVERGED = .FALSE.
+        DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
+          k  = k + 1
+          Mk = MIN( M, k )
+
+          UVEC(1) = D_loc
+          UVEC(2) = Id1
+          UVEC(3) = Id2
+          UVEC(4) = Id3
 
           k_dd = EddingtonTensorComponents_dd &
-                   ( D(iZ), I_u_1(iZ), I_u_2(iZ), I_u_3(iZ), &
-                     Gm_dd_11(iX), Gm_dd_22(iX), Gm_dd_33(iX) )
+                   ( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
 
-          A_d_1 &
-            =   V_u_1(iX) * k_dd(1,1) &
-              + V_u_2(iX) * k_dd(2,1) &
-              + V_u_3(iX) * k_dd(3,1)
+          A_d_1 = V1_loc * k_dd(1,1) + V2_loc * k_dd(1,2) + V3_loc * k_dd(1,3)
+          A_d_2 = V1_loc * k_dd(1,2) + V2_loc * k_dd(2,2) + V3_loc * k_dd(2,3)
+          A_d_3 = V1_loc * k_dd(1,3) + V2_loc * k_dd(2,3) + V3_loc * k_dd(3,3)
 
-          A_d_2 &
-            =   V_u_1(iX) * k_dd(1,2) &
-              + V_u_2(iX) * k_dd(2,2) &
-              + V_u_3(iX) * k_dd(3,2)
+          DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+          D_Cand = N_minus_vDotG / DET
 
-          A_d_3 &
-            =   V_u_1(iX) * k_dd(1,3) &
-              + V_u_2(iX) * k_dd(2,3) &
-              + V_u_3(iX) * k_dd(3,3)
+          GVEC(1,Mk) = D_Cand
+          GVEC(2,Mk) = G1_loc - A_d_1 * D_Cand
+          GVEC(3,Mk) = G2_loc - A_d_2 * D_Cand
+          GVEC(4,Mk) = G3_loc - A_d_3 * D_Cand
+          FVEC(:,Mk) = GVEC(:,Mk) - UVEC
 
-          DET &
-            = One &
-              - ( V_u_1(iX) * A_d_1 &
-                + V_u_2(iX) * A_d_2 &
-                + V_u_3(iX) * A_d_3 )
-
-          LMAT(1,1) = One
-          LMAT(2,1) = - V_u_1(iX)
-          LMAT(3,1) = - V_u_2(iX)
-          LMAT(4,1) = - V_u_3(iX)
-
-          LMAT(1,2) = - A_d_1
-          LMAT(2,2) = One - ( V_u_2(iX) * A_d_2 + V_u_3(iX) * A_d_3 )
-          LMAT(3,2) = V_u_2(iX) * A_d_1
-          LMAT(4,2) = V_u_3(iX) * A_d_1
-
-          LMAT(1,3) = - A_d_2
-          LMAT(2,3) = V_u_1(iX) * A_d_2
-          LMAT(3,3) = One - ( V_u_1(iX) * A_d_1 + V_u_3(iX) * A_d_3 )
-          LMAT(4,3) = V_u_3(iX) * A_d_2
-
-          LMAT(1,4) = - A_d_3
-          LMAT(2,4) = V_u_1(iX) * A_d_3
-          LMAT(3,4) = V_u_2(iX) * A_d_3
-          LMAT(4,4) = One - ( V_u_1(iX) * A_d_1 + V_u_2(iX) * A_d_2 )
-
-          DO i = 1, 4
-            SUM1 = Zero
-            DO j = 1, 4
-              SUM1 = SUM1 + LMAT(j,i) * CVEC(j,iZ) / DET
-            END DO
-            GVECm(i,iZ) = SUM1
-            FVECm(i,iZ) = GVECm(i,iZ) - UVEC(i,iZ)
-
-            GVEC(i,Mk,iZ) = GVECm(i,iZ)
-            FVEC(i,Mk,iZ) = FVECm(i,iZ)
-          END DO
-
-        END IF
-      END DO
-
-      CALL TimersStop( Timer_Streaming_NumericalFlux_RHS )
-
-      CALL TimersStart( Timer_Streaming_NumericalFlux_LS )
-
-      IF (Mk > 1) THEN
-        CALL Alpha_LS_Vector &
-               ( ITERATE, nZ, M, Mk, FVECm, FVEC, Alpha )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( SUM1 )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC PRIVATE( SUM1 ) &
-    !$ACC PRESENT( ITERATE, GVECm, FVECm, GVEC, UVEC, Alpha )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(2) &
-    !$OMP PRIVATE( SUM1 )
-#endif
-        DO iZ = 1, nZ
-          DO i = 1, 4
-            IF (ITERATE(iZ)) THEN
-              SUM1 = Zero
-              DO iM = 1, Mk
-                SUM1 = SUM1 + GVEC(i,iM,iZ) * Alpha(iM,iZ)
-              END DO
-              GVECm(i,iZ) = SUM1
-              FVECm(i,iZ) = GVECm(i,iZ) - UVEC(i,iZ)
-            END IF
-          END DO
-        END DO
-      END IF
-
-      CALL TimersStop( Timer_Streaming_NumericalFlux_LS )
-
-      CALL TimersStart( Timer_Streaming_NumericalFlux_Update )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( iX, CONVERGED )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, CONVERGED ) &
-    !$ACC PRESENT( ITERATE, UVEC, CVEC, GVECm, FVECm, GVEC, FVEC, &
-    !$ACC          PositionIndexZ, D, I_u_1, I_u_2, I_u_3, &
-    !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, nIterations )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iX, CONVERGED )
-#endif
-      DO iZ = 1, nZ
-        IF (ITERATE(iZ)) THEN
-
-          iX = PositionIndexZ(iZ)
-
-          D    (iZ) = GVECm(iPR_D ,iZ)
-          I_u_1(iZ) = GVECm(iPR_I1,iZ) / Gm_dd_11(iX)
-          I_u_2(iZ) = GVECm(iPR_I2,iZ) / Gm_dd_22(iX)
-          I_u_3(iZ) = GVECm(iPR_I3,iZ) / Gm_dd_33(iX)
-
-          CONVERGED = SQRT( SUM( FVECm(:,iZ)**2 ) ) &
-                        <= Rtol * SQRT( SUM( CVEC(:,iZ)**2 ) )
-
-          nIterations(iZ) = k
-          IF (CONVERGED) THEN
-            ITERATE(iZ) = .FALSE.
-          ELSE IF (Mk == M) THEN
-            DO j = 1, Mk - 1
-              DO i = 1, 4
-                FVEC(i,j,iZ) = FVEC(i,j+1,iZ)
-                GVEC(i,j,iZ) = GVEC(i,j+1,iZ)
-              END DO
+          IF ( Mk == 1 ) THEN
+            GVECm = GVEC(:,1)
+          ELSE
+            Alpha = Alpha_LS( M, Mk, FVEC )
+            GVECm = Zero
+            DO i = 1, Mk
+              GVECm = GVECm + Alpha(i) * GVEC(:,i)
             END DO
           END IF
-        END IF
+
+          FVECm      = GVECm - UVEC
+          ResidualSq = FVECm(1)*FVECm(1) + FVECm(2)*FVECm(2) + FVECm(3)*FVECm(3) + FVECm(4)*FVECm(4)
+          IF ( ResidualSq <= RtolSq * NativeSq ) THEN
+            CONVERGED = .TRUE.
+          ELSE IF ( Mk == M ) THEN
+            FVEC(:,1) = FVEC(:,2)
+            GVEC(:,1) = GVEC(:,2)
+          END IF
+
+          D_loc  = GVECm(1)
+          Id1    = GVECm(2)
+          Id2    = GVECm(3)
+          Id3    = GVECm(4)
+          I1_loc = Id1 * InvGm11
+          I2_loc = Id2 * InvGm22
+          I3_loc = Id3 * InvGm33
+        END DO
+
+        D    (iZ) = D_loc
+        I_u_1(iZ) = I1_loc
+        I_u_2(iZ) = I2_loc
+        I_u_3(iZ) = I3_loc
+        nIterations_Option(iZ) = k
       END DO
+    ELSE
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET UPDATE FROM( ITERATE )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+      !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+      !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+      !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+      !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+      !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+      !$OMP          ResidualSq, NativeSq )
 #elif defined( THORNADO_OACC   )
-    !$ACC UPDATE HOST( ITERATE )
-    !$ACC WAIT
-#endif
-
-      CALL TimersStop( Timer_Streaming_NumericalFlux_Update )
-
-    END DO
-
-    CALL TimersStart( Timer_Streaming_NumericalFlux_InOut )
-
-    IF(PRESENT( nIterations_Option )) THEN
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRESENT( nIterations, nIterations_Option )
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+      !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+      !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+      !$ACC          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+      !$ACC          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+      !$ACC          ResidualSq, NativeSq ) &
+      !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+      !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
+      !$ACC          PositionIndexZ )
+#elif defined( THORNADO_OMP    )
+      !$OMP PARALLEL DO &
+      !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+      !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+      !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+      !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+      !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+      !$OMP          ResidualSq, NativeSq )
 #endif
       DO iZ = 1, nZ
-        nIterations_Option(iZ) = nIterations(iZ)
+        N_loc  = N    (iZ)
+        G1_loc = G_d_1(iZ)
+        G2_loc = G_d_2(iZ)
+        G3_loc = G_d_3(iZ)
+        IF ( N_loc == Zero .AND. G1_loc == Zero .AND. G2_loc == Zero .AND. G3_loc == Zero ) THEN
+          D    (iZ) = Zero
+          I_u_1(iZ) = Zero
+          I_u_2(iZ) = Zero
+          I_u_3(iZ) = Zero
+          CYCLE
+        END IF
+
+        iX       = PositionIndexZ(iZ)
+        Gm11_loc = Gm_dd_11(iX)
+        Gm22_loc = Gm_dd_22(iX)
+        Gm33_loc = Gm_dd_33(iX)
+        InvGm11  = One / Gm11_loc
+        InvGm22  = One / Gm22_loc
+        InvGm33  = One / Gm33_loc
+        V1_loc   = V_u_1(iX)
+        V2_loc   = V_u_2(iX)
+        V3_loc   = V_u_3(iX)
+
+        IF ( V1_loc == Zero .AND. V2_loc == Zero .AND. V3_loc == Zero ) THEN
+          D    (iZ) = N_loc
+          I_u_1(iZ) = G1_loc * InvGm11
+          I_u_2(iZ) = G2_loc * InvGm22
+          I_u_3(iZ) = G3_loc * InvGm33
+          CYCLE
+        END IF
+
+        CVEC(1) = N_loc
+        CVEC(2) = G1_loc
+        CVEC(3) = G2_loc
+        CVEC(4) = G3_loc
+        NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
+        N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
+
+        D_loc  = N_loc
+        Id1    = G1_loc
+        Id2    = G2_loc
+        Id3    = G3_loc
+        I1_loc = Id1 * InvGm11
+        I2_loc = Id2 * InvGm22
+        I3_loc = Id3 * InvGm33
+
+        k         = 0
+        CONVERGED = .FALSE.
+        DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
+          k  = k + 1
+          Mk = MIN( M, k )
+
+          UVEC(1) = D_loc
+          UVEC(2) = Id1
+          UVEC(3) = Id2
+          UVEC(4) = Id3
+
+          k_dd = EddingtonTensorComponents_dd &
+                   ( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
+
+          A_d_1 = V1_loc * k_dd(1,1) + V2_loc * k_dd(1,2) + V3_loc * k_dd(1,3)
+          A_d_2 = V1_loc * k_dd(1,2) + V2_loc * k_dd(2,2) + V3_loc * k_dd(2,3)
+          A_d_3 = V1_loc * k_dd(1,3) + V2_loc * k_dd(2,3) + V3_loc * k_dd(3,3)
+
+          DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+          D_Cand = N_minus_vDotG / DET
+
+          GVEC(1,Mk) = D_Cand
+          GVEC(2,Mk) = G1_loc - A_d_1 * D_Cand
+          GVEC(3,Mk) = G2_loc - A_d_2 * D_Cand
+          GVEC(4,Mk) = G3_loc - A_d_3 * D_Cand
+          FVEC(:,Mk) = GVEC(:,Mk) - UVEC
+
+          IF ( Mk == 1 ) THEN
+            GVECm = GVEC(:,1)
+          ELSE
+            Alpha = Alpha_LS( M, Mk, FVEC )
+            GVECm = Zero
+            DO i = 1, Mk
+              GVECm = GVECm + Alpha(i) * GVEC(:,i)
+            END DO
+          END IF
+
+          FVECm      = GVECm - UVEC
+          ResidualSq = FVECm(1)*FVECm(1) + FVECm(2)*FVECm(2) + FVECm(3)*FVECm(3) + FVECm(4)*FVECm(4)
+          IF ( ResidualSq <= RtolSq * NativeSq ) THEN
+            CONVERGED = .TRUE.
+          ELSE IF ( Mk == M ) THEN
+            FVEC(:,1) = FVEC(:,2)
+            GVEC(:,1) = GVEC(:,2)
+          END IF
+
+          D_loc  = GVECm(1)
+          Id1    = GVECm(2)
+          Id2    = GVECm(3)
+          Id3    = GVECm(4)
+          I1_loc = Id1 * InvGm11
+          I2_loc = Id2 * InvGm22
+          I3_loc = Id3 * InvGm33
+        END DO
+
+        D    (iZ) = D_loc
+        I_u_1(iZ) = I1_loc
+        I_u_2(iZ) = I2_loc
+        I_u_3(iZ) = I3_loc
       END DO
     END IF
 
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: FVEC, GVEC, CVEC, UVEC, &
-    !$OMP               FVECm, GVECm, Alpha, ITERATE, nIterations )
-#elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA WAIT &
-    !$ACC DELETE( FVEC, GVEC, CVEC, UVEC, &
-    !$ACC         FVECm, GVECm, Alpha, ITERATE, nIterations )
-#endif
-
-    DEALLOCATE( FVEC, GVEC )
-    DEALLOCATE( CVEC, UVEC, FVECm, GVECm, Alpha )
-    DEALLOCATE( ITERATE, nIterations )
-
-    CALL TimersStop( Timer_Streaming_NumericalFlux_InOut )
+    CALL TimersStop( Timer_Streaming_NumericalFlux_RHS )
 
   END SUBROUTINE ComputePrimitive_TwoMoment_Vector
 
@@ -1648,90 +1692,253 @@ CONTAINS
     REAL(DP), INTENT(out) :: &
       GR(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4), &
          1:nGR,1:nSpecies)
-    REAL(DP), INTENT(out), OPTIONAL, TARGET :: &
+    REAL(DP), INTENT(out), OPTIONAL :: &
       PF_Option(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3), &
                 iZ_B1(4):iZ_E1(4),1:nPF)
 
-    INTEGER  :: &
-      iZ1, iZ2, iZ3, iZ4, iS, iNodeZ, iNodeX
+    REAL(DP), ALLOCATABLE :: PF_Storage(:,:,:,:,:)
 
-    REAL(DP), ALLOCATABLE, TARGET :: PF_Storage(:,:,:,:,:)
-    REAL(DP), POINTER :: PF(:,:,:,:,:)
-
-    IF (PRESENT( PF_Option )) THEN
-      PF => PF_Option
+    IF ( PRESENT( PF_Option ) ) THEN
+      CALL ComputeFromConserved_TwoMoment_Work &
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GX, CF, CR, PR, AR, GR, PF_Option )
     ELSE
       ALLOCATE( PF_Storage &
                   (1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3), &
                    iZ_B1(4):iZ_E1(4),1:nPF) )
-      PF => PF_Storage
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA MAP( alloc: PF_Storage )
+#elif defined(THORNADO_OACC)
+      !$ACC ENTER DATA CREATE( PF_Storage )
+#endif
+      CALL ComputeFromConserved_TwoMoment_Work &
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GX, CF, CR, PR, AR, GR, PF_Storage )
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET EXIT DATA MAP( release: PF_Storage )
+#elif defined(THORNADO_OACC)
+      !$ACC EXIT DATA DELETE( PF_Storage )
+#endif
+      DEALLOCATE( PF_Storage )
     END IF
 
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE FROM( GX, CF, CR )
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE HOST( GX, CF, CR )
-#endif
+  END SUBROUTINE ComputeFromConserved_TwoMoment
 
+
+  SUBROUTINE ComputeFromConserved_TwoMoment_Work &
+    ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GX, CF, CR, PR, AR, GR, PF )
+
+    INTEGER,  INTENT(in)  :: &
+      iZ_B0(4), iZ_E0(4), iZ_B1(4), iZ_E1(4)
+    REAL(DP), INTENT(in)  :: &
+      GX(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4), &
+         1:nGF)
+    REAL(DP), INTENT(in)  :: &
+      CF(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4), &
+         1:nCF)
+    REAL(DP), INTENT(in)  :: &
+      CR(1:nDOFZ,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3), &
+         iZ_B1(4):iZ_E1(4),1:nCR,1:nSpecies)
+    REAL(DP), INTENT(out) :: &
+      PR(1:nDOFZ,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3), &
+         iZ_B1(4):iZ_E1(4),1:nPR,1:nSpecies)
+    REAL(DP), INTENT(out) :: &
+      AR(1:nDOFZ,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3), &
+         iZ_B1(4):iZ_E1(4),1:nAR,1:nSpecies)
+    REAL(DP), INTENT(out) :: &
+      GR(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4), &
+         1:nGR,1:nSpecies)
+    REAL(DP), INTENT(out) :: &
+      PF(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3), &
+         iZ_B1(4):iZ_E1(4),1:nPF)
+
+    INTEGER,  PARAMETER :: M = 2
+    INTEGER,  PARAMETER :: MaxIterations = 100
+    REAL(DP), PARAMETER :: Rtol = 1.0d-08
+    REAL(DP), PARAMETER :: RtolSq = Rtol * Rtol
+
+    INTEGER  :: iZ1, iZ2, iZ3, iZ4, iS, iNodeZ, iNodeX, k, Mk, i
+    LOGICAL  :: CONVERGED
+    REAL(DP) :: N_loc, G1_loc, G2_loc, G3_loc
+    REAL(DP) :: V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc
+    REAL(DP) :: InvGm11, InvGm22, InvGm33
+    REAL(DP) :: D_loc, I1_loc, I2_loc, I3_loc, Id1, Id2, Id3
+    REAL(DP) :: k_dd(3,3), A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG
+    REAL(DP) :: UVEC(4), GVEC(4,M), FVEC(4,M), GVECm(4), FVECm(4), Alpha(M)
+    REAL(DP) :: ResidualSq, NativeSq
+
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC PRESENT( iZ_B0, iZ_E0, CF, PF, GX )
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO COLLAPSE(4)
+#endif
     DO iZ4 = iZ_B0(4), iZ_E0(4)
     DO iZ3 = iZ_B0(3), iZ_E0(3)
     DO iZ2 = iZ_B0(2), iZ_E0(2)
+    DO iNodeX = 1, nDOFX
 
-      DO iNodeX = 1, nDOFX
-
-        CALL ComputePrimitive_Euler_NonRelativistic &
-               ( CF(iNodeX,iZ2,iZ3,iZ4,iCF_D ), &
-                 CF(iNodeX,iZ2,iZ3,iZ4,iCF_S1), &
-                 CF(iNodeX,iZ2,iZ3,iZ4,iCF_S2), &
-                 CF(iNodeX,iZ2,iZ3,iZ4,iCF_S3), &
-                 CF(iNodeX,iZ2,iZ3,iZ4,iCF_E ), &
-                 CF(iNodeX,iZ2,iZ3,iZ4,iCF_Ne), &
-                 CF(iNodeX,iZ2,iZ3,iZ4,iCF_Nm), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_D ), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_V1), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_V2), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_V3), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_E ), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_Ne), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_Nm), &
-                 GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11), &
-                 GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22), &
-                 GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
-
-      END DO
+      CALL ComputePrimitive_Euler_NonRelativistic &
+             ( CF(iNodeX,iZ2,iZ3,iZ4,iCF_D ), &
+               CF(iNodeX,iZ2,iZ3,iZ4,iCF_S1), &
+               CF(iNodeX,iZ2,iZ3,iZ4,iCF_S2), &
+               CF(iNodeX,iZ2,iZ3,iZ4,iCF_S3), &
+               CF(iNodeX,iZ2,iZ3,iZ4,iCF_E ), &
+               CF(iNodeX,iZ2,iZ3,iZ4,iCF_Ne), &
+               CF(iNodeX,iZ2,iZ3,iZ4,iCF_Nm), &
+               PF(iNodeX,iZ2,iZ3,iZ4,iPF_D ), &
+               PF(iNodeX,iZ2,iZ3,iZ4,iPF_V1), &
+               PF(iNodeX,iZ2,iZ3,iZ4,iPF_V2), &
+               PF(iNodeX,iZ2,iZ3,iZ4,iPF_V3), &
+               PF(iNodeX,iZ2,iZ3,iZ4,iPF_E ), &
+               PF(iNodeX,iZ2,iZ3,iZ4,iPF_Ne), &
+               PF(iNodeX,iZ2,iZ3,iZ4,iPF_Nm), &
+               GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11), &
+               GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22), &
+               GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
 
     END DO
     END DO
     END DO
+    END DO
 
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP PRIVATE( iNodeX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$OMP          N_minus_vDotG, UVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$OMP          ResidualSq, NativeSq )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( iNodeX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$ACC          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$ACC          N_minus_vDotG, UVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$ACC          ResidualSq, NativeSq ) &
+    !$ACC PRESENT( iZ_B0, iZ_E0, CR, PR, PF, GX )
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( iNodeX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$OMP          N_minus_vDotG, UVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$OMP          ResidualSq, NativeSq )
+#endif
     DO iS  = 1, nSpecies
     DO iZ4 = iZ_B0(4), iZ_E0(4)
     DO iZ3 = iZ_B0(3), iZ_E0(3)
     DO iZ2 = iZ_B0(2), iZ_E0(2)
     DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iNodeZ = 1, nDOFZ
 
-      DO iNodeZ = 1, nDOFZ
+      N_loc  = CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_N ,iS)
+      G1_loc = CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G1,iS)
+      G2_loc = CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G2,iS)
+      G3_loc = CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G3,iS)
 
-        iNodeX = MOD( (iNodeZ-1) / nDOFE, nDOFX ) + 1
+      IF ( N_loc == Zero .AND. G1_loc == Zero .AND. G2_loc == Zero .AND. G3_loc == Zero ) THEN
+        PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D ,iS) = Zero
+        PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS) = Zero
+        PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS) = Zero
+        PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS) = Zero
+        CYCLE
+      END IF
 
-        CALL ComputePrimitive_TwoMoment &
-               ( CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_N ,iS), &
-                 CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G1,iS), &
-                 CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G2,iS), &
-                 CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G3,iS), &
-                 PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D ,iS), &
-                 PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS), &
-                 PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS), &
-                 PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_V1), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_V2), &
-                 PF(iNodeX,iZ2,iZ3,iZ4,iPF_V3), &
-                 GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11), &
-                 GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22), &
-                 GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
+      iNodeX   = MOD( (iNodeZ-1) / nDOFE, nDOFX ) + 1
+      Gm11_loc = GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11)
+      Gm22_loc = GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22)
+      Gm33_loc = GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33)
+      InvGm11  = One / Gm11_loc
+      InvGm22  = One / Gm22_loc
+      InvGm33  = One / Gm33_loc
+      V1_loc   = PF(iNodeX,iZ2,iZ3,iZ4,iPF_V1)
+      V2_loc   = PF(iNodeX,iZ2,iZ3,iZ4,iPF_V2)
+      V3_loc   = PF(iNodeX,iZ2,iZ3,iZ4,iPF_V3)
 
+      IF ( V1_loc == Zero .AND. V2_loc == Zero .AND. V3_loc == Zero ) THEN
+        PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D ,iS) = N_loc
+        PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS) = G1_loc * InvGm11
+        PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS) = G2_loc * InvGm22
+        PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS) = G3_loc * InvGm33
+        CYCLE
+      END IF
+
+      NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
+      N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
+
+      D_loc  = N_loc
+      Id1    = G1_loc
+      Id2    = G2_loc
+      Id3    = G3_loc
+      I1_loc = Id1 * InvGm11
+      I2_loc = Id2 * InvGm22
+      I3_loc = Id3 * InvGm33
+
+      k         = 0
+      CONVERGED = .FALSE.
+      DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
+        k  = k + 1
+        Mk = MIN( M, k )
+
+        UVEC(1) = D_loc
+        UVEC(2) = Id1
+        UVEC(3) = Id2
+        UVEC(4) = Id3
+
+        k_dd = EddingtonTensorComponents_dd &
+                 ( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
+
+        A_d_1 = V1_loc * k_dd(1,1) + V2_loc * k_dd(1,2) + V3_loc * k_dd(1,3)
+        A_d_2 = V1_loc * k_dd(1,2) + V2_loc * k_dd(2,2) + V3_loc * k_dd(2,3)
+        A_d_3 = V1_loc * k_dd(1,3) + V2_loc * k_dd(2,3) + V3_loc * k_dd(3,3)
+
+        DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        D_Cand = N_minus_vDotG / DET
+
+        GVEC(1,Mk) = D_Cand
+        GVEC(2,Mk) = G1_loc - A_d_1 * D_Cand
+        GVEC(3,Mk) = G2_loc - A_d_2 * D_Cand
+        GVEC(4,Mk) = G3_loc - A_d_3 * D_Cand
+        FVEC(:,Mk) = GVEC(:,Mk) - UVEC
+
+        IF ( Mk == 1 ) THEN
+          GVECm = GVEC(:,1)
+        ELSE
+          Alpha = Alpha_LS( M, Mk, FVEC )
+          GVECm = Zero
+          DO i = 1, Mk
+            GVECm = GVECm + Alpha(i) * GVEC(:,i)
+          END DO
+        END IF
+
+        FVECm      = GVECm - UVEC
+        ResidualSq = FVECm(1)*FVECm(1) + FVECm(2)*FVECm(2) + FVECm(3)*FVECm(3) + FVECm(4)*FVECm(4)
+        IF ( ResidualSq <= RtolSq * NativeSq ) THEN
+          CONVERGED = .TRUE.
+        ELSE IF ( Mk == M ) THEN
+          FVEC(:,1) = FVEC(:,2)
+          GVEC(:,1) = GVEC(:,2)
+        END IF
+
+        D_loc  = GVECm(1)
+        Id1    = GVECm(2)
+        Id2    = GVECm(3)
+        Id3    = GVECm(4)
+        I1_loc = Id1 * InvGm11
+        I2_loc = Id2 * InvGm22
+        I3_loc = Id3 * InvGm33
       END DO
 
+      PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D ,iS) = D_loc
+      PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS) = I1_loc
+      PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS) = I2_loc
+      PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS) = I3_loc
+
+    END DO
     END DO
     END DO
     END DO
@@ -1739,26 +1946,12 @@ CONTAINS
     END DO
 
     CALL ComputeAuxiliary_TwoMoment &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GX, PR, AR )           
+           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GX, PR, AR )
 
     CALL ComputeGray_TwoMoment &
            ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GX, PF, CR, PR, AR, GR )
 
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE TO( PR, AR, GR )
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE DEVICE( PR, AR, GR )
-#endif
-
-    IF (PRESENT( PF_Option )) THEN
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE TO( PF_Option )
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE DEVICE( PF_Option )
-#endif
-    END IF
-
-  END SUBROUTINE ComputeFromConserved_TwoMoment
+  END SUBROUTINE ComputeFromConserved_TwoMoment_Work
 
 
   SUBROUTINE ComputeAuxiliary_TwoMoment &
@@ -1779,38 +1972,46 @@ CONTAINS
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iS, iNodeZ, iNodeE, iNodeX
     REAL(DP) :: FF
 
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP PRIVATE( iNodeZ, FF )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
+    !$ACC PRIVATE( iNodeZ, FF ) &
+    !$ACC PRESENT( iZ_B0, iZ_E0, GX, PR, AR )
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO COLLAPSE(7) PRIVATE( iNodeZ, FF )
+#endif
     DO iS  = 1, nSpecies
     DO iZ4 = iZ_B0(4), iZ_E0(4)
     DO iZ3 = iZ_B0(3), iZ_E0(3)
     DO iZ2 = iZ_B0(2), iZ_E0(2)
     DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iNodeX = 1, nDOFX
+    DO iNodeE = 1, nDOFE
 
-      DO iNodeX = 1, nDOFX
-      DO iNodeE = 1, nDOFE
+      iNodeZ = (iNodeX-1) * nDOFE + iNodeE
 
-        iNodeZ = (iNodeX-1) * nDOFE + iNodeE
+      FF = FluxFactor &
+             ( PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D ,iS), &
+               PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS), &
+               PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS), &
+               PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS), &
+               GX(iNodeX    ,iZ2,iZ3,iZ4,iGF_Gm_dd_11), &
+               GX(iNodeX    ,iZ2,iZ3,iZ4,iGF_Gm_dd_22), &
+               GX(iNodeX    ,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
 
-        FF = FluxFactor &
-               ( PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D ,iS), &
-                 PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS), &
-                 PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS), &
-                 PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS), &
-                 GX(iNodeX    ,iZ2,iZ3,iZ4,iGF_Gm_dd_11), &
-                 GX(iNodeX    ,iZ2,iZ3,iZ4,iGF_Gm_dd_22), &
-                 GX(iNodeX    ,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
+      AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_F,iS) &
+        = FF
 
-        AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_F,iS) &
-          = FF
+      AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_K,iS) &
+        = EddingtonFactor( PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS), FF )
 
-        AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_K,iS) &
-          = EddingtonFactor( PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS), FF )
+      AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_Q,iS) &
+        = HeatFluxFactor ( PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS), FF )
 
-        AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_Q,iS) &
-          = HeatFluxFactor ( PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS), FF )
-
-      END DO
-      END DO
-
+    END DO
+    END DO
     END DO
     END DO
     END DO
@@ -1853,15 +2054,12 @@ CONTAINS
 
     REAL(DP) :: P_d_1, P_d_2, P_d_3
     REAL(DP) :: S_uu_11, S_uu_12, S_uu_13, S_uu_22, S_uu_23, S_uu_33
+    REAL(DP) :: GR_Loc(1:nGR), W2_Val, W3_Val, PR_D_Val
 
     IF(UnitsActive)THEN
-
       hc3 = ( PlanckConstant * SpeedOfLight )**3
-
     ELSE
-
       hc3 = One
-
     END IF
 
     ! --- Integration Weights ---
@@ -1875,12 +2073,9 @@ CONTAINS
 
       E = NodeCoordinate( MeshE, iZ1, iNodeE )
 
-      W2(iNodeE,iZ1) = FourPi * WeightsE(iNodeE) * ( dZ1(iZ1) * E**2 / hc3 )
-
-      W3(iNodeE,iZ1) = W2(iNodeE,iZ1) * E
-
+      W2(iNodeE,iZ1)     = FourPi * WeightsE(iNodeE) * ( dZ1(iZ1) * E**2 / hc3 )
+      W3(iNodeE,iZ1)     = W2(iNodeE,iZ1) * E
       W3_RMS(iNodeE,iZ1) = W2(iNodeE,iZ1) * ( E / E_0 )
-
       W5_RMS(iNodeE,iZ1) = W2(iNodeE,iZ1) * ( E / E_0 )**3
 
     END DO
@@ -1888,184 +2083,111 @@ CONTAINS
 
     END ASSOCIATE ! dZ1
 
-    ! --- Initialize Gray Radiation Fields ---
-
-    DO iS  = 1, nSpecies
-    DO iGR = 1, nGR
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-
-      DO iNodeX = 1, nDOFX
-
-        GR(iNodeX,iZ2,iZ3,iZ4,iGR,iS) = Zero
-
-      END DO
-
-    END DO
-    END DO
-    END DO
-    END DO
-    END DO
-
     ! --- Integrate Over Energy ---
 
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP MAP( to: W2, W3, W3_RMS, W5_RMS ) &
+    !$OMP PRIVATE( iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
+    !$OMP          P_d_1, P_d_2, P_d_3, S_uu_11, S_uu_12, S_uu_13, &
+    !$OMP          S_uu_22, S_uu_23, S_uu_33, GR_Loc, W2_Val, W3_Val, PR_D_Val )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC COPYIN( W2, W3, W3_RMS, W5_RMS ) &
+    !$ACC PRIVATE( iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
+    !$ACC          P_d_1, P_d_2, P_d_3, S_uu_11, S_uu_12, S_uu_13, &
+    !$ACC          S_uu_22, S_uu_23, S_uu_33, GR_Loc, W2_Val, W3_Val, PR_D_Val ) &
+    !$ACC PRESENT( iZ_B0, iZ_E0, GX, PF, CR, PR, AR, GR )
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO COLLAPSE(5) &
+    !$OMP PRIVATE( iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
+    !$OMP          P_d_1, P_d_2, P_d_3, S_uu_11, S_uu_12, S_uu_13, &
+    !$OMP          S_uu_22, S_uu_23, S_uu_33, GR_Loc, W2_Val, W3_Val, PR_D_Val )
+#endif
     DO iS  = 1, nSpecies
     DO iZ4 = iZ_B0(4), iZ_E0(4)
     DO iZ3 = iZ_B0(3), iZ_E0(3)
     DO iZ2 = iZ_B0(2), iZ_E0(2)
+    DO iNodeX = 1, nDOFX
 
-      DO iNodeX = 1, nDOFX
+      GR_Loc   = Zero
+      RMS_Int3 = Zero
+      RMS_Int5 = Zero
 
-        RMS_Int3 = Zero
-        RMS_Int5 = Zero
+      DO iZ1    = iZ_B0(1), iZ_E0(1)
+      DO iNodeE = 1, nDOFE
 
-        DO iZ1    = iZ_B0(1), iZ_E0(1)
-        DO iNodeE = 1, nDOFE
+        iNodeZ   = (iNodeX-1) * nDOFE + iNodeE
+        W2_Val   = W2(iNodeE,iZ1)
+        W3_Val   = W3(iNodeE,iZ1)
+        PR_D_Val = PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS)
 
-          iNodeZ = (iNodeX-1) * nDOFE + iNodeE
+        GR_Loc(iGR_N ) = GR_Loc(iGR_N ) + W2_Val * CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_N ,iS)
+        GR_Loc(iGR_G1) = GR_Loc(iGR_G1) + W2_Val * CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G1,iS)
+        GR_Loc(iGR_G2) = GR_Loc(iGR_G2) + W2_Val * CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G2,iS)
+        GR_Loc(iGR_G3) = GR_Loc(iGR_G3) + W2_Val * CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G3,iS)
 
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_N,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_N,iS) &
-                + W2(iNodeE,iZ1) * CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_N,iS)
+        GR_Loc(iGR_D ) = GR_Loc(iGR_D ) + W2_Val * PR_D_Val
+        GR_Loc(iGR_I1) = GR_Loc(iGR_I1) + W2_Val * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS)
+        GR_Loc(iGR_I2) = GR_Loc(iGR_I2) + W2_Val * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS)
+        GR_Loc(iGR_I3) = GR_Loc(iGR_I3) + W2_Val * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS)
 
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_G1,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_G1,iS) &
-                + W2(iNodeE,iZ1) * CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G1,iS)
+        CALL EulerianEnergyMoments( PR_D_Val,                                &
+                                    PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS),    &
+                                    PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS),    &
+                                    PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS),    &
+                                    AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_F,iS),     &
+                                    PF(iNodeX,iZ2,iZ3,iZ4,iPF_V1),           &
+                                    PF(iNodeX,iZ2,iZ3,iZ4,iPF_V2),           &
+                                    PF(iNodeX,iZ2,iZ3,iZ4,iPF_V3),           &
+                                    GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11),     &
+                                    GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22),     &
+                                    GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33),     &
+                                    E, P_d_1, P_d_2, P_d_3,                  &
+                                    S_uu_11, S_uu_12, S_uu_13,               &
+                                    S_uu_22, S_uu_23, S_uu_33 )
 
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_G2,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_G2,iS) &
-                + W2(iNodeE,iZ1) * CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G2,iS)
+        GR_Loc(iGR_E  ) = GR_Loc(iGR_E  ) + W3_Val * E
+        GR_Loc(iGR_P1 ) = GR_Loc(iGR_P1 ) + W3_Val * P_d_1
+        GR_Loc(iGR_P2 ) = GR_Loc(iGR_P2 ) + W3_Val * P_d_2
+        GR_Loc(iGR_P3 ) = GR_Loc(iGR_P3 ) + W3_Val * P_d_3
+        GR_Loc(iGR_S11) = GR_Loc(iGR_S11) + W3_Val * S_uu_11
+        GR_Loc(iGR_S12) = GR_Loc(iGR_S12) + W3_Val * S_uu_12
+        GR_Loc(iGR_S13) = GR_Loc(iGR_S13) + W3_Val * S_uu_13
+        GR_Loc(iGR_S22) = GR_Loc(iGR_S22) + W3_Val * S_uu_22
+        GR_Loc(iGR_S23) = GR_Loc(iGR_S23) + W3_Val * S_uu_23
+        GR_Loc(iGR_S33) = GR_Loc(iGR_S33) + W3_Val * S_uu_33
 
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_G3,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_G3,iS) &
-                + W2(iNodeE,iZ1) * CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G3,iS)
+        GR_Loc(iGR_J ) = GR_Loc(iGR_J ) + W3_Val * PR_D_Val
+        GR_Loc(iGR_H1) = GR_Loc(iGR_H1) + W3_Val * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS)
+        GR_Loc(iGR_H2) = GR_Loc(iGR_H2) + W3_Val * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS)
+        GR_Loc(iGR_H3) = GR_Loc(iGR_H3) + W3_Val * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS)
 
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_D,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_D,iS) &
-                + W2(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS)
+        RMS_Int3 = RMS_Int3 + W3_RMS(iNodeE,iZ1) * PR_D_Val
+        RMS_Int5 = RMS_Int5 + W5_RMS(iNodeE,iZ1) * PR_D_Val
 
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_I1,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_I1,iS) &
-                + W2(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS)
+        GR_Loc(iGR_F) = GR_Loc(iGR_F) + W2_Val * PR_D_Val * AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_F,iS)
+        GR_Loc(iGR_K) = GR_Loc(iGR_K) + W2_Val * PR_D_Val * AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_K,iS)
+        GR_Loc(iGR_Q) = GR_Loc(iGR_Q) + W2_Val * PR_D_Val * AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_Q,iS)
 
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_I2,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_I2,iS) &
-                + W2(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS)
+      END DO
+      END DO
 
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_I3,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_I3,iS) &
-                + W2(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS)
+      GR_Loc(iGR_RMS) = E_0 * SQRT( RMS_Int5 / RMS_Int3 )
+      GR_Loc(iGR_F)   = GR_Loc(iGR_F) / GR_Loc(iGR_D)
+      GR_Loc(iGR_K)   = GR_Loc(iGR_K) / GR_Loc(iGR_D)
+      GR_Loc(iGR_Q)   = GR_Loc(iGR_Q) / GR_Loc(iGR_D)
 
-          CALL EulerianEnergyMoments( PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS),     &
-                                      PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS),    &
-                                      PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS),    &
-                                      PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS),    &
-                                      AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_F,iS),     &
-                                      PF(iNodeX,iZ2,iZ3,iZ4,iPF_V1),       &
-                                      PF(iNodeX,iZ2,iZ3,iZ4,iPF_V2),       &
-                                      PF(iNodeX,iZ2,iZ3,iZ4,iPF_V3),       &
-                                      GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11), &
-                                      GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22), &
-                                      GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33), &
-                                      E, P_d_1, P_d_2, P_d_3,                  &
-                                      S_uu_11, S_uu_12, S_uu_13,               &
-                                      S_uu_22, S_uu_23, S_uu_33 )
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_E,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_E,iS) + W3(iNodeE,iZ1) * E
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_P1,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_P1,iS) + W3(iNodeE,iZ1) * P_d_1
-          
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_P2,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_P2,iS) + W3(iNodeE,iZ1) * P_d_2
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_P3,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_P3,iS) + W3(iNodeE,iZ1) * P_d_3
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_S11,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_S11,iS) + W3(iNodeE,iZ1) * S_uu_11
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_S12,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_S12,iS) + W3(iNodeE,iZ1) * S_uu_12
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_S13,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_S13,iS) + W3(iNodeE,iZ1) * S_uu_13
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_S22,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_S22,iS) + W3(iNodeE,iZ1) * S_uu_22
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_S23,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_S23,iS) + W3(iNodeE,iZ1) * S_uu_23
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_S33,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_S33,iS) + W3(iNodeE,iZ1) * S_uu_33
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_J,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_J,iS) &
-                + W3(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS)
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_H1,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_H1,iS) &
-                + W3(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I1,iS)
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_H2,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_H2,iS) &
-                + W3(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I2,iS)
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_H3,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_H3,iS) &
-                + W3(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_I3,iS)
-
-          RMS_Int3 &
-            = RMS_Int3 &
-                + W3_RMS(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS)
-
-          RMS_Int5 &
-            = RMS_Int5 &
-                + W5_RMS(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS)
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_F,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_F,iS) &
-                + W2(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS) &
-                    * AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_F,iS)
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_K,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_K,iS) &
-                + W2(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS) &
-                    * AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_K,iS)
-
-          GR(iNodeX,iZ2,iZ3,iZ4,iGR_Q,iS) &
-            = GR(iNodeX,iZ2,iZ3,iZ4,iGR_Q,iS) &
-                + W2(iNodeE,iZ1) * PR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iPR_D,iS) &
-                    * AR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iAR_Q,iS)
-
-        END DO
-        END DO
-
-        GR(iNodeX,iZ2,iZ3,iZ4,iGR_RMS,iS) &
-          = E_0 * SQRT( RMS_Int5 / RMS_Int3 )
-
-        GR(iNodeX,iZ2,iZ3,iZ4,iGR_F,iS) &
-          = GR(iNodeX,iZ2,iZ3,iZ4,iGR_F,iS) &
-              / GR(iNodeX,iZ2,iZ3,iZ4,iGR_D,iS)
-
-        GR(iNodeX,iZ2,iZ3,iZ4,iGR_K,iS) &
-          = GR(iNodeX,iZ2,iZ3,iZ4,iGR_K,iS) &
-              / GR(iNodeX,iZ2,iZ3,iZ4,iGR_D,iS)
-
-        GR(iNodeX,iZ2,iZ3,iZ4,iGR_Q,iS) &
-          = GR(iNodeX,iZ2,iZ3,iZ4,iGR_Q,iS) &
-              / GR(iNodeX,iZ2,iZ3,iZ4,iGR_D,iS)
-
+      DO iGR = 1, nGR
+        GR(iNodeX,iZ2,iZ3,iZ4,iGR,iS) = GR_Loc(iGR)
       END DO
 
     END DO
     END DO
     END DO
     END DO
-    
+    END DO
+
   END SUBROUTINE ComputeGray_TwoMoment
 
 

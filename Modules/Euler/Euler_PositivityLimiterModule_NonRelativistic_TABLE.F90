@@ -356,7 +356,6 @@ CONTAINS
     REAL(DP) :: &
       Eps_P    (nPT,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3)), &
       Min_Eps_P(nPT,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3)), &
-      Max_Eps_P(nPT,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3)), &
       Ye_P     (nPT,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3)), &
       Ym_P     (nPT,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3)), &
       Eps_K    (nPT,iX_B0(1):iX_E0(1),iX_B0(2):iX_E0(2),iX_B0(3):iX_E0(3)), &
@@ -382,7 +381,7 @@ CONTAINS
     !$OMP             U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm, &
     !$OMP             U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm, &
     !$OMP             U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm, &
-    !$OMP             Eps_P, Min_Eps_P, Max_Eps_P, Ye_P, Ym_P, &
+    !$OMP             Eps_P, Min_Eps_P, Ye_P, Ym_P, &
     !$OMP             Eps_K, Min_Eps_K, Ye_K, Ym_K )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
@@ -392,7 +391,7 @@ CONTAINS
     !$ACC         U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm, &
     !$ACC         U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm, &
     !$ACC         U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm, &
-    !$ACC         Eps_P, Min_Eps_P, Max_Eps_P, Ye_P, Ym_P, &
+    !$ACC         Eps_P, Min_Eps_P, Ye_P, Ym_P, &
     !$ACC         Eps_K, Min_Eps_K, Ye_K, Ym_K )
 #endif
 
@@ -822,7 +821,7 @@ CONTAINS
     !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm, &
     !$ACC          U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm, &
     !$ACC          G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33, &
-    !$ACC          Eps_P, Min_Eps_P, Max_Eps_P, Ye_P, Ym_P, &
+    !$ACC          Eps_P, Min_Eps_P, Ye_P, Ym_P, &
     !$ACC          Eps_K, Min_Eps_K, Ye_K, Ym_K )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(3) &
@@ -855,10 +854,6 @@ CONTAINS
         CALL ComputeSpecificInternalEnergy_TABLE &
                  ( U_P_D(iP,iX1,iX2,iX3), Min_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
                    Min_Eps_P(iP,iX1,iX2,iX3) )
-
-        CALL ComputeSpecificInternalEnergy_TABLE &
-                 ( U_P_D(iP,iX1,iX2,iX3), Max_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
-                   Max_Eps_P(iP,iX1,iX2,iX3) )
 
         DoStep_3 = DoStep_3 .OR. ( Eps_P(iP,iX1,iX2,iX3) < Min_Eps_P(iP,iX1,iX2,iX3) )
 
@@ -977,10 +972,6 @@ CONTAINS
                    ( U_P_D(iP,iX1,iX2,iX3), Min_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
                      Min_Eps_P(iP,iX1,iX2,iX3) )
 
-            CALL ComputeSpecificInternalEnergy_TABLE &
-                   ( U_P_D(iP,iX1,iX2,iX3), Max_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
-                     Max_Eps_P(iP,iX1,iX2,iX3) )
-
             DoStep_3 = DoStep_3 .OR. ( Eps_P(iP,iX1,iX2,iX3) < Min_Eps_P(iP,iX1,iX2,iX3) )
 
           END DO
@@ -1044,7 +1035,7 @@ CONTAINS
     !$OMP               U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm,  &
     !$OMP               U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm,  &
     !$OMP               U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm,  &
-    !$OMP               Eps_P, Min_Eps_P, Max_Eps_P, Ye_P, Ym_P, &
+    !$OMP               Eps_P, Min_Eps_P, Ye_P, Ym_P, &
     !$OMP               Eps_K, Min_Eps_K, Ye_K, Ym_K )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
@@ -1055,7 +1046,7 @@ CONTAINS
     !$ACC         U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm,  &
     !$ACC         U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm,  &
     !$ACC         U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm,  &
-    !$ACC         Eps_P, Min_Eps_P, Max_Eps_P, Ye_P, Ym_P, &
+    !$ACC         Eps_P, Min_Eps_P, Ye_P, Ym_P, &
     !$ACC         Eps_K, Min_Eps_K, Ye_K, Ym_K )
 #endif
 

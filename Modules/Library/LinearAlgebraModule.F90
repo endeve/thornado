@@ -2110,13 +2110,10 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-#if defined(_CRAYFTN)
-    !DIR$ NOINLINE
-#endif
     INTEGER,  INTENT(in)    :: n_FP, M, Mk
-    REAL(DP), INTENT(in)    :: RowScale(:), F(:,:), G(:,:)
-    REAL(DP), INTENT(inout) :: A(:,:), B(:)
-    REAL(DP), INTENT(out)   :: Alpha(:), G_Out(:)
+    REAL(DP), INTENT(in)    :: RowScale(n_FP), F(n_FP,M), G(n_FP,M)
+    REAL(DP), INTENT(inout) :: A(n_FP,MAX(1,M-1)), B(n_FP)
+    REAL(DP), INTENT(out)   :: Alpha(M), G_Out(n_FP)
     INTEGER,  INTENT(out)   :: Info
 
     INTEGER  :: iFP, iM, jM, kM, nCol

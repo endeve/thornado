@@ -109,137 +109,133 @@ MODULE TwoMoment_DiscretizationModule_Streaming
   REAL(DP), SAVE :: StreamingCheckSurfaceTermFactor_X1_Dn = One
   REAL(DP), SAVE :: StreamingCheckSurfaceTermFactor_X1_Up = One
 
-  ! --- Geometry Fields ---
+  ! --- Active Workspace Views (bound to 2-slot persistent TARGET storage to avoid Stage-1/Stage-2 thrash) ---
 
-  REAL(DP), TARGET, DIMENSION(:,:,:,:,:), ALLOCATABLE :: &
-    uGF_K, uGF_F
+  INTEGER, PARAMETER :: nStreamCacheSlots = 2
+
+  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:,:,:,:,:) :: &
+    uGF_K, uGF_F, uCF_K, uCF_L, uCF_R
 
   REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:) :: &
     Gm_dd_11_K, Gm_dd_22_K, Gm_dd_33_K, SqrtGm_K, &
-    Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, SqrtGm_F
-
-  ! --- Conserved Fluid Fields ---
-
-  REAL(DP), TARGET, DIMENSION(:,:,:,:,:), ALLOCATABLE :: &
-    uCF_K, uCF_L, uCF_R
-
-  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:) :: &
+    Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, SqrtGm_F, &
     uFD_K, uS1_K, uS2_K, uS3_K, &
     uFD_L, uS1_L, uS2_L, uS3_L, &
-    uFD_R, uS1_R, uS2_R, uS3_R
-
-  ! --- Conserved Radiation Fields ---
-
-  REAL(DP), TARGET, DIMENSION(:,:,:,:,:,:,:), ALLOCATABLE :: &
-    uCR_K, uCR_L, uCR_R
-
-  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:) :: &
+    uFD_R, uS1_R, uS2_R, uS3_R, &
     uN_K, uG1_K, uG2_K, uG3_K, &
     uN_L, uG1_L, uG2_L, uG3_L, &
     uN_R, uG1_R, uG2_R, uG3_R
 
-  ! --- Primitive Radiation Fields ---
-
-  REAL(DP), TARGET, DIMENSION(:,:,:,:,:,:,:), ALLOCATABLE :: &
-    uPR_Vol, uCR_Vol
+  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:,:,:,:,:,:,:) :: &
+    uCR_K, uCR_L, uCR_R, uPR_Vol, uCR_Vol, &
+    NumericalFlux, NumericalFlux2, Flux_q, dU_Z
 
   REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:) :: &
     uD_Vol, uI1_Vol, uI2_Vol, uI3_Vol, &
-    uN_Vol, uG1_Vol, uG2_Vol, uG3_Vol
+    uN_Vol, uG1_Vol, uG2_Vol, uG3_Vol, &
+    uV1_Vol, uV2_Vol, uV3_Vol, Gm11_Vol, Gm22_Vol, Gm33_Vol, &
+    uD_L, uI1_L, uI2_L, uI3_L, uD_R, uI1_R, uI2_R, uI3_R, &
+    uV1_F, uV2_F, uV3_F, uV1_K, uV2_K, uV3_K
 
-  REAL(DP), DIMENSION(:), ALLOCATABLE :: &
-    uV1_Vol, uV2_Vol, uV3_Vol, &
-    Gm11_Vol, Gm22_Vol, Gm33_Vol
+  INTEGER,  POINTER, CONTIGUOUS, DIMENSION(:) :: &
+    PositionIndexZ_Vol, nIterations_Vol, &
+    nIterations_L, nIterations_R, PositionIndexZ_F, PositionIndexZ_K
 
-  INTEGER,  DIMENSION(:), ALLOCATABLE :: &
-    PositionIndexZ_Vol, nIterations_Vol
+  INTEGER,  POINTER, CONTIGUOUS, DIMENSION(:,:) :: &
+    IndexTableZ_F, IndexTableZ_K
 
-  REAL(DP), DIMENSION(:), ALLOCATABLE :: &
-    uD_L, uI1_L, uI2_L, uI3_L, &
-    uD_R, uI1_R, uI2_R, uI3_R
-
-  ! --- Primitive Fluid Velocities ---
-
-  REAL(DP), DIMENSION(:), ALLOCATABLE :: &
-    uV1_F, uV2_F, uV3_F, &
-    uV1_K, uV2_K, uV3_K
-
-  ! --- Fluxes ---
-
-  REAL(DP), DIMENSION(:,:,:,:,:,:,:), ALLOCATABLE :: &
-    NumericalFlux, NumericalFlux2, Flux_q
-
-  ! --- Increment ---
-
-  REAL(DP), DIMENSION(:,:,:,:,:,:,:), ALLOCATABLE :: &
-    dU_Z
-
-  ! --- Persistent ObserverCorrections Workspace (separate from Divergence_X to avoid reallocation thrash) ---
-
-  REAL(DP), TARGET, DIMENSION(:,:,:,:,:), ALLOCATABLE :: &
-    Obs_uGF_K, Obs_uCF_K
-
-  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:) :: &
-    Obs_Gm_dd_11_K, Obs_Gm_dd_22_K, Obs_Gm_dd_33_K, Obs_SqrtGm_K, &
-    Obs_uFD_K, Obs_uS1_K, Obs_uS2_K, Obs_uS3_K
-
-  REAL(DP), TARGET, DIMENSION(:,:,:,:,:,:,:), ALLOCATABLE :: &
-    Obs_uCR_K, Obs_uCR_L, Obs_uCR_R
-
-  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:) :: &
-    Obs_uN_L, Obs_uG1_L, Obs_uG2_L, Obs_uG3_L, &
-    Obs_uN_R, Obs_uG1_R, Obs_uG2_R, Obs_uG3_R
-
-  REAL(DP), DIMENSION(:), ALLOCATABLE :: &
-    Obs_uD_L, Obs_uI1_L, Obs_uI2_L, Obs_uI3_L, &
-    Obs_uD_R, Obs_uI1_R, Obs_uI2_R, Obs_uI3_R
-
-  REAL(DP), DIMENSION(:,:,:,:,:,:,:), ALLOCATABLE :: &
-    Obs_NumericalFlux, Obs_NumericalFlux2, Obs_Flux_q, Obs_dU_Z
-
-  INTEGER,  DIMENSION(:), ALLOCATABLE :: &
-    Obs_nIterations_L, Obs_nIterations_R, &
-    Obs_PositionIndexZ_F, Obs_PositionIndexZ_K
-
-  INTEGER,  DIMENSION(:,:), ALLOCATABLE :: &
-    Obs_IndexTableZ_F, Obs_IndexTableZ_K
-
-  ! --- Eigenvalues ---
-
-  REAL(DP), DIMENSION(:,:,:,:), ALLOCATABLE :: &
-    Alpha
-
-  ! --- Derivatives ---
-
-  REAL(DP), DIMENSION(:,:,:,:,:), ALLOCATABLE :: &
+  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:,:,:,:,:) :: &
+    Obs_uGF_K, Obs_uCF_K, &
     dV_u_dX1, dV_u_dX2, dV_u_dX3, &
     dV_d_dX1, dV_d_dX2, dV_d_dX3, &
     dGm_dd_dX1, dGm_dd_dX2, dGm_dd_dX3
 
-  ! ---
+  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:) :: &
+    Obs_Gm_dd_11_K, Obs_Gm_dd_22_K, Obs_Gm_dd_33_K, Obs_SqrtGm_K, &
+    Obs_uFD_K, Obs_uS1_K, Obs_uS2_K, Obs_uS3_K, &
+    Obs_uN_L, Obs_uG1_L, Obs_uG2_L, Obs_uG3_L, &
+    Obs_uN_R, Obs_uG1_R, Obs_uG2_R, Obs_uG3_R, &
+    Obs_uD_L, Obs_uI1_L, Obs_uI2_L, Obs_uI3_L, &
+    Obs_uD_R, Obs_uI1_R, Obs_uI2_R, Obs_uI3_R
 
-  INTEGER,  DIMENSION(:), ALLOCATABLE :: &
-    nIterations_L, nIterations_R
+  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:,:,:,:,:,:,:) :: &
+    Obs_uCR_K, Obs_uCR_L, Obs_uCR_R, &
+    Obs_NumericalFlux, Obs_NumericalFlux2, Obs_Flux_q, Obs_dU_Z
 
-  INTEGER,  DIMENSION(:), ALLOCATABLE :: &
-    PositionIndexZ_F, PositionIndexZ_K
+  REAL(DP), POINTER, CONTIGUOUS, DIMENSION(:,:,:,:) :: &
+    Alpha
 
-  INTEGER,  DIMENSION(:,:), ALLOCATABLE :: &
-    IndexTableZ_F, IndexTableZ_K
+  INTEGER,  POINTER, CONTIGUOUS, DIMENSION(:) :: &
+    Obs_nIterations_L, Obs_nIterations_R, &
+    Obs_PositionIndexZ_F, Obs_PositionIndexZ_K
 
-  LOGICAL, SAVE :: ExpWorkspaceAllocated  = .FALSE.
-  INTEGER, SAVE :: ExpCached_iZ_B0(4)     = 0
-  INTEGER, SAVE :: ExpCached_iZ_E0(4)     = -1
+  INTEGER,  POINTER, CONTIGUOUS, DIMENSION(:,:) :: &
+    Obs_IndexTableZ_F, Obs_IndexTableZ_K
 
-  LOGICAL, SAVE :: DivXWorkspaceAllocated = .FALSE.
-  INTEGER, SAVE :: DivXCached_iZP_B0(4)   = 0
-  INTEGER, SAVE :: DivXCached_iZP_E0(4)   = -1
-  INTEGER, SAVE :: DivXCached_nDOFX_X     = -1
-  INTEGER, SAVE :: DivXCached_nDOFZ_X     = -1
+  ! --- Persistent 2-Slot Backing Storage (Slot 1 & Slot 2; plain ALLOCATABLE TARGET for GPU compatibility) ---
 
-  LOGICAL, SAVE :: ObsWorkspaceAllocated  = .FALSE.
-  INTEGER, SAVE :: ObsCached_iZ_B0(4)     = 0
-  INTEGER, SAVE :: ObsCached_iZ_E0(4)     = -1
+  REAL(DP), TARGET, ALLOCATABLE :: uV1_K_S1(:), uV2_K_S1(:), uV3_K_S1(:)
+  REAL(DP), TARGET, ALLOCATABLE :: uPR_Vol_S1(:,:,:,:,:,:,:), uCR_Vol_S1(:,:,:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: uV1_Vol_S1(:), uV2_Vol_S1(:), uV3_Vol_S1(:), Gm11_Vol_S1(:), Gm22_Vol_S1(:), Gm33_Vol_S1(:)
+  INTEGER,  TARGET, ALLOCATABLE :: PositionIndexZ_Vol_S1(:), nIterations_Vol_S1(:)
+
+  REAL(DP), TARGET, ALLOCATABLE :: uV1_K_S2(:), uV2_K_S2(:), uV3_K_S2(:)
+  REAL(DP), TARGET, ALLOCATABLE :: uPR_Vol_S2(:,:,:,:,:,:,:), uCR_Vol_S2(:,:,:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: uV1_Vol_S2(:), uV2_Vol_S2(:), uV3_Vol_S2(:), Gm11_Vol_S2(:), Gm22_Vol_S2(:), Gm33_Vol_S2(:)
+  INTEGER,  TARGET, ALLOCATABLE :: PositionIndexZ_Vol_S2(:), nIterations_Vol_S2(:)
+
+  REAL(DP), TARGET, ALLOCATABLE :: uGF_K_S1(:,:,:,:,:), uGF_F_S1(:,:,:,:,:), uCF_K_S1(:,:,:,:,:), uCF_L_S1(:,:,:,:,:), uCF_R_S1(:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: uCR_K_S1(:,:,:,:,:,:,:), uCR_L_S1(:,:,:,:,:,:,:), uCR_R_S1(:,:,:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: uD_L_S1(:), uI1_L_S1(:), uI2_L_S1(:), uI3_L_S1(:), uD_R_S1(:), uI1_R_S1(:), uI2_R_S1(:), uI3_R_S1(:)
+  REAL(DP), TARGET, ALLOCATABLE :: uV1_F_S1(:), uV2_F_S1(:), uV3_F_S1(:)
+  REAL(DP), TARGET, ALLOCATABLE :: NumericalFlux_S1(:,:,:,:,:,:,:), NumericalFlux2_S1(:,:,:,:,:,:,:), Flux_q_S1(:,:,:,:,:,:,:), dU_Z_S1(:,:,:,:,:,:,:)
+  INTEGER,  TARGET, ALLOCATABLE :: nIterations_L_S1(:), nIterations_R_S1(:), PositionIndexZ_F_S1(:), PositionIndexZ_K_S1(:), IndexTableZ_F_S1(:,:), IndexTableZ_K_S1(:,:)
+
+  REAL(DP), TARGET, ALLOCATABLE :: uGF_K_S2(:,:,:,:,:), uGF_F_S2(:,:,:,:,:), uCF_K_S2(:,:,:,:,:), uCF_L_S2(:,:,:,:,:), uCF_R_S2(:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: uCR_K_S2(:,:,:,:,:,:,:), uCR_L_S2(:,:,:,:,:,:,:), uCR_R_S2(:,:,:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: uD_L_S2(:), uI1_L_S2(:), uI2_L_S2(:), uI3_L_S2(:), uD_R_S2(:), uI1_R_S2(:), uI2_R_S2(:), uI3_R_S2(:)
+  REAL(DP), TARGET, ALLOCATABLE :: uV1_F_S2(:), uV2_F_S2(:), uV3_F_S2(:)
+  REAL(DP), TARGET, ALLOCATABLE :: NumericalFlux_S2(:,:,:,:,:,:,:), NumericalFlux2_S2(:,:,:,:,:,:,:), Flux_q_S2(:,:,:,:,:,:,:), dU_Z_S2(:,:,:,:,:,:,:)
+  INTEGER,  TARGET, ALLOCATABLE :: nIterations_L_S2(:), nIterations_R_S2(:), PositionIndexZ_F_S2(:), PositionIndexZ_K_S2(:), IndexTableZ_F_S2(:,:), IndexTableZ_K_S2(:,:)
+
+  REAL(DP), TARGET, ALLOCATABLE :: Obs_uGF_K_S1(:,:,:,:,:), Obs_uCF_K_S1(:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: Obs_uCR_K_S1(:,:,:,:,:,:,:), Obs_uCR_L_S1(:,:,:,:,:,:,:), Obs_uCR_R_S1(:,:,:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: Obs_uD_L_S1(:), Obs_uI1_L_S1(:), Obs_uI2_L_S1(:), Obs_uI3_L_S1(:), Obs_uD_R_S1(:), Obs_uI1_R_S1(:), Obs_uI2_R_S1(:), Obs_uI3_R_S1(:)
+  REAL(DP), TARGET, ALLOCATABLE :: Obs_NumericalFlux_S1(:,:,:,:,:,:,:), Obs_NumericalFlux2_S1(:,:,:,:,:,:,:), Obs_Flux_q_S1(:,:,:,:,:,:,:), Obs_dU_Z_S1(:,:,:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: Alpha_S1(:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: dV_u_dX1_S1(:,:,:,:,:), dV_u_dX2_S1(:,:,:,:,:), dV_u_dX3_S1(:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: dV_d_dX1_S1(:,:,:,:,:), dV_d_dX2_S1(:,:,:,:,:), dV_d_dX3_S1(:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: dGm_dd_dX1_S1(:,:,:,:,:), dGm_dd_dX2_S1(:,:,:,:,:), dGm_dd_dX3_S1(:,:,:,:,:)
+  INTEGER,  TARGET, ALLOCATABLE :: Obs_nIterations_L_S1(:), Obs_nIterations_R_S1(:), Obs_PositionIndexZ_F_S1(:), Obs_PositionIndexZ_K_S1(:), Obs_IndexTableZ_F_S1(:,:), Obs_IndexTableZ_K_S1(:,:)
+
+  REAL(DP), TARGET, ALLOCATABLE :: Obs_uGF_K_S2(:,:,:,:,:), Obs_uCF_K_S2(:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: Obs_uCR_K_S2(:,:,:,:,:,:,:), Obs_uCR_L_S2(:,:,:,:,:,:,:), Obs_uCR_R_S2(:,:,:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: Obs_uD_L_S2(:), Obs_uI1_L_S2(:), Obs_uI2_L_S2(:), Obs_uI3_L_S2(:), Obs_uD_R_S2(:), Obs_uI1_R_S2(:), Obs_uI2_R_S2(:), Obs_uI3_R_S2(:)
+  REAL(DP), TARGET, ALLOCATABLE :: Obs_NumericalFlux_S2(:,:,:,:,:,:,:), Obs_NumericalFlux2_S2(:,:,:,:,:,:,:), Obs_Flux_q_S2(:,:,:,:,:,:,:), Obs_dU_Z_S2(:,:,:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: Alpha_S2(:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: dV_u_dX1_S2(:,:,:,:,:), dV_u_dX2_S2(:,:,:,:,:), dV_u_dX3_S2(:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: dV_d_dX1_S2(:,:,:,:,:), dV_d_dX2_S2(:,:,:,:,:), dV_d_dX3_S2(:,:,:,:,:)
+  REAL(DP), TARGET, ALLOCATABLE :: dGm_dd_dX1_S2(:,:,:,:,:), dGm_dd_dX2_S2(:,:,:,:,:), dGm_dd_dX3_S2(:,:,:,:,:)
+  INTEGER,  TARGET, ALLOCATABLE :: Obs_nIterations_L_S2(:), Obs_nIterations_R_S2(:), Obs_PositionIndexZ_F_S2(:), Obs_PositionIndexZ_K_S2(:), Obs_IndexTableZ_F_S2(:,:), Obs_IndexTableZ_K_S2(:,:)
+
+  LOGICAL, SAVE :: ExpWorkspaceAllocated(nStreamCacheSlots)  = .FALSE.
+  INTEGER, SAVE :: ExpCached_iZ_B0(4,nStreamCacheSlots)      = 0
+  INTEGER, SAVE :: ExpCached_iZ_E0(4,nStreamCacheSlots)      = -1
+  INTEGER, SAVE :: ExpNextEvict                              = 1
+
+  LOGICAL, SAVE :: DivXWorkspaceAllocated(nStreamCacheSlots) = .FALSE.
+  INTEGER, SAVE :: DivXCached_iZP_B0(4,nStreamCacheSlots)    = 0
+  INTEGER, SAVE :: DivXCached_iZP_E0(4,nStreamCacheSlots)    = -1
+  INTEGER, SAVE :: DivXCached_nDOFX_X(nStreamCacheSlots)     = -1
+  INTEGER, SAVE :: DivXCached_nDOFZ_X(nStreamCacheSlots)     = -1
+  INTEGER, SAVE :: DivXNextEvict                             = 1
+  INTEGER, SAVE :: DivXActiveSlot                            = 1
+
+  LOGICAL, SAVE :: ObsWorkspaceAllocated(nStreamCacheSlots)  = .FALSE.
+  INTEGER, SAVE :: ObsCached_iZ_B0(4,nStreamCacheSlots)      = 0
+  INTEGER, SAVE :: ObsCached_iZ_E0(4,nStreamCacheSlots)      = -1
+  INTEGER, SAVE :: ObsNextEvict                              = 1
+  INTEGER, SAVE :: ObsActiveSlot                             = 1
 
   INTEGER :: iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
   INTEGER :: nZ   (4), nK_X , nK_Z , nNodesX_K, nNodesZ_K
@@ -720,15 +716,27 @@ CONTAINS
 
       ! --- Face States (Average of Left and Right States) ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One,  LX_X1_Up, nDOFX_X1, &
-               uGF_K(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iGF), nDOFX, Zero, &
-               uGF_F(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One,  LX_X1_Up, nDOFX_X1, &
+                 uGF_K_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iGF), nDOFX, Zero, &
+                 uGF_F_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, Half, LX_X1_Dn, nDOFX_X1, &
-               uGF_K(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX, Half, &
-               uGF_F(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, Half, LX_X1_Dn, nDOFX_X1, &
+                 uGF_K_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX, Half, &
+                 uGF_F_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One,  LX_X1_Up, nDOFX_X1, &
+                 uGF_K_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iGF), nDOFX, Zero, &
+                 uGF_F_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, Half, LX_X1_Dn, nDOFX_X1, &
+                 uGF_K_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX, Half, &
+                 uGF_F_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
+      END IF
 
     END DO
 
@@ -801,17 +809,31 @@ CONTAINS
 
       ! --- Interpolate Left State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Up, nDOFX_X1, &
-               uCF_K(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iCF), nDOFX, Zero, &
-               uCF_L(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Up, nDOFX_X1, &
+                 uCF_K_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iCF), nDOFX, Zero, &
+                 uCF_L_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
 
-      ! --- Interpolate Right State ---
+        ! --- Interpolate Right State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Dn, nDOFX_X1, &
-               uCF_K(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX, Zero, &
-               uCF_R(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Dn, nDOFX_X1, &
+                 uCF_K_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX, Zero, &
+                 uCF_R_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Up, nDOFX_X1, &
+                 uCF_K_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iCF), nDOFX, Zero, &
+                 uCF_L_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
+
+        ! --- Interpolate Right State ---
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Dn, nDOFX_X1, &
+                 uCF_K_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX, Zero, &
+                 uCF_R_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
+      END IF
 
     END DO
 
@@ -893,17 +915,31 @@ CONTAINS
 
       ! --- Interpolate Left State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Up, nDOF_X1, &
-               uCR_K(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)-1,iCR), nDOFZ, Zero, &
-               uCR_L(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Up, nDOF_X1, &
+                 uCR_K_S1(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)-1,iCR), nDOFZ, Zero, &
+                 uCR_L_S1(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
 
-      ! --- Interpolate Right State ---
+        ! --- Interpolate Right State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Dn, nDOF_X1, &
-               uCR_K(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOFZ, Zero, &
-               uCR_R(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Dn, nDOF_X1, &
+                 uCR_K_S1(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOFZ, Zero, &
+                 uCR_R_S1(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Up, nDOF_X1, &
+                 uCR_K_S2(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)-1,iCR), nDOFZ, Zero, &
+                 uCR_L_S2(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
+
+        ! --- Interpolate Right State ---
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Dn, nDOF_X1, &
+                 uCR_K_S2(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOFZ, Zero, &
+                 uCR_R_S2(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
+      END IF
 
     END DO
 
@@ -1067,19 +1103,35 @@ CONTAINS
 
     ! --- Contribution from Left Face ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, + SurfaceTermFactor_Dn, &
-             L_X1_Dn, nDOF_X1, &
-             NumericalFlux(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ), &
-             nDOF_X1, Zero, dU_Z, nDOFZ )
+    IF ( DivXActiveSlot == 1 ) THEN
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, + SurfaceTermFactor_Dn, &
+               L_X1_Dn, nDOF_X1, &
+               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ), &
+               nDOF_X1, Zero, dU_Z_S1, nDOFZ )
 
-    ! --- Contribution from Right Face ---
+      ! --- Contribution from Right Face ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, - SurfaceTermFactor_Up, &
-             L_X1_Up, nDOF_X1, &
-             NumericalFlux(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)+1), &
-             nDOF_X1, One,  dU_Z, nDOFZ )
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, - SurfaceTermFactor_Up, &
+               L_X1_Up, nDOF_X1, &
+               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)+1), &
+               nDOF_X1, One,  dU_Z_S1, nDOFZ )
+    ELSE
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, + SurfaceTermFactor_Dn, &
+               L_X1_Dn, nDOF_X1, &
+               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ), &
+               nDOF_X1, Zero, dU_Z_S2, nDOFZ )
+
+      ! --- Contribution from Right Face ---
+
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, - SurfaceTermFactor_Up, &
+               L_X1_Up, nDOF_X1, &
+               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)+1), &
+               nDOF_X1, One,  dU_Z_S2, nDOFZ )
+    END IF
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -1167,10 +1219,17 @@ CONTAINS
 
     ! --- Volume Contributions ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-             dLdX1_q, nDOFZ, &
-             Flux_q, nDOFZ, One, dU_Z, nDOFZ )
+    IF ( DivXActiveSlot == 1 ) THEN
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
+               dLdX1_q, nDOFZ, &
+               Flux_q_S1, nDOFZ, One, dU_Z_S1, nDOFZ )
+    ELSE
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
+               dLdX1_q, nDOFZ, &
+               Flux_q_S2, nDOFZ, One, dU_Z_S2, nDOFZ )
+    END IF
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -1344,15 +1403,27 @@ CONTAINS
 
       ! --- Face States (Average of Left and Right States) ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One,  LX_X2_Up, nDOFX_X2, &
-               uGF_K(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iGF), nDOFX, Zero, &
-               uGF_F(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One,  LX_X2_Up, nDOFX_X2, &
+                 uGF_K_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iGF), nDOFX, Zero, &
+                 uGF_F_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, Half, LX_X2_Dn, nDOFX_X2, &
-               uGF_K(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX, Half, &
-               uGF_F(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, Half, LX_X2_Dn, nDOFX_X2, &
+                 uGF_K_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX, Half, &
+                 uGF_F_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One,  LX_X2_Up, nDOFX_X2, &
+                 uGF_K_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iGF), nDOFX, Zero, &
+                 uGF_F_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, Half, LX_X2_Dn, nDOFX_X2, &
+                 uGF_K_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX, Half, &
+                 uGF_F_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
+      END IF
 
     END DO
 
@@ -1425,17 +1496,31 @@ CONTAINS
 
       ! --- Interpolate Left State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Up, nDOFX_X2, &
-               uCF_K(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iCF), nDOFX, Zero, &
-               uCF_L(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Up, nDOFX_X2, &
+                 uCF_K_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iCF), nDOFX, Zero, &
+                 uCF_L_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
 
-      ! --- Interpolate Right State ---
+        ! --- Interpolate Right State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Dn, nDOFX_X2, &
-               uCF_K(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX, Zero, &
-               uCF_R(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Dn, nDOFX_X2, &
+                 uCF_K_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX, Zero, &
+                 uCF_R_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Up, nDOFX_X2, &
+                 uCF_K_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iCF), nDOFX, Zero, &
+                 uCF_L_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
+
+        ! --- Interpolate Right State ---
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Dn, nDOFX_X2, &
+                 uCF_K_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX, Zero, &
+                 uCF_R_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
+      END IF
 
     END DO
 
@@ -1517,17 +1602,31 @@ CONTAINS
 
       ! --- Interpolate Left State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Up, nDOF_X2, &
-               uCR_K(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)-1,iCR), nDOFZ, Zero, &
-               uCR_L(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Up, nDOF_X2, &
+                 uCR_K_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)-1,iCR), nDOFZ, Zero, &
+                 uCR_L_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
 
-      ! --- Interpolate Right State ---
+        ! --- Interpolate Right State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Dn, nDOF_X2, &
-               uCR_K(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOFZ, Zero, &
-               uCR_R(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Dn, nDOF_X2, &
+                 uCR_K_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOFZ, Zero, &
+                 uCR_R_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Up, nDOF_X2, &
+                 uCR_K_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)-1,iCR), nDOFZ, Zero, &
+                 uCR_L_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
+
+        ! --- Interpolate Right State ---
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Dn, nDOF_X2, &
+                 uCR_K_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOFZ, Zero, &
+                 uCR_R_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
+      END IF
 
     END DO
 
@@ -1692,19 +1791,35 @@ CONTAINS
 
     ! --- Contribution from Left Face ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, + SurfaceTermFactor, &
-             L_X2_Dn, nDOF_X2, &
-             NumericalFlux(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ), &
-             nDOF_X2, Zero, dU_Z, nDOFZ )
+    IF ( DivXActiveSlot == 1 ) THEN
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, + SurfaceTermFactor, &
+               L_X2_Dn, nDOF_X2, &
+               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ), &
+               nDOF_X2, Zero, dU_Z_S1, nDOFZ )
 
-    ! --- Contribution from Right Face ---
+      ! --- Contribution from Right Face ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, - SurfaceTermFactor, &
-             L_X2_Up, nDOF_X2, &
-             NumericalFlux(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)+1), &
-             nDOF_X2, One,  dU_Z, nDOFZ )
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, - SurfaceTermFactor, &
+               L_X2_Up, nDOF_X2, &
+               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)+1), &
+               nDOF_X2, One,  dU_Z_S1, nDOFZ )
+    ELSE
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, + SurfaceTermFactor, &
+               L_X2_Dn, nDOF_X2, &
+               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ), &
+               nDOF_X2, Zero, dU_Z_S2, nDOFZ )
+
+      ! --- Contribution from Right Face ---
+
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, - SurfaceTermFactor, &
+               L_X2_Up, nDOF_X2, &
+               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)+1), &
+               nDOF_X2, One,  dU_Z_S2, nDOFZ )
+    END IF
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -1792,10 +1907,17 @@ CONTAINS
 
     ! --- Volume Contributions ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-             dLdX2_q, nDOFZ, &
-             Flux_q, nDOFZ, One, dU_Z, nDOFZ )
+    IF ( DivXActiveSlot == 1 ) THEN
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
+               dLdX2_q, nDOFZ, &
+               Flux_q_S1, nDOFZ, One, dU_Z_S1, nDOFZ )
+    ELSE
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
+               dLdX2_q, nDOFZ, &
+               Flux_q_S2, nDOFZ, One, dU_Z_S2, nDOFZ )
+    END IF
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -1969,15 +2091,27 @@ CONTAINS
 
       ! --- Face States (Average of Left and Right States) ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One,  LX_X3_Up, nDOFX_X3, &
-               uGF_K(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iGF), nDOFX, Zero, &
-               uGF_F(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One,  LX_X3_Up, nDOFX_X3, &
+                 uGF_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iGF), nDOFX, Zero, &
+                 uGF_F_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, Half, LX_X3_Dn, nDOFX_X3, &
-               uGF_K(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX, Half, &
-               uGF_F(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, Half, LX_X3_Dn, nDOFX_X3, &
+                 uGF_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX, Half, &
+                 uGF_F_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One,  LX_X3_Up, nDOFX_X3, &
+                 uGF_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iGF), nDOFX, Zero, &
+                 uGF_F_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, Half, LX_X3_Dn, nDOFX_X3, &
+                 uGF_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX, Half, &
+                 uGF_F_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
+      END IF
 
     END DO
 
@@ -2050,17 +2184,31 @@ CONTAINS
 
       ! --- Interpolate Left State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Up, nDOFX_X3, &
-               uCF_K(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iCF), nDOFX, Zero, &
-               uCF_L(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Up, nDOFX_X3, &
+                 uCF_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iCF), nDOFX, Zero, &
+                 uCF_L_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
 
-      ! --- Interpolate Right State ---
+        ! --- Interpolate Right State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Dn, nDOFX_X3, &
-               uCF_K(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX, Zero, &
-               uCF_R(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Dn, nDOFX_X3, &
+                 uCF_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX, Zero, &
+                 uCF_R_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Up, nDOFX_X3, &
+                 uCF_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iCF), nDOFX, Zero, &
+                 uCF_L_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
+
+        ! --- Interpolate Right State ---
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Dn, nDOFX_X3, &
+                 uCF_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX, Zero, &
+                 uCF_R_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
+      END IF
 
     END DO
 
@@ -2142,17 +2290,31 @@ CONTAINS
 
       ! --- Interpolate Left State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Up, nDOF_X3, &
-               uCR_K(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)-1,iCR), nDOFZ, Zero, &
-               uCR_L(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
+      IF ( DivXActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Up, nDOF_X3, &
+                 uCR_K_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)-1,iCR), nDOFZ, Zero, &
+                 uCR_L_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
 
-      ! --- Interpolate Right State ---
+        ! --- Interpolate Right State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Dn, nDOF_X3, &
-               uCR_K(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOFZ, Zero, &
-               uCR_R(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Dn, nDOF_X3, &
+                 uCR_K_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOFZ, Zero, &
+                 uCR_R_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Up, nDOF_X3, &
+                 uCR_K_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)-1,iCR), nDOFZ, Zero, &
+                 uCR_L_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
+
+        ! --- Interpolate Right State ---
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Dn, nDOF_X3, &
+                 uCR_K_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOFZ, Zero, &
+                 uCR_R_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
+      END IF
 
     END DO
 
@@ -2317,19 +2479,35 @@ CONTAINS
 
     ! --- Contribution from Left Face ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, + SurfaceTermFactor, &
-             L_X3_Dn, nDOF_X3, &
-             NumericalFlux(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ), &
-             nDOF_X3, Zero, dU_Z, nDOFZ )
+    IF ( DivXActiveSlot == 1 ) THEN
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, + SurfaceTermFactor, &
+               L_X3_Dn, nDOF_X3, &
+               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ), &
+               nDOF_X3, Zero, dU_Z_S1, nDOFZ )
 
-    ! --- Contribution from Right Face ---
+      ! --- Contribution from Right Face ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, - SurfaceTermFactor, &
-             L_X3_Up, nDOF_X3, &
-             NumericalFlux(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)+1), &
-             nDOF_X3, One,  dU_Z, nDOFZ )
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, - SurfaceTermFactor, &
+               L_X3_Up, nDOF_X3, &
+               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)+1), &
+               nDOF_X3, One,  dU_Z_S1, nDOFZ )
+    ELSE
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, + SurfaceTermFactor, &
+               L_X3_Dn, nDOF_X3, &
+               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ), &
+               nDOF_X3, Zero, dU_Z_S2, nDOFZ )
+
+      ! --- Contribution from Right Face ---
+
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, - SurfaceTermFactor, &
+               L_X3_Up, nDOF_X3, &
+               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)+1), &
+               nDOF_X3, One,  dU_Z_S2, nDOFZ )
+    END IF
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -2417,10 +2595,17 @@ CONTAINS
 
     ! --- Volume Contributions ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-             dLdX3_q, nDOFZ, &
-             Flux_q, nDOFZ, One, dU_Z, nDOFZ )
+    IF ( DivXActiveSlot == 1 ) THEN
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
+               dLdX3_q, nDOFZ, &
+               Flux_q_S1, nDOFZ, One, dU_Z_S1, nDOFZ )
+    ELSE
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
+               dLdX3_q, nDOFZ, &
+               Flux_q_S2, nDOFZ, One, dU_Z_S2, nDOFZ )
+    END IF
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -2683,17 +2868,31 @@ CONTAINS
 
       ! --- Interpolate Left State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Up, nDOF_E, &
-               Obs_uCR_K(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)-1,iCR), nDOFZ, Zero, &
-               Obs_uCR_L(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
+      IF ( ObsActiveSlot == 1 ) THEN
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Up, nDOF_E, &
+                 Obs_uCR_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)-1,iCR), nDOFZ, Zero, &
+                 Obs_uCR_L_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
 
-      ! --- Interpolate Right State ---
+        ! --- Interpolate Right State ---
 
-      CALL MatrixMatrixMultiply &
-             ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Dn, nDOF_E, &
-               Obs_uCR_K(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOFZ, Zero, &
-               Obs_uCR_R(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Dn, nDOF_E, &
+                 Obs_uCR_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOFZ, Zero, &
+                 Obs_uCR_R_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
+      ELSE
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Up, nDOF_E, &
+                 Obs_uCR_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)-1,iCR), nDOFZ, Zero, &
+                 Obs_uCR_L_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
+
+        ! --- Interpolate Right State ---
+
+        CALL MatrixMatrixMultiply &
+               ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Dn, nDOF_E, &
+                 Obs_uCR_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOFZ, Zero, &
+                 Obs_uCR_R_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
+      END IF
 
     END DO
 
@@ -2931,17 +3130,31 @@ CONTAINS
 
     ! --- Contributions from Left Face ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, + One, L_E_Dn, nDOF_E, &
-             Obs_NumericalFlux(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ), &
-             nDOF_E, Zero, Obs_dU_Z, nDOFZ )
+    IF ( ObsActiveSlot == 1 ) THEN
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, + One, L_E_Dn, nDOF_E, &
+               Obs_NumericalFlux_S1(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ), &
+               nDOF_E, Zero, Obs_dU_Z_S1, nDOFZ )
 
-    ! --- Contribution from Right Face ---
+      ! --- Contribution from Right Face ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, - One, L_E_Up, nDOF_E, &
-             Obs_NumericalFlux(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)+1), &
-             nDOF_E, One,  Obs_dU_Z, nDOFZ )
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, - One, L_E_Up, nDOF_E, &
+               Obs_NumericalFlux_S1(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)+1), &
+               nDOF_E, One,  Obs_dU_Z_S1, nDOFZ )
+    ELSE
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, + One, L_E_Dn, nDOF_E, &
+               Obs_NumericalFlux_S2(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ), &
+               nDOF_E, Zero, Obs_dU_Z_S2, nDOFZ )
+
+      ! --- Contribution from Right Face ---
+
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, - One, L_E_Up, nDOF_E, &
+               Obs_NumericalFlux_S2(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)+1), &
+               nDOF_E, One,  Obs_dU_Z_S2, nDOFZ )
+    END IF
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -3086,9 +3299,15 @@ CONTAINS
 
     ! --- Volume Contributions ---
 
-    CALL MatrixMatrixMultiply &
-           ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, One, dLdE_q, nDOFZ, &
-             Obs_Flux_q, nDOFZ, One, Obs_dU_Z, nDOFZ )
+    IF ( ObsActiveSlot == 1 ) THEN
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, One, dLdE_q, nDOFZ, &
+               Obs_Flux_q_S1, nDOFZ, One, Obs_dU_Z_S1, nDOFZ )
+    ELSE
+      CALL MatrixMatrixMultiply &
+             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, One, dLdE_q, nDOFZ, &
+               Obs_Flux_q_S2, nDOFZ, One, Obs_dU_Z_S2, nDOFZ )
+    END IF
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -3144,7 +3363,8 @@ CONTAINS
     INTEGER, INTENT(in) :: iZ_B0(4), iZ_E0(4), iZ_B1(4), iZ_E1(4)
 
     INTEGER :: iS, iZ4, iZ3, iZ2, iZ1, iNodeX, iNodeE, iNodeZ, iZ_V, iX_V
-    LOGICAL :: NeedRealloc
+    INTEGER :: iSlot, kSlot
+    LOGICAL :: CacheHit
 
     nZ         = iZ_E0 - iZ_B0 + 1           ! Number of Elements per Phase Space Dimension
     nK_X       = PRODUCT( nZ(2:4) )          ! Number of Elements in Position Space
@@ -3194,71 +3414,141 @@ CONTAINS
 
     END ASSOCIATE ! dZ1, etc.
 
-    NeedRealloc = .NOT. ExpWorkspaceAllocated &
-                  .OR. ANY( ExpCached_iZ_B0 /= iZ_B0 ) &
-                  .OR. ANY( ExpCached_iZ_E0 /= iZ_E0 )
+    CacheHit = .FALSE.
+    iSlot = 0
+    DO kSlot = 1, nStreamCacheSlots
+      IF ( ExpWorkspaceAllocated(kSlot) &
+           .AND. ALL( ExpCached_iZ_B0(:,kSlot) == iZ_B0 ) &
+           .AND. ALL( ExpCached_iZ_E0(:,kSlot) == iZ_E0 ) ) THEN
+        iSlot = kSlot
+        CacheHit = .TRUE.
+        EXIT
+      END IF
+    END DO
 
-    IF ( NeedRealloc ) THEN
-
-      IF ( ExpWorkspaceAllocated ) THEN
-#if   defined( THORNADO_OMP_OL )
-        !$OMP TARGET EXIT DATA &
-        !$OMP MAP( release: uV1_K, uV2_K, uV3_K, uPR_Vol, uCR_Vol, &
-        !$OMP               uV1_Vol, uV2_Vol, uV3_Vol, Gm11_Vol, Gm22_Vol, Gm33_Vol, &
-        !$OMP               PositionIndexZ_Vol, nIterations_Vol )
-#elif defined( THORNADO_OACC   )
-        !$ACC EXIT DATA &
-        !$ACC DELETE( uV1_K, uV2_K, uV3_K, uPR_Vol, uCR_Vol, &
-        !$ACC         uV1_Vol, uV2_Vol, uV3_Vol, Gm11_Vol, Gm22_Vol, Gm33_Vol, &
-        !$ACC         PositionIndexZ_Vol, nIterations_Vol )
-#endif
-        NULLIFY( uD_Vol, uI1_Vol, uI2_Vol, uI3_Vol )
-        NULLIFY( uN_Vol, uG1_Vol, uG2_Vol, uG3_Vol )
-        DEALLOCATE( uV1_K, uV2_K, uV3_K )
-        DEALLOCATE( uPR_Vol, uCR_Vol )
-        DEALLOCATE( uV1_Vol, uV2_Vol, uV3_Vol, Gm11_Vol, Gm22_Vol, Gm33_Vol )
-        DEALLOCATE( PositionIndexZ_Vol, nIterations_Vol )
+    IF ( .NOT. CacheHit ) THEN
+      DO kSlot = 1, nStreamCacheSlots
+        IF ( .NOT. ExpWorkspaceAllocated(kSlot) ) THEN
+          iSlot = kSlot
+          EXIT
+        END IF
+      END DO
+      IF ( iSlot == 0 ) THEN
+        iSlot = ExpNextEvict
+        ExpNextEvict = 3 - ExpNextEvict
       END IF
 
-      ALLOCATE( uV1_K(nNodesX_K) )
-      ALLOCATE( uV2_K(nNodesX_K) )
-      ALLOCATE( uV3_K(nNodesX_K) )
-
-      ALLOCATE( uPR_Vol(1:nDOFZ, &
-                        iZ_B0(1):iZ_E0(1), iZ_B0(2):iZ_E0(2), &
-                        iZ_B0(3):iZ_E0(3), iZ_B0(4):iZ_E0(4), &
-                        1:nSpecies, 1:nPR) )
-      ALLOCATE( uCR_Vol(1:nDOFZ, &
-                        iZ_B0(1):iZ_E0(1), iZ_B0(2):iZ_E0(2), &
-                        iZ_B0(3):iZ_E0(3), iZ_B0(4):iZ_E0(4), &
-                        1:nSpecies, 1:nCR) )
-
-      uD_Vol (1:nNodesZ_K) => uPR_Vol(:,:,:,:,:,:,iPR_D )
-      uI1_Vol(1:nNodesZ_K) => uPR_Vol(:,:,:,:,:,:,iPR_I1)
-      uI2_Vol(1:nNodesZ_K) => uPR_Vol(:,:,:,:,:,:,iPR_I2)
-      uI3_Vol(1:nNodesZ_K) => uPR_Vol(:,:,:,:,:,:,iPR_I3)
-
-      uN_Vol (1:nNodesZ_K) => uCR_Vol(:,:,:,:,:,:,iCR_N )
-      uG1_Vol(1:nNodesZ_K) => uCR_Vol(:,:,:,:,:,:,iCR_G1)
-      uG2_Vol(1:nNodesZ_K) => uCR_Vol(:,:,:,:,:,:,iCR_G2)
-      uG3_Vol(1:nNodesZ_K) => uCR_Vol(:,:,:,:,:,:,iCR_G3)
-
-      ALLOCATE( uV1_Vol (nNodesX_K), uV2_Vol (nNodesX_K), uV3_Vol (nNodesX_K) )
-      ALLOCATE( Gm11_Vol(nNodesX_K), Gm22_Vol(nNodesX_K), Gm33_Vol(nNodesX_K) )
-      ALLOCATE( PositionIndexZ_Vol(nNodesZ_K), nIterations_Vol(nNodesZ_K) )
-
+      IF ( iSlot == 1 ) THEN
+        IF ( ExpWorkspaceAllocated(1) ) THEN
 #if   defined( THORNADO_OMP_OL )
-      !$OMP TARGET ENTER DATA &
-      !$OMP MAP( alloc: uV1_K, uV2_K, uV3_K, uPR_Vol, uCR_Vol, &
-      !$OMP             uV1_Vol, uV2_Vol, uV3_Vol, Gm11_Vol, Gm22_Vol, Gm33_Vol, &
-      !$OMP             PositionIndexZ_Vol, nIterations_Vol )
+          !$OMP TARGET EXIT DATA &
+          !$OMP MAP( release: uV1_K_S1, uV2_K_S1, uV3_K_S1, uPR_Vol_S1, uCR_Vol_S1, &
+          !$OMP               uV1_Vol_S1, uV2_Vol_S1, uV3_Vol_S1, Gm11_Vol_S1, Gm22_Vol_S1, Gm33_Vol_S1, &
+          !$OMP               PositionIndexZ_Vol_S1, nIterations_Vol_S1 )
 #elif defined( THORNADO_OACC   )
-      !$ACC ENTER DATA &
-      !$ACC CREATE( uV1_K, uV2_K, uV3_K, uPR_Vol, uCR_Vol, &
-      !$ACC         uV1_Vol, uV2_Vol, uV3_Vol, Gm11_Vol, Gm22_Vol, Gm33_Vol, &
-      !$ACC         PositionIndexZ_Vol, nIterations_Vol )
+          !$ACC EXIT DATA &
+          !$ACC DELETE( uV1_K_S1, uV2_K_S1, uV3_K_S1, uPR_Vol_S1, uCR_Vol_S1, &
+          !$ACC         uV1_Vol_S1, uV2_Vol_S1, uV3_Vol_S1, Gm11_Vol_S1, Gm22_Vol_S1, Gm33_Vol_S1, &
+          !$ACC         PositionIndexZ_Vol_S1, nIterations_Vol_S1 )
 #endif
+          DEALLOCATE( uV1_K_S1, uV2_K_S1, uV3_K_S1, uPR_Vol_S1, uCR_Vol_S1, &
+                      uV1_Vol_S1, uV2_Vol_S1, uV3_Vol_S1, Gm11_Vol_S1, Gm22_Vol_S1, Gm33_Vol_S1, &
+                      PositionIndexZ_Vol_S1, nIterations_Vol_S1 )
+        END IF
+        ALLOCATE( uV1_K_S1(nNodesX_K), uV2_K_S1(nNodesX_K), uV3_K_S1(nNodesX_K) )
+        ALLOCATE( uPR_Vol_S1(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,1:nPR) )
+        ALLOCATE( uCR_Vol_S1(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,1:nCR) )
+        ALLOCATE( uV1_Vol_S1(nNodesX_K), uV2_Vol_S1(nNodesX_K), uV3_Vol_S1(nNodesX_K) )
+        ALLOCATE( Gm11_Vol_S1(nNodesX_K), Gm22_Vol_S1(nNodesX_K), Gm33_Vol_S1(nNodesX_K) )
+        ALLOCATE( PositionIndexZ_Vol_S1(nNodesZ_K), nIterations_Vol_S1(nNodesZ_K) )
+#if   defined( THORNADO_OMP_OL )
+        !$OMP TARGET ENTER DATA &
+        !$OMP MAP( alloc: uV1_K_S1, uV2_K_S1, uV3_K_S1, uPR_Vol_S1, uCR_Vol_S1, &
+        !$OMP             uV1_Vol_S1, uV2_Vol_S1, uV3_Vol_S1, Gm11_Vol_S1, Gm22_Vol_S1, Gm33_Vol_S1, &
+        !$OMP             PositionIndexZ_Vol_S1, nIterations_Vol_S1 )
+#elif defined( THORNADO_OACC   )
+        !$ACC ENTER DATA &
+        !$ACC CREATE( uV1_K_S1, uV2_K_S1, uV3_K_S1, uPR_Vol_S1, uCR_Vol_S1, &
+        !$ACC         uV1_Vol_S1, uV2_Vol_S1, uV3_Vol_S1, Gm11_Vol_S1, Gm22_Vol_S1, Gm33_Vol_S1, &
+        !$ACC         PositionIndexZ_Vol_S1, nIterations_Vol_S1 )
+#endif
+      ELSE
+        IF ( ExpWorkspaceAllocated(2) ) THEN
+#if   defined( THORNADO_OMP_OL )
+          !$OMP TARGET EXIT DATA &
+          !$OMP MAP( release: uV1_K_S2, uV2_K_S2, uV3_K_S2, uPR_Vol_S2, uCR_Vol_S2, &
+          !$OMP               uV1_Vol_S2, uV2_Vol_S2, uV3_Vol_S2, Gm11_Vol_S2, Gm22_Vol_S2, Gm33_Vol_S2, &
+          !$OMP               PositionIndexZ_Vol_S2, nIterations_Vol_S2 )
+#elif defined( THORNADO_OACC   )
+          !$ACC EXIT DATA &
+          !$ACC DELETE( uV1_K_S2, uV2_K_S2, uV3_K_S2, uPR_Vol_S2, uCR_Vol_S2, &
+          !$ACC         uV1_Vol_S2, uV2_Vol_S2, uV3_Vol_S2, Gm11_Vol_S2, Gm22_Vol_S2, Gm33_Vol_S2, &
+          !$ACC         PositionIndexZ_Vol_S2, nIterations_Vol_S2 )
+#endif
+          DEALLOCATE( uV1_K_S2, uV2_K_S2, uV3_K_S2, uPR_Vol_S2, uCR_Vol_S2, &
+                      uV1_Vol_S2, uV2_Vol_S2, uV3_Vol_S2, Gm11_Vol_S2, Gm22_Vol_S2, Gm33_Vol_S2, &
+                      PositionIndexZ_Vol_S2, nIterations_Vol_S2 )
+        END IF
+        ALLOCATE( uV1_K_S2(nNodesX_K), uV2_K_S2(nNodesX_K), uV3_K_S2(nNodesX_K) )
+        ALLOCATE( uPR_Vol_S2(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,1:nPR) )
+        ALLOCATE( uCR_Vol_S2(1:nDOFZ,iZ_B0(1):iZ_E0(1),iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,1:nCR) )
+        ALLOCATE( uV1_Vol_S2(nNodesX_K), uV2_Vol_S2(nNodesX_K), uV3_Vol_S2(nNodesX_K) )
+        ALLOCATE( Gm11_Vol_S2(nNodesX_K), Gm22_Vol_S2(nNodesX_K), Gm33_Vol_S2(nNodesX_K) )
+        ALLOCATE( PositionIndexZ_Vol_S2(nNodesZ_K), nIterations_Vol_S2(nNodesZ_K) )
+#if   defined( THORNADO_OMP_OL )
+        !$OMP TARGET ENTER DATA &
+        !$OMP MAP( alloc: uV1_K_S2, uV2_K_S2, uV3_K_S2, uPR_Vol_S2, uCR_Vol_S2, &
+        !$OMP             uV1_Vol_S2, uV2_Vol_S2, uV3_Vol_S2, Gm11_Vol_S2, Gm22_Vol_S2, Gm33_Vol_S2, &
+        !$OMP             PositionIndexZ_Vol_S2, nIterations_Vol_S2 )
+#elif defined( THORNADO_OACC   )
+        !$ACC ENTER DATA &
+        !$ACC CREATE( uV1_K_S2, uV2_K_S2, uV3_K_S2, uPR_Vol_S2, uCR_Vol_S2, &
+        !$ACC         uV1_Vol_S2, uV2_Vol_S2, uV3_Vol_S2, Gm11_Vol_S2, Gm22_Vol_S2, Gm33_Vol_S2, &
+        !$ACC         PositionIndexZ_Vol_S2, nIterations_Vol_S2 )
+#endif
+      END IF
+    END IF
 
+    IF ( iSlot == 1 ) THEN
+      uV1_K => uV1_K_S1
+      uV2_K => uV2_K_S1
+      uV3_K => uV3_K_S1
+      uPR_Vol => uPR_Vol_S1
+      uCR_Vol => uCR_Vol_S1
+      uV1_Vol => uV1_Vol_S1
+      uV2_Vol => uV2_Vol_S1
+      uV3_Vol => uV3_Vol_S1
+      Gm11_Vol => Gm11_Vol_S1
+      Gm22_Vol => Gm22_Vol_S1
+      Gm33_Vol => Gm33_Vol_S1
+      PositionIndexZ_Vol => PositionIndexZ_Vol_S1
+      nIterations_Vol => nIterations_Vol_S1
+    ELSE
+      uV1_K => uV1_K_S2
+      uV2_K => uV2_K_S2
+      uV3_K => uV3_K_S2
+      uPR_Vol => uPR_Vol_S2
+      uCR_Vol => uCR_Vol_S2
+      uV1_Vol => uV1_Vol_S2
+      uV2_Vol => uV2_Vol_S2
+      uV3_Vol => uV3_Vol_S2
+      Gm11_Vol => Gm11_Vol_S2
+      Gm22_Vol => Gm22_Vol_S2
+      Gm33_Vol => Gm33_Vol_S2
+      PositionIndexZ_Vol => PositionIndexZ_Vol_S2
+      nIterations_Vol => nIterations_Vol_S2
+    END IF
+
+    uD_Vol (1:nNodesZ_K) => uPR_Vol(:,:,:,:,:,:,iPR_D )
+    uI1_Vol(1:nNodesZ_K) => uPR_Vol(:,:,:,:,:,:,iPR_I1)
+    uI2_Vol(1:nNodesZ_K) => uPR_Vol(:,:,:,:,:,:,iPR_I2)
+    uI3_Vol(1:nNodesZ_K) => uPR_Vol(:,:,:,:,:,:,iPR_I3)
+    uN_Vol (1:nNodesZ_K) => uCR_Vol(:,:,:,:,:,:,iCR_N )
+    uG1_Vol(1:nNodesZ_K) => uCR_Vol(:,:,:,:,:,:,iCR_G1)
+    uG2_Vol(1:nNodesZ_K) => uCR_Vol(:,:,:,:,:,:,iCR_G2)
+    uG3_Vol(1:nNodesZ_K) => uCR_Vol(:,:,:,:,:,:,iCR_G3)
+
+    IF ( .NOT. CacheHit ) THEN
 #if   defined( THORNADO_OMP_OL )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
       !$OMP PRIVATE( iNodeZ, iZ_V, iX_V )
@@ -3302,10 +3592,9 @@ CONTAINS
       END DO
       END DO
 
-      ExpWorkspaceAllocated = .TRUE.
-      ExpCached_iZ_B0       = iZ_B0
-      ExpCached_iZ_E0       = iZ_E0
-
+      ExpWorkspaceAllocated(iSlot) = .TRUE.
+      ExpCached_iZ_B0(:,iSlot)     = iZ_B0
+      ExpCached_iZ_E0(:,iSlot)     = iZ_E0
     END IF
 
   END SUBROUTINE InitializeIncrement_TwoMoment_Explicit
@@ -3345,73 +3634,257 @@ CONTAINS
     INTEGER :: iX_K, iZ_K, iNodeX, iNodeZ
     INTEGER :: iX_F, iZ_F, iNodeX_X, iNodeZ_X
     INTEGER :: nZP(4), nZP_X(4), nX_X, nX_Z, nNodesX_X, nNodesZ_X
+    INTEGER :: iSlot, kSlot
+    LOGICAL :: CacheHit
 
-    IF ( DivXWorkspaceAllocated &
-         .AND. ALL( DivXCached_iZP_B0 == iZP_B0 ) &
-         .AND. ALL( DivXCached_iZP_E0 == iZP_E0 ) &
-         .AND. DivXCached_nDOFX_X == nDOFX_X &
-         .AND. DivXCached_nDOFZ_X == nDOFZ_X ) RETURN
-
-    IF ( DivXWorkspaceAllocated ) THEN
-#if defined( THORNADO_OMP_OL )
-      !$OMP TARGET EXIT DATA &
-      !$OMP MAP( release: PositionIndexZ_F, PositionIndexZ_K, &
-      !$OMP               IndexTableZ_F, IndexTableZ_K, &
-      !$OMP               uGF_K, uGF_F, uCF_K, uCF_L, uCF_R, uCR_K, uCR_L, uCR_R, &
-      !$OMP               uV1_F, uV2_F, uV3_F, &
-      !$OMP               uD_L, uI1_L, uI2_L, uI3_L, &
-      !$OMP               uD_R, uI1_R, uI2_R, uI3_R, &
-      !$OMP               NumericalFlux, NumericalFlux2, Flux_q, dU_Z, &
-      !$OMP               nIterations_L, nIterations_R )
-#elif defined( THORNADO_OACC   )
-      !$ACC EXIT DATA &
-      !$ACC DELETE( PositionIndexZ_F, PositionIndexZ_K, &
-      !$ACC         IndexTableZ_F, IndexTableZ_K, &
-      !$ACC         uGF_K, uGF_F, uCF_K, uCF_L, uCF_R, uCR_K, uCR_L, uCR_R, &
-      !$ACC         uV1_F, uV2_F, uV3_F, &
-      !$ACC         uD_L, uI1_L, uI2_L, uI3_L, &
-      !$ACC         uD_R, uI1_R, uI2_R, uI3_R, &
-      !$ACC         NumericalFlux, NumericalFlux2, Flux_q, dU_Z, &
-      !$ACC         nIterations_L, nIterations_R )
-#endif
-      NULLIFY( Gm_dd_11_K, Gm_dd_22_K, Gm_dd_33_K, SqrtGm_K )
-      NULLIFY( Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, SqrtGm_F )
-      NULLIFY( uFD_K, uS1_K, uS2_K, uS3_K )
-      NULLIFY( uFD_L, uS1_L, uS2_L, uS3_L )
-      NULLIFY( uFD_R, uS1_R, uS2_R, uS3_R )
-      NULLIFY( uN_K, uG1_K, uG2_K, uG3_K )
-      NULLIFY( uN_L, uG1_L, uG2_L, uG3_L )
-      NULLIFY( uN_R, uG1_R, uG2_R, uG3_R )
-      DEALLOCATE( PositionIndexZ_F, PositionIndexZ_K )
-      DEALLOCATE( IndexTableZ_F, IndexTableZ_K )
-      DEALLOCATE( uGF_K, uGF_F, uCF_K, uCF_L, uCF_R, uCR_K, uCR_L, uCR_R )
-      DEALLOCATE( uD_L, uI1_L, uI2_L, uI3_L )
-      DEALLOCATE( uD_R, uI1_R, uI2_R, uI3_R )
-      DEALLOCATE( uV1_F, uV2_F, uV3_F )
-      DEALLOCATE( NumericalFlux, NumericalFlux2, Flux_q, dU_Z )
-      DEALLOCATE( nIterations_L, nIterations_R )
-      DivXWorkspaceAllocated = .FALSE.
-    END IF
-
-    nZP = iZP_E0 - iZP_B0 + 1
-    nZP_X = nZP + [0,0,0,1]
-    nX_X = PRODUCT( nZP_X(2:4) )
-    nX_Z = nSpecies * nZP_X(1) * nX_X
+    nZP       = iZP_E0 - iZP_B0 + 1
+    nZP_X     = nZP + [0,0,0,1]
+    nX_X      = PRODUCT( nZP_X(2:4) )
+    nX_Z      = nSpecies * nZP_X(1) * nX_X
     nNodesX_X = nDOFX_X * nX_X
     nNodesZ_X = nDOFZ_X * nX_Z
 
-    ! --- Geometry Fields ---
+    CacheHit = .FALSE.
+    iSlot = 0
+    DO kSlot = 1, nStreamCacheSlots
+      IF ( DivXWorkspaceAllocated(kSlot) &
+           .AND. ALL( DivXCached_iZP_B0(:,kSlot) == iZP_B0 ) &
+           .AND. ALL( DivXCached_iZP_E0(:,kSlot) == iZP_E0 ) &
+           .AND. DivXCached_nDOFX_X(kSlot) == nDOFX_X &
+           .AND. DivXCached_nDOFZ_X(kSlot) == nDOFZ_X ) THEN
+        iSlot = kSlot
+        CacheHit = .TRUE.
+        EXIT
+      END IF
+    END DO
 
-    ALLOCATE( uGF_K (1:nDOFX, &
-                    iZP_B0(2)  :iZP_E0(2)  , &
-                    iZP_B0(3)  :iZP_E0(3)  , &
-                    iZP_B0(4)-1:iZP_E0(4)+1, &
-                    1:nGF) )
-    ALLOCATE( uGF_F (1:nDOFX_X, &
-                    iZP_B0(2)  :iZP_E0(2)  , &
-                    iZP_B0(3)  :iZP_E0(3)  , &
-                    iZP_B0(4)  :iZP_E0(4)+1, &
-                    1:nGF) )
+    IF ( .NOT. CacheHit ) THEN
+      DO kSlot = 1, nStreamCacheSlots
+        IF ( .NOT. DivXWorkspaceAllocated(kSlot) ) THEN
+          iSlot = kSlot
+          EXIT
+        END IF
+      END DO
+      IF ( iSlot == 0 ) THEN
+        iSlot = DivXNextEvict
+        DivXNextEvict = 3 - DivXNextEvict
+      END IF
+
+      IF ( iSlot == 1 ) THEN
+        IF ( DivXWorkspaceAllocated(1) ) THEN
+#if defined( THORNADO_OMP_OL )
+          !$OMP TARGET EXIT DATA &
+          !$OMP MAP( release: PositionIndexZ_F_S1, PositionIndexZ_K_S1, &
+          !$OMP               IndexTableZ_F_S1, IndexTableZ_K_S1, &
+          !$OMP               uGF_K_S1, uGF_F_S1, uCF_K_S1, uCF_L_S1, uCF_R_S1, &
+          !$OMP               uCR_K_S1, uCR_L_S1, uCR_R_S1, &
+          !$OMP               uV1_F_S1, uV2_F_S1, uV3_F_S1, &
+          !$OMP               uD_L_S1, uI1_L_S1, uI2_L_S1, uI3_L_S1, &
+          !$OMP               uD_R_S1, uI1_R_S1, uI2_R_S1, uI3_R_S1, &
+          !$OMP               NumericalFlux_S1, NumericalFlux2_S1, Flux_q_S1, dU_Z_S1, &
+          !$OMP               nIterations_L_S1, nIterations_R_S1 )
+#elif defined( THORNADO_OACC   )
+          !$ACC EXIT DATA &
+          !$ACC DELETE( PositionIndexZ_F_S1, PositionIndexZ_K_S1, &
+          !$ACC         IndexTableZ_F_S1, IndexTableZ_K_S1, &
+          !$ACC         uGF_K_S1, uGF_F_S1, uCF_K_S1, uCF_L_S1, uCF_R_S1, &
+          !$ACC         uCR_K_S1, uCR_L_S1, uCR_R_S1, &
+          !$ACC         uV1_F_S1, uV2_F_S1, uV3_F_S1, &
+          !$ACC         uD_L_S1, uI1_L_S1, uI2_L_S1, uI3_L_S1, &
+          !$ACC         uD_R_S1, uI1_R_S1, uI2_R_S1, uI3_R_S1, &
+          !$ACC         NumericalFlux_S1, NumericalFlux2_S1, Flux_q_S1, dU_Z_S1, &
+          !$ACC         nIterations_L_S1, nIterations_R_S1 )
+#endif
+          DEALLOCATE( PositionIndexZ_F_S1, PositionIndexZ_K_S1, IndexTableZ_F_S1, IndexTableZ_K_S1, &
+                      uGF_K_S1, uGF_F_S1, uCF_K_S1, uCF_L_S1, uCF_R_S1, &
+                      uCR_K_S1, uCR_L_S1, uCR_R_S1, &
+                      uD_L_S1, uI1_L_S1, uI2_L_S1, uI3_L_S1, &
+                      uD_R_S1, uI1_R_S1, uI2_R_S1, uI3_R_S1, &
+                      uV1_F_S1, uV2_F_S1, uV3_F_S1, &
+                      NumericalFlux_S1, NumericalFlux2_S1, Flux_q_S1, dU_Z_S1, &
+                      nIterations_L_S1, nIterations_R_S1 )
+        END IF
+        ALLOCATE( uGF_K_S1(1:nDOFX,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4)-1:iZP_E0(4)+1,1:nGF) )
+        ALLOCATE( uGF_F_S1(1:nDOFX_X,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4):iZP_E0(4)+1,1:nGF) )
+        ALLOCATE( uCF_K_S1(1:nDOFX,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4)-1:iZP_E0(4)+1,1:nCF) )
+        ALLOCATE( uCF_L_S1(1:nDOFX_X,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4):iZP_E0(4)+1,1:nCF) )
+        ALLOCATE( uCF_R_S1(1:nDOFX_X,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4):iZP_E0(4)+1,1:nCF) )
+        ALLOCATE( uCR_K_S1(1:nDOFZ,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),1:nSpecies,iZP_B0(4)-1:iZP_E0(4)+1,1:nCR) )
+        ALLOCATE( uCR_L_S1(1:nDOFZ_X,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),1:nSpecies,iZP_B0(4):iZP_E0(4)+1,1:nCR) )
+        ALLOCATE( uCR_R_S1(1:nDOFZ_X,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),1:nSpecies,iZP_B0(4):iZP_E0(4)+1,1:nCR) )
+        ALLOCATE( uD_L_S1(nNodesZ_X), uI1_L_S1(nNodesZ_X), uI2_L_S1(nNodesZ_X), uI3_L_S1(nNodesZ_X) )
+        ALLOCATE( uD_R_S1(nNodesZ_X), uI1_R_S1(nNodesZ_X), uI2_R_S1(nNodesZ_X), uI3_R_S1(nNodesZ_X) )
+        ALLOCATE( uV1_F_S1(nNodesX_X), uV2_F_S1(nNodesX_X), uV3_F_S1(nNodesX_X) )
+        ALLOCATE( NumericalFlux_S1(nDOFZ_X,nCR,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),nSpecies,iZP_B0(4):iZP_E0(4)+1) )
+        ALLOCATE( NumericalFlux2_S1(nDOFZ_X,nCR,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),nSpecies,iZP_B0(4):iZP_E0(4)+1) )
+        ALLOCATE( Flux_q_S1(nDOFZ,nCR,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),nSpecies,iZP_B0(4):iZP_E0(4)) )
+        ALLOCATE( dU_Z_S1(nDOFZ,nCR,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),nSpecies,iZP_B0(4):iZP_E0(4)) )
+        ALLOCATE( nIterations_L_S1(nNodesZ_X), nIterations_R_S1(nNodesZ_X) )
+        ALLOCATE( PositionIndexZ_F_S1(nNodesZ_X), PositionIndexZ_K_S1(nNodesZ_K) )
+        ALLOCATE( IndexTableZ_F_S1(7,nNodesZ_X), IndexTableZ_K_S1(7,nNodesZ_K) )
+#if   defined( THORNADO_OMP_OL )
+        !$OMP TARGET ENTER DATA &
+        !$OMP MAP( alloc: PositionIndexZ_F_S1, PositionIndexZ_K_S1, &
+        !$OMP             IndexTableZ_F_S1, IndexTableZ_K_S1, &
+        !$OMP             uGF_K_S1, uGF_F_S1, uCF_K_S1, uCF_L_S1, uCF_R_S1, &
+        !$OMP             uCR_K_S1, uCR_L_S1, uCR_R_S1, &
+        !$OMP             uV1_F_S1, uV2_F_S1, uV3_F_S1, &
+        !$OMP             uD_L_S1, uI1_L_S1, uI2_L_S1, uI3_L_S1, &
+        !$OMP             uD_R_S1, uI1_R_S1, uI2_R_S1, uI3_R_S1, &
+        !$OMP             NumericalFlux_S1, NumericalFlux2_S1, Flux_q_S1, dU_Z_S1, &
+        !$OMP             nIterations_L_S1, nIterations_R_S1 )
+#elif defined( THORNADO_OACC   )
+        !$ACC ENTER DATA &
+        !$ACC CREATE( PositionIndexZ_F_S1, PositionIndexZ_K_S1, &
+        !$ACC         IndexTableZ_F_S1, IndexTableZ_K_S1, &
+        !$ACC         uGF_K_S1, uGF_F_S1, uCF_K_S1, uCF_L_S1, uCF_R_S1, &
+        !$ACC         uCR_K_S1, uCR_L_S1, uCR_R_S1, &
+        !$ACC         uV1_F_S1, uV2_F_S1, uV3_F_S1, &
+        !$ACC         uD_L_S1, uI1_L_S1, uI2_L_S1, uI3_L_S1, &
+        !$ACC         uD_R_S1, uI1_R_S1, uI2_R_S1, uI3_R_S1, &
+        !$ACC         NumericalFlux_S1, NumericalFlux2_S1, Flux_q_S1, dU_Z_S1, &
+        !$ACC         nIterations_L_S1, nIterations_R_S1 )
+#endif
+      ELSE
+        IF ( DivXWorkspaceAllocated(2) ) THEN
+#if defined( THORNADO_OMP_OL )
+          !$OMP TARGET EXIT DATA &
+          !$OMP MAP( release: PositionIndexZ_F_S2, PositionIndexZ_K_S2, &
+          !$OMP               IndexTableZ_F_S2, IndexTableZ_K_S2, &
+          !$OMP               uGF_K_S2, uGF_F_S2, uCF_K_S2, uCF_L_S2, uCF_R_S2, &
+          !$OMP               uCR_K_S2, uCR_L_S2, uCR_R_S2, &
+          !$OMP               uV1_F_S2, uV2_F_S2, uV3_F_S2, &
+          !$OMP               uD_L_S2, uI1_L_S2, uI2_L_S2, uI3_L_S2, &
+          !$OMP               uD_R_S2, uI1_R_S2, uI2_R_S2, uI3_R_S2, &
+          !$OMP               NumericalFlux_S2, NumericalFlux2_S2, Flux_q_S2, dU_Z_S2, &
+          !$OMP               nIterations_L_S2, nIterations_R_S2 )
+#elif defined( THORNADO_OACC   )
+          !$ACC EXIT DATA &
+          !$ACC DELETE( PositionIndexZ_F_S2, PositionIndexZ_K_S2, &
+          !$ACC         IndexTableZ_F_S2, IndexTableZ_K_S2, &
+          !$ACC         uGF_K_S2, uGF_F_S2, uCF_K_S2, uCF_L_S2, uCF_R_S2, &
+          !$ACC         uCR_K_S2, uCR_L_S2, uCR_R_S2, &
+          !$ACC         uV1_F_S2, uV2_F_S2, uV3_F_S2, &
+          !$ACC         uD_L_S2, uI1_L_S2, uI2_L_S2, uI3_L_S2, &
+          !$ACC         uD_R_S2, uI1_R_S2, uI2_R_S2, uI3_R_S2, &
+          !$ACC         NumericalFlux_S2, NumericalFlux2_S2, Flux_q_S2, dU_Z_S2, &
+          !$ACC         nIterations_L_S2, nIterations_R_S2 )
+#endif
+          DEALLOCATE( PositionIndexZ_F_S2, PositionIndexZ_K_S2, IndexTableZ_F_S2, IndexTableZ_K_S2, &
+                      uGF_K_S2, uGF_F_S2, uCF_K_S2, uCF_L_S2, uCF_R_S2, &
+                      uCR_K_S2, uCR_L_S2, uCR_R_S2, &
+                      uD_L_S2, uI1_L_S2, uI2_L_S2, uI3_L_S2, &
+                      uD_R_S2, uI1_R_S2, uI2_R_S2, uI3_R_S2, &
+                      uV1_F_S2, uV2_F_S2, uV3_F_S2, &
+                      NumericalFlux_S2, NumericalFlux2_S2, Flux_q_S2, dU_Z_S2, &
+                      nIterations_L_S2, nIterations_R_S2 )
+        END IF
+        ALLOCATE( uGF_K_S2(1:nDOFX,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4)-1:iZP_E0(4)+1,1:nGF) )
+        ALLOCATE( uGF_F_S2(1:nDOFX_X,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4):iZP_E0(4)+1,1:nGF) )
+        ALLOCATE( uCF_K_S2(1:nDOFX,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4)-1:iZP_E0(4)+1,1:nCF) )
+        ALLOCATE( uCF_L_S2(1:nDOFX_X,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4):iZP_E0(4)+1,1:nCF) )
+        ALLOCATE( uCF_R_S2(1:nDOFX_X,iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),iZP_B0(4):iZP_E0(4)+1,1:nCF) )
+        ALLOCATE( uCR_K_S2(1:nDOFZ,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),1:nSpecies,iZP_B0(4)-1:iZP_E0(4)+1,1:nCR) )
+        ALLOCATE( uCR_L_S2(1:nDOFZ_X,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),1:nSpecies,iZP_B0(4):iZP_E0(4)+1,1:nCR) )
+        ALLOCATE( uCR_R_S2(1:nDOFZ_X,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),1:nSpecies,iZP_B0(4):iZP_E0(4)+1,1:nCR) )
+        ALLOCATE( uD_L_S2(nNodesZ_X), uI1_L_S2(nNodesZ_X), uI2_L_S2(nNodesZ_X), uI3_L_S2(nNodesZ_X) )
+        ALLOCATE( uD_R_S2(nNodesZ_X), uI1_R_S2(nNodesZ_X), uI2_R_S2(nNodesZ_X), uI3_R_S2(nNodesZ_X) )
+        ALLOCATE( uV1_F_S2(nNodesX_X), uV2_F_S2(nNodesX_X), uV3_F_S2(nNodesX_X) )
+        ALLOCATE( NumericalFlux_S2(nDOFZ_X,nCR,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),nSpecies,iZP_B0(4):iZP_E0(4)+1) )
+        ALLOCATE( NumericalFlux2_S2(nDOFZ_X,nCR,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),nSpecies,iZP_B0(4):iZP_E0(4)+1) )
+        ALLOCATE( Flux_q_S2(nDOFZ,nCR,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),nSpecies,iZP_B0(4):iZP_E0(4)) )
+        ALLOCATE( dU_Z_S2(nDOFZ,nCR,iZP_B0(1):iZP_E0(1),iZP_B0(2):iZP_E0(2),iZP_B0(3):iZP_E0(3),nSpecies,iZP_B0(4):iZP_E0(4)) )
+        ALLOCATE( nIterations_L_S2(nNodesZ_X), nIterations_R_S2(nNodesZ_X) )
+        ALLOCATE( PositionIndexZ_F_S2(nNodesZ_X), PositionIndexZ_K_S2(nNodesZ_K) )
+        ALLOCATE( IndexTableZ_F_S2(7,nNodesZ_X), IndexTableZ_K_S2(7,nNodesZ_K) )
+#if   defined( THORNADO_OMP_OL )
+        !$OMP TARGET ENTER DATA &
+        !$OMP MAP( alloc: PositionIndexZ_F_S2, PositionIndexZ_K_S2, &
+        !$OMP             IndexTableZ_F_S2, IndexTableZ_K_S2, &
+        !$OMP             uGF_K_S2, uGF_F_S2, uCF_K_S2, uCF_L_S2, uCF_R_S2, &
+        !$OMP             uCR_K_S2, uCR_L_S2, uCR_R_S2, &
+        !$OMP             uV1_F_S2, uV2_F_S2, uV3_F_S2, &
+        !$OMP             uD_L_S2, uI1_L_S2, uI2_L_S2, uI3_L_S2, &
+        !$OMP             uD_R_S2, uI1_R_S2, uI2_R_S2, uI3_R_S2, &
+        !$OMP             NumericalFlux_S2, NumericalFlux2_S2, Flux_q_S2, dU_Z_S2, &
+        !$OMP             nIterations_L_S2, nIterations_R_S2 )
+#elif defined( THORNADO_OACC   )
+        !$ACC ENTER DATA &
+        !$ACC CREATE( PositionIndexZ_F_S2, PositionIndexZ_K_S2, &
+        !$ACC         IndexTableZ_F_S2, IndexTableZ_K_S2, &
+        !$ACC         uGF_K_S2, uGF_F_S2, uCF_K_S2, uCF_L_S2, uCF_R_S2, &
+        !$ACC         uCR_K_S2, uCR_L_S2, uCR_R_S2, &
+        !$ACC         uV1_F_S2, uV2_F_S2, uV3_F_S2, &
+        !$ACC         uD_L_S2, uI1_L_S2, uI2_L_S2, uI3_L_S2, &
+        !$ACC         uD_R_S2, uI1_R_S2, uI2_R_S2, uI3_R_S2, &
+        !$ACC         NumericalFlux_S2, NumericalFlux2_S2, Flux_q_S2, dU_Z_S2, &
+        !$ACC         nIterations_L_S2, nIterations_R_S2 )
+#endif
+      END IF
+    END IF
+
+    DivXActiveSlot = iSlot
+    IF ( iSlot == 1 ) THEN
+      uGF_K => uGF_K_S1
+      uGF_F => uGF_F_S1
+      uCF_K => uCF_K_S1
+      uCF_L => uCF_L_S1
+      uCF_R => uCF_R_S1
+      uCR_K => uCR_K_S1
+      uCR_L => uCR_L_S1
+      uCR_R => uCR_R_S1
+      uD_L => uD_L_S1
+      uI1_L => uI1_L_S1
+      uI2_L => uI2_L_S1
+      uI3_L => uI3_L_S1
+      uD_R => uD_R_S1
+      uI1_R => uI1_R_S1
+      uI2_R => uI2_R_S1
+      uI3_R => uI3_R_S1
+      uV1_F => uV1_F_S1
+      uV2_F => uV2_F_S1
+      uV3_F => uV3_F_S1
+      NumericalFlux => NumericalFlux_S1
+      NumericalFlux2 => NumericalFlux2_S1
+      Flux_q => Flux_q_S1
+      dU_Z => dU_Z_S1
+      nIterations_L => nIterations_L_S1
+      nIterations_R => nIterations_R_S1
+      PositionIndexZ_F => PositionIndexZ_F_S1
+      PositionIndexZ_K => PositionIndexZ_K_S1
+      IndexTableZ_F => IndexTableZ_F_S1
+      IndexTableZ_K => IndexTableZ_K_S1
+    ELSE
+      uGF_K => uGF_K_S2
+      uGF_F => uGF_F_S2
+      uCF_K => uCF_K_S2
+      uCF_L => uCF_L_S2
+      uCF_R => uCF_R_S2
+      uCR_K => uCR_K_S2
+      uCR_L => uCR_L_S2
+      uCR_R => uCR_R_S2
+      uD_L => uD_L_S2
+      uI1_L => uI1_L_S2
+      uI2_L => uI2_L_S2
+      uI3_L => uI3_L_S2
+      uD_R => uD_R_S2
+      uI1_R => uI1_R_S2
+      uI2_R => uI2_R_S2
+      uI3_R => uI3_R_S2
+      uV1_F => uV1_F_S2
+      uV2_F => uV2_F_S2
+      uV3_F => uV3_F_S2
+      NumericalFlux => NumericalFlux_S2
+      NumericalFlux2 => NumericalFlux2_S2
+      Flux_q => Flux_q_S2
+      dU_Z => dU_Z_S2
+      nIterations_L => nIterations_L_S2
+      nIterations_R => nIterations_R_S2
+      PositionIndexZ_F => PositionIndexZ_F_S2
+      PositionIndexZ_K => PositionIndexZ_K_S2
+      IndexTableZ_F => IndexTableZ_F_S2
+      IndexTableZ_K => IndexTableZ_K_S2
+    END IF
 
     Gm_dd_11_K(1:nNodesX_K) => uGF_K(:,:,:,iZP_B0(4):iZP_E0(4),iGF_Gm_dd_11)
     Gm_dd_22_K(1:nNodesX_K) => uGF_K(:,:,:,iZP_B0(4):iZP_E0(4),iGF_Gm_dd_22)
@@ -3422,24 +3895,6 @@ CONTAINS
     Gm_dd_22_F(1:nNodesX_X) => uGF_F(:,:,:,iZP_B0(4):iZP_E0(4)+1,iGF_Gm_dd_22)
     Gm_dd_33_F(1:nNodesX_X) => uGF_F(:,:,:,iZP_B0(4):iZP_E0(4)+1,iGF_Gm_dd_33)
     SqrtGm_F  (1:nNodesX_X) => uGF_F(:,:,:,iZP_B0(4):iZP_E0(4)+1,iGF_SqrtGm  )
-
-    ! --- Conserved Fluid Fields ---
-
-    ALLOCATE( uCF_K(1:nDOFX, &
-                    iZP_B0(2)  :iZP_E0(2)  , &
-                    iZP_B0(3)  :iZP_E0(3)  , &
-                    iZP_B0(4)-1:iZP_E0(4)+1, &
-                    1:nCF) )
-    ALLOCATE( uCF_L(1:nDOFX_X, &
-                    iZP_B0(2)  :iZP_E0(2)  , &
-                    iZP_B0(3)  :iZP_E0(3)  , &
-                    iZP_B0(4)  :iZP_E0(4)+1, &
-                    1:nCF) )
-    ALLOCATE( uCF_R(1:nDOFX_X, &
-                    iZP_B0(2)  :iZP_E0(2)  , &
-                    iZP_B0(3)  :iZP_E0(3)  , &
-                    iZP_B0(4)  :iZP_E0(4)+1, &
-                    1:nCF) )
 
     uFD_K(1:nNodesX_K) => uCF_K(:,:,:,iZP_B0(4):iZP_E0(4),iCF_D )
     uS1_K(1:nNodesX_K) => uCF_K(:,:,:,iZP_B0(4):iZP_E0(4),iCF_S1)
@@ -3456,30 +3911,6 @@ CONTAINS
     uS2_R(1:nNodesX_X) => uCF_R(:,:,:,iZP_B0(4):iZP_E0(4)+1,iCF_S2)
     uS3_R(1:nNodesX_X) => uCF_R(:,:,:,iZP_B0(4):iZP_E0(4)+1,iCF_S3)
 
-    ! --- Conserved Radiation Fields ---
-
-    ALLOCATE( uCR_K(1:nDOFZ, &
-                    iZP_B0(1)  :iZP_E0(1)  , &
-                    iZP_B0(2)  :iZP_E0(2)  , &
-                    iZP_B0(3)  :iZP_E0(3)  , &
-                    1:nSpecies, &
-                    iZP_B0(4)-1:iZP_E0(4)+1, &
-                    1:nCR) )
-    ALLOCATE( uCR_L(1:nDOFZ_X, &
-                    iZP_B0(1)  :iZP_E0(1)  , &
-                    iZP_B0(2)  :iZP_E0(2)  , &
-                    iZP_B0(3)  :iZP_E0(3)  , &
-                    1:nSpecies, &
-                    iZP_B0(4)  :iZP_E0(4)+1, &
-                    1:nCR) )
-    ALLOCATE( uCR_R(1:nDOFZ_X, &
-                    iZP_B0(1)  :iZP_E0(1)  , &
-                    iZP_B0(2)  :iZP_E0(2)  , &
-                    iZP_B0(3)  :iZP_E0(3)  , &
-                    1:nSpecies, &
-                    iZP_B0(4)  :iZP_E0(4)+1, &
-                    1:nCR) )
-
     uN_K (1:nNodesZ_K) => uCR_K(:,:,:,:,:,iZP_B0(4):iZP_E0(4),iCR_N )
     uG1_K(1:nNodesZ_K) => uCR_K(:,:,:,:,:,iZP_B0(4):iZP_E0(4),iCR_G1)
     uG2_K(1:nNodesZ_K) => uCR_K(:,:,:,:,:,iZP_B0(4):iZP_E0(4),iCR_G2)
@@ -3495,86 +3926,7 @@ CONTAINS
     uG2_R(1:nNodesZ_X) => uCR_R(:,:,:,:,:,iZP_B0(4):iZP_E0(4)+1,iCR_G2)
     uG3_R(1:nNodesZ_X) => uCR_R(:,:,:,:,:,iZP_B0(4):iZP_E0(4)+1,iCR_G3)
 
-    ! --- Primitive Radiation Fields ---
-
-    ALLOCATE( uD_L (nNodesZ_X) )
-    ALLOCATE( uI1_L(nNodesZ_X) )
-    ALLOCATE( uI2_L(nNodesZ_X) )
-    ALLOCATE( uI3_L(nNodesZ_X) )
-
-    ALLOCATE( uD_R (nNodesZ_X) )
-    ALLOCATE( uI1_R(nNodesZ_X) )
-    ALLOCATE( uI2_R(nNodesZ_X) )
-    ALLOCATE( uI3_R(nNodesZ_X) )
-
-    ! --- Primitive Fluid Velocities ---
-
-    ALLOCATE( uV1_F(nNodesX_X) )
-    ALLOCATE( uV2_F(nNodesX_X) )
-    ALLOCATE( uV3_F(nNodesX_X) )
-
-    ! --- Fluxes ---
-
-    ALLOCATE( NumericalFlux (nDOFZ_X,nCR, &
-                             iZP_B0(1)  :iZP_E0(1)  , &
-                             iZP_B0(2)  :iZP_E0(2)  , &
-                             iZP_B0(3)  :iZP_E0(3)  , &
-                             nSpecies, &
-                             iZP_B0(4)  :iZP_E0(4)+1) )
-    ALLOCATE( NumericalFlux2(nDOFZ_X,nCR, &
-                             iZP_B0(1)  :iZP_E0(1)  , &
-                             iZP_B0(2)  :iZP_E0(2)  , &
-                             iZP_B0(3)  :iZP_E0(3)  , &
-                             nSpecies, &
-                             iZP_B0(4)  :iZP_E0(4)+1) )
-    ALLOCATE( Flux_q        (nDOFZ,nCR, &
-                             iZP_B0(1)  :iZP_E0(1)  , &
-                             iZP_B0(2)  :iZP_E0(2)  , &
-                             iZP_B0(3)  :iZP_E0(3)  , &
-                             nSpecies, &
-                             iZP_B0(4)  :iZP_E0(4)  ) )
-
-    ! --- Increment ---
-
-    ALLOCATE( dU_Z          (nDOFZ,nCR, &
-                             iZP_B0(1)  :iZP_E0(1)  , &
-                             iZP_B0(2)  :iZP_E0(2)  , &
-                             iZP_B0(3)  :iZP_E0(3)  , &
-                             nSpecies, &
-                             iZP_B0(4)  :iZP_E0(4)  ) )
-
-    ! ---
-
-    ALLOCATE( nIterations_L(nNodesZ_X) )
-    ALLOCATE( nIterations_R(nNodesZ_X) )
-
-    ALLOCATE( PositionIndexZ_F(nNodesZ_X) )
-    ALLOCATE( PositionIndexZ_K(nNodesZ_K) )
-
-    ALLOCATE( IndexTableZ_F(7,nNodesZ_X) )
-    ALLOCATE( IndexTableZ_K(7,nNodesZ_K) )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: PositionIndexZ_F, PositionIndexZ_K, &
-    !$OMP             IndexTableZ_F, IndexTableZ_K, &
-    !$OMP             uGF_K, uGF_F, uCF_K, uCF_L, uCF_R, uCR_K, uCR_L, uCR_R, &
-    !$OMP             uV1_F, uV2_F, uV3_F, &
-    !$OMP             uD_L, uI1_L, uI2_L, uI3_L, &
-    !$OMP             uD_R, uI1_R, uI2_R, uI3_R, &
-    !$OMP             NumericalFlux, NumericalFlux2, Flux_q, dU_Z, &
-    !$OMP             nIterations_L, nIterations_R )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC CREATE( PositionIndexZ_F, PositionIndexZ_K, &
-    !$ACC         IndexTableZ_F, IndexTableZ_K, &
-    !$ACC         uGF_K, uGF_F, uCF_K, uCF_L, uCF_R, uCR_K, uCR_L, uCR_R, &
-    !$ACC         uV1_F, uV2_F, uV3_F, &
-    !$ACC         uD_L, uI1_L, uI2_L, uI3_L, &
-    !$ACC         uD_R, uI1_R, uI2_R, uI3_R, &
-    !$ACC         NumericalFlux, NumericalFlux2, Flux_q, dU_Z, &
-    !$ACC         nIterations_L, nIterations_R )
-#endif
+    IF ( CacheHit ) RETURN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
@@ -3672,11 +4024,11 @@ CONTAINS
     END DO
     END DO
 
-    DivXWorkspaceAllocated = .TRUE.
-    DivXCached_iZP_B0      = iZP_B0
-    DivXCached_iZP_E0      = iZP_E0
-    DivXCached_nDOFX_X     = nDOFX_X
-    DivXCached_nDOFZ_X     = nDOFZ_X
+    DivXWorkspaceAllocated(iSlot) = .TRUE.
+    DivXCached_iZP_B0(:,iSlot)    = iZP_B0
+    DivXCached_iZP_E0(:,iSlot)    = iZP_E0
+    DivXCached_nDOFX_X(iSlot)     = nDOFX_X
+    DivXCached_nDOFZ_X(iSlot)     = nDOFZ_X
 
     RETURN
   END SUBROUTINE InitializeIncrement_Divergence_X
@@ -3697,103 +4049,290 @@ CONTAINS
     INTEGER :: iZ1, iZ2, iZ3, iZ4, iS, iNodeE
     INTEGER :: iX_K, iZ_K, iNodeX, iNodeZ
     INTEGER :: iX_F, iZ_F, iNode_E
+    INTEGER :: iSlot, kSlot
+    LOGICAL :: CacheHit
 
-    IF ( ObsWorkspaceAllocated &
-         .AND. ALL( ObsCached_iZ_B0 == iZ_B0 ) &
-         .AND. ALL( ObsCached_iZ_E0 == iZ_E0 ) ) RETURN
+    CacheHit = .FALSE.
+    iSlot = 0
+    DO kSlot = 1, nStreamCacheSlots
+      IF ( ObsWorkspaceAllocated(kSlot) &
+           .AND. ALL( ObsCached_iZ_B0(:,kSlot) == iZ_B0 ) &
+           .AND. ALL( ObsCached_iZ_E0(:,kSlot) == iZ_E0 ) ) THEN
+        iSlot = kSlot
+        CacheHit = .TRUE.
+        EXIT
+      END IF
+    END DO
 
-    IF ( ObsWorkspaceAllocated ) THEN
+    IF ( .NOT. CacheHit ) THEN
+      DO kSlot = 1, nStreamCacheSlots
+        IF ( .NOT. ObsWorkspaceAllocated(kSlot) ) THEN
+          iSlot = kSlot
+          EXIT
+        END IF
+      END DO
+      IF ( iSlot == 0 ) THEN
+        iSlot = ObsNextEvict
+        ObsNextEvict = 3 - ObsNextEvict
+      END IF
+
+      IF ( iSlot == 1 ) THEN
+        IF ( ObsWorkspaceAllocated(1) ) THEN
 #if defined( THORNADO_OMP_OL )
-      !$OMP TARGET EXIT DATA &
-      !$OMP MAP( release: Obs_PositionIndexZ_F, Obs_PositionIndexZ_K, &
-      !$OMP               Obs_IndexTableZ_F, Obs_IndexTableZ_K, &
-      !$OMP               Obs_uGF_K, Obs_uCF_K, Obs_uCR_K, Obs_uCR_L, Obs_uCR_R, &
-      !$OMP               Obs_uD_L, Obs_uI1_L, Obs_uI2_L, Obs_uI3_L, &
-      !$OMP               Obs_uD_R, Obs_uI1_R, Obs_uI2_R, Obs_uI3_R, &
-      !$OMP               Obs_NumericalFlux, Obs_NumericalFlux2, Obs_Flux_q, Obs_dU_Z, Alpha, &
-      !$OMP               dV_u_dX1, dV_u_dX2, dV_u_dX3, &
-      !$OMP               dV_d_dX1, dV_d_dX2, dV_d_dX3, &
-      !$OMP               dGm_dd_dX1, dGm_dd_dX2, dGm_dd_dX3, &
-      !$OMP               Obs_nIterations_L, Obs_nIterations_R )
+          !$OMP TARGET EXIT DATA &
+          !$OMP MAP( release: Obs_PositionIndexZ_F_S1, Obs_PositionIndexZ_K_S1, &
+          !$OMP               Obs_IndexTableZ_F_S1, Obs_IndexTableZ_K_S1, &
+          !$OMP               Obs_uGF_K_S1, Obs_uCF_K_S1, Obs_uCR_K_S1, Obs_uCR_L_S1, Obs_uCR_R_S1, &
+          !$OMP               Obs_uD_L_S1, Obs_uI1_L_S1, Obs_uI2_L_S1, Obs_uI3_L_S1, &
+          !$OMP               Obs_uD_R_S1, Obs_uI1_R_S1, Obs_uI2_R_S1, Obs_uI3_R_S1, &
+          !$OMP               Obs_NumericalFlux_S1, Obs_NumericalFlux2_S1, Obs_Flux_q_S1, Obs_dU_Z_S1, Alpha_S1, &
+          !$OMP               dV_u_dX1_S1, dV_u_dX2_S1, dV_u_dX3_S1, &
+          !$OMP               dV_d_dX1_S1, dV_d_dX2_S1, dV_d_dX3_S1, &
+          !$OMP               dGm_dd_dX1_S1, dGm_dd_dX2_S1, dGm_dd_dX3_S1, &
+          !$OMP               Obs_nIterations_L_S1, Obs_nIterations_R_S1 )
 #elif defined( THORNADO_OACC   )
-      !$ACC EXIT DATA &
-      !$ACC DELETE( Obs_PositionIndexZ_F, Obs_PositionIndexZ_K, &
-      !$ACC         Obs_IndexTableZ_F, Obs_IndexTableZ_K, &
-      !$ACC         Obs_uGF_K, Obs_uCF_K, Obs_uCR_K, Obs_uCR_L, Obs_uCR_R, &
-      !$ACC         Obs_uD_L, Obs_uI1_L, Obs_uI2_L, Obs_uI3_L, &
-      !$ACC         Obs_uD_R, Obs_uI1_R, Obs_uI2_R, Obs_uI3_R, &
-      !$ACC         Obs_NumericalFlux, Obs_NumericalFlux2, Obs_Flux_q, Obs_dU_Z, Alpha, &
-      !$ACC         dV_u_dX1, dV_u_dX2, dV_u_dX3, &
-      !$ACC         dV_d_dX1, dV_d_dX2, dV_d_dX3, &
-      !$ACC         dGm_dd_dX1, dGm_dd_dX2, dGm_dd_dX3, &
-      !$ACC         Obs_nIterations_L, Obs_nIterations_R )
+          !$ACC EXIT DATA &
+          !$ACC DELETE( Obs_PositionIndexZ_F_S1, Obs_PositionIndexZ_K_S1, &
+          !$ACC         Obs_IndexTableZ_F_S1, Obs_IndexTableZ_K_S1, &
+          !$ACC         Obs_uGF_K_S1, Obs_uCF_K_S1, Obs_uCR_K_S1, Obs_uCR_L_S1, Obs_uCR_R_S1, &
+          !$ACC         Obs_uD_L_S1, Obs_uI1_L_S1, Obs_uI2_L_S1, Obs_uI3_L_S1, &
+          !$ACC         Obs_uD_R_S1, Obs_uI1_R_S1, Obs_uI2_R_S1, Obs_uI3_R_S1, &
+          !$ACC         Obs_NumericalFlux_S1, Obs_NumericalFlux2_S1, Obs_Flux_q_S1, Obs_dU_Z_S1, Alpha_S1, &
+          !$ACC         dV_u_dX1_S1, dV_u_dX2_S1, dV_u_dX3_S1, &
+          !$ACC         dV_d_dX1_S1, dV_d_dX2_S1, dV_d_dX3_S1, &
+          !$ACC         dGm_dd_dX1_S1, dGm_dd_dX2_S1, dGm_dd_dX3_S1, &
+          !$ACC         Obs_nIterations_L_S1, Obs_nIterations_R_S1 )
 #endif
-      NULLIFY( Obs_Gm_dd_11_K, Obs_Gm_dd_22_K, Obs_Gm_dd_33_K, Obs_SqrtGm_K )
-      NULLIFY( Obs_uFD_K, Obs_uS1_K, Obs_uS2_K, Obs_uS3_K )
-      NULLIFY( Obs_uN_L, Obs_uG1_L, Obs_uG2_L, Obs_uG3_L )
-      NULLIFY( Obs_uN_R, Obs_uG1_R, Obs_uG2_R, Obs_uG3_R )
-      DEALLOCATE( Obs_PositionIndexZ_F, Obs_PositionIndexZ_K )
-      DEALLOCATE( Obs_IndexTableZ_F, Obs_IndexTableZ_K )
-      DEALLOCATE( Obs_uGF_K, Obs_uCF_K, Obs_uCR_K, Obs_uCR_L, Obs_uCR_R )
-      DEALLOCATE( Obs_uD_L, Obs_uI1_L, Obs_uI2_L, Obs_uI3_L )
-      DEALLOCATE( Obs_uD_R, Obs_uI1_R, Obs_uI2_R, Obs_uI3_R )
-      DEALLOCATE( Obs_NumericalFlux, Obs_NumericalFlux2, Obs_Flux_q, Obs_dU_Z, Alpha )
-      DEALLOCATE( dV_u_dX1, dV_u_dX2, dV_u_dX3 )
-      DEALLOCATE( dV_d_dX1, dV_d_dX2, dV_d_dX3 )
-      DEALLOCATE( dGm_dd_dX1, dGm_dd_dX2, dGm_dd_dX3 )
-      DEALLOCATE( Obs_nIterations_L, Obs_nIterations_R )
-      ObsWorkspaceAllocated = .FALSE.
+          DEALLOCATE( Obs_PositionIndexZ_F_S1, Obs_PositionIndexZ_K_S1, &
+                      Obs_IndexTableZ_F_S1, Obs_IndexTableZ_K_S1, &
+                      Obs_uGF_K_S1, Obs_uCF_K_S1, Obs_uCR_K_S1, Obs_uCR_L_S1, Obs_uCR_R_S1, &
+                      Obs_uD_L_S1, Obs_uI1_L_S1, Obs_uI2_L_S1, Obs_uI3_L_S1, &
+                      Obs_uD_R_S1, Obs_uI1_R_S1, Obs_uI2_R_S1, Obs_uI3_R_S1, &
+                      Obs_NumericalFlux_S1, Obs_NumericalFlux2_S1, Obs_Flux_q_S1, Obs_dU_Z_S1, Alpha_S1, &
+                      dV_u_dX1_S1, dV_u_dX2_S1, dV_u_dX3_S1, &
+                      dV_d_dX1_S1, dV_d_dX2_S1, dV_d_dX3_S1, &
+                      dGm_dd_dX1_S1, dGm_dd_dX2_S1, dGm_dd_dX3_S1, &
+                      Obs_nIterations_L_S1, Obs_nIterations_R_S1 )
+        END IF
+        ALLOCATE( Obs_uGF_K_S1(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nGF) )
+        ALLOCATE( Obs_uCF_K_S1(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nCF) )
+        ALLOCATE( Obs_uCR_K_S1(1:nDOFZ,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,iZ_B0(1)-1:iZ_E0(1)+1,1:nCR) )
+        ALLOCATE( Obs_uCR_L_S1(1:nDOF_E,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,iZ_B0(1):iZ_E0(1)+1,1:nCR) )
+        ALLOCATE( Obs_uCR_R_S1(1:nDOF_E,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,iZ_B0(1):iZ_E0(1)+1,1:nCR) )
+        ALLOCATE( Obs_uD_L_S1(nNodesZ_E), Obs_uI1_L_S1(nNodesZ_E), Obs_uI2_L_S1(nNodesZ_E), Obs_uI3_L_S1(nNodesZ_E) )
+        ALLOCATE( Obs_uD_R_S1(nNodesZ_E), Obs_uI1_R_S1(nNodesZ_E), Obs_uI2_R_S1(nNodesZ_E), Obs_uI3_R_S1(nNodesZ_E) )
+        ALLOCATE( Obs_NumericalFlux_S1(nDOF_E,nCR,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies,iZ_B0(1):iZ_E0(1)+1) )
+        ALLOCATE( Obs_NumericalFlux2_S1(nDOF_E,nCR,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies,iZ_B0(1):iZ_E0(1)+1) )
+        ALLOCATE( Obs_Flux_q_S1(nDOFZ,nCR,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies,iZ_B0(1):iZ_E0(1)) )
+        ALLOCATE( Obs_dU_Z_S1(nDOFZ,nCR,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies,iZ_B0(1):iZ_E0(1)) )
+        ALLOCATE( Alpha_S1(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_u_dX1_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_u_dX2_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_u_dX3_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_d_dX1_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_d_dX2_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_d_dX3_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dGm_dd_dX1_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dGm_dd_dX2_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dGm_dd_dX3_S1(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( Obs_nIterations_L_S1(nNodesZ_E), Obs_nIterations_R_S1(nNodesZ_E) )
+        ALLOCATE( Obs_PositionIndexZ_F_S1(nNodesZ_E), Obs_PositionIndexZ_K_S1(nNodesZ_K) )
+        ALLOCATE( Obs_IndexTableZ_F_S1(7,nNodesZ_E), Obs_IndexTableZ_K_S1(7,nNodesZ_K) )
+#if   defined( THORNADO_OMP_OL )
+        !$OMP TARGET ENTER DATA &
+        !$OMP MAP( alloc: Obs_PositionIndexZ_F_S1, Obs_PositionIndexZ_K_S1, &
+        !$OMP             Obs_IndexTableZ_F_S1, Obs_IndexTableZ_K_S1, &
+        !$OMP             Obs_uGF_K_S1, Obs_uCF_K_S1, Obs_uCR_K_S1, Obs_uCR_L_S1, Obs_uCR_R_S1, &
+        !$OMP             Obs_uD_L_S1, Obs_uI1_L_S1, Obs_uI2_L_S1, Obs_uI3_L_S1, &
+        !$OMP             Obs_uD_R_S1, Obs_uI1_R_S1, Obs_uI2_R_S1, Obs_uI3_R_S1, &
+        !$OMP             Obs_NumericalFlux_S1, Obs_NumericalFlux2_S1, Obs_Flux_q_S1, Obs_dU_Z_S1, Alpha_S1, &
+        !$OMP             dV_u_dX1_S1, dV_u_dX2_S1, dV_u_dX3_S1, &
+        !$OMP             dV_d_dX1_S1, dV_d_dX2_S1, dV_d_dX3_S1, &
+        !$OMP             dGm_dd_dX1_S1, dGm_dd_dX2_S1, dGm_dd_dX3_S1, &
+        !$OMP             Obs_nIterations_L_S1, Obs_nIterations_R_S1 )
+#elif defined( THORNADO_OACC   )
+        !$ACC ENTER DATA &
+        !$ACC CREATE( Obs_PositionIndexZ_F_S1, Obs_PositionIndexZ_K_S1, &
+        !$ACC         Obs_IndexTableZ_F_S1, Obs_IndexTableZ_K_S1, &
+        !$ACC         Obs_uGF_K_S1, Obs_uCF_K_S1, Obs_uCR_K_S1, Obs_uCR_L_S1, Obs_uCR_R_S1, &
+        !$ACC         Obs_uD_L_S1, Obs_uI1_L_S1, Obs_uI2_L_S1, Obs_uI3_L_S1, &
+        !$ACC         Obs_uD_R_S1, Obs_uI1_R_S1, Obs_uI2_R_S1, Obs_uI3_R_S1, &
+        !$ACC         Obs_NumericalFlux_S1, Obs_NumericalFlux2_S1, Obs_Flux_q_S1, Obs_dU_Z_S1, Alpha_S1, &
+        !$ACC         dV_u_dX1_S1, dV_u_dX2_S1, dV_u_dX3_S1, &
+        !$ACC         dV_d_dX1_S1, dV_d_dX2_S1, dV_d_dX3_S1, &
+        !$ACC         dGm_dd_dX1_S1, dGm_dd_dX2_S1, dGm_dd_dX3_S1, &
+        !$ACC         Obs_nIterations_L_S1, Obs_nIterations_R_S1 )
+#endif
+      ELSE
+        IF ( ObsWorkspaceAllocated(2) ) THEN
+#if defined( THORNADO_OMP_OL )
+          !$OMP TARGET EXIT DATA &
+          !$OMP MAP( release: Obs_PositionIndexZ_F_S2, Obs_PositionIndexZ_K_S2, &
+          !$OMP               Obs_IndexTableZ_F_S2, Obs_IndexTableZ_K_S2, &
+          !$OMP               Obs_uGF_K_S2, Obs_uCF_K_S2, Obs_uCR_K_S2, Obs_uCR_L_S2, Obs_uCR_R_S2, &
+          !$OMP               Obs_uD_L_S2, Obs_uI1_L_S2, Obs_uI2_L_S2, Obs_uI3_L_S2, &
+          !$OMP               Obs_uD_R_S2, Obs_uI1_R_S2, Obs_uI2_R_S2, Obs_uI3_R_S2, &
+          !$OMP               Obs_NumericalFlux_S2, Obs_NumericalFlux2_S2, Obs_Flux_q_S2, Obs_dU_Z_S2, Alpha_S2, &
+          !$OMP               dV_u_dX1_S2, dV_u_dX2_S2, dV_u_dX3_S2, &
+          !$OMP               dV_d_dX1_S2, dV_d_dX2_S2, dV_d_dX3_S2, &
+          !$OMP               dGm_dd_dX1_S2, dGm_dd_dX2_S2, dGm_dd_dX3_S2, &
+          !$OMP               Obs_nIterations_L_S2, Obs_nIterations_R_S2 )
+#elif defined( THORNADO_OACC   )
+          !$ACC EXIT DATA &
+          !$ACC DELETE( Obs_PositionIndexZ_F_S2, Obs_PositionIndexZ_K_S2, &
+          !$ACC         Obs_IndexTableZ_F_S2, Obs_IndexTableZ_K_S2, &
+          !$ACC         Obs_uGF_K_S2, Obs_uCF_K_S2, Obs_uCR_K_S2, Obs_uCR_L_S2, Obs_uCR_R_S2, &
+          !$ACC         Obs_uD_L_S2, Obs_uI1_L_S2, Obs_uI2_L_S2, Obs_uI3_L_S2, &
+          !$ACC         Obs_uD_R_S2, Obs_uI1_R_S2, Obs_uI2_R_S2, Obs_uI3_R_S2, &
+          !$ACC         Obs_NumericalFlux_S2, Obs_NumericalFlux2_S2, Obs_Flux_q_S2, Obs_dU_Z_S2, Alpha_S2, &
+          !$ACC         dV_u_dX1_S2, dV_u_dX2_S2, dV_u_dX3_S2, &
+          !$ACC         dV_d_dX1_S2, dV_d_dX2_S2, dV_d_dX3_S2, &
+          !$ACC         dGm_dd_dX1_S2, dGm_dd_dX2_S2, dGm_dd_dX3_S2, &
+          !$ACC         Obs_nIterations_L_S2, Obs_nIterations_R_S2 )
+#endif
+          DEALLOCATE( Obs_PositionIndexZ_F_S2, Obs_PositionIndexZ_K_S2, &
+                      Obs_IndexTableZ_F_S2, Obs_IndexTableZ_K_S2, &
+                      Obs_uGF_K_S2, Obs_uCF_K_S2, Obs_uCR_K_S2, Obs_uCR_L_S2, Obs_uCR_R_S2, &
+                      Obs_uD_L_S2, Obs_uI1_L_S2, Obs_uI2_L_S2, Obs_uI3_L_S2, &
+                      Obs_uD_R_S2, Obs_uI1_R_S2, Obs_uI2_R_S2, Obs_uI3_R_S2, &
+                      Obs_NumericalFlux_S2, Obs_NumericalFlux2_S2, Obs_Flux_q_S2, Obs_dU_Z_S2, Alpha_S2, &
+                      dV_u_dX1_S2, dV_u_dX2_S2, dV_u_dX3_S2, &
+                      dV_d_dX1_S2, dV_d_dX2_S2, dV_d_dX3_S2, &
+                      dGm_dd_dX1_S2, dGm_dd_dX2_S2, dGm_dd_dX3_S2, &
+                      Obs_nIterations_L_S2, Obs_nIterations_R_S2 )
+        END IF
+        ALLOCATE( Obs_uGF_K_S2(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nGF) )
+        ALLOCATE( Obs_uCF_K_S2(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nCF) )
+        ALLOCATE( Obs_uCR_K_S2(1:nDOFZ,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,iZ_B0(1)-1:iZ_E0(1)+1,1:nCR) )
+        ALLOCATE( Obs_uCR_L_S2(1:nDOF_E,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,iZ_B0(1):iZ_E0(1)+1,1:nCR) )
+        ALLOCATE( Obs_uCR_R_S2(1:nDOF_E,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nSpecies,iZ_B0(1):iZ_E0(1)+1,1:nCR) )
+        ALLOCATE( Obs_uD_L_S2(nNodesZ_E), Obs_uI1_L_S2(nNodesZ_E), Obs_uI2_L_S2(nNodesZ_E), Obs_uI3_L_S2(nNodesZ_E) )
+        ALLOCATE( Obs_uD_R_S2(nNodesZ_E), Obs_uI1_R_S2(nNodesZ_E), Obs_uI2_R_S2(nNodesZ_E), Obs_uI3_R_S2(nNodesZ_E) )
+        ALLOCATE( Obs_NumericalFlux_S2(nDOF_E,nCR,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies,iZ_B0(1):iZ_E0(1)+1) )
+        ALLOCATE( Obs_NumericalFlux2_S2(nDOF_E,nCR,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies,iZ_B0(1):iZ_E0(1)+1) )
+        ALLOCATE( Obs_Flux_q_S2(nDOFZ,nCR,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies,iZ_B0(1):iZ_E0(1)) )
+        ALLOCATE( Obs_dU_Z_S2(nDOFZ,nCR,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies,iZ_B0(1):iZ_E0(1)) )
+        ALLOCATE( Alpha_S2(nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_u_dX1_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_u_dX2_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_u_dX3_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_d_dX1_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_d_dX2_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dV_d_dX3_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dGm_dd_dX1_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dGm_dd_dX2_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( dGm_dd_dX3_S2(nDOFX,3,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4)) )
+        ALLOCATE( Obs_nIterations_L_S2(nNodesZ_E), Obs_nIterations_R_S2(nNodesZ_E) )
+        ALLOCATE( Obs_PositionIndexZ_F_S2(nNodesZ_E), Obs_PositionIndexZ_K_S2(nNodesZ_K) )
+        ALLOCATE( Obs_IndexTableZ_F_S2(7,nNodesZ_E), Obs_IndexTableZ_K_S2(7,nNodesZ_K) )
+#if   defined( THORNADO_OMP_OL )
+        !$OMP TARGET ENTER DATA &
+        !$OMP MAP( alloc: Obs_PositionIndexZ_F_S2, Obs_PositionIndexZ_K_S2, &
+        !$OMP             Obs_IndexTableZ_F_S2, Obs_IndexTableZ_K_S2, &
+        !$OMP             Obs_uGF_K_S2, Obs_uCF_K_S2, Obs_uCR_K_S2, Obs_uCR_L_S2, Obs_uCR_R_S2, &
+        !$OMP             Obs_uD_L_S2, Obs_uI1_L_S2, Obs_uI2_L_S2, Obs_uI3_L_S2, &
+        !$OMP             Obs_uD_R_S2, Obs_uI1_R_S2, Obs_uI2_R_S2, Obs_uI3_R_S2, &
+        !$OMP             Obs_NumericalFlux_S2, Obs_NumericalFlux2_S2, Obs_Flux_q_S2, Obs_dU_Z_S2, Alpha_S2, &
+        !$OMP             dV_u_dX1_S2, dV_u_dX2_S2, dV_u_dX3_S2, &
+        !$OMP             dV_d_dX1_S2, dV_d_dX2_S2, dV_d_dX3_S2, &
+        !$OMP             dGm_dd_dX1_S2, dGm_dd_dX2_S2, dGm_dd_dX3_S2, &
+        !$OMP             Obs_nIterations_L_S2, Obs_nIterations_R_S2 )
+#elif defined( THORNADO_OACC   )
+        !$ACC ENTER DATA &
+        !$ACC CREATE( Obs_PositionIndexZ_F_S2, Obs_PositionIndexZ_K_S2, &
+        !$ACC         Obs_IndexTableZ_F_S2, Obs_IndexTableZ_K_S2, &
+        !$ACC         Obs_uGF_K_S2, Obs_uCF_K_S2, Obs_uCR_K_S2, Obs_uCR_L_S2, Obs_uCR_R_S2, &
+        !$ACC         Obs_uD_L_S2, Obs_uI1_L_S2, Obs_uI2_L_S2, Obs_uI3_L_S2, &
+        !$ACC         Obs_uD_R_S2, Obs_uI1_R_S2, Obs_uI2_R_S2, Obs_uI3_R_S2, &
+        !$ACC         Obs_NumericalFlux_S2, Obs_NumericalFlux2_S2, Obs_Flux_q_S2, Obs_dU_Z_S2, Alpha_S2, &
+        !$ACC         dV_u_dX1_S2, dV_u_dX2_S2, dV_u_dX3_S2, &
+        !$ACC         dV_d_dX1_S2, dV_d_dX2_S2, dV_d_dX3_S2, &
+        !$ACC         dGm_dd_dX1_S2, dGm_dd_dX2_S2, dGm_dd_dX3_S2, &
+        !$ACC         Obs_nIterations_L_S2, Obs_nIterations_R_S2 )
+#endif
+      END IF
     END IF
 
-    ! --- Geometry Fields ---
-
-    ALLOCATE( Obs_uGF_K(1:nDOFX, &
-                        iZ_B0(2)  :iZ_E0(2)  , &
-                        iZ_B0(3)  :iZ_E0(3)  , &
-                        iZ_B0(4)  :iZ_E0(4)  , &
-                        1:nGF) )
+    ObsActiveSlot = iSlot
+    IF ( iSlot == 1 ) THEN
+      Obs_uGF_K => Obs_uGF_K_S1
+      Obs_uCF_K => Obs_uCF_K_S1
+      Obs_uCR_K => Obs_uCR_K_S1
+      Obs_uCR_L => Obs_uCR_L_S1
+      Obs_uCR_R => Obs_uCR_R_S1
+      Obs_uD_L => Obs_uD_L_S1
+      Obs_uI1_L => Obs_uI1_L_S1
+      Obs_uI2_L => Obs_uI2_L_S1
+      Obs_uI3_L => Obs_uI3_L_S1
+      Obs_uD_R => Obs_uD_R_S1
+      Obs_uI1_R => Obs_uI1_R_S1
+      Obs_uI2_R => Obs_uI2_R_S1
+      Obs_uI3_R => Obs_uI3_R_S1
+      Obs_NumericalFlux => Obs_NumericalFlux_S1
+      Obs_NumericalFlux2 => Obs_NumericalFlux2_S1
+      Obs_Flux_q => Obs_Flux_q_S1
+      Obs_dU_Z => Obs_dU_Z_S1
+      Alpha => Alpha_S1
+      dV_u_dX1 => dV_u_dX1_S1
+      dV_u_dX2 => dV_u_dX2_S1
+      dV_u_dX3 => dV_u_dX3_S1
+      dV_d_dX1 => dV_d_dX1_S1
+      dV_d_dX2 => dV_d_dX2_S1
+      dV_d_dX3 => dV_d_dX3_S1
+      dGm_dd_dX1 => dGm_dd_dX1_S1
+      dGm_dd_dX2 => dGm_dd_dX2_S1
+      dGm_dd_dX3 => dGm_dd_dX3_S1
+      Obs_nIterations_L => Obs_nIterations_L_S1
+      Obs_nIterations_R => Obs_nIterations_R_S1
+      Obs_PositionIndexZ_F => Obs_PositionIndexZ_F_S1
+      Obs_PositionIndexZ_K => Obs_PositionIndexZ_K_S1
+      Obs_IndexTableZ_F => Obs_IndexTableZ_F_S1
+      Obs_IndexTableZ_K => Obs_IndexTableZ_K_S1
+    ELSE
+      Obs_uGF_K => Obs_uGF_K_S2
+      Obs_uCF_K => Obs_uCF_K_S2
+      Obs_uCR_K => Obs_uCR_K_S2
+      Obs_uCR_L => Obs_uCR_L_S2
+      Obs_uCR_R => Obs_uCR_R_S2
+      Obs_uD_L => Obs_uD_L_S2
+      Obs_uI1_L => Obs_uI1_L_S2
+      Obs_uI2_L => Obs_uI2_L_S2
+      Obs_uI3_L => Obs_uI3_L_S2
+      Obs_uD_R => Obs_uD_R_S2
+      Obs_uI1_R => Obs_uI1_R_S2
+      Obs_uI2_R => Obs_uI2_R_S2
+      Obs_uI3_R => Obs_uI3_R_S2
+      Obs_NumericalFlux => Obs_NumericalFlux_S2
+      Obs_NumericalFlux2 => Obs_NumericalFlux2_S2
+      Obs_Flux_q => Obs_Flux_q_S2
+      Obs_dU_Z => Obs_dU_Z_S2
+      Alpha => Alpha_S2
+      dV_u_dX1 => dV_u_dX1_S2
+      dV_u_dX2 => dV_u_dX2_S2
+      dV_u_dX3 => dV_u_dX3_S2
+      dV_d_dX1 => dV_d_dX1_S2
+      dV_d_dX2 => dV_d_dX2_S2
+      dV_d_dX3 => dV_d_dX3_S2
+      dGm_dd_dX1 => dGm_dd_dX1_S2
+      dGm_dd_dX2 => dGm_dd_dX2_S2
+      dGm_dd_dX3 => dGm_dd_dX3_S2
+      Obs_nIterations_L => Obs_nIterations_L_S2
+      Obs_nIterations_R => Obs_nIterations_R_S2
+      Obs_PositionIndexZ_F => Obs_PositionIndexZ_F_S2
+      Obs_PositionIndexZ_K => Obs_PositionIndexZ_K_S2
+      Obs_IndexTableZ_F => Obs_IndexTableZ_F_S2
+      Obs_IndexTableZ_K => Obs_IndexTableZ_K_S2
+    END IF
 
     Obs_Gm_dd_11_K(1:nNodesX_K) => Obs_uGF_K(:,:,:,iZ_B0(4):iZ_E0(4),iGF_Gm_dd_11)
     Obs_Gm_dd_22_K(1:nNodesX_K) => Obs_uGF_K(:,:,:,iZ_B0(4):iZ_E0(4),iGF_Gm_dd_22)
     Obs_Gm_dd_33_K(1:nNodesX_K) => Obs_uGF_K(:,:,:,iZ_B0(4):iZ_E0(4),iGF_Gm_dd_33)
     Obs_SqrtGm_K  (1:nNodesX_K) => Obs_uGF_K(:,:,:,iZ_B0(4):iZ_E0(4),iGF_SqrtGm  )
 
-    ! --- Conserved Fluid Fields ---
-
-    ALLOCATE( Obs_uCF_K(1:nDOFX, &
-                        iZ_B0(2)  :iZ_E0(2)  , &
-                        iZ_B0(3)  :iZ_E0(3)  , &
-                        iZ_B0(4)  :iZ_E0(4)  , &
-                        1:nCF) )
-
     Obs_uFD_K(1:nNodesX_K) => Obs_uCF_K(:,:,:,iZ_B0(4):iZ_E0(4),iCF_D )
     Obs_uS1_K(1:nNodesX_K) => Obs_uCF_K(:,:,:,iZ_B0(4):iZ_E0(4),iCF_S1)
     Obs_uS2_K(1:nNodesX_K) => Obs_uCF_K(:,:,:,iZ_B0(4):iZ_E0(4),iCF_S2)
     Obs_uS3_K(1:nNodesX_K) => Obs_uCF_K(:,:,:,iZ_B0(4):iZ_E0(4),iCF_S3)
-
-    ! --- Conserved Radiation Fields ---
-
-    ALLOCATE( Obs_uCR_K(1:nDOFZ, &
-                        iZ_B0(2)  :iZ_E0(2)  , &
-                        iZ_B0(3)  :iZ_E0(3)  , &
-                        iZ_B0(4)  :iZ_E0(4)  , &
-                        1:nSpecies, &
-                        iZ_B0(1)-1:iZ_E0(1)+1, &
-                        1:nCR) )
-    ALLOCATE( Obs_uCR_L(1:nDOF_E, &
-                        iZ_B0(2)  :iZ_E0(2)  , &
-                        iZ_B0(3)  :iZ_E0(3)  , &
-                        iZ_B0(4)  :iZ_E0(4)  , &
-                        1:nSpecies, &
-                        iZ_B0(1)  :iZ_E0(1)+1, &
-                        1:nCR) )
-    ALLOCATE( Obs_uCR_R(1:nDOF_E, &
-                        iZ_B0(2)  :iZ_E0(2)  , &
-                        iZ_B0(3)  :iZ_E0(3)  , &
-                        iZ_B0(4)  :iZ_E0(4)  , &
-                        1:nSpecies, &
-                        iZ_B0(1)  :iZ_E0(1)+1, &
-                        1:nCR) )
 
     Obs_uN_L (1:nNodesZ_E) => Obs_uCR_L(:,:,:,:,:,iZ_B0(1):iZ_E0(1)+1,iCR_N )
     Obs_uG1_L(1:nNodesZ_E) => Obs_uCR_L(:,:,:,:,:,iZ_B0(1):iZ_E0(1)+1,iCR_G1)
@@ -3805,133 +4344,7 @@ CONTAINS
     Obs_uG2_R(1:nNodesZ_E) => Obs_uCR_R(:,:,:,:,:,iZ_B0(1):iZ_E0(1)+1,iCR_G2)
     Obs_uG3_R(1:nNodesZ_E) => Obs_uCR_R(:,:,:,:,:,iZ_B0(1):iZ_E0(1)+1,iCR_G3)
 
-    ! --- Primitive Radiation Fields ---
-
-    ALLOCATE( Obs_uD_L (nNodesZ_E) )
-    ALLOCATE( Obs_uI1_L(nNodesZ_E) )
-    ALLOCATE( Obs_uI2_L(nNodesZ_E) )
-    ALLOCATE( Obs_uI3_L(nNodesZ_E) )
-
-    ALLOCATE( Obs_uD_R (nNodesZ_E) )
-    ALLOCATE( Obs_uI1_R(nNodesZ_E) )
-    ALLOCATE( Obs_uI2_R(nNodesZ_E) )
-    ALLOCATE( Obs_uI3_R(nNodesZ_E) )
-
-    ! --- Fluxes ---
-
-    ALLOCATE( Obs_NumericalFlux (nDOF_E,nCR, &
-                                 iZ_B0(2)  :iZ_E0(2)  , &
-                                 iZ_B0(3)  :iZ_E0(3)  , &
-                                 iZ_B0(4)  :iZ_E0(4)  , &
-                                 nSpecies, &
-                                 iZ_B0(1)  :iZ_E0(1)+1) )
-    ALLOCATE( Obs_NumericalFlux2(nDOF_E,nCR, &
-                                 iZ_B0(2)  :iZ_E0(2)  , &
-                                 iZ_B0(3)  :iZ_E0(3)  , &
-                                 iZ_B0(4)  :iZ_E0(4)  , &
-                                 nSpecies, &
-                                 iZ_B0(1)  :iZ_E0(1)+1) )
-    ALLOCATE( Obs_Flux_q        (nDOFZ,nCR, &
-                                 iZ_B0(2)  :iZ_E0(2)  , &
-                                 iZ_B0(3)  :iZ_E0(3)  , &
-                                 iZ_B0(4)  :iZ_E0(4)  , &
-                                 nSpecies, &
-                                 iZ_B0(1)  :iZ_E0(1)  ) )
-
-    ! --- Increment ---
-
-    ALLOCATE( Obs_dU_Z          (nDOFZ,nCR, &
-                                 iZ_B0(2)  :iZ_E0(2)  , &
-                                 iZ_B0(3)  :iZ_E0(3)  , &
-                                 iZ_B0(4)  :iZ_E0(4)  , &
-                                 nSpecies, &
-                                 iZ_B0(1)  :iZ_E0(1)  ) )
-
-    ! --- Eigenvalues ---
-
-    ALLOCATE( Alpha(nDOFX, &
-                    iZ_B0(2)  :iZ_E0(2)  , &
-                    iZ_B0(3)  :iZ_E0(3)  , &
-                    iZ_B0(4)  :iZ_E0(4)  ) )
-
-    ! --- Derivatives ---
-
-    ALLOCATE( dV_u_dX1   (nDOFX,3, &
-                          iZ_B0(2)  :iZ_E0(2)  , &
-                          iZ_B0(3)  :iZ_E0(3)  , &
-                          iZ_B0(4)  :iZ_E0(4)  ) )
-    ALLOCATE( dV_u_dX2   (nDOFX,3, &
-                          iZ_B0(2)  :iZ_E0(2)  , &
-                          iZ_B0(3)  :iZ_E0(3)  , &
-                          iZ_B0(4)  :iZ_E0(4)  ) )
-    ALLOCATE( dV_u_dX3   (nDOFX,3, &
-                          iZ_B0(2)  :iZ_E0(2)  , &
-                          iZ_B0(3)  :iZ_E0(3)  , &
-                          iZ_B0(4)  :iZ_E0(4)  ) )
-
-    ALLOCATE( dV_d_dX1   (nDOFX,3, &
-                          iZ_B0(2)  :iZ_E0(2)  , &
-                          iZ_B0(3)  :iZ_E0(3)  , &
-                          iZ_B0(4)  :iZ_E0(4)  ) )
-    ALLOCATE( dV_d_dX2   (nDOFX,3, &
-                          iZ_B0(2)  :iZ_E0(2)  , &
-                          iZ_B0(3)  :iZ_E0(3)  , &
-                          iZ_B0(4)  :iZ_E0(4)  ) )
-    ALLOCATE( dV_d_dX3   (nDOFX,3, &
-                          iZ_B0(2)  :iZ_E0(2)  , &
-                          iZ_B0(3)  :iZ_E0(3)  , &
-                          iZ_B0(4)  :iZ_E0(4)  ) )
-
-    ALLOCATE( dGm_dd_dX1(nDOFX,3, &
-                         iZ_B0(2)  :iZ_E0(2)  , &
-                         iZ_B0(3)  :iZ_E0(3)  , &
-                         iZ_B0(4)  :iZ_E0(4)  ) )
-    ALLOCATE( dGm_dd_dX2(nDOFX,3, &
-                         iZ_B0(2)  :iZ_E0(2)  , &
-                         iZ_B0(3)  :iZ_E0(3)  , &
-                         iZ_B0(4)  :iZ_E0(4)  ) )
-    ALLOCATE( dGm_dd_dX3(nDOFX,3, &
-                         iZ_B0(2)  :iZ_E0(2)  , &
-                         iZ_B0(3)  :iZ_E0(3)  , &
-                         iZ_B0(4)  :iZ_E0(4)  ) )
-
-    ! ---
-
-    ALLOCATE( Obs_nIterations_L(nNodesZ_E) )
-    ALLOCATE( Obs_nIterations_R(nNodesZ_E) )
-
-    ALLOCATE( Obs_PositionIndexZ_F(nNodesZ_E) )
-    ALLOCATE( Obs_PositionIndexZ_K(nNodesZ_K) )
-
-    ALLOCATE( Obs_IndexTableZ_F(7,nNodesZ_E) )
-    ALLOCATE( Obs_IndexTableZ_K(7,nNodesZ_K) )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: Obs_PositionIndexZ_F, Obs_PositionIndexZ_K, &
-    !$OMP             Obs_IndexTableZ_F, Obs_IndexTableZ_K, &
-    !$OMP             Obs_uGF_K, Obs_uCF_K, Obs_uCR_K, Obs_uCR_L, Obs_uCR_R, &
-    !$OMP             Obs_uD_L, Obs_uI1_L, Obs_uI2_L, Obs_uI3_L, &
-    !$OMP             Obs_uD_R, Obs_uI1_R, Obs_uI2_R, Obs_uI3_R, &
-    !$OMP             Obs_NumericalFlux, Obs_NumericalFlux2, Obs_Flux_q, Obs_dU_Z, Alpha, &
-    !$OMP             dV_u_dX1, dV_u_dX2, dV_u_dX3, &
-    !$OMP             dV_d_dX1, dV_d_dX2, dV_d_dX3, &
-    !$OMP             dGm_dd_dX1, dGm_dd_dX2, dGm_dd_dX3, &
-    !$OMP             Obs_nIterations_L, Obs_nIterations_R )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC CREATE( Obs_PositionIndexZ_F, Obs_PositionIndexZ_K, &
-    !$ACC         Obs_IndexTableZ_F, Obs_IndexTableZ_K, &
-    !$ACC         Obs_uGF_K, Obs_uCF_K, Obs_uCR_K, Obs_uCR_L, Obs_uCR_R, &
-    !$ACC         Obs_uD_L, Obs_uI1_L, Obs_uI2_L, Obs_uI3_L, &
-    !$ACC         Obs_uD_R, Obs_uI1_R, Obs_uI2_R, Obs_uI3_R, &
-    !$ACC         Obs_NumericalFlux, Obs_NumericalFlux2, Obs_Flux_q, Obs_dU_Z, Alpha, &
-    !$ACC         dV_u_dX1, dV_u_dX2, dV_u_dX3, &
-    !$ACC         dV_d_dX1, dV_d_dX2, dV_d_dX3, &
-    !$ACC         dGm_dd_dX1, dGm_dd_dX2, dGm_dd_dX3, &
-    !$ACC         Obs_nIterations_L, Obs_nIterations_R )
-#endif
-
+    IF ( CacheHit ) RETURN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
@@ -4020,9 +4433,9 @@ CONTAINS
     END DO
     END DO
 
-    ObsWorkspaceAllocated = .TRUE.
-    ObsCached_iZ_B0       = iZ_B0
-    ObsCached_iZ_E0       = iZ_E0
+    ObsWorkspaceAllocated(iSlot) = .TRUE.
+    ObsCached_iZ_B0(:,iSlot)     = iZ_B0
+    ObsCached_iZ_E0(:,iSlot)     = iZ_E0
 
     RETURN
   END SUBROUTINE InitializeIncrement_ObserverCorrections

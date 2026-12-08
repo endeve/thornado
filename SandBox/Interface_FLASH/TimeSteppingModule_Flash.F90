@@ -63,6 +63,13 @@ MODULE TimeSteppingModule_Flash
   INTEGER, PARAMETER, PUBLIC :: iApplyBC_Both  = 0
   INTEGER, PARAMETER, PUBLIC :: iApplyBC_Inner = 1
   INTEGER, PARAMETER, PUBLIC :: iApplyBC_Outer = 2
+
+  ! Persistent IMEX-PDARS stage workspace (reused across blocks on CPU & GPU).
+  LOGICAL :: IMEX_WorkspaceAllocated = .FALSE.
+  INTEGER :: IMEX_iZ_B1_Cache(4) = 0
+  INTEGER :: IMEX_iZ_E1_Cache(4) = -1
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)     :: U0_F, Q1_F
+  REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:,:) :: U0_R, T0_R, T1_R, Q1_R
   INTEGER, PARAMETER, PUBLIC :: iApplyBC_None  = 3
 
 CONTAINS
@@ -178,16 +185,9 @@ CONTAINS
       OffGridFluxR_T0(2*nCR), &
       OffGridFluxR_T1(2*nCR), &
       CollisionWeight
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)     :: U0_F, Q1_F, ULimiter_F
-    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:,:,:) :: U0_R, T0_R, T1_R, Q1_R
+    REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:)     :: ULimiter_F
 
-    ALLOCATE( U0_F(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCF) )
-    ALLOCATE( Q1_F(1:nDOFX,iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCF) )
-
-    ALLOCATE( U0_R(1:nDOF,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCR,1:nSpecies) )
-    ALLOCATE( T0_R(1:nDOF,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCR,1:nSpecies) )
-    ALLOCATE( T1_R(1:nDOF,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCR,1:nSpecies) )
-    ALLOCATE( Q1_R(1:nDOF,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCR,1:nSpecies) )
+    CALL EnsureIMEXWorkspace( iZ_B1, iZ_E1 )
 
     IF( PRESENT( Explicit_Option ) )THEN
       Explicit = Explicit_Option
@@ -232,17 +232,13 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     uDR = Zero
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: U_F, U_R, uGE, uGF, uDR ) &
-    !$OMP MAP( alloc: U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
+    !$OMP MAP( to: U_F, U_R, uGE, uGF, uDR )
 #elif defined(THORNADO_OACC)
     uDR = Zero
     !$ACC ENTER DATA &
-    !$ACC COPYIN( U_F, U_R, uGE, uGF, uDR ) &
-    !$ACC CREATE( U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
+    !$ACC COPYIN( U_F, U_R, uGE, uGF, uDR )
 #else
-    U0_F = Zero; Q1_F = Zero
-    U0_R = Zero; T0_R = Zero; T1_R = Zero; Q1_R = Zero
-    uDR  = Zero
+    uDR = Zero
 #endif
 
     IF( PRESENT( MatterCoupling_Mask_Option ) )THEN
@@ -947,12 +943,12 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( from: U_F, U_R, uDR ) &
-    !$OMP MAP( release: U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R, uGE, uGF, &
+    !$OMP MAP( release: uGE, uGF, &
     !$OMP               iX_B0_SW, iX_E0_SW, iZ_B0_SW, iZ_E0_SW, iZ_B0_SW_P, iZ_E0_SW_P, iZ_SW_P )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA &
     !$ACC COPYOUT( U_F, U_R, uDR ) &
-    !$ACC DELETE( U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R, uGE, uGF, &
+    !$ACC DELETE( uGE, uGF, &
     !$ACC         iX_B0_SW, iX_E0_SW, iZ_B0_SW, iZ_E0_SW, iZ_B0_SW_P, iZ_E0_SW_P, iZ_SW_P )
 #endif
 
@@ -1009,9 +1005,49 @@ CONTAINS
   END SUBROUTINE Update_IMEX_PDARS
 
 
+  SUBROUTINE EnsureIMEXWorkspace( iZ_B1_In, iZ_E1_In )
+    ! Allocate and GPU-map persistent IMEX-PDARS stage scratch once per block shape.
+    INTEGER, INTENT(in) :: iZ_B1_In(4), iZ_E1_In(4)
+
+    IF ( IMEX_WorkspaceAllocated &
+         .AND. ALL( IMEX_iZ_B1_Cache == iZ_B1_In ) &
+         .AND. ALL( IMEX_iZ_E1_Cache == iZ_E1_In ) ) RETURN
+
+    IF ( IMEX_WorkspaceAllocated ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET EXIT DATA MAP( release: U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
+#elif defined(THORNADO_OACC)
+      !$ACC EXIT DATA DELETE( U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
+#endif
+      DEALLOCATE( U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
+      IMEX_WorkspaceAllocated = .FALSE.
+    END IF
+
+    ALLOCATE( U0_F(1:nDOFX,iZ_B1_In(2):iZ_E1_In(2),iZ_B1_In(3):iZ_E1_In(3),iZ_B1_In(4):iZ_E1_In(4),1:nCF) )
+    ALLOCATE( Q1_F(1:nDOFX,iZ_B1_In(2):iZ_E1_In(2),iZ_B1_In(3):iZ_E1_In(3),iZ_B1_In(4):iZ_E1_In(4),1:nCF) )
+    ALLOCATE( U0_R(1:nDOF,iZ_B1_In(1):iZ_E1_In(1),iZ_B1_In(2):iZ_E1_In(2),iZ_B1_In(3):iZ_E1_In(3),iZ_B1_In(4):iZ_E1_In(4),1:nCR,1:nSpecies) )
+    ALLOCATE( T0_R(1:nDOF,iZ_B1_In(1):iZ_E1_In(1),iZ_B1_In(2):iZ_E1_In(2),iZ_B1_In(3):iZ_E1_In(3),iZ_B1_In(4):iZ_E1_In(4),1:nCR,1:nSpecies) )
+    ALLOCATE( T1_R(1:nDOF,iZ_B1_In(1):iZ_E1_In(1),iZ_B1_In(2):iZ_E1_In(2),iZ_B1_In(3):iZ_E1_In(3),iZ_B1_In(4):iZ_E1_In(4),1:nCR,1:nSpecies) )
+    ALLOCATE( Q1_R(1:nDOF,iZ_B1_In(1):iZ_E1_In(1),iZ_B1_In(2):iZ_E1_In(2),iZ_B1_In(3):iZ_E1_In(3),iZ_B1_In(4):iZ_E1_In(4),1:nCR,1:nSpecies) )
+    U0_F = Zero; Q1_F = Zero
+    U0_R = Zero; T0_R = Zero; T1_R = Zero; Q1_R = Zero
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA MAP( alloc: U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA CREATE( U0_F, Q1_F, U0_R, T0_R, T1_R, Q1_R )
+#endif
+
+    IMEX_iZ_B1_Cache        = iZ_B1_In
+    IMEX_iZ_E1_Cache        = iZ_E1_In
+    IMEX_WorkspaceAllocated = .TRUE.
+
+  END SUBROUTINE EnsureIMEXWorkspace
+
+
   SUBROUTINE AccumulateFluidLimiterIncrement( Before, After, Increment )
 
-    ! Only this explicit state correction uses endpoint subtraction;
+    ! Only this explicit state correction subtracts the pre- and post-limiter states;
     ! the collision contribution remains the accepted stage-weighted RHS.
     REAL(DP), INTENT(in) :: &
       Before(1:nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCF), &
