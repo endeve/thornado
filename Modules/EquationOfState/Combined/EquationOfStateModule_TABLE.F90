@@ -86,6 +86,7 @@ MODULE EquationOfStateModule_TABLE
   PUBLIC :: ComputePressureFromPrimitive_TABLE
   PUBLIC :: ComputePressureFromSpecificInternalEnergy_TABLE
   PUBLIC :: ComputeSoundSpeedFromPrimitive_TABLE
+  PUBLIC :: ComputePressureAndSoundSpeedFromPrimitive_TABLE
   PUBLIC :: ComputeAuxiliary_Fluid_TABLE
   PUBLIC :: ComputePressure_TABLE
   PUBLIC :: ComputeSpecificInternalEnergy_TABLE
@@ -145,6 +146,11 @@ MODULE EquationOfStateModule_TABLE
     MODULE PROCEDURE ComputeSoundSpeedFromPrimitive_TABLE_Scalar
     MODULE PROCEDURE ComputeSoundSpeedFromPrimitive_TABLE_Vector
   END INTERFACE ComputeSoundSpeedFromPrimitive_TABLE
+
+  INTERFACE ComputePressureAndSoundSpeedFromPrimitive_TABLE
+    MODULE PROCEDURE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar
+    MODULE PROCEDURE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Vector
+  END INTERFACE ComputePressureAndSoundSpeedFromPrimitive_TABLE
 
   INTERFACE ComputeThermodynamicStates_Primitive_TABLE
     MODULE PROCEDURE ComputeThermodynamicStates_Primitive_TABLE_Scalar
@@ -1148,6 +1154,59 @@ CONTAINS
     Cs = SQRT( Gm * P / D )
 
   END SUBROUTINE ComputeSoundSpeedFromPrimitive_TABLE_Scalar
+
+
+  SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar &
+    ( D, Ev, Ne, Nm, P, Cs )
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(in)  :: D, Ev, Ne, Nm
+    REAL(DP), INTENT(out) :: P, Cs
+
+    REAL(DP) :: T, Yp, Ye, Ym, Em, Gm
+
+    Em = Ev / D
+    Ye = Ne * ( BaryonMass / D )
+    Ym = Nm * ( BaryonMass / D )
+    Yp = Ye + Ym
+
+    CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
+           ( D, Em, Ye, Ym, T )
+
+    CALL ComputeDependentVariable_TABLE_Scalar &
+           ( D, T, Yp, P, P_T, OS_P, Units_V = Dyne / Centimeter**2 )
+
+    CALL ComputeDependentVariable_TABLE_Scalar &
+           ( D, T, Yp, Gm, Gm_T, OS_Gm, Units_V = 1.0_DP )
+
+    Cs = SQRT( Gm * P / D )
+
+  END SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar
+
+
+  SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Vector &
+    ( D, Ev, Ne, Nm, P, Cs )
+
+    REAL(DP), INTENT(in)  :: D(1:), Ev(1:), Ne(1:), Nm(1:)
+    REAL(DP), INTENT(out) :: P(1:), Cs(1:)
+
+    INTEGER :: iP, nP
+
+    nP = SIZE( D )
+
+    DO iP = 1, nP
+
+      CALL ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar &
+             ( D(iP), Ev(iP), Ne(iP), Nm(iP), P(iP), Cs(iP) )
+
+    END DO
+
+  END SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Vector
 
 
   SUBROUTINE ComputeSoundSpeedFromPrimitive_TABLE_Vector( D, Ev, Ne, Nm, Cs )

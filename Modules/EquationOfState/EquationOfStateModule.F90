@@ -8,6 +8,7 @@ MODULE EquationOfStateModule
     ComputePressureFromPrimitive_IDEAL, &
     ComputePressureFromSpecificInternalEnergy_IDEAL, &
     ComputeSoundSpeedFromPrimitive_IDEAL, &
+    ComputePressureAndSoundSpeedFromPrimitive_IDEAL, &
     ComputeAuxiliary_Fluid_IDEAL
   USE EquationOfStateModule_TABLE, ONLY: &
     InitializeEquationOfState_TABLE, &
@@ -20,6 +21,7 @@ MODULE EquationOfStateModule
     ComputePressureFromPrimitive_TABLE, &
     ComputePressureFromSpecificInternalEnergy_TABLE, &
     ComputeSoundSpeedFromPrimitive_TABLE, &
+    ComputePressureAndSoundSpeedFromPrimitive_TABLE, &
     ComputeAuxiliary_Fluid_TABLE, &
     ComputeSpecificInternalEnergy_TABLE, &
     ComputeElectronChemicalPotential_TABLE, &
@@ -48,6 +50,7 @@ MODULE EquationOfStateModule
   PUBLIC :: ComputePressureFromSpecificInternalEnergy
   PUBLIC :: ComputeInternalEnergyDensityFromPressure
   PUBLIC :: ComputeSoundSpeedFromPrimitive
+  PUBLIC :: ComputePressureAndSoundSpeedFromPrimitive
   PUBLIC :: ComputeAuxiliary_Fluid
   PUBLIC :: ComputeThermodynamicStates_Primitive
   PUBLIC :: ComputeThermodynamicStates_Auxiliary
@@ -96,6 +99,11 @@ MODULE EquationOfStateModule
     MODULE PROCEDURE ComputeSoundSpeedFromPrimitive_Scalar
     MODULE PROCEDURE ComputeSoundSpeedFromPrimitive_Vector
   END INTERFACE ComputeSoundSpeedFromPrimitive
+
+  INTERFACE ComputePressureAndSoundSpeedFromPrimitive
+    MODULE PROCEDURE ComputePressureAndSoundSpeedFromPrimitive_Scalar
+    MODULE PROCEDURE ComputePressureAndSoundSpeedFromPrimitive_Vector
+  END INTERFACE ComputePressureAndSoundSpeedFromPrimitive
 
   INTERFACE ComputeAuxiliary_Fluid
     MODULE PROCEDURE ComputeAuxiliary_Fluid_Scalar
@@ -706,6 +714,57 @@ CONTAINS
 #endif
 
   END SUBROUTINE ComputeSoundSpeedFromPrimitive_Vector
+
+
+  ! --- ComputePressureAndSoundSpeedFromPrimitive ---
+
+
+  SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_Scalar &
+    ( D, Ev, Ne, Nm, P, Cs )
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(in)  :: D, Ev, Ne, Nm
+    REAL(DP), INTENT(out) :: P, Cs
+
+#ifdef MICROPHYSICS_WEAKLIB
+
+    CALL ComputePressureAndSoundSpeedFromPrimitive_TABLE &
+           ( D, Ev, Ne, Nm, P, Cs )
+
+#else
+
+    CALL ComputePressureAndSoundSpeedFromPrimitive_IDEAL &
+           ( D, Ev, Ne+Nm, P, Cs )
+
+#endif
+
+  END SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_Scalar
+
+
+  SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_Vector &
+    ( D, Ev, Ne, Nm, P, Cs )
+
+    REAL(DP), INTENT(in)  :: D(:), Ev(:), Ne(:), Nm(:)
+    REAL(DP), INTENT(out) :: P(:), Cs(:)
+
+#ifdef MICROPHYSICS_WEAKLIB
+
+    CALL ComputePressureAndSoundSpeedFromPrimitive_TABLE &
+           ( D, Ev, Ne, Nm, P, Cs )
+
+#else
+
+    CALL ComputePressureAndSoundSpeedFromPrimitive_IDEAL &
+           ( D, Ev, Ne+Nm, P, Cs )
+
+#endif
+
+  END SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_Vector
 
 
   ! --- ComputeAuxiliary_Fluid ---

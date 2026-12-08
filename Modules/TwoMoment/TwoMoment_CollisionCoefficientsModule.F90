@@ -30,7 +30,6 @@ MODULE TwoMoment_CollisionCoefficientsModule
     ComputeNeutronEffectiveMass_TABLE, ComputeProtonEffectiveMass_TABLE, &
     ComputeNeutronSelfEnergy_TABLE, ComputeProtonSelfEnergy_TABLE, &
     ComputeProtonMassFraction_TABLE, ComputeNeutronMassFraction_TABLE, &
-    ComputeTemperatureFromSpecificInternalEnergy_TABLE, &
     Eos_MinD, Min_D, Max_D, Min_T, Max_T, Min_Y, Max_Y
   USE OpacityModule_TABLE, ONLY: &
     ComputeNuclearCaptureSpectrum, EC_nE, &
@@ -46,9 +45,9 @@ MODULE TwoMoment_CollisionCoefficientsModule
   USE wlLeptonicOpacityTableModule, ONLY: &
     LookupMixedLeptonKernelGrid
   USE wlGeneralLeptonScatteringModuleThornadoInterface, ONLY: &
-    CalculateAllPhout, &
     CalculateGeneralLeptonKernels_L0, &
-    CalculateGeneralLeptonKernelPair_L0
+    CalculateGeneralLeptonKernelPair_L0, &
+    CalculateReverseFlavorKernelPair_L0
   USE wlEosConstantsModule, ONLY: &
     mmu
   USE wlSemiLeptonicOpacityModule2D, ONLY: &
@@ -71,10 +70,6 @@ MODULE TwoMoment_CollisionCoefficientsModule
     iStage_None, iStage_EOSRecovery, iStage_EvalCoefficients, &
     iReason_OK, iReason_InvalidInput, iReason_EOSRecovery, iReason_OutOfDomain, &
     iReason_Dnu0Failed, iReason_CoefficientsFailed
-  USE NeutrinoLeptonInteractionsModule, ONLY: &
-    iLFE_Nu_Forward, iLFE_Nu_Reverse, iLFE_Nub_Forward, iLFE_Nub_Reverse, &
-    iLFC_Nu_Forward, iLFC_Nu_Reverse, iLFC_Nub_Forward, iLFC_Nub_Reverse, &
-    iIMD_Nu_Forward, iIMD_Nub_Forward
 
   IMPLICIT NONE
   PRIVATE
@@ -504,8 +499,8 @@ CONTAINS
 
 
   SUBROUTINE ComputeCollisionStage_EOSAndDnu0_Point &
-    ( iX, D_In, Ye, Ym, V, Cap, SpecificEnergy, &
-      RecoverTemperature, NeedEquilibrium, NeedOpacityRates, BoundMuonCoefficients, &
+    ( iX, D_In, Ye, Ym, V, Cap, &
+      NeedEquilibrium, NeedOpacityRates, BoundMuonCoefficients, &
       ElectronActive, MuonActive, EmAbECIsoEnabled, SpectralEnabled, &
       HaveCachedState, LastT, LastYe, LastYm, LastYp, LastMuM, LastHaveMuM, &
       T_State, HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, &
@@ -515,23 +510,23 @@ CONTAINS
       ValuesReady, EquilibriumReady, RatesReady, ActualCoefficients, &
       TargetEvaluations, CoefficientEvaluations, NeedRatesOut, ReuseNonMuon, ReuseMuon, &
       Error, StageCode, ReasonCode )
-    ! Stage 1 of coefficient evaluation: recover T from SpecificEnergy (when needed),
-    ! check exact (T, Ye, Ym) and split (T, Ye, Ye+Ym) / MuM cache, evaluate limited
-    ! Fermi-Dirac equilibrium target, and precompute all required EOS chemical potentials
-    ! (MuE, MuM, MuN, MuP) once so downstream opacity kernels never re-query EOS.
+    ! Stage 1 of coefficient evaluation: check exact (T_State, Ye, Ym) and split
+    ! (T_State, Ye, Ye+Ym) / MuM cache, evaluate limited Fermi-Dirac equilibrium
+    ! target, and precompute all required EOS chemical potentials (MuE, MuM, MuN, MuP)
+    ! once so downstream opacity kernels never re-query EOS.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)    :: iX
-    REAL(DP), INTENT(in)    :: D_In, Ye, Ym, V(3), Cap, SpecificEnergy
-    LOGICAL,  INTENT(in)    :: RecoverTemperature, NeedEquilibrium, NeedOpacityRates
+    REAL(DP), INTENT(in)    :: D_In, Ye, Ym, V(3), Cap
+    LOGICAL,  INTENT(in)    :: NeedEquilibrium, NeedOpacityRates
     LOGICAL,  INTENT(in)    :: BoundMuonCoefficients, ElectronActive, MuonActive
     LOGICAL,  INTENT(in)    :: EmAbECIsoEnabled(4), SpectralEnabled(nCollisionProcesses)
     LOGICAL,  INTENT(in)    :: HaveCachedState, LastHaveMuM
     REAL(DP), INTENT(in)    :: LastT, LastYe, LastYm, LastYp, LastMuM
-    REAL(DP), INTENT(inout) :: T_State
+    REAL(DP), INTENT(in)    :: T_State
     LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
     REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonPairCapacity
     REAL(DP), INTENT(inout) :: kT, T_MeV, Log10T
@@ -567,15 +562,6 @@ CONTAINS
     ReasonCode   = iReason_InvalidInput
 
     IF ( .NOT. Collision_Initialized .OR. iX < 1 .OR. iX > Collision_nX_P ) RETURN
-
-    IF ( RecoverTemperature ) THEN
-      CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE( D, SpecificEnergy, Ye, Ym, T, T_State, Error )
-      IF ( Error /= 0 ) THEN
-        StageCode     = iStage_EOSRecovery
-        ReasonCode = iReason_EOSRecovery
-        RETURN
-      END IF
-    END IF
 
     PrevHaveRates = HaveCachedState .AND. EquilibriumReady .AND. RatesReady
     NeedEq        = NeedEquilibrium
@@ -649,9 +635,8 @@ CONTAINS
       ValuesReady = .TRUE.
     END IF
 
-    T_State    = T
     Error      = 0
-    StageCode     = iStage_None
+    StageCode  = iStage_None
     ReasonCode = iReason_OK
   END SUBROUTINE ComputeCollisionStage_EOSAndDnu0_Point
 
@@ -932,13 +917,14 @@ CONTAINS
   SUBROUTINE ComputeCollisionStage_ScatteringAndPairOpacities_Point &
     ( iX, D, T, Ye, Ym, CollectProcessSources, &
       SpectralEnabled, NumberWeights, Dnu_0, Vacancies, EquilibriumIsZero, &
-      kT, Log10T, HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, &
+      kT, Log10T, HaveMuE, HaveMuNP, MuE, MuN, MuP, &
       Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
       TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
       SigmaByProcess, Error )
     ! Stage 2a-ii: evaluate and assemble NNS, legacy NES, Pair, NuPair, and Brem
     ! opacities directly into TotalScatGain/Loss and TotalPairGain/Loss
     ! (and diagnostic per-process arrays only when CollectProcessSources=.TRUE.).
+    ! Consumes Stage-1 precomputed (MuE, MuN, MuP) with zero EOS chemical-potential queries.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -952,8 +938,8 @@ CONTAINS
     REAL(DP), INTENT(in)    :: Dnu_0(Collision_nE_G*Collision_nSpecies), Vacancies(Collision_nE_G*Collision_nSpecies)
     LOGICAL,  INTENT(in)    :: EquilibriumIsZero(Collision_nE_G*Collision_nSpecies)
     REAL(DP), INTENT(in)    :: kT, Log10T
-    LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
-    REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonPairCapacity
+    LOGICAL,  INTENT(in)    :: HaveMuE, HaveMuNP
+    REAL(DP), INTENT(in)    :: MuE, MuN, MuP
     REAL(DP), INTENT(inout) :: Sigma(Collision_nE_G*Collision_nSpecies)
     REAL(DP), INTENT(inout) :: ScatGain(Collision_nE_G,Collision_nE_G,Collision_nSpecies,nScatProcesses)
     REAL(DP), INTENT(inout) :: ScatLoss(Collision_nE_G,Collision_nE_G,Collision_nSpecies,nScatProcesses)
@@ -1004,8 +990,7 @@ CONTAINS
     ! 1. NNS
     IF ( SpectralEnabled(iProc_NNS) ) THEN
       CALL ComputeNNSKernels &
-        ( iX, D, T, Ye, Ym, Log10T, &
-          HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, Error )
+        ( iX, D, T, Ye, Ym, Log10T, HaveMuNP, MuN, MuP, Error )
       IF ( Error /= 0 ) RETURN
       KernelScale = GetCollisionKernelScale( iProc_NNS )
       CALL AssembleScatteringRates &
@@ -1022,9 +1007,7 @@ CONTAINS
     ! 2. Legacy NES aligned table
     IF ( SpectralEnabled(iProc_NES) .AND. .NOT. Collision_UseGeneralNES ) THEN
       CALL ComputeNESPairNuPairKernels &
-        ( iProc_NES, D, T, Ye, Ym, kT, Log10T, &
-          HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, &
-          Scratch_Kernel(:,:,:,iX), Error )
+        ( iProc_NES, kT, Log10T, HaveMuE, HaveMuNP, MuE, MuN, MuP, Scratch_Kernel(:,:,:,iX), Error )
       IF ( Error /= 0 ) RETURN
       KernelScale = GetCollisionKernelScale( iProc_NES )
       CALL AssembleScatteringRates &
@@ -1041,9 +1024,7 @@ CONTAINS
     ! 3. Pair
     IF ( SpectralEnabled(iProc_Pair) ) THEN
       CALL ComputeNESPairNuPairKernels &
-        ( iProc_Pair, D, T, Ye, Ym, kT, Log10T, &
-          HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, &
-          Scratch_Kernel(:,:,:,iX), Error )
+        ( iProc_Pair, kT, Log10T, HaveMuE, HaveMuNP, MuE, MuN, MuP, Scratch_Kernel(:,:,:,iX), Error )
       IF ( Error /= 0 ) RETURN
       CALL AssemblePairRates &
         ( iPair_Pair, .TRUE., CollectProcessSources, GetCollisionKernelScale(iProc_Pair), &
@@ -1056,9 +1037,7 @@ CONTAINS
     ! 4. NuPair
     IF ( SpectralEnabled(iProc_NuPair) ) THEN
       CALL ComputeNESPairNuPairKernels &
-        ( iProc_NuPair, D, T, Ye, Ym, kT, Log10T, &
-          HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, &
-          Scratch_Kernel(:,:,:,iX), Error )
+        ( iProc_NuPair, kT, Log10T, HaveMuE, HaveMuNP, MuE, MuN, MuP, Scratch_Kernel(:,:,:,iX), Error )
       IF ( Error /= 0 ) RETURN
       CALL AssemblePairRates &
         ( iPair_NuPair, .TRUE., CollectProcessSources, GetCollisionKernelScale(iProc_NuPair), &
@@ -1182,10 +1161,8 @@ CONTAINS
 
     REAL(DP) :: KernelUnitScale, MuE_MeV, MuM_MeV, ReverseKernel
     REAL(DP) :: ScatPair(6,2), LFE_Pair(2), LFC_Pair(2), IMD_Pair(2), IMD_TransPair(2)
-    REAL(DP) :: DirectPhi(iIMD_Nub_Forward,1)
     LOGICAL  :: LeptonEnabled(5), DirectEnabled(5), LFC_IsTransposed
-    LOGICAL  :: WantedDirect(iIMD_Nub_Forward)
-    INTEGER  :: nE_G, nSpecies, iChannel, iChiral, iFlavor, iWeakProcess, iES_1
+    INTEGER  :: nE_G, nSpecies, iChannel, iChiral, iFlavor, iES_1
 
     Error = 0
     LeptonEnabled(1)   = SpectralEnabled(iProc_NES) .AND. Collision_UseGeneralNES .AND. ( .NOT. ReuseNonMuon )
@@ -1236,17 +1213,9 @@ CONTAINS
         DO iChiral = 1, 2
           iES_1 = (iChiral - 1) * nE_G + iE1
           IF ( Dnu_0(iES_1) /= 0.0_DP ) CYCLE
-          IF ( iFlavor == 1 ) THEN
-            iWeakProcess = MERGE( iLFE_Nub_Reverse, iLFE_Nu_Reverse, iChiral == iNuE_Bar )
-          ELSE
-            iWeakProcess = MERGE( iLFC_Nub_Reverse, iLFC_Nu_Reverse, iChiral == iNuE_Bar )
-          END IF
-          WantedDirect               = .FALSE.
-          WantedDirect(iWeakProcess) = .TRUE.
-          CALL CalculateAllPhout( iE1, iE3, Collision_EnergyMeV(iE1), Collision_EnergyMeV(iE3), &
-                                  T_MeV, MuE_MeV, MuM_MeV, &
-                                  DirectPhi, 1, ProcessMask_Option=WantedDirect )
-          ReverseKernel = DirectPhi(iWeakProcess, 1) * KernelUnitScale
+          CALL CalculateReverseFlavorKernelPair_L0 &
+            ( iE1, iE3, Collision_EnergyMeV(iE1), Collision_EnergyMeV(iE3), &
+              T_MeV, MuE_MeV, MuM_MeV, iFlavor, iChiral, KernelUnitScale, ReverseKernel )
           IF ( .NOT. IsFiniteDP(ReverseKernel) .OR. ReverseKernel < 0.0_DP ) THEN
             Error = 4
             RETURN
@@ -1271,9 +1240,8 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: KernelUnitScale, MuE_MeV, MuM_MeV, ReverseKernel
-    REAL(DP) :: DirectPhi(iIMD_Nub_Forward,1)
-    LOGICAL  :: LeptonEnabled(5), DirectEnabled(5), WantedDirect(iIMD_Nub_Forward)
-    INTEGER  :: nE_G, nSpecies, iChannel, iS, iN_E, iE1, iE2, iChiral, iFlavor, iWeakProcess, iES_1
+    LOGICAL  :: LeptonEnabled(5), DirectEnabled(5)
+    INTEGER  :: nE_G, nSpecies, iChannel, iS, iN_E, iE1, iE2, iChiral, iFlavor, iES_1
 
     Error = 0
     LeptonEnabled(1)   = SpectralEnabled(iProc_NES) .AND. Collision_UseGeneralNES .AND. ( .NOT. ReuseNonMuon )
@@ -1314,21 +1282,13 @@ CONTAINS
       DO iFlavor = 1, 2
         IF ( .NOT. DirectEnabled(2 + iFlavor) ) CYCLE
         DO iChiral = 1, 2
-          IF ( iFlavor == 1 ) THEN
-            iWeakProcess = MERGE( iLFE_Nub_Reverse, iLFE_Nu_Reverse, iChiral == iNuE_Bar )
-          ELSE
-            iWeakProcess = MERGE( iLFC_Nub_Reverse, iLFC_Nu_Reverse, iChiral == iNuE_Bar )
-          END IF
           DO iE1 = 1, nE_G
             iES_1 = (iChiral - 1) * nE_G + iE1
             IF ( Dnu_0(iES_1) /= 0.0_DP ) CYCLE
-            WantedDirect               = .FALSE.
-            WantedDirect(iWeakProcess) = .TRUE.
             DO iE2 = 1, nE_G
-              CALL CalculateAllPhout( iE1, iE2, Collision_EnergyMeV(iE1), Collision_EnergyMeV(iE2), &
-                                      T_MeV, MuE_MeV, MuM_MeV, &
-                                      DirectPhi, 1, ProcessMask_Option=WantedDirect )
-              ReverseKernel = DirectPhi(iWeakProcess, 1) * KernelUnitScale
+              CALL CalculateReverseFlavorKernelPair_L0 &
+                ( iE1, iE2, Collision_EnergyMeV(iE1), Collision_EnergyMeV(iE2), &
+                  T_MeV, MuE_MeV, MuM_MeV, iFlavor, iChiral, KernelUnitScale, ReverseKernel )
               IF ( .NOT. IsFiniteDP(ReverseKernel) .OR. ReverseKernel < 0.0_DP ) THEN
                 Error = 4
                 RETURN
@@ -2023,30 +1983,30 @@ CONTAINS
 
 
   SUBROUTINE ComputeNESPairNuPairKernels &
-    ( Process, D, T, Ye, Ym, kT, Log10T, &
-      HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, Kernel, Error )
-    ! Evaluate aligned table kernels for legacy NES (2), Pair (3), or NuPair (4).
+    ( Process, kT, Log10T, HaveMuE, HaveMuNP, MuE, MuN, MuP, Kernel, Error )
+    ! Evaluate aligned table kernels for legacy NES (2), Pair (3), or NuPair (4)
+    ! using Stage-1 precomputed chemical potentials (zero EOS calls).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)    :: Process
-    REAL(DP), INTENT(in)    :: D, T, Ye, Ym, kT, Log10T
-    LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
-    REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonPairCapacity
-    REAL(DP), INTENT(out)   :: Kernel(Collision_nE_G,Collision_nE_G,2)
-    INTEGER,  INTENT(out)   :: Error
+    INTEGER,  INTENT(in)  :: Process
+    REAL(DP), INTENT(in)  :: kT, Log10T
+    LOGICAL,  INTENT(in)  :: HaveMuE, HaveMuNP
+    REAL(DP), INTENT(in)  :: MuE, MuN, MuP
+    REAL(DP), INTENT(out) :: Kernel(Collision_nE_G,Collision_nE_G,2)
+    INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: Chemical, Coordinate(2)
     INTEGER  :: iComponent, iTable
     LOGICAL  :: SwapComponents
 
     Kernel = 0.0_DP
-    CALL EnsureChemicalPotentials &
-      ( D, T, Ye, Ym, .TRUE., .FALSE., Process == iProc_NuPair, &
-        HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, Error )
-    IF ( Error /= 0 ) RETURN
+    IF ( .NOT. HaveMuE .OR. ( Process == iProc_NuPair .AND. .NOT. HaveMuNP ) ) THEN
+      Error = 1
+      RETURN
+    END IF
 
     Chemical = MuE
     IF ( Process == iProc_NuPair ) Chemical = MuE + MuP - MuN
@@ -2070,19 +2030,19 @@ CONTAINS
 
 
   SUBROUTINE ComputeNNSKernels &
-    ( iX, D, T, Ye, Ym, Log10T, &
-      HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, Error )
-    ! Assemble neutron and proton NNS kernels with weak-magnetism and many-body corrections.
+    ( iX, D, T, Ye, Ym, Log10T, HaveMuNP, MuN, MuP, Error )
+    ! Assemble neutron and proton NNS kernels with weak-magnetism and many-body corrections
+    ! using Stage-1 precomputed (MuN, MuP) with zero EOS calls.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)    :: iX
-    REAL(DP), INTENT(in)    :: D, T, Ye, Ym, Log10T
-    LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
-    REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonPairCapacity
-    INTEGER,  INTENT(out)   :: Error
+    INTEGER,  INTENT(in)  :: iX
+    REAL(DP), INTENT(in)  :: D, T, Ye, Ym, Log10T
+    LOGICAL,  INTENT(in)  :: HaveMuNP
+    REAL(DP), INTENT(in)  :: MuN, MuP
+    INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: Coordinate(2), Response, WM1, WM2, Val
     INTEGER  :: nE_G, iNucleon, iE1, iE2, TableComp
@@ -2101,10 +2061,10 @@ CONTAINS
       END IF
     END IF
 
-    CALL EnsureChemicalPotentials &
-      ( D, T, Ye, Ym, .FALSE., .FALSE., .TRUE., &
-        HaveMuE, HaveMuM, HaveMuNP, MuE, MuM, MuN, MuP, MuonPairCapacity, Error )
-    IF ( Error /= 0 ) RETURN
+    IF ( .NOT. HaveMuNP ) THEN
+      Error = 1
+      RETURN
+    END IF
 
     Response = 1.0_DP
     IF ( Collision_NNSManyBody ) THEN

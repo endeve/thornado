@@ -15,6 +15,7 @@ MODULE EquationOfStateModule_IDEAL
   PUBLIC :: ComputePressureFromPrimitive_IDEAL
   PUBLIC :: ComputePressureFromSpecificInternalEnergy_IDEAL
   PUBLIC :: ComputeSoundSpeedFromPrimitive_IDEAL
+  PUBLIC :: ComputePressureAndSoundSpeedFromPrimitive_IDEAL
   PUBLIC :: ComputeAuxiliary_Fluid_IDEAL
 
   INTERFACE ComputePressureFromPrimitive_IDEAL
@@ -36,6 +37,11 @@ MODULE EquationOfStateModule_IDEAL
     MODULE PROCEDURE ComputeSoundSpeedFromPrimitive_IDEAL_Scalar
     MODULE PROCEDURE ComputeSoundSpeedFromPrimitive_IDEAL_Vector
   END INTERFACE ComputeSoundSpeedFromPrimitive_IDEAL
+
+  INTERFACE ComputePressureAndSoundSpeedFromPrimitive_IDEAL
+    MODULE PROCEDURE ComputePressureAndSoundSpeedFromPrimitive_IDEAL_Scalar
+    MODULE PROCEDURE ComputePressureAndSoundSpeedFromPrimitive_IDEAL_Vector
+  END INTERFACE ComputePressureAndSoundSpeedFromPrimitive_IDEAL
 
   INTERFACE ComputeAuxiliary_Fluid_IDEAL
     MODULE PROCEDURE ComputeAuxiliary_Fluid_IDEAL_Scalar
@@ -234,6 +240,36 @@ CONTAINS
   END SUBROUTINE ComputeSoundSpeedFromPrimitive_IDEAL_Vector
 
 #endif
+
+  SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_IDEAL_Scalar &
+    ( D, Ev, Ne, P, Cs )
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(in)  :: D, Ev, Ne
+    REAL(DP), INTENT(out) :: P, Cs
+
+    CALL ComputePressureFromPrimitive_IDEAL_Scalar( D, Ev, Ne, P )
+    CALL ComputeSoundSpeedFromPrimitive_IDEAL_Scalar( D, Ev, Ne, Cs )
+
+  END SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_IDEAL_Scalar
+
+
+  SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_IDEAL_Vector &
+    ( D, Ev, Ne, P, Cs )
+
+    REAL(DP), INTENT(in)  :: D(:), Ev(:), Ne(:)
+    REAL(DP), INTENT(out) :: P(:), Cs(:)
+
+    CALL ComputePressureFromPrimitive_IDEAL_Vector( D, Ev, Ne, P )
+    CALL ComputeSoundSpeedFromPrimitive_IDEAL_Vector( D, Ev, Ne, Cs )
+
+  END SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_IDEAL_Vector
+
 
   SUBROUTINE ComputeAuxiliary_Fluid_IDEAL_Scalar &
     ( D, Ev, Ne, P, T, Y, S, Em, Gm, Cs )

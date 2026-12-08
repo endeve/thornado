@@ -41,8 +41,8 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
     iProc_NNS, iProc_NES, iProc_Pair, iProc_NuPair, iProc_Brem, iProc_NMS, &
     iProc_LFE, iProc_LFC, iProc_IMD, &
     nFlavProcesses, FlavorProcessIDOf, iFlav_IMD, &
-    iStage_None, iStage_Init, iStage_EvalCoefficients, iStage_BalancedStage, &
-    iReason_None, iReason_OK, iReason_InvalidInput, iReason_IncomingRecovery, &
+    iStage_None, iStage_Init, iStage_EvalCoefficients, iStage_BalancedStage, iStage_EOSRecovery, &
+    iReason_None, iReason_OK, iReason_InvalidInput, iReason_IncomingRecovery, iReason_EOSRecovery, &
     iReason_InitialResidual, iReason_InitialAccept, iReason_MapFailed, &
     iReason_RestrictFailed, iReason_AndersonFailed, iReason_BudgetExhausted, &
     iReason_PrimitiveRecovery, iReason_ZeroAdvance, iReason_LeptonInvert, &
@@ -1235,8 +1235,8 @@ CONTAINS
             CollectProcessSources, Balanced_Enabled(:,iX), Balanced_NumberWeight(:,iX), &
             Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_EquilibriumIsZero(:,iX), &
             Balanced_kT(iX), Balanced_Log10T(iX), &
-            Balanced_HaveMuE(iX), Balanced_HaveMuM(iX), Balanced_HaveMuNP(iX), &
-            Balanced_MuE(iX), Balanced_MuM(iX), Balanced_MuN(iX), Balanced_MuP(iX), Balanced_MuonPairCapacity(iX), &
+            Balanced_HaveMuE(iX), Balanced_HaveMuNP(iX), &
+            Balanced_MuE(iX), Balanced_MuN(iX), Balanced_MuP(iX), &
             Balanced_Sigma(:,iX), &
             Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
             Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
@@ -1557,8 +1557,8 @@ CONTAINS
               CollectProcessSources, Balanced_Enabled(:,iX), Balanced_NumberWeight(:,iX), &
               Balanced_Dnu_0(:,iX), Balanced_Vacancy(:,iX), Balanced_EquilibriumIsZero(:,iX), &
               Balanced_kT(iX), Balanced_Log10T(iX), &
-              Balanced_HaveMuE(iX), Balanced_HaveMuM(iX), Balanced_HaveMuNP(iX), &
-              Balanced_MuE(iX), Balanced_MuM(iX), Balanced_MuN(iX), Balanced_MuP(iX), Balanced_MuonPairCapacity(iX), &
+              Balanced_HaveMuE(iX), Balanced_HaveMuNP(iX), &
+              Balanced_MuE(iX), Balanced_MuN(iX), Balanced_MuP(iX), &
               Balanced_Sigma(:,iX), &
               Balanced_ScatGain(:,:,:,:,iDiagnosticPoint), Balanced_ScatLoss(:,:,:,:,iDiagnosticPoint), &
               Balanced_PairGain(:,:,:,:,iDiagnosticPoint), Balanced_PairLoss(:,:,:,:,iDiagnosticPoint), &
@@ -1952,18 +1952,19 @@ CONTAINS
     INTEGER,  INTENT(out) :: nNeedEval
 
     INTEGER :: iX, RecIters, Error, EvalOp, EvalReason
-    LOGICAL :: RecoverT, NeedEq, NeedRates, NeedRatesOut
+    LOGICAL :: NeedTempInversion, NeedEq, NeedRates, NeedRatesOut
+    REAL(DP) :: TempGuess
 
     nNeedEval = 0
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( RecIters, Error, EvalOp, EvalReason, RecoverT, NeedEq, NeedRates, NeedRatesOut ) &
+    !$OMP PRIVATE( RecIters, Error, EvalOp, EvalReason, NeedTempInversion, NeedEq, NeedRates, NeedRatesOut, TempGuess ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
     !$OMP               Yp_Min, Yp_Max, V_Max, MaxCoefficientEvaluations, MaxRecoveryIterations ) &
     !$OMP REDUCTION( +: nNeedEval )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( RecIters, Error, EvalOp, EvalReason, RecoverT, NeedEq, NeedRates, NeedRatesOut ) &
+    !$ACC PRIVATE( RecIters, Error, EvalOp, EvalReason, NeedTempInversion, NeedEq, NeedRates, NeedRatesOut, TempGuess ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
     !$ACC               Yp_Min, Yp_Max, V_Max, MaxCoefficientEvaluations, MaxRecoveryIterations ) &
     !$ACC REDUCTION( +: nNeedEval )
@@ -1977,31 +1978,51 @@ CONTAINS
       Balanced_NeedEvaluation(iX) = 0
       Balanced_StageError(iX)     = 0
 
+      NeedTempInversion = .FALSE.
+      TempGuess         = Balanced_PhysicalT(iX)
       IF ( Balanced_InitialEvaluation(iX) ) THEN
         Balanced_ConservedChange(:,:,iX) = Zero
+        NeedTempInversion                = ( Balanced_PhysicalE(iX) /= Balanced_E_In(iX) )
       ELSE IF ( .NOT. Balanced_HasGuessT(iX) ) THEN
         CALL RecoverPrimitiveState &
           ( iX, nE_G, nSpecies, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
             Balanced_E_In(iX), Balanced_V_In(:,iX), &
             Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, .FALSE., &
-            Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
+            Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
             Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), RecIters, Error )
         IF ( Error /= 0 ) THEN
           Balanced_StatusCode(iX)  = Error
-          Balanced_StageCode(iX)      = iStage_BalancedStage
+          Balanced_StageCode(iX)   = iStage_BalancedStage
           Balanced_ReasonCode(iX)  = iReason_PrimitiveRecovery
           Balanced_PointStatus(iX) = -1
           CYCLE
+        END IF
+        NeedTempInversion = .TRUE.
+      ELSE
+        Balanced_PhysicalT(iX) = Balanced_GuessT(iX)
+      END IF
+
+      ! Single temperature inversion site for Kernel 1 (shared by initial energy-defect
+      ! adjustment and non-guess primitive recovery).
+      IF ( NeedTempInversion ) THEN
+        CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
+          ( Balanced_D_In(iX), Balanced_PhysicalE(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), &
+            Balanced_PhysicalT(iX), TempGuess, Error )
+        IF ( Error /= 0 ) THEN
+          Balanced_StatusCode(iX)  = Error
+          Balanced_StageCode(iX)   = MERGE( iStage_EOSRecovery, iStage_BalancedStage, Balanced_InitialEvaluation(iX) )
+          Balanced_ReasonCode(iX)  = MERGE( iReason_EOSRecovery, iReason_PrimitiveRecovery, Balanced_InitialEvaluation(iX) )
+          Balanced_PointStatus(iX) = -1
+          CYCLE
+        END IF
+        IF ( .NOT. Balanced_InitialEvaluation(iX) ) THEN
+          Balanced_State(Balanced_MomentumOffset+1:Balanced_nVariables, iX) = Balanced_MatterTransfer(4:6, iX)
         END IF
       END IF
 
       NeedEq    = .TRUE.
       NeedRates = .TRUE.
-      RecoverT  = ( .NOT. Balanced_InitialEvaluation(iX) ) .AND. ( .NOT. Balanced_HasGuessT(iX) )
-      IF ( Balanced_InitialEvaluation(iX) ) RecoverT = ( Balanced_PhysicalE(iX) /= Balanced_E_In(iX) )
-      IF ( Balanced_HasGuessT(iX) ) Balanced_PhysicalT(iX) = Balanced_GuessT(iX)
-
-      IF ( Balanced_HaveCoefficientState(iX) .AND. .NOT. RecoverT ) THEN
+      IF ( Balanced_HaveCoefficientState(iX) ) THEN
         IF ( Balanced_PhysicalT(iX) == Balanced_LastCoefficientT(iX) &
              .AND. Balanced_PhysicalYe(iX) == Balanced_LastCoefficientYe(iX) &
              .AND. Balanced_PhysicalYm(iX) == Balanced_LastCoefficientYm(iX) ) THEN
@@ -2020,7 +2041,7 @@ CONTAINS
 
       CALL ComputeCollisionStage_EOSAndDnu0_Point &
         ( iX, Balanced_D_In(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
-          Cap, Balanced_PhysicalE(iX), RecoverT, NeedEq, NeedRates, Balanced_BoundMuon(iX), &
+          Cap, NeedEq, NeedRates, Balanced_BoundMuon(iX), &
           Balanced_ActiveMatter(1,iX), Balanced_ActiveMatter(2,iX), &
           Balanced_EmAbECIso(:,iX), Balanced_Enabled(:,iX), &
           Balanced_HaveCoefficientState(iX), Balanced_LastCoefficientT(iX), Balanced_LastCoefficientYe(iX), &
@@ -4411,16 +4432,27 @@ CONTAINS
               IF ( .NOT. ConsPass ) Error = 2
             END IF
             IF ( Error == 0 ) THEN
+              TempGuess = Balanced_PhysicalT(iX)
               CALL RecoverPrimitiveState &
                 ( iX, nE_G, nSpecies, Cap, Balanced_D_In(iX), Balanced_Ye_In(iX), Balanced_Ym_In(iX), &
                   Balanced_E_In(iX), Balanced_V_In(:,iX), &
                   Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
                   ( UseFixedPointMap .AND. StepFrac == One ), &
-                  Balanced_PhysicalT(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
+                  Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), Balanced_PhysicalV(:,iX), &
                   Balanced_PhysicalE(iX), Balanced_MatterTransfer(:,iX), Balanced_CandidateLimitingMoments(:,iX), &
                   RecIters, Error )
               Balanced_WorkCounts(iWork_RecoverySteps,iX) = Balanced_WorkCounts(iWork_RecoverySteps,iX) + RecIters
-              RecT                                        = Balanced_PhysicalT(iX)
+              IF ( Error == 0 ) THEN
+                CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
+                  ( Balanced_D_In(iX), Balanced_PhysicalE(iX), Balanced_PhysicalYe(iX), Balanced_PhysicalYm(iX), &
+                    Balanced_PhysicalT(iX), TempGuess, Error )
+                IF ( Error == 0 ) THEN
+                  Balanced_State(Balanced_MomentumOffset+1:Balanced_nVariables, iX) = Balanced_MatterTransfer(4:6, iX)
+                END IF
+              ELSE
+                Balanced_PhysicalT(iX) = Zero
+              END IF
+              RecT = Balanced_PhysicalT(iX)
             END IF
 
             IF ( RestrictOnce ) THEN
@@ -4537,10 +4569,12 @@ CONTAINS
   SUBROUTINE RecoverPrimitiveState &
     ( iX, nE_G, nSpecies, Cap, D_In, Ye_In, Ym_In, E_In, V_In, &
       Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, UseProposalHint, &
-      PhysT, PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandidateLimitingMoments, LastRecoverySteps, Error )
-    ! Recover primitive radiation and matter state from Balanced_State(:,iX) via original
-    ! Anderson C2P, exact finite momentum-balance projection on active velocity components,
-    ! exact finite energy conservation, and EOS temperature inversion (sec:couplednative).
+      PhysYe, PhysYm, PhysV, PhysE, MatterTransfer, CandidateLimitingMoments, LastRecoverySteps, Error )
+    ! Recover primitive radiation and matter state (Ye, Ym, V, E) from Balanced_State(:,iX)
+    ! via original Anderson C2P, exact finite momentum-balance projection on active velocity
+    ! components, and exact finite energy conservation (sec:couplednative). Temperature
+    ! inversion T(D_In, PhysE, PhysYe, PhysYm) is owned by the caller so each stage has a
+    ! single EOS inversion site.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -4550,13 +4584,12 @@ CONTAINS
     REAL(DP), INTENT(in)    :: Cap, D_In, Ye_In, Ym_In, E_In, V_In(3)
     REAL(DP), INTENT(in)    :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
     LOGICAL,  INTENT(in)    :: UseProposalHint
-    REAL(DP), INTENT(inout) :: PhysT
     REAL(DP), INTENT(out)   :: PhysYe, PhysYm, PhysV(3), PhysE, MatterTransfer(6), CandidateLimitingMoments(7)
     INTEGER,  INTENT(out)   :: LastRecoverySteps, Error
 
     INTEGER  :: iES, iFP0, iS, iFamily, nES, NodeIters, NodeErr, iPass, iPolish, iC, MomTest, MomErr
     LOGICAL  :: NeedMomBalance
-    REAL(DP) :: T_Guess, FamilyChangeLoc(2), MomChg(3)
+    REAL(DP) :: FamilyChangeLoc(2), MomChg(3)
     REAL(DP) :: ConservedCandidate(4), Beta(3), BetaNorm, FluxNorm, CapFrac, EnergyChg, CompSum, ChargeSign
     REAL(DP) :: PBefore(3,3), PLoss(3,3), PrimitiveLoss(4), LimitedExchange(4), PrimitiveGuess(4)
     REAL(DP) :: IntMom(3), MomInv(3), MomRes(3), dMom(3), ExchMom(3), RadDensSum, PrimChgD, MomPass1(3)
@@ -4581,12 +4614,10 @@ CONTAINS
     MomChg(1)          = Balanced_State(Balanced_MomentumOffset + 1, iX)
     MomChg(2)          = Balanced_State(Balanced_MomentumOffset + 2, iX)
     MomChg(3)          = Balanced_State(Balanced_MomentumOffset + 3, iX)
-    T_Guess            = PhysT
 
     Error                                      = 1
     LastRecoverySteps                          = 0
     MatterTransfer                             = Zero
-    PhysT                                      = Zero
     PhysYe                                     = Zero
     PhysYm                                     = Zero
     PhysV                                      = Zero
@@ -4743,11 +4774,7 @@ CONTAINS
 
     PhysE = E_In - MatterTransfer(3) &
       + DOT_PRODUCT( V_In, MomChg ) - Half * DOT_PRODUCT( MomChg, MomChg )
-    CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
-      ( D_In, PhysE, PhysYe, PhysYm, PhysT, T_Guess, Error )
-    IF ( Error == 0 ) THEN
-      Balanced_State(Balanced_MomentumOffset+1:Balanced_nVariables, iX) = MomChg
-    END IF
+    Error = 0
   END SUBROUTINE RecoverPrimitiveState
 
 

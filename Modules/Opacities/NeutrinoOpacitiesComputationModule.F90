@@ -4,7 +4,7 @@
 
 MODULE NeutrinoOpacitiesComputationModule
 
-  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: ERROR_UNIT
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: ERROR_UNIT, INT64
   USE mpi, ONLY: MPI_COMM_WORLD, MPI_ABORT
 
   USE DiscreteEquilibriumModule, ONLY: LimitEquilibriumValues
@@ -294,6 +294,48 @@ CONTAINS
     Factor = (A/(One-A))*(B/(One-B))
   END FUNCTION DiscretePairBalance
 
+  PURE SUBROUTINE SplitNonzeroBinary( X, Mantissa, BinaryExponent )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Decompose a nonzero finite IEEE-754 binary64 value X into
+    ! X = Mantissa * 2**BinaryExponent with 0.5 <= ABS(Mantissa) < 1.0,
+    ! matching Fortran FRACTION(X) and EXPONENT(X) bit-for-bit without
+    ! lowering to host-only runtime symbols (_FRACTION / _EXPONENT_8) on GPU.
+    REAL(DP), INTENT(in)  :: X
+    REAL(DP), INTENT(out) :: Mantissa
+    INTEGER,  INTENT(out) :: BinaryExponent
+
+    ! IEEE-754 binary64 layout: 52-bit significand and 11-bit biased exponent
+    ! (bias 1023; biased exponent 1022 places Mantissa in [0.5, 1.0)).
+    INTEGER(INT64), PARAMETER :: SignificandMask   = 4503599627370495_INT64    ! 2**52 - 1
+    INTEGER(INT64), PARAMETER :: HalfExponentBits  = 4602678819172646912_INT64 ! 1022 * 2**52
+    INTEGER(INT64), PARAMETER :: ExponentFieldMask = 2047_INT64                ! 2**11 - 1
+    INTEGER,        PARAMETER :: HalfExponentBias  = 1022
+    INTEGER,        PARAMETER :: SubnormalShift    = 54
+    REAL(DP),       PARAMETER :: TwoPow54          = 18014398509481984.0_DP    ! 2**54
+
+    INTEGER(INT64) :: Bits, RawExponent
+    REAL(DP)       :: AbsX, Scaled
+
+    AbsX        = ABS( X )
+    Bits        = TRANSFER( AbsX, 0_INT64 )
+    RawExponent = IAND( ISHFT( Bits, -52 ), ExponentFieldMask )
+    IF( RawExponent == 0_INT64 )THEN
+      Scaled         = AbsX * TwoPow54
+      Bits           = TRANSFER( Scaled, 0_INT64 )
+      RawExponent    = IAND( ISHFT( Bits, -52 ), ExponentFieldMask )
+      BinaryExponent = INT( RawExponent ) - HalfExponentBias - SubnormalShift
+    ELSE
+      BinaryExponent = INT( RawExponent ) - HalfExponentBias
+    END IF
+    Mantissa = TRANSFER( IOR( IAND( Bits, SignificandMask ), HalfExponentBits ), Zero )
+    IF( X < Zero ) Mantissa = -Mantissa
+  END SUBROUTINE SplitNonzeroBinary
+
+
   PURE SUBROUTINE BalanceDiscreteScattering( Forward, Reverse, A, B )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -303,7 +345,9 @@ CONTAINS
     REAL(DP), INTENT(inout) :: Forward, Reverse
     REAL(DP), INTENT(in) :: A, B
     REAL(DP) :: VacancyA, VacancyB, Mantissa
+    REAL(DP) :: MantForward, MantA, MantB, MantVacancyA, MantVacancyB
     INTEGER :: BinaryExponent
+    INTEGER :: ExpForward, ExpA, ExpB, ExpVacancyA, ExpVacancyB
     ! Forward consumes A and produces B; preserve its physical normalization.
     IF( A == Zero .AND. B == Zero ) RETURN
     IF( A == Zero .AND. B > Zero )THEN
@@ -315,10 +359,15 @@ CONTAINS
     ELSE IF( A > Zero .AND. A < One .AND. B > Zero .AND. B < One )THEN
       VacancyA = One - A
       VacancyB = One - B
-      Mantissa = FRACTION(Forward)*FRACTION(A)*FRACTION(VacancyB) &
-                   / ( FRACTION(B)*FRACTION(VacancyA) )
-      BinaryExponent = EXPONENT(Forward)+EXPONENT(A)+EXPONENT(VacancyB) &
-                         -EXPONENT(B)-EXPONENT(VacancyA)
+      CALL SplitNonzeroBinary( Forward,  MantForward,  ExpForward  )
+      CALL SplitNonzeroBinary( A,        MantA,        ExpA        )
+      CALL SplitNonzeroBinary( VacancyB, MantVacancyB, ExpVacancyB )
+      CALL SplitNonzeroBinary( B,        MantB,        ExpB        )
+      CALL SplitNonzeroBinary( VacancyA, MantVacancyA, ExpVacancyA )
+      Mantissa = MantForward * MantA * MantVacancyB &
+                   / ( MantB * MantVacancyA )
+      BinaryExponent = ExpForward + ExpA + ExpVacancyB &
+                         - ExpB - ExpVacancyA
       Reverse = SCALE(Mantissa,BinaryExponent)
     ELSE
       Reverse = Forward*DiscreteScatteringBalance(B,A)

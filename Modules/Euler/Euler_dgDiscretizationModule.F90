@@ -100,7 +100,7 @@ MODULE Euler_dgDiscretizationModule
     DetectShocks_Euler
   USE EquationOfStateModule, ONLY: &
     ComputePressureFromPrimitive, &
-    ComputeSoundSpeedFromPrimitive
+    ComputePressureAndSoundSpeedFromPrimitive
   USE TimersModule_Euler,  ONLY: &
     TimersStart_Euler, &
     TimersStop_Euler, &
@@ -833,11 +833,8 @@ CONTAINS
 
       ! --- Left state ---
 
-      CALL ComputePressureFromPrimitive &
-             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), P_L  )
-
-      CALL ComputeSoundSpeedFromPrimitive &
-             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), Cs_L )
+      CALL ComputePressureAndSoundSpeedFromPrimitive &
+             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), P_L, Cs_L )
 
       EigVals_L &
         = Eigenvalues_Euler &
@@ -871,11 +868,8 @@ CONTAINS
 
       ! --- Right state ---
 
-      CALL ComputePressureFromPrimitive &
-             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), P_R  )
-
-      CALL ComputeSoundSpeedFromPrimitive &
-             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), Cs_R )
+      CALL ComputePressureAndSoundSpeedFromPrimitive &
+             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), P_R, Cs_R )
 
       EigVals_R &
         = Eigenvalues_Euler &
@@ -1592,11 +1586,8 @@ CONTAINS
 
       ! --- Left state ---
 
-      CALL ComputePressureFromPrimitive &
-             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), P_L  )
-
-      CALL ComputeSoundSpeedFromPrimitive &
-             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), Cs_L )
+      CALL ComputePressureAndSoundSpeedFromPrimitive &
+             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), P_L, Cs_L )
 
       EigVals_L &
         = Eigenvalues_Euler &
@@ -1630,11 +1621,8 @@ CONTAINS
 
       ! --- Right state ---
 
-      CALL ComputePressureFromPrimitive &
-             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), P_R  )
-
-      CALL ComputeSoundSpeedFromPrimitive &
-             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), Cs_R )
+      CALL ComputePressureAndSoundSpeedFromPrimitive &
+             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), P_R, Cs_R )
 
       EigVals_R &
         = Eigenvalues_Euler &
@@ -2349,11 +2337,8 @@ CONTAINS
 
       ! --- Left state ---
 
-      CALL ComputePressureFromPrimitive &
-             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), P_L  )
-
-      CALL ComputeSoundSpeedFromPrimitive &
-             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), Cs_L )
+      CALL ComputePressureAndSoundSpeedFromPrimitive &
+             ( pD_L(iNX_X), pE_L(iNX_X), pNe_L(iNX_X), pNm_L(iNX_X), P_L, Cs_L )
 
       EigVals_L &
         = Eigenvalues_Euler &
@@ -2387,11 +2372,8 @@ CONTAINS
 
       ! --- Right state ---
 
-      CALL ComputePressureFromPrimitive &
-             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), P_R  )
-
-      CALL ComputeSoundSpeedFromPrimitive &
-             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), Cs_R )
+      CALL ComputePressureAndSoundSpeedFromPrimitive &
+             ( pD_R(iNX_X), pE_R(iNX_X), pNe_R(iNX_X), pNm_R(iNX_X), P_R, Cs_R )
 
       EigVals_R &
         = Eigenvalues_Euler &

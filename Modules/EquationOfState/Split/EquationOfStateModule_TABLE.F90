@@ -50,7 +50,8 @@ MODULE EquationOfStateModule_TABLE
   USE wlHelmIOModuleHDF, ONLY: &
     ReadHelmholtzTableHDF
   USE wlEOSComponentsThermodynamicsModule, ONLY: &
-    ComputeTotalEPS_CS
+    ComputeTotalEPS_CS, &
+    CombinedEOSPlaneCacheType
   USE wlSoundSpeedModule, ONLY: &
     CalculateSoundSpeed_Combined, &
     CalculateSoundSpeed_Separate
@@ -127,6 +128,7 @@ MODULE EquationOfStateModule_TABLE
   PUBLIC :: ComputePressureFromPrimitive_TABLE
   PUBLIC :: ComputePressureFromSpecificInternalEnergy_TABLE
   PUBLIC :: ComputeSoundSpeedFromPrimitive_TABLE
+  PUBLIC :: ComputePressureAndSoundSpeedFromPrimitive_TABLE
   PUBLIC :: ComputeAuxiliary_Fluid_TABLE
   PUBLIC :: ComputePressure_TABLE
   PUBLIC :: ComputeSpecificInternalEnergy_TABLE
@@ -181,6 +183,11 @@ MODULE EquationOfStateModule_TABLE
     MODULE PROCEDURE ComputeSoundSpeedFromPrimitive_TABLE_Scalar
     MODULE PROCEDURE ComputeSoundSpeedFromPrimitive_TABLE_Vector
   END INTERFACE ComputeSoundSpeedFromPrimitive_TABLE
+
+  INTERFACE ComputePressureAndSoundSpeedFromPrimitive_TABLE
+    MODULE PROCEDURE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar
+    MODULE PROCEDURE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Vector
+  END INTERFACE ComputePressureAndSoundSpeedFromPrimitive_TABLE
 
   INTERFACE ComputeThermodynamicStates_Primitive_TABLE
     MODULE PROCEDURE ComputeThermodynamicStates_Primitive_TABLE_Scalar
@@ -1428,21 +1435,46 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D, Ev, Ne, Nm
     REAL(DP), INTENT(out) :: P
 
-    REAL(DP) :: Em, T, Ye, Ym
+    REAL(DP) :: Em, Ye, Ym
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
+    REAL(DP) :: T
+#elif defined(MICROPHYSICS_WEAKLIB)
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, E_Out, P_P, S_Out
+    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
+#endif
 
     Em = Ev / D              ! --- Internal Energy per Mass
     Ye = Ne / D * BaryonMass ! --- Electron Fraction
     Ym = Nm / D * BaryonMass ! --- Muon Fraction
 
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
            ( D, Em, Ye, Ym, T )
 
-#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     CALL ComputePressure_TABLE_Scalar &
            ( D, T, Ye, Ym, P )
+#elif defined(MICROPHYSICS_WEAKLIB)
+    D_P  = D  / UnitD
+    E_P  = Em / UnitE
+    Ye_P = Ye / UnitY
+    Ym_P = Ym / UnitY
+
+    IF( D_P >= Eos_MinD )THEN
+      CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
+             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
+               T_P, HelmTableElectrons, HelmTableMuons, &
+               PlaneCache_Option = PlaneCache )
+      CALL ComputeTotalEPS_CS &
+             ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
+               E_T, P_T, S_T, OS_E, OS_P, OS_S, &
+               HelmTableElectrons, HelmTableMuons, &
+               E_Out, P_P, S_Out, PlaneCache_Option = PlaneCache )
+      P = P_P * UnitP
+    ELSE
+      P = Zero
+    END IF
 #else
-    CALL ComputeDependentVariableTotal_TABLE_Scalar &
-           ( D, T, Ye, Ym, P, P_T, OS_P, UnitP, 1, 0, 0 )
+    P = Zero
 #endif
 
   END SUBROUTINE ComputePressureFromPrimitive_TABLE_Scalar
@@ -1478,10 +1510,12 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D, Em, Ye, Ym
     REAL(DP), INTENT(out) :: P
 
-    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, T
-
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
-  REAL(DP) :: P_LeptPhot, E_LeptPhot, S_LeptPhot
+    REAL(DP) :: T, P_LeptPhot, E_LeptPhot, S_LeptPhot
+#elif defined(MICROPHYSICS_WEAKLIB)
+    REAL(DP) :: E_Out, P_P, S_Out
+    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
 #endif
 
 #ifdef MICROPHYSICS_WEAKLIB
@@ -1491,34 +1525,41 @@ CONTAINS
     Ye_P = Ye / UnitY
     Ym_P = Ym / UnitY
 
-    IF ( D_P >= Eos_MinD ) THEN
+    IF( D_P >= Eos_MinD )THEN
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
-            ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-            T_P, HelmTableElectrons, HelmTableMuons )
+             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
+               T_P, HelmTableElectrons, HelmTableMuons )
+
+      T = T_P * UnitT
+
+      CALL ComputePressureBaryons_TABLE_Scalar &
+             ( D, T, Ye, Ym, P )
+
+      CALL GetPhotonLeptonGasEOS( &
+        D_P, T_P, Ye_P, Ym_P, &
+        HelmTableElectrons, HelmTableMuons, &
+        P_LeptPhot, E_LeptPhot, S_LeptPhot)
+
+      P = ( P + P_LeptPhot ) * UnitP
+#else
+      CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
+             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
+               T_P, HelmTableElectrons, HelmTableMuons, &
+               PlaneCache_Option = PlaneCache )
+      CALL ComputeTotalEPS_CS &
+             ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
+               E_T, P_T, S_T, OS_E, OS_P, OS_S, &
+               HelmTableElectrons, HelmTableMuons, &
+               E_Out, P_P, S_Out, PlaneCache_Option = PlaneCache )
+      P = P_P * UnitP
+#endif
     ELSE
       P = Zero
     END IF
 
-    T = T_P * UnitT
-
-#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
-
-    CALL ComputePressureBaryons_TABLE_Scalar &
-           ( D, T, Ye, Ym, P )
-
-    CALL GetPhotonLeptonGasEOS( &
-      D_P, T_P, Ye_P, Ym_P, &
-      HelmTableElectrons, HelmTableMuons, &
-      P_LeptPhot, E_LeptPhot, S_LeptPhot)
-
-    P = ( P + P_LeptPhot ) * UnitP
 #else
-
-  CALL ComputeDependentVariableTotal_TABLE_Scalar &
-    ( D, T, Ye, Ym, P, P_T, OS_P, &
-    UnitP, 1, 0, 0 )
-
-#endif
+    P = Zero
 #endif
 
   END SUBROUTINE ComputePressureFromSpecificInternalEnergy_TABLE_Scalar
@@ -1558,32 +1599,50 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D, Ev, Ne, Nm
     REAL(DP), INTENT(out) :: Cs
 
-    REAL(DP) :: P, T, Ye, Ym, Em, Gm
+    REAL(DP) :: Ye, Ym, Em, Gm
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
+    REAL(DP) :: T
+#elif defined(MICROPHYSICS_WEAKLIB)
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, Cs_P
+    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
+#endif
 
     Em = Ev / D
     Ye = Ne * ( BaryonMass / D )
     Ym = Nm * ( BaryonMass / D )
 
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
            ( D, Em, Ye, Ym, T )
 
-#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     CALL CalculateSoundSpeed_Separate( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
         P_T, OS_P, E_T, OS_E, S_T, OS_S, HelmTableElectrons, HelmTableMuons, Gm, Cs )
-#else
-    CALL CalculateSoundSpeed_Combined( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
-        P_T, OS_P, E_T, OS_E, S_T, OS_S, HelmTableElectrons, HelmTableMuons, Gm, Cs )
-#endif
 
     Gm = Gm * UnitGm
     Cs = Cs * Centimeter / Second
+#elif defined(MICROPHYSICS_WEAKLIB)
+    D_P  = D  / UnitD
+    E_P  = Em / UnitE
+    Ye_P = Ye / UnitY
+    Ym_P = Ym / UnitY
 
-    ! Temporary sound speed calculation to test accuracy of solver
-    ! CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-    !     ( D, T, Ye, Ym, Gm, Gm_T, OS_Gm, Units_V = 1.0_DP )
-
-    ! CALL ComputePressure_TABLE_Scalar( D, T, Ye, Ym, P)
-    ! Cs = SQRT(Gm * P / D)
+    IF( D_P >= Eos_MinD )THEN
+      CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
+             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
+               T_P, HelmTableElectrons, HelmTableMuons, &
+               PlaneCache_Option = PlaneCache )
+      CALL CalculateSoundSpeed_Combined &
+             ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
+               P_T, OS_P, E_T, OS_E, S_T, OS_S, &
+               HelmTableElectrons, HelmTableMuons, Gm, Cs_P, &
+               PlaneCache_Option = PlaneCache )
+      Cs = Cs_P * Centimeter / Second
+    ELSE
+      Cs = Zero
+    END IF
+#else
+    Cs = Zero
+#endif
 
   END SUBROUTINE ComputeSoundSpeedFromPrimitive_TABLE_Scalar
 
@@ -1592,45 +1651,107 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D(1:), Ev(1:), Ne(1:), Nm(1:)
     REAL(DP), INTENT(out) :: Cs(1:)
 
-    REAL(DP), DIMENSION(SIZE(D)) :: P, T, Ye, Ym, Em, Gm
-
     INTEGER :: iP, nP
 
-    nP = SIZE(D)
+    nP = SIZE( D )
+
+    DO iP = 1, nP
+
+      CALL ComputeSoundSpeedFromPrimitive_TABLE_Scalar &
+             ( D(iP), Ev(iP), Ne(iP), Nm(iP), Cs(iP) )
+
+    END DO
+
+  END SUBROUTINE ComputeSoundSpeedFromPrimitive_TABLE_Vector
+
+
+  ! Compute pressure P and sound speed Cs from primitive fluid variables
+  ! (D, Ev, Ne, Nm) with a single temperature inversion and PlaneCache reuse.
+  SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar &
+    ( D, Ev, Ne, Nm, P, Cs )
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(in)  :: D, Ev, Ne, Nm
+    REAL(DP), INTENT(out) :: P, Cs
+
+    REAL(DP) :: Em, Ye, Ym, Gm
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
+    REAL(DP) :: T, Cs_P
+#elif defined(MICROPHYSICS_WEAKLIB)
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, P_P, Cs_P
+    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
+#endif
 
     Em = Ev / D
     Ye = Ne * ( BaryonMass / D )
     Ym = Nm * ( BaryonMass / D )
 
-    CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Vector &
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
+    CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
            ( D, Em, Ye, Ym, T )
 
-    DO iP=1,nP
+    CALL ComputePressure_TABLE_Scalar &
+           ( D, T, Ye, Ym, P )
 
-#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
-      CALL CalculateSoundSpeed_Separate( D(iP) / UnitD, T(iP) / UnitT, &
-          Ye(iP) / UnitY, Ym(iP) / UnitY, &
-          D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-          HelmTableElectrons, HelmTableMuons, Gm(iP), Cs(iP) )
+    CALL CalculateSoundSpeed_Separate &
+           ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
+             P_T, OS_P, E_T, OS_E, S_T, OS_S, &
+             HelmTableElectrons, HelmTableMuons, Gm, Cs_P )
+
+    Cs = Cs_P * Centimeter / Second
+#elif defined(MICROPHYSICS_WEAKLIB)
+    D_P  = D  / UnitD
+    E_P  = Em / UnitE
+    Ye_P = Ye / UnitY
+    Ym_P = Ym / UnitY
+
+    IF( D_P >= Eos_MinD )THEN
+      CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
+             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
+               T_P, HelmTableElectrons, HelmTableMuons, &
+               PlaneCache_Option = PlaneCache )
+      CALL CalculateSoundSpeed_Combined &
+             ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
+               P_T, OS_P, E_T, OS_E, S_T, OS_S, &
+               HelmTableElectrons, HelmTableMuons, Gm, Cs_P, &
+               Pressure_Option = P_P, PlaneCache_Option = PlaneCache )
+      P  = P_P  * UnitP
+      Cs = Cs_P * Centimeter / Second
+    ELSE
+      P  = Zero
+      Cs = Zero
+    END IF
 #else
-      CALL CalculateSoundSpeed_Combined( D(iP) / UnitD, T(iP) / UnitT, &
-          Ye(iP) / UnitY, Ym(iP) / UnitY, &
-          D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-          HelmTableElectrons, HelmTableMuons, Gm(iP), Cs(iP) )
+    P  = Zero
+    Cs = Zero
 #endif
-      Gm(iP) = Gm(iP) * UnitGm
-      Cs(iP) = Cs(iP) * Centimeter / Second
 
-    ENDDO
+  END SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar
 
-    ! Temporary sound speed calculation to test accuracy of solver
-    ! CALL ComputeDependentVariableBaryons_TABLE_Vector &
-    !     ( D, T, Ye, Ym, Gm, Gm_T, OS_Gm, Units_V = 1.0_DP )
 
-    ! CALL ComputePressure_TABLE_Vector( D, T, Ye, Ym, P)
-    ! Cs = SQRT( Gm * P / D )
+  SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Vector &
+    ( D, Ev, Ne, Nm, P, Cs )
 
-  END SUBROUTINE ComputeSoundSpeedFromPrimitive_TABLE_Vector
+    REAL(DP), INTENT(in)  :: D(1:), Ev(1:), Ne(1:), Nm(1:)
+    REAL(DP), INTENT(out) :: P(1:), Cs(1:)
+
+    INTEGER :: iP, nP
+
+    nP = SIZE( D )
+
+    DO iP = 1, nP
+
+      CALL ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar &
+             ( D(iP), Ev(iP), Ne(iP), Nm(iP), P(iP), Cs(iP) )
+
+    END DO
+
+  END SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Vector
 
 
   SUBROUTINE ComputeTemperatureFromPressure_TABLE_Scalar( D, P, Ye, Ym, T )
@@ -1862,16 +1983,19 @@ CONTAINS
     REAL(DP) :: E_P
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     REAL(DP) :: P_LeptPhot,E_LeptPhot,S_LeptPhot
+#elif defined(MICROPHYSICS_WEAKLIB)
+    REAL(DP) :: D_P, E_In, Ye_P, Ym_P, T_P
+    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
 #endif
 
-    Em  = Ev / D
-    Ye  = Ne * ( BaryonMass / D )
+    Em = Ev / D
+    Ye = Ne * ( BaryonMass / D )
     Ym = Nm * ( BaryonMass / D )
 
+#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
            ( D, Em, Ye, Ym, T )
 
-#ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     CALL ComputePressure_TABLE_Scalar( D, T, Ye, Ym, P )
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
            ( D, T, Ye, Ym, S, S_T, OS_S, One )
@@ -1885,9 +2009,32 @@ CONTAINS
         HelmTableElectrons, HelmTableMuons, Gm, Cs )
     Gm = Gm * UnitGm
     Cs = Cs * Centimeter / Second
+#elif defined(MICROPHYSICS_WEAKLIB)
+    D_P  = D  / UnitD
+    E_In = Em / UnitE
+    Ye_P = Ye / UnitY
+    Ym_P = Ym / UnitY
+    IF( D_P >= Eos_MinD )THEN
+      CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
+             ( D_P, E_In, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
+               T_P, HelmTableElectrons, HelmTableMuons, &
+               PlaneCache_Option = PlaneCache )
+      T = T_P * Kelvin
+      CALL ComputeTotalPES_TABLE_Scalar &
+             ( D, T, Ye, Ym, P, E_P, S, Gm, Cs, PlaneCache_Option = PlaneCache )
+    ELSE
+      T  = Zero
+      P  = Zero
+      S  = Zero
+      Gm = Zero
+      Cs = Zero
+    END IF
 #else
-    CALL ComputeTotalPES_TABLE_Scalar &
-           ( D, T, Ye, Ym, P, E_P, S, Gm, Cs )
+    T  = Zero
+    P  = Zero
+    S  = Zero
+    Gm = Zero
+    Cs = Zero
 #endif
 
   END SUBROUTINE ComputeAuxiliary_Fluid_TABLE_Scalar
@@ -4383,7 +4530,7 @@ CONTAINS
   END SUBROUTINE ComputeDependentVariableTotal_TABLE_Vector
 
   SUBROUTINE ComputeTotalPES_TABLE_Scalar &
-    ( D, T, Ye, Ym, P, E, S, Gm_Option, Cs_Option )
+    ( D, T, Ye, Ym, P, E, S, Gm_Option, Cs_Option, PlaneCache_Option )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -4394,6 +4541,11 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D, T, Ye, Ym
     REAL(DP), INTENT(out) :: P, E, S
     REAL(DP), INTENT(out), OPTIONAL :: Gm_Option, Cs_Option
+#ifdef MICROPHYSICS_WEAKLIB
+    TYPE(CombinedEOSPlaneCacheType), INTENT(in), OPTIONAL :: PlaneCache_Option
+#else
+    INTEGER, INTENT(in), OPTIONAL :: PlaneCache_Option
+#endif
 
     REAL(DP) :: E_P, P_P, S_P, Gm_P, Cs_P
 
@@ -4411,7 +4563,9 @@ CONTAINS
     CALL ComputeTotalEPS_CS &
            ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
              D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
-             HelmTableElectrons, HelmTableMuons, E_P, P_P, S_P, Gm_P, Cs_P )
+             HelmTableElectrons, HelmTableMuons, E_P, P_P, S_P, &
+             Gamma_Option = Gm_P, Cs_Option = Cs_P, &
+             PlaneCache_Option = PlaneCache_Option )
     IF( PRESENT(Gm_Option) ) Gm_Option = Gm_P * UnitGm
     IF( PRESENT(Cs_Option) ) Cs_Option = Cs_P * Centimeter / Second
 
@@ -4480,10 +4634,7 @@ CONTAINS
     REAL(DP) :: D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, dV_P(3), dVbary_P(3)
     REAL(DP) :: Ye_over_Yp, Ym_over_Yp
     REAL(DP) :: D_Cube, T_cube, Ye_Cube, Ym_Cube
-    REAL(DP) :: P_LeptPhot(2,2,2), &
-                E_LeptPhot(2,2,2), &
-                S_LeptPhot(2,2,2), &
-                Vtot(2,2,2)
+    REAL(DP) :: Vtot(2,2,2), P_lp, E_lp, S_lp
 
     INTEGER  :: i, iD, iT, iYp, iL_D, iL_Y, iL_T
     INTEGER  :: SizeDs, SizeTs, SizeYps
@@ -4548,9 +4699,13 @@ CONTAINS
           CALL GetPhotonLeptonGasEOS( &
             D_Cube, T_Cube, Ye_Cube, Ym_Cube, &
             HelmTableElectrons, HelmTableMuons, &
-            P_LeptPhot(iL_D,iL_T,iL_Y), &
-            E_LeptPhot(iL_D,iL_T,iL_Y), &
-            S_LeptPhot(iL_D,iL_T,iL_Y) )
+            P_lp, E_lp, S_lp )
+
+          IF ( ReturnP .EQ. 1 ) THEN
+            Vtot(iL_D,iL_T,iL_Y) = V_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + P_lp
+          ELSE
+            Vtot(iL_D,iL_T,iL_Y) = 10.0**V_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + S_lp
+          END IF
 
         END DO
       END DO
@@ -4571,8 +4726,6 @@ CONTAINS
     ! Now you have to calculate dVbarydYp, and if you have pressure, you
     ! have to handle the offset accordingly
     IF (ReturnP .EQ. 1) THEN
-      Vtot(:,:,:) = V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + P_LeptPhot(:,:,:)
-
       LocalOffset = MINVAL(V_T(iD:iD+1,iT:iT+1,iYp:iYp+1))
       IF (LocalOffset .lt. 0.0_dp) THEN
           LocalOffset = -1.1d0*LocalOffset
@@ -4595,8 +4748,6 @@ CONTAINS
       dVdYm = dVbary_P(3) + D_P/Ym_P * MuonGasState % dpdr  ! make sure the derivative is wr2 ym, not rhoym
 
     ELSE
-
-      Vtot(:,:,:) = 10.0**V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + S_LeptPhot(:,:,:)
 
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
