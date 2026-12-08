@@ -1,30 +1,18 @@
+ifeq ($(INTERPOLATION_SPLIT_TABLE),SEPARATE)
+EOS_SPLIT_INVERSION_DEP = wlEOSComponentsSeparateInversionModule.o
+else
+EOS_SPLIT_INVERSION_DEP = wlEOSComponentsCombinedInversionModule.o
+endif
+
 EquationOfStateModule_TABLE.o: \
   wlIOModuleHDF.o \
   wlEOSIOModuleHDF.o \
   wlEquationOfStateTableModule.o \
-  wlEOSComponentsCombinedInversionModule.o \
-  wlEOSComponentsSeparateInversionModule.o \
+  $(EOS_SPLIT_INVERSION_DEP) \
   wlLeptonEOSTableModule.o \
   wlLeptonPhotonGasEOS.o \
   wlHelmIOModuleHDF.o \
   wlEOSComponentsThermodynamicsModule.o \
-  wlSoundSpeedModule.o \
-  wlInterpolationUtilitiesModule.o \
-  KindModule.o \
-  UnitsModule.o \
-  EquationOfStateModule_TABLE.F90
-
-# This is if you want to use the Old Tobias tabulation
-#EquationOfStateModule_TABLE.o: \
-  wlIOModuleHDF.o \
-  wlEOSIOModuleHDF.o \
-  wlEquationOfStateTableModule.o \
-  wlEOSComponentsCombinedInversionModule.o \
-  wlEOSComponentsSeparateInversionModule.o \
-  wlLeptonEOSTableModule.o \
-  wlElectronPhotonEOS.o \
-  wlMuonEOS.o \
-  wlHelmMuonIOModuleHDF.o \
   wlSoundSpeedModule.o \
   wlInterpolationUtilitiesModule.o \
   KindModule.o \

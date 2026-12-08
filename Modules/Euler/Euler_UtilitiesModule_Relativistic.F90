@@ -2369,94 +2369,106 @@ CONTAINS
     REAL(DP), INTENT(in), OPTIONAL :: dzMin_Option
 
     LOGICAL  :: CONVERGED
-    REAL(DP) :: za, zb, zc, dz
-    REAL(DP) :: fa, fb, fc
+    INTEGER  :: EvalStage
+    REAL(DP) :: za, zb, zc, dz, zEval
+    REAL(DP) :: fa, fb, fc, fEval
 
     ! --- Eq. C23 ---
 
     za = Half * k / SQRT( One - Fourth * k**2 ) - Offset_z
     zb =        k / SQRT( One -          k**2 ) + Offset_z
-
-    ! --- Compute FunZ for upper and lower bounds ---
-
-    CALL ComputeFunZ_Scalar( CF_D, CF_Ne, CF_Nm, q, r, za, fa )
-    CALL ComputeFunZ_Scalar( CF_D, CF_Ne, CF_Nm, q, r, zb, fb )
-
-    ! --- Check that sign of FunZ changes across bounds ---
-
-    IF( fa * fb .GT. 0 )THEN
-
-      iErr = 8
-
-      RETURN
-
-    END IF
-
+    zc = Zero
+    fa = Zero
+    fb = Zero
+    fc = Zero
     dz = zb - za
 
     ITERATION = 0
     CONVERGED = .FALSE.
-    DO WHILE( .NOT. CONVERGED &
-                .AND. ITERATION .LT. MaxIterations_ComputePrimitive_Euler )
+    EvalStage = 1
+    zEval     = za
 
-      ITERATION = ITERATION + 1
+    ! Evaluate FunZ at lower bound (stage 1), upper bound (stage 2), and
+    ! bisection midpoints (stage 3) through a single ComputeFunZ_Scalar site.
+    DO WHILE( .NOT. CONVERGED )
 
-      ! --- Compute midpoint, zc ---
+      CALL ComputeFunZ_Scalar( CF_D, CF_Ne, CF_Nm, q, r, zEval, fEval )
 
-      dz = Half * dz
+      IF( EvalStage == 1 )THEN
 
-      ! --- Bisection ---
+        fa        = fEval
+        EvalStage = 2
+        zEval     = zb
 
-      zc = za + dz
+      ELSE IF( EvalStage == 2 )THEN
 
-!!$      ! --- Regula Falsi ---
-!!$
-!!$      zc = ( za * fb - zb * fa  ) / ( fb - fa )
+        fb = fEval
 
-!!$      ! --- Illinois ---
-!!$
-!!$      IF( fa * fc .GT. Zero )THEN
-!!$
-!!$        zc = ( fb * za - Half * fa * zb ) / ( fb - Half * fa )
-!!$
-!!$      ELSE
-!!$
-!!$        zc = ( Half * fb * za - fa * zb ) / ( Half * fb - fa )
-!!$
-!!$      ENDIF
+        ! --- Check that sign of FunZ changes across bounds ---
 
-      ! --- Compute f(zc) for midpoint zc ---
+        IF( fa * fb .GT. 0 )THEN
 
-      CALL ComputeFunZ_Scalar( CF_D, CF_Ne, CF_Nm, q, r, zc, fc )
+          iErr = 8
 
-      ! --- Change zc to za or zb, depending on sign of fc ---
+          RETURN
 
-      IF( fa * fc .LT. Zero )THEN
+        END IF
 
-        zb = zc
-        fb = fc
-
-      ELSE IF( fa * fc .GT. Zero )THEN
-
-        za = zc
-        fa = fc
+        IF( ITERATION .GE. MaxIterations_ComputePrimitive_Euler )THEN
+          CONVERGED = .TRUE.
+        ELSE
+          ITERATION = ITERATION + 1
+          dz        = Half * dz
+          zc        = za + dz
+          EvalStage = 3
+          zEval     = zc
+        END IF
 
       ELSE
 
-        CONVERGED = .TRUE.
+        fc = fEval
 
-      END IF
+        ! --- Change zc to za or zb, depending on sign of fc ---
 
-      IF( ABS( dz ) / MAX( ABS( zc ), SqrtTiny ) .LE. dzMin ) &
-        CONVERGED = .TRUE.
+        IF( fa * fc .LT. Zero )THEN
 
-     IF( ITERATION .GT. MaxIterations_ComputePrimitive_Euler - 2 )THEN
+          zb = zc
+          fb = fc
 
-        WRITE(*,*) 'Iter       = ', ITERATION
-        WRITE(*,*) 'za, zb     = ', za, zb
-        WRITE(*,*) 'fa, fb     = ', fa, fb
-        WRITE(*,*) '|dz|/|zc|  = ', ABS( dz ) / MAX( ABS( zc ), SqrtTiny )
-        WRITE(*,*)
+        ELSE IF( fa * fc .GT. Zero )THEN
+
+          za = zc
+          fa = fc
+
+        ELSE
+
+          CONVERGED = .TRUE.
+
+        END IF
+
+        IF( ABS( dz ) / MAX( ABS( zc ), SqrtTiny ) .LE. dzMin ) &
+          CONVERGED = .TRUE.
+
+        IF( ITERATION .GT. MaxIterations_ComputePrimitive_Euler - 2 )THEN
+
+          WRITE(*,*) 'Iter       = ', ITERATION
+          WRITE(*,*) 'za, zb     = ', za, zb
+          WRITE(*,*) 'fa, fb     = ', fa, fb
+          WRITE(*,*) '|dz|/|zc|  = ', ABS( dz ) / MAX( ABS( zc ), SqrtTiny )
+          WRITE(*,*)
+
+        END IF
+
+        IF( .NOT. CONVERGED )THEN
+          IF( ITERATION .GE. MaxIterations_ComputePrimitive_Euler )THEN
+            CONVERGED = .TRUE.
+          ELSE
+            ITERATION = ITERATION + 1
+            dz        = Half * dz
+            zc        = za + dz
+            zEval     = zc
+          END IF
+        END IF
 
       END IF
 

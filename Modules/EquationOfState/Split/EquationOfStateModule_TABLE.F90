@@ -52,7 +52,8 @@ MODULE EquationOfStateModule_TABLE
   USE wlEOSComponentsThermodynamicsModule, ONLY: &
     ComputeTotalEPS_CS
   USE wlSoundSpeedModule, ONLY: &
-    CalculateSoundSpeed
+    CalculateSoundSpeed_Combined, &
+    CalculateSoundSpeed_Separate
   USE wlInterpolationUtilitiesModule, ONLY: &
     Index1D_Lin, Index1D_Log, &
     GetIndexAndDelta_Log, GetIndexAndDelta_Lin, &
@@ -1049,9 +1050,9 @@ CONTAINS
     E = ( E + E_LeptPhot ) * UnitE
     P = ( P + P_LeptPhot ) * UnitP
     S = ( S + S_LeptPhot ) * UnitS
-    CALL CalculateSoundSpeed( D_P, T_P, Ye_P, Ym_P, &
+    CALL CalculateSoundSpeed_Separate( D_P, T_P, Ye_P, Ym_P, &
         D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-        HelmTableElectrons, HelmTableMuons, Gm, Cs_P, .TRUE. )
+        HelmTableElectrons, HelmTableMuons, Gm, Cs_P )
     Gm = Gm * UnitGm
 
 #else
@@ -1567,11 +1568,11 @@ CONTAINS
            ( D, Em, Ye, Ym, T )
 
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
-    CALL CalculateSoundSpeed( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
-        P_T, OS_P, E_T, OS_E, S_T, OS_S, HelmTableElectrons, HelmTableMuons, Gm, Cs, .TRUE.)
+    CALL CalculateSoundSpeed_Separate( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
+        P_T, OS_P, E_T, OS_E, S_T, OS_S, HelmTableElectrons, HelmTableMuons, Gm, Cs )
 #else
-    CALL CalculateSoundSpeed( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
-        P_T, OS_P, E_T, OS_E, S_T, OS_S, HelmTableElectrons, HelmTableMuons, Gm, Cs, .FALSE.)
+    CALL CalculateSoundSpeed_Combined( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
+        P_T, OS_P, E_T, OS_E, S_T, OS_S, HelmTableElectrons, HelmTableMuons, Gm, Cs )
 #endif
 
     Gm = Gm * UnitGm
@@ -1607,15 +1608,15 @@ CONTAINS
     DO iP=1,nP
 
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
-      CALL CalculateSoundSpeed( D(iP) / UnitD, T(iP) / UnitT, &
+      CALL CalculateSoundSpeed_Separate( D(iP) / UnitD, T(iP) / UnitT, &
           Ye(iP) / UnitY, Ym(iP) / UnitY, &
           D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-          HelmTableElectrons, HelmTableMuons, Gm(iP), Cs(iP), .TRUE.)
+          HelmTableElectrons, HelmTableMuons, Gm(iP), Cs(iP) )
 #else
-      CALL CalculateSoundSpeed( D(iP) / UnitD, T(iP) / UnitT, &
+      CALL CalculateSoundSpeed_Combined( D(iP) / UnitD, T(iP) / UnitT, &
           Ye(iP) / UnitY, Ym(iP) / UnitY, &
           D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-          HelmTableElectrons, HelmTableMuons, Gm(iP), Cs(iP), .FALSE.)
+          HelmTableElectrons, HelmTableMuons, Gm(iP), Cs(iP) )
 #endif
       Gm(iP) = Gm(iP) * UnitGm
       Cs(iP) = Cs(iP) * Centimeter / Second
@@ -1879,9 +1880,9 @@ CONTAINS
              HelmTableElectrons, HelmTableMuons, &
              P_LeptPhot, E_LeptPhot, S_LeptPhot )
     S = ( S + S_LeptPhot ) * UnitS
-    CALL CalculateSoundSpeed( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
+    CALL CalculateSoundSpeed_Separate( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
         D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-        HelmTableElectrons, HelmTableMuons, Gm, Cs, .TRUE.)
+        HelmTableElectrons, HelmTableMuons, Gm, Cs )
     Gm = Gm * UnitGm
     Cs = Cs * Centimeter / Second
 #else
@@ -4413,19 +4414,12 @@ CONTAINS
       RETURN
     END IF
 
-    IF( PRESENT(Gm_Option) .OR. PRESENT(Cs_Option) )THEN
-      CALL ComputeTotalEPS_CS &
-             ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
-               D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
-               HelmTableElectrons, HelmTableMuons, E_P, P_P, S_P, Gm_P, Cs_P )
-      IF( PRESENT(Gm_Option) ) Gm_Option = Gm_P * UnitGm
-      IF( PRESENT(Cs_Option) ) Cs_Option = Cs_P * Centimeter / Second
-    ELSE
-      CALL ComputeTotalEPS_CS &
-             ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
-               D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
-               HelmTableElectrons, HelmTableMuons, E_P, P_P, S_P )
-    END IF
+    CALL ComputeTotalEPS_CS &
+           ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
+             D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
+             HelmTableElectrons, HelmTableMuons, E_P, P_P, S_P, Gm_P, Cs_P )
+    IF( PRESENT(Gm_Option) ) Gm_Option = Gm_P * UnitGm
+    IF( PRESENT(Cs_Option) ) Cs_Option = Cs_P * Centimeter / Second
 
     P = P_P * UnitP
     E = E_P * UnitE

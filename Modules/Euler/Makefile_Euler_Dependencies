@@ -28,12 +28,19 @@ Euler_UtilitiesModule_Relativistic.o: \
   Euler_ErrorModule.o \
   Euler_UtilitiesModule_Relativistic.F90
 
+ifeq ($(HYDRO),RELATIVISTIC)
+Euler_UtilitiesModule.o: \
+  KindModule.o \
+  FluidFieldsModule.o \
+  Euler_UtilitiesModule_Relativistic.o \
+  Euler_UtilitiesModule.F90
+else
 Euler_UtilitiesModule.o: \
   KindModule.o \
   FluidFieldsModule.o \
   Euler_UtilitiesModule_NonRelativistic.o \
-  Euler_UtilitiesModule_Relativistic.o \
   Euler_UtilitiesModule.F90
+endif
 
 Euler_CharacteristicDecompositionModule_NonRelativistic_IDEAL.o: \
   KindModule.o \
@@ -62,14 +69,22 @@ Euler_CharacteristicDecompositionModule_Relativistic_IDEAL.o: \
   EquationOfStateModule.o \
   Euler_CharacteristicDecompositionModule_Relativistic_IDEAL.F90
 
+ifeq ($(HYDRO),RELATIVISTIC)
+Euler_CharacteristicDecompositionModule.o: \
+  KindModule.o \
+  FluidFieldsModule.o \
+  GeometryFieldsModule.o \
+  Euler_CharacteristicDecompositionModule_Relativistic_IDEAL.o \
+  Euler_CharacteristicDecompositionModule.F90
+else
 Euler_CharacteristicDecompositionModule.o: \
   KindModule.o \
   FluidFieldsModule.o \
   GeometryFieldsModule.o \
   Euler_CharacteristicDecompositionModule_NonRelativistic_IDEAL.o \
   Euler_CharacteristicDecompositionModule_NonRelativistic_TABLE.o \
-  Euler_CharacteristicDecompositionModule_Relativistic_IDEAL.o \
   Euler_CharacteristicDecompositionModule.F90
+endif
 
 Euler_PositivityLimiterModule_NonRelativistic_IDEAL.o: \
   KindModule.o \
@@ -126,13 +141,19 @@ Euler_PositivityLimiterModule_Relativistic_TABLE.o: \
   Euler_ErrorModule.o \
   Euler_PositivityLimiterModule_Relativistic_TABLE.F90
 
+ifeq ($(HYDRO),RELATIVISTIC)
+Euler_PositivityLimiterModule.o: \
+  KindModule.o \
+  Euler_PositivityLimiterModule_Relativistic_IDEAL.o \
+  Euler_PositivityLimiterModule_Relativistic_TABLE.o \
+  Euler_PositivityLimiterModule.F90
+else
 Euler_PositivityLimiterModule.o: \
   KindModule.o \
   Euler_PositivityLimiterModule_NonRelativistic_IDEAL.o \
   Euler_PositivityLimiterModule_NonRelativistic_TABLE.o \
-  Euler_PositivityLimiterModule_Relativistic_IDEAL.o \
-  Euler_PositivityLimiterModule_Relativistic_TABLE.o \
   Euler_PositivityLimiterModule.F90
+endif
 
 Euler_BoundaryConditionsModule.o: \
   KindModule.o \
@@ -230,14 +251,21 @@ Euler_SlopeLimiterModule_Relativistic_TABLE.o: \
   Euler_SlopeLimiterModule_Relativistic_TABLE.F90
 #  Euler_CharacteristicDecompositionModule_Relativistic_TABLE.o
 
+ifeq ($(HYDRO),RELATIVISTIC)
+Euler_SlopeLimiterModule.o: \
+  KindModule.o \
+  Euler_BoundaryConditionsModule.o \
+  Euler_SlopeLimiterModule_Relativistic_IDEAL.o \
+  Euler_SlopeLimiterModule_Relativistic_TABLE.o \
+  Euler_SlopeLimiterModule.F90
+else
 Euler_SlopeLimiterModule.o: \
   KindModule.o \
   Euler_BoundaryConditionsModule.o \
   Euler_SlopeLimiterModule_NonRelativistic_IDEAL.o \
   Euler_SlopeLimiterModule_NonRelativistic_TABLE.o \
-  Euler_SlopeLimiterModule_Relativistic_IDEAL.o \
-  Euler_SlopeLimiterModule_Relativistic_TABLE.o \
   Euler_SlopeLimiterModule.F90
+endif
 
 Euler_dgDiscretizationModule.o: \
   KindModule.o \
@@ -277,12 +305,19 @@ Euler_TallyModule_Relativistic.o: \
   UnitsModule.o \
   Euler_TallyModule_Relativistic.F90
 
+ifeq ($(HYDRO),RELATIVISTIC)
+Euler_TallyModule.o: \
+  KindModule.o \
+  FluidFieldsModule.o \
+  Euler_TallyModule_Relativistic.o \
+  Euler_TallyModule.F90
+else
 Euler_TallyModule.o: \
   KindModule.o \
   FluidFieldsModule.o \
   Euler_TallyModule_NonRelativistic.o \
-  Euler_TallyModule_Relativistic.o \
   Euler_TallyModule.F90
+endif
 
 Euler_PerturbationModule.o: \
   KindModule.o \
