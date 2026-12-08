@@ -50,8 +50,7 @@ MODULE EquationOfStateModule_TABLE
   USE wlHelmIOModuleHDF, ONLY: &
     ReadHelmholtzTableHDF
   USE wlEOSComponentsThermodynamicsModule, ONLY: &
-    ComputeTotalEPS_CS, &
-    CombinedEOSPlaneCacheType
+    ComputeTotalEPS_CS
   USE wlSoundSpeedModule, ONLY: &
     CalculateSoundSpeed_Combined, &
     CalculateSoundSpeed_Separate
@@ -1439,8 +1438,7 @@ CONTAINS
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
     REAL(DP) :: T
 #elif defined(MICROPHYSICS_WEAKLIB)
-    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, E_Out, P_P, S_Out
-    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, T
 #endif
 
     Em = Ev / D              ! --- Internal Energy per Mass
@@ -1462,14 +1460,10 @@ CONTAINS
     IF( D_P >= Eos_MinD )THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
              ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons, &
-               PlaneCache_Option = PlaneCache )
-      CALL ComputeTotalEPS_CS &
-             ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
-               E_T, P_T, S_T, OS_E, OS_P, OS_S, &
-               HelmTableElectrons, HelmTableMuons, &
-               E_Out, P_P, S_Out, PlaneCache_Option = PlaneCache )
-      P = P_P * UnitP
+               T_P, HelmTableElectrons, HelmTableMuons )
+      T = T_P * UnitT
+      CALL ComputeDependentVariableTotal_TABLE_Scalar &
+             ( D, T, Ye, Ym, P, P_T, OS_P, UnitP, 1, 0, 0 )
     ELSE
       P = Zero
     END IF
@@ -1510,12 +1504,9 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D, Em, Ye, Ym
     REAL(DP), INTENT(out) :: P
 
-    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, T
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
-    REAL(DP) :: T, P_LeptPhot, E_LeptPhot, S_LeptPhot
-#elif defined(MICROPHYSICS_WEAKLIB)
-    REAL(DP) :: E_Out, P_P, S_Out
-    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
+    REAL(DP) :: P_LeptPhot, E_LeptPhot, S_LeptPhot
 #endif
 
 #ifdef MICROPHYSICS_WEAKLIB
@@ -1545,14 +1536,10 @@ CONTAINS
 #else
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
              ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons, &
-               PlaneCache_Option = PlaneCache )
-      CALL ComputeTotalEPS_CS &
-             ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
-               E_T, P_T, S_T, OS_E, OS_P, OS_S, &
-               HelmTableElectrons, HelmTableMuons, &
-               E_Out, P_P, S_Out, PlaneCache_Option = PlaneCache )
-      P = P_P * UnitP
+               T_P, HelmTableElectrons, HelmTableMuons )
+      T = T_P * UnitT
+      CALL ComputeDependentVariableTotal_TABLE_Scalar &
+             ( D, T, Ye, Ym, P, P_T, OS_P, UnitP, 1, 0, 0 )
 #endif
     ELSE
       P = Zero
@@ -1604,7 +1591,6 @@ CONTAINS
     REAL(DP) :: T
 #elif defined(MICROPHYSICS_WEAKLIB)
     REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, Cs_P
-    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
 #endif
 
     Em = Ev / D
@@ -1629,13 +1615,11 @@ CONTAINS
     IF( D_P >= Eos_MinD )THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
              ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons, &
-               PlaneCache_Option = PlaneCache )
+               T_P, HelmTableElectrons, HelmTableMuons )
       CALL CalculateSoundSpeed_Combined &
              ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
                P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-               HelmTableElectrons, HelmTableMuons, Gm, Cs_P, &
-               PlaneCache_Option = PlaneCache )
+               HelmTableElectrons, HelmTableMuons, Gm, Cs_P )
       Cs = Cs_P * Centimeter / Second
     ELSE
       Cs = Zero
@@ -1666,7 +1650,7 @@ CONTAINS
 
 
   ! Compute pressure P and sound speed Cs from primitive fluid variables
-  ! (D, Ev, Ne, Nm) with a single temperature inversion and PlaneCache reuse.
+  ! (D, Ev, Ne, Nm) with a single temperature inversion.
   SUBROUTINE ComputePressureAndSoundSpeedFromPrimitive_TABLE_Scalar &
     ( D, Ev, Ne, Nm, P, Cs )
 
@@ -1684,7 +1668,6 @@ CONTAINS
     REAL(DP) :: T, Cs_P
 #elif defined(MICROPHYSICS_WEAKLIB)
     REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, P_P, Cs_P
-    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
 #endif
 
     Em = Ev / D
@@ -1713,13 +1696,12 @@ CONTAINS
     IF( D_P >= Eos_MinD )THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
              ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons, &
-               PlaneCache_Option = PlaneCache )
+               T_P, HelmTableElectrons, HelmTableMuons )
       CALL CalculateSoundSpeed_Combined &
              ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
                P_T, OS_P, E_T, OS_E, S_T, OS_S, &
                HelmTableElectrons, HelmTableMuons, Gm, Cs_P, &
-               Pressure_Option = P_P, PlaneCache_Option = PlaneCache )
+               Pressure_Option = P_P )
       P  = P_P  * UnitP
       Cs = Cs_P * Centimeter / Second
     ELSE
@@ -1985,7 +1967,6 @@ CONTAINS
     REAL(DP) :: P_LeptPhot,E_LeptPhot,S_LeptPhot
 #elif defined(MICROPHYSICS_WEAKLIB)
     REAL(DP) :: D_P, E_In, Ye_P, Ym_P, T_P
-    TYPE(CombinedEOSPlaneCacheType) :: PlaneCache
 #endif
 
     Em = Ev / D
@@ -2017,11 +1998,10 @@ CONTAINS
     IF( D_P >= Eos_MinD )THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
              ( D_P, E_In, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons, &
-               PlaneCache_Option = PlaneCache )
+               T_P, HelmTableElectrons, HelmTableMuons )
       T = T_P * Kelvin
       CALL ComputeTotalPES_TABLE_Scalar &
-             ( D, T, Ye, Ym, P, E_P, S, Gm, Cs, PlaneCache_Option = PlaneCache )
+             ( D, T, Ye, Ym, P, E_P, S, Gm, Cs )
     ELSE
       T  = Zero
       P  = Zero
@@ -4530,7 +4510,7 @@ CONTAINS
   END SUBROUTINE ComputeDependentVariableTotal_TABLE_Vector
 
   SUBROUTINE ComputeTotalPES_TABLE_Scalar &
-    ( D, T, Ye, Ym, P, E, S, Gm_Option, Cs_Option, PlaneCache_Option )
+    ( D, T, Ye, Ym, P, E, S, Gm_Option, Cs_Option )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -4541,11 +4521,6 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D, T, Ye, Ym
     REAL(DP), INTENT(out) :: P, E, S
     REAL(DP), INTENT(out), OPTIONAL :: Gm_Option, Cs_Option
-#ifdef MICROPHYSICS_WEAKLIB
-    TYPE(CombinedEOSPlaneCacheType), INTENT(in), OPTIONAL :: PlaneCache_Option
-#else
-    INTEGER, INTENT(in), OPTIONAL :: PlaneCache_Option
-#endif
 
     REAL(DP) :: E_P, P_P, S_P, Gm_P, Cs_P
 
@@ -4564,8 +4539,7 @@ CONTAINS
            ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
              D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
              HelmTableElectrons, HelmTableMuons, E_P, P_P, S_P, &
-             Gamma_Option = Gm_P, Cs_Option = Cs_P, &
-             PlaneCache_Option = PlaneCache_Option )
+             Gamma_Option = Gm_P, Cs_Option = Cs_P )
     IF( PRESENT(Gm_Option) ) Gm_Option = Gm_P * UnitGm
     IF( PRESENT(Cs_Option) ) Cs_Option = Cs_P * Centimeter / Second
 
