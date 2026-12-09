@@ -118,47 +118,48 @@ CONTAINS
 
 
   SUBROUTINE InitializeIncomingRadiation &
-    ( nBins, Native, Estimate, Beta, Cap, UseInteractions, MaxIterations, &
-      IncomingPrimitive, NativeDefect, ExchangeDefect, LimitingNativeIncrement, &
+    ( nBins, NF, Estimate, Beta, DnuMax, UseInteractions, MaxIterations, &
+      DI_In, C2P_Res, Lim_Exch, dNF_Lim, &
       TotalIterations, ExchangeFromRecovery, Bypass, Error, FailureBin )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    ! Recover bounded incoming comoving radiation primitives from authoritative
-    ! native tuples using Thornado's existing scalar Anderson C2P. Tallies any
-    ! entry cone-limiting change separately in LimitingNativeIncrement (never
-    ! transferred to matter) and freezes signed forward-map defects in NativeDefect.
+    ! Recover bounded incoming comoving radiation primitives DI_In from
+    ! authoritative conserved moments NF using Thornado's existing scalar
+    ! Anderson C2P. Tallies any entry cone-limiting change separately in
+    ! dNF_Lim (never transferred to matter) and freezes signed forward-map
+    ! roundoff residuals in C2P_Res.
     INTEGER,  INTENT(in)  :: nBins, MaxIterations
-    REAL(DP), INTENT(in)  :: Native(4,nBins), Estimate(4,nBins), Beta(3), Cap
+    REAL(DP), INTENT(in)  :: NF(4,nBins), Estimate(4,nBins), Beta(3), DnuMax
     LOGICAL,  INTENT(in)  :: UseInteractions
-    REAL(DP), INTENT(out) :: IncomingPrimitive(4,nBins), NativeDefect(4,nBins)
-    REAL(DP), INTENT(out) :: ExchangeDefect(4,nBins), LimitingNativeIncrement(4,nBins)
+    REAL(DP), INTENT(out) :: DI_In(4,nBins), C2P_Res(4,nBins)
+    REAL(DP), INTENT(out) :: Lim_Exch(4,nBins), dNF_Lim(4,nBins)
     INTEGER,  INTENT(out) :: TotalIterations, Error, FailureBin
     LOGICAL,  INTENT(out) :: ExchangeFromRecovery, Bypass
 
     REAL(DP) :: Forward(4), Exchange(4), ZeroBeta(3), FluxNorm
     REAL(DP) :: Recovered(4), Projected(4)
-    REAL(DP) :: ProjectionNative(4), ProjectionFrame(4)
+    REAL(DP) :: dNF_Proj(4), dFrame_Proj(4)
     LOGICAL  :: MovingFrame, InsideCone
     INTEGER  :: iBin, iField, BinIterations, BinError
 
-    Bypass                  = .FALSE.
-    ExchangeFromRecovery    = .FALSE.
-    TotalIterations         = 0
-    Error                   = 1
-    FailureBin              = 0
-    ZeroBeta                = Zero
+    Bypass               = .FALSE.
+    ExchangeFromRecovery = .FALSE.
+    TotalIterations      = 0
+    Error                = 1
+    FailureBin           = 0
+    ZeroBeta             = Zero
 
     IF ( nBins < 1 ) RETURN
-    IF ( .NOT. ALL( IsFiniteDP( Native ) ) .OR. .NOT. ALL( IsFiniteDP( Beta ) ) .OR. .NOT. IsFiniteDP( Cap ) ) RETURN
-    IF ( Cap <= Zero .OR. Cap > One ) RETURN
+    IF ( .NOT. ALL( IsFiniteDP( NF ) ) .OR. .NOT. ALL( IsFiniteDP( Beta ) ) .OR. .NOT. IsFiniteDP( DnuMax ) ) RETURN
+    IF ( DnuMax <= Zero .OR. DnuMax > One ) RETURN
 
-    IncomingPrimitive       = Estimate
-    NativeDefect            = Zero
-    ExchangeDefect          = Zero
-    LimitingNativeIncrement = Zero
+    DI_In    = Estimate
+    C2P_Res  = Zero
+    Lim_Exch = Zero
+    dNF_Lim  = Zero
 
     IF ( .NOT. UseInteractions ) THEN
       Bypass = .TRUE.
@@ -169,12 +170,12 @@ CONTAINS
 
     MovingFrame = ( Beta(1) /= Zero .OR. Beta(2) /= Zero .OR. Beta(3) /= Zero )
     DO iBin = 1, nBins
-      IF ( MovingFrame .AND. Estimate(1,iBin) > Zero .AND. Native(1,iBin) > Zero ) THEN
-        CALL RecoverIncoming_TwoMoment( Native(:,iBin), Beta, Cap, MaxIterations, &
+      IF ( MovingFrame .AND. Estimate(1,iBin) > Zero .AND. NF(1,iBin) > Zero ) THEN
+        CALL RecoverIncoming_TwoMoment( NF(:,iBin), Beta, DnuMax, MaxIterations, &
                                         Recovered, BinIterations, BinError, &
                                         Estimate_Option = Estimate(:,iBin) )
       ELSE
-        CALL RecoverIncoming_TwoMoment( Native(:,iBin), Beta, Cap, MaxIterations, &
+        CALL RecoverIncoming_TwoMoment( NF(:,iBin), Beta, DnuMax, MaxIterations, &
                                         Recovered, BinIterations, BinError )
       END IF
       TotalIterations = TotalIterations + BinIterations
@@ -185,39 +186,53 @@ CONTAINS
       END IF
 
       FluxNorm   = ComputeFluxNorm_Scalar( Recovered(2:4) )
-      InsideCone = ( Recovered(1) >= Zero .AND. Recovered(1) <= Cap .AND. FluxNorm <= Recovered(1) )
+      InsideCone = ( Recovered(1) >= Zero .AND. Recovered(1) <= DnuMax .AND. FluxNorm <= Recovered(1) )
       IF ( InsideCone ) THEN
-        IncomingPrimitive(:,iBin)       = Recovered
-        LimitingNativeIncrement(:,iBin) = Zero
-        ExchangeDefect(:,iBin)          = Zero
+        DI_In(:,iBin)    = Recovered
+        dNF_Lim(:,iBin)  = Zero
+        Lim_Exch(:,iBin) = Zero
       ELSE
-        CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), Cap, &
+        CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), DnuMax, &
                                           Projected(1), Projected(2:4) )
-        IncomingPrimitive(:,iBin) = Projected
-        CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
-                                     Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
-                                     ProjectionNative, ExchangeDefect(:,iBin), ProjectionFrame, Error )
-        IF ( Error /= 0 ) THEN
-          FailureBin = iBin
-          RETURN
+        DI_In(:,iBin) = Projected
+        IF ( FluxNorm <= Recovered(1) .AND. Recovered(1) >= Zero ) THEN
+          CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
+                                       Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
+                                       dNF_Proj, Lim_Exch(:,iBin), dFrame_Proj, Error )
+          IF ( Error /= 0 ) THEN
+            FailureBin = iBin
+            RETURN
+          END IF
+          dNF_Lim(:,iBin) = dNF_Proj
+        ELSE
+          IF ( MovingFrame ) THEN
+            CALL ComputeMovingMoments( Projected(1), Projected(2:4), Beta, &
+                                       Forward, Exchange, Error )
+            IF ( Error /= 0 ) THEN
+              FailureBin = iBin
+              RETURN
+            END IF
+            dNF_Lim(:,iBin) = Forward - NF(:,iBin)
+          ELSE
+            dNF_Lim(:,iBin) = Projected - NF(:,iBin)
+          END IF
+          Lim_Exch(:,iBin) = Zero
         END IF
-        LimitingNativeIncrement(:,iBin) = ProjectionNative
       END IF
 
       IF ( MovingFrame ) THEN
-        CALL ComputeMovingMoments( IncomingPrimitive(1,iBin), IncomingPrimitive(2:4,iBin), Beta, &
+        CALL ComputeMovingMoments( DI_In(1,iBin), DI_In(2:4,iBin), Beta, &
                                    Forward, Exchange, Error )
         IF ( Error /= 0 ) THEN
           FailureBin = iBin
           RETURN
         END IF
         DO iField = 1, 4
-          NativeDefect(iField,iBin) = Forward(iField) - ( Native(iField,iBin) + LimitingNativeIncrement(iField,iBin) )
+          C2P_Res(iField,iBin) = Forward(iField) - ( NF(iField,iBin) + dNF_Lim(iField,iBin) )
         END DO
       ELSE
         DO iField = 1, 4
-          NativeDefect(iField,iBin) = IncomingPrimitive(iField,iBin) &
-                                    - ( Native(iField,iBin) + LimitingNativeIncrement(iField,iBin) )
+          C2P_Res(iField,iBin) = DI_In(iField,iBin) - ( NF(iField,iBin) + dNF_Lim(iField,iBin) )
         END DO
       END IF
     END DO
@@ -228,81 +243,81 @@ CONTAINS
 
 
   SUBROUTINE RecoverIncoming_TwoMoment &
-    ( Native, Beta, Cap, MaxIterations, Primitive, Iterations, Error, Estimate_Option )
+    ( NF, Beta, DnuMax, MaxIterations, DI, Iterations, Error, Estimate_Option )
     ! sec:v2recoverycomparison: invoke Thornado's existing scalar Anderson C2P.
-    ! Native(4), Primitive(4) are dimensionless orthonormal moments; Beta(3) is
-    ! velocity/c. Scaling by NativeScale keeps the Anderson norm away from
-    ! underflow without changing the fixed point or tolerance. Optional
-    ! Estimate_Option warm-starts the fixed-point iteration from a nearby primitive.
+    ! NF(4), DI(4) are dimensionless orthonormal conserved (N,F) and comoving
+    ! (Dnu,Inu) moments; Beta(3) is velocity/c. Scaling by NF_Scale keeps the
+    ! Anderson norm away from underflow without changing the fixed point or
+    ! tolerance. Optional Estimate_Option warm-starts from a nearby DI.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    REAL(DP), INTENT(in)           :: Native(4), Beta(3), Cap
+    REAL(DP), INTENT(in)           :: NF(4), Beta(3), DnuMax
     INTEGER,  INTENT(in)           :: MaxIterations
-    REAL(DP), INTENT(out)          :: Primitive(4)
+    REAL(DP), INTENT(out)          :: DI(4)
     INTEGER,  INTENT(out)          :: Iterations, Error
     REAL(DP), INTENT(in), OPTIONAL :: Estimate_Option(4)
 
     INTEGER  :: iComp, nIterations, AndersonError
-    REAL(DP) :: NativeScale, InvNativeScale, ScaledNative(4), ScaledPrimitive(4), ScaledEstimate(4), BetaNorm
+    REAL(DP) :: NF_Scale, InvNF_Scale, NF_Scaled(4), DI_Scaled(4), Est_Scaled(4), BetaNorm
     LOGICAL  :: UseEstimate
 
     Error      = 1
     Iterations = 0
-    Primitive  = Zero
+    DI         = Zero
 
     DO iComp = 1, 4
-      IF ( .NOT. IsFiniteDP( Native(iComp) ) ) RETURN
+      IF ( .NOT. IsFiniteDP( NF(iComp) ) ) RETURN
     END DO
     DO iComp = 1, 3
       IF ( .NOT. IsFiniteDP( Beta(iComp) ) ) RETURN
     END DO
-    IF ( .NOT. IsFiniteDP( Cap ) ) RETURN
-    IF ( Cap <= Zero .OR. Cap > One .OR. MaxIterations < 1 ) RETURN
+    IF ( .NOT. IsFiniteDP( DnuMax ) ) RETURN
+    IF ( DnuMax <= Zero .OR. DnuMax > One .OR. MaxIterations < 1 ) RETURN
 
     BetaNorm = ComputeFluxNorm_Scalar( Beta )
     IF ( BetaNorm >= One ) RETURN
-    IF ( ANY( Native /= Zero ) .AND. Native(1) <= Zero ) THEN
+    IF ( ANY( NF /= Zero ) .AND. NF(1) <= Zero ) THEN
       Error = 6
       RETURN
     END IF
-    IF ( ALL( Native == Zero ) .OR. ALL( Beta == Zero ) ) THEN
-      Primitive = Native
-      Error     = 0
+    IF ( ALL( NF == Zero ) .OR. ALL( Beta == Zero ) ) THEN
+      DI    = NF
+      Error = 0
       RETURN
     END IF
 
-    NativeScale    = MAXVAL( ABS( Native ) )
-    InvNativeScale = One / NativeScale
-    ScaledNative   = Native * InvNativeScale
-    UseEstimate    = .FALSE.
+    NF_Scale    = MAXVAL( ABS( NF ) )
+    InvNF_Scale = One / NF_Scale
+    NF_Scaled   = NF * InvNF_Scale
+    UseEstimate = .FALSE.
     IF ( PRESENT( Estimate_Option ) ) THEN
       IF ( Estimate_Option(1) > Zero ) THEN
-        ScaledEstimate = Estimate_Option * InvNativeScale
-        UseEstimate    = IsFiniteDP( ScaledEstimate(1) ) .AND. IsFiniteDP( ScaledEstimate(2) ) &
-                         .AND. IsFiniteDP( ScaledEstimate(3) ) .AND. IsFiniteDP( ScaledEstimate(4) )
+        Est_Scaled  = Estimate_Option * InvNF_Scale
+        UseEstimate = IsFiniteDP( Est_Scaled(1) ) .AND. IsFiniteDP( Est_Scaled(2) ) &
+                      .AND. IsFiniteDP( Est_Scaled(3) ) .AND. IsFiniteDP( Est_Scaled(4) )
       END IF
     END IF
     IF ( UseEstimate ) THEN
       CALL ComputePrimitive_TwoMoment_Scalar &
-        ( ScaledNative(1), ScaledNative(2), ScaledNative(3), ScaledNative(4), &
-          ScaledPrimitive(1), ScaledPrimitive(2), ScaledPrimitive(3), ScaledPrimitive(4), &
+        ( NF_Scaled(1), NF_Scaled(2), NF_Scaled(3), NF_Scaled(4), &
+          DI_Scaled(1), DI_Scaled(2), DI_Scaled(3), DI_Scaled(4), &
           Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
-          Estimate_Option = ScaledEstimate, &
+          Estimate_Option = Est_Scaled, &
           MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
     ELSE
       CALL ComputePrimitive_TwoMoment_Scalar &
-        ( ScaledNative(1), ScaledNative(2), ScaledNative(3), ScaledNative(4), &
-          ScaledPrimitive(1), ScaledPrimitive(2), ScaledPrimitive(3), ScaledPrimitive(4), &
+        ( NF_Scaled(1), NF_Scaled(2), NF_Scaled(3), NF_Scaled(4), &
+          DI_Scaled(1), DI_Scaled(2), DI_Scaled(3), DI_Scaled(4), &
           Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
           MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
     END IF
     Error      = AndersonError
     Iterations = nIterations
     IF ( AndersonError /= 0 ) RETURN
-    Primitive = ScaledPrimitive * NativeScale
+    DI = DI_Scaled * NF_Scale
   END SUBROUTINE RecoverIncoming_TwoMoment
 
 
@@ -1124,7 +1139,10 @@ CONTAINS
     INTEGER,INTENT(out),OPTIONAL::Error_Option
     INTEGER::MaxIterations
     REAL(DP)::Rtol,InvMetricRoot(3),InvGm11,InvGm22,InvGm33
-    REAL(DP)::ResidualNorm,NativeNorm,PrimitiveFluxNorm,N_minus_vDotG,D_Cand
+    ! Lightcone boundary rounding allowance (8*EPSILON(1)) for converged
+    ! physical inputs (N >= |G|) whose recovered |I| exceeds D by 1-few ULPs.
+    REAL(DP), PARAMETER :: LightconeRoundoffTolerance = 8.0_DP * EPSILON( One )
+    REAL(DP)::ResidualNorm,NativeNorm,PrimitiveFluxNorm,N_minus_vDotG,D_Cand,ConeScale
 
     ! --- Local Variables ---
 
@@ -1256,6 +1274,13 @@ CONTAINS
         CALL VectorNorm2_Kernel(3,GVECm(2:4)*InvMetricRoot,1,PrimitiveFluxNorm)
         IF(GVECm(1) >= PrimitiveFluxNorm)THEN
           CONVERGED = .TRUE.
+        ELSE IF(GVECm(1) > Zero .AND. PrimitiveFluxNorm <= GVECm(1) * (One + LightconeRoundoffTolerance))THEN
+          ConeScale = NEAREST( GVECm(1) / PrimitiveFluxNorm, -One )
+          GVECm(2:4) = ConeScale * GVECm(2:4)
+          CALL VectorNorm2_Kernel(3,GVECm(2:4)*InvMetricRoot,1,PrimitiveFluxNorm)
+          IF(GVECm(1) >= PrimitiveFluxNorm)THEN
+            CONVERGED = .TRUE.
+          END IF
         END IF
       END IF
 

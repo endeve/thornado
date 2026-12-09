@@ -1324,15 +1324,15 @@ CONTAINS
 
     IF( PRESENT( Guess_Option ) )THEN
 
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
-    !$OMP MAP( to: D, E, Ye, Ym, D_T, T_T, Yp_T, E_T, Guess_Option ) &
+    !$OMP MAP( to: D, E, Ye, Ym, Guess_Option ) &
     !$OMP MAP( from: T, Error )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
-    !$ACC COPYIN( D, E, Ye, Ym, D_T, T_T, Yp_T, E_T, Guess_Option ) &
+    !$ACC COPYIN( D, E, Ye, Ym, Guess_Option ) &
     !$ACC COPYOUT( T, Error )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
@@ -1363,14 +1363,14 @@ CONTAINS
     ELSE
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup ) &
-    !$OMP MAP( to: D, E, Ye, Ym, D_T, T_T, Yp_T, E_T ) &
+    !$OMP MAP( to: D, E, Ye, Ym ) &
     !$OMP MAP( from: T, Error )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup ) &
-    !$ACC COPYIN( D, E, Ye, Ym, D_T, T_T, Yp_T, E_T ) &
+    !$ACC COPYIN( D, E, Ye, Ym ) &
     !$ACC COPYOUT( T, Error )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
@@ -2811,11 +2811,11 @@ CONTAINS
 
     INTEGER :: iP
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Eta ) MAP( tofrom: Ym ) &
     !$OMP MAP( from: dYmdEta, Error )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Eta ) COPY( Ym ) COPYOUT( dYmdEta, Error )
 #elif defined(THORNADO_OMP)
@@ -4050,12 +4050,12 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P ) &
     !$OMP MAP( to: D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
     !$OMP MAP( from: V )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P ) &
     !$ACC COPYIN( D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
@@ -4085,10 +4085,10 @@ CONTAINS
 
 #else
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( from: V )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYOUT( V )
 #elif defined(THORNADO_OMP)
@@ -4410,14 +4410,14 @@ CONTAINS
     SizeTs  = SIZE( T_T )
     SizeYps = SIZE( Yp_T )
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
     !$OMP Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
     !$OMP P_LP, E_LP, S_LP, Vtot ) &
     !$OMP MAP( to: D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
     !$OMP MAP( from: V )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
     !$ACC Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
@@ -4491,10 +4491,10 @@ CONTAINS
 
 #else
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( from: V )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYOUT( V )
 #elif defined(THORNADO_OMP)
@@ -4569,10 +4569,10 @@ CONTAINS
 
     nP = SIZE( D )
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Ym ) MAP( from: P, E, S )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Ym ) COPYOUT( P, E, S )
 #elif defined(THORNADO_OMP)
@@ -4775,11 +4775,11 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Ym, OS_V, V_T ) &
     !$OMP MAP( from: V, dVdD, dVdT, dVdYe, dVdYm )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Ym, OS_V, V_T ) &
     !$ACC COPYOUT( V, dVdD, dVdT, dVdYe, dVdYm )
@@ -4796,10 +4796,10 @@ CONTAINS
 
 #else
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( from: V, dVdD, dVdT, dVdYe, dVdYm )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYOUT( V, dVdD, dVdT, dVdYe, dVdYm )
 #elif defined(THORNADO_OMP)
@@ -4892,11 +4892,11 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Ym, OS_V, V_T ) &
     !$OMP MAP( from: V, dVdD, dVdT, dVdYe, dVdYm )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Ym, OS_V, V_T ) &
     !$ACC COPYOUT( V, dVdD, dVdT, dVdYe, dVdYm )
@@ -4913,10 +4913,10 @@ CONTAINS
 
 #else
 
-#if defined(THORNADO_OMP_OL)
+#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( from: V, dVdD, dVdT, dVdYe, dVdYm )
-#elif defined(THORNADO_OACC)
+#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYOUT( V, dVdD, dVdT, dVdYe, dVdYm )
 #elif defined(THORNADO_OMP)

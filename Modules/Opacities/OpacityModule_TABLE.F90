@@ -363,13 +363,16 @@ CONTAINS
     ! Shared existing charged-current coefficient normalization, moved from
     ! NeutrinoOpacitiesComputationModule without changing its arithmetic.
     ! Value*(1+exp(X)), including representable results when exp(X) overflows.
+    ! Safe positive argument threshold well below -LOG(TINY(1.0_DP)) = 708.396
+    ! so EXP(-X) >= 5.1e-283 remains strictly normal even under FTZ arithmetic.
+    REAL(DP), PARAMETER :: FermiExpSafeBound = 650.0_DP
     REAL(DP),INTENT(in)::Value,X
     REAL(DP)::Quotient,Z
     IF(Value==Zero)THEN
       Quotient=Zero
     ELSE IF(X<=Zero)THEN
       Quotient=Value*(One+EXP(X))
-    ELSE IF(X<-LOG(TINY(One)))THEN
+    ELSE IF(X<FermiExpSafeBound)THEN
       Z=EXP(-X)
       Quotient=(Value/Z)*(One+Z)
     ELSE
@@ -386,6 +389,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
+    REAL(DP), PARAMETER :: FermiExpSafeBound = 650.0_DP
     REAL(DP),INTENT(in)::Value,X
     REAL(DP)::Z,MaximumValue,LogarithmicValue,ExponentialPart
     InRange=.TRUE.
@@ -393,7 +397,7 @@ CONTAINS
     IF(X<=0.0_DP)THEN
       MaximumValue=HUGE(1.0_DP)/(1.0_DP+EXP(X))
       InRange=Value<=MaximumValue
-    ELSE IF(X<-LOG(TINY(1.0_DP)))THEN
+    ELSE IF(X<FermiExpSafeBound)THEN
       Z=EXP(-X)
       MaximumValue=(HUGE(1.0_DP)/(1.0_DP+Z))*Z
       InRange=Value<=MaximumValue

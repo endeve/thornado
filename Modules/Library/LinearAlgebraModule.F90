@@ -2030,7 +2030,9 @@ CONTAINS
 
     ELSE
 
-      ! Device-native Householder QR for Mk > 3 (min ||A*x - B||_2)
+      ! Device-native Householder QR for Mk > 3 (min ||A*x - B||_2).
+      ! On numerical rank deficiency, fall back to B(1:nCol) = Zero (Alpha(Mk) = One,
+      ! pure fixed-point map) consistently with the Mk = 2 and Mk = 3 branches above.
       DO kM = 1, nCol
         NormSq = Zero
         DO iFP = kM, n_FP
@@ -2038,8 +2040,8 @@ CONTAINS
         END DO
         NormCol = SQRT( NormSq )
         IF ( NormCol < SqrtTiny ) THEN
-          Info = kM
-          RETURN
+          B(1:nCol) = Zero
+          EXIT
         END IF
         DiagVal = MERGE( -NormCol, NormCol, A(kM,kM) >= Zero )
         A(kM,kM) = A(kM,kM) - DiagVal
@@ -2068,17 +2070,19 @@ CONTAINS
         A(kM,kM) = DiagVal
       END DO
 
-      DO kM = nCol, 1, -1
-        SUM1 = B(kM)
-        DO jM = kM + 1, nCol
-          SUM1 = SUM1 - A(kM,jM) * B(jM)
+      IF ( kM > nCol ) THEN
+        DO kM = nCol, 1, -1
+          SUM1 = B(kM)
+          DO jM = kM + 1, nCol
+            SUM1 = SUM1 - A(kM,jM) * B(jM)
+          END DO
+          IF ( ABS( A(kM,kM) ) < SqrtTiny ) THEN
+            B(1:nCol) = Zero
+            EXIT
+          END IF
+          B(kM) = SUM1 / A(kM,kM)
         END DO
-        IF ( ABS( A(kM,kM) ) < SqrtTiny ) THEN
-          Info = kM
-          RETURN
-        END IF
-        B(kM) = SUM1 / A(kM,kM)
-      END DO
+      END IF
 
     END IF
 
@@ -2185,7 +2189,9 @@ CONTAINS
 
     ELSE
 
-      ! Device-native Householder QR for Mk > 3 (min ||A*x - B||_2)
+      ! Device-native Householder QR for Mk > 3 (min ||A*x - B||_2).
+      ! On numerical rank deficiency, fall back to B(1:nCol) = Zero (Alpha(Mk) = One,
+      ! pure fixed-point map) consistently with the Mk = 2 and Mk = 3 branches above.
       DO kM = 1, nCol
         NormSq = Zero
         DO iFP = kM, n_FP
@@ -2193,8 +2199,8 @@ CONTAINS
         END DO
         NormCol = SQRT( NormSq )
         IF ( NormCol < SqrtTiny ) THEN
-          Info = kM
-          RETURN
+          B(1:nCol) = Zero
+          EXIT
         END IF
         DiagVal = MERGE( -NormCol, NormCol, A(kM,kM) >= Zero )
         A(kM,kM) = A(kM,kM) - DiagVal
@@ -2223,17 +2229,19 @@ CONTAINS
         A(kM,kM) = DiagVal
       END DO
 
-      DO kM = nCol, 1, -1
-        SUM1 = B(kM)
-        DO jM = kM + 1, nCol
-          SUM1 = SUM1 - A(kM,jM) * B(jM)
+      IF ( kM > nCol ) THEN
+        DO kM = nCol, 1, -1
+          SUM1 = B(kM)
+          DO jM = kM + 1, nCol
+            SUM1 = SUM1 - A(kM,jM) * B(jM)
+          END DO
+          IF ( ABS( A(kM,kM) ) < SqrtTiny ) THEN
+            B(1:nCol) = Zero
+            EXIT
+          END IF
+          B(kM) = SUM1 / A(kM,kM)
         END DO
-        IF ( ABS( A(kM,kM) ) < SqrtTiny ) THEN
-          Info = kM
-          RETURN
-        END IF
-        B(kM) = SUM1 / A(kM,kM)
-      END DO
+      END IF
 
     END IF
 

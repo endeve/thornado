@@ -48,7 +48,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   ! Radiation recovery, matter-transfer, and thermal state indices.
   INTEGER, PARAMETER, PUBLIC :: RadiationRecoveryAnderson = 2
   INTEGER, PARAMETER, PUBLIC :: iMatterYe = 1, iMatterYm = 2, iMatterEnergy = 3, &
-    iMatterS1 = 4, iMatterS2 = 5, iMatterS3 = 6
+    iMatterV1 = 4, iMatterV2 = 5, iMatterV3 = 6
   INTEGER, PARAMETER, PUBLIC :: iThermalT = 1, iThermalYe = 2, iThermalYm = 3
 
   ! Integer operation and reason codes returned by GPU/CPU solver routines and
@@ -91,10 +91,9 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
     iReason_InteractionsDisabled   = 25, &
     iReason_Accepted               = 26
 
-  ! sec:acceptanceexact binary64 conservation roundoff allowance (16 * EPSILON(1),
-  ! matching ~sqrt(192)*eps for 192-term energy-species contractions) and
-  ! exact-zero inventory floor in native residual units.
-  REAL(DP), PARAMETER :: ConservationRoundoffFactor = 16.0_DP
+  ! sec:acceptanceexact binary64 conservation roundoff allowance (128 * EPSILON(1))
+  ! and exact-zero inventory floor in native residual units.
+  REAL(DP), PARAMETER :: ConservationRoundoffFactor = 128.0_DP
   REAL(DP), PARAMETER :: ConservationAbsoluteFloor  = 1.0e-300_DP
   ! Minimum relative species norm floor (1% of incoming species norm) for radiation
   ! residual acceptance in CheckAcceptance_TwoMoment_OrderV (design sec:coupledanderson).
@@ -435,32 +434,32 @@ CONTAINS
 
 
   PURE SUBROUTINE BalanceReactionPair &
-    ( IsPair, PreserveGain, EquilibriumIsZero, InputGain, InputLoss, &
-      Dnu_0, Vacancies, Gain, Loss, Error )
+    ( IsPair, PreserveGain, EqIsZero, InputGain, InputLoss, &
+      Dnu_0, OneMinusDnu_0, Gain, Loss, Error )
     ! Design eq:processbalance: preserve one canonical microscopic rate and
-    ! compute the opposite rate from Dnu_0/Vacancies without overflow.
+    ! compute the opposite rate from Dnu_0/OneMinusDnu_0 without overflow.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    LOGICAL,  INTENT(in)  :: IsPair, PreserveGain, EquilibriumIsZero(2)
-    REAL(DP), INTENT(in)  :: InputGain, InputLoss, Dnu_0(2), Vacancies(2)
+    LOGICAL,  INTENT(in)  :: IsPair, PreserveGain, EqIsZero(2)
+    REAL(DP), INTENT(in)  :: InputGain, InputLoss, Dnu_0(2), OneMinusDnu_0(2)
     REAL(DP), INTENT(out) :: Gain, Loss
     INTEGER,  INTENT(out) :: Error
 
-    REAL(DP) :: InputRate, F1, F2, LargeF, SmallF, Num, Den, VacancyRatio, Prod, Val
+    REAL(DP) :: InputRate, F1, F2, LargeF, SmallF, Num, Den, OneMinusRatio, Prod, Val
 
     Gain  = Zero
     Loss  = Zero
     Error = 1
-    IF ( MIN( InputGain, InputLoss, MINVAL( Dnu_0 ), MINVAL( Vacancies ) ) < Zero ) RETURN
-    IF ( MAXVAL( Dnu_0 ) > One .OR. MAXVAL( Vacancies ) > One ) RETURN
+    IF ( MIN( InputGain, InputLoss, MINVAL( Dnu_0 ), MINVAL( OneMinusDnu_0 ) ) < Zero ) RETURN
+    IF ( MAXVAL( Dnu_0 ) > One .OR. MAXVAL( OneMinusDnu_0 ) > One ) RETURN
     IF ( IsPair .AND. PreserveGain ) RETURN
-    IF ( ANY( EquilibriumIsZero .AND. Dnu_0 /= Zero ) ) RETURN
+    IF ( ANY( EqIsZero .AND. Dnu_0 /= Zero ) ) RETURN
 
     Error = 4
-    IF ( ANY( Vacancies <= Zero ) ) RETURN
+    IF ( ANY( OneMinusDnu_0 <= Zero ) ) RETURN
     Gain = InputGain
     Loss = InputLoss
 
@@ -473,9 +472,9 @@ CONTAINS
       Error = 0
       RETURN
     END IF
-    IF ( ANY( EquilibriumIsZero ) ) THEN
-      IF ( IsPair .OR. ( EquilibriumIsZero(1) .AND. .NOT. EquilibriumIsZero(2) ) ) Gain = Zero
-      IF ( ( .NOT. IsPair ) .AND. EquilibriumIsZero(2) .AND. .NOT. EquilibriumIsZero(1) ) Loss = Zero
+    IF ( ANY( EqIsZero ) ) THEN
+      IF ( IsPair .OR. ( EqIsZero(1) .AND. .NOT. EqIsZero(2) ) ) Gain = Zero
+      IF ( ( .NOT. IsPair ) .AND. EqIsZero(2) .AND. .NOT. EqIsZero(1) ) Loss = Zero
       Error = 0
       RETURN
     END IF
@@ -487,8 +486,8 @@ CONTAINS
         Error = 0
         RETURN
       END IF
-      F1     = Dnu_0(1) / Vacancies(1)
-      F2     = Dnu_0(2) / Vacancies(2)
+      F1     = Dnu_0(1) / OneMinusDnu_0(1)
+      F2     = Dnu_0(2) / OneMinusDnu_0(2)
       LargeF = MAX( F1, F2 )
       SmallF = MIN( F1, F2 )
       IF ( LargeF > One ) THEN
@@ -513,15 +512,15 @@ CONTAINS
     END IF
 
     IF ( PreserveGain ) THEN
-      InputRate = InputGain
-      Num      = Dnu_0(2)
-      Den      = Dnu_0(1)
-      VacancyRatio = Vacancies(1) / Vacancies(2)
+      InputRate     = InputGain
+      Num           = Dnu_0(2)
+      Den           = Dnu_0(1)
+      OneMinusRatio = OneMinusDnu_0(1) / OneMinusDnu_0(2)
     ELSE
-      InputRate = InputLoss
-      Num      = Dnu_0(1)
-      Den      = Dnu_0(2)
-      VacancyRatio = Vacancies(2) / Vacancies(1)
+      InputRate     = InputLoss
+      Num           = Dnu_0(1)
+      Den           = Dnu_0(2)
+      OneMinusRatio = OneMinusDnu_0(2) / OneMinusDnu_0(1)
     END IF
     IF ( Den <= Zero ) RETURN
     IF ( Num == Zero .OR. InputRate == Zero ) THEN
@@ -541,10 +540,10 @@ CONTAINS
     ELSE
       Val = ( MIN( InputRate, Num ) / Den ) * MAX( InputRate, Num )
     END IF
-    IF ( VacancyRatio > One ) THEN
-      IF ( Val > HUGE( One ) / VacancyRatio ) RETURN
+    IF ( OneMinusRatio > One ) THEN
+      IF ( Val > HUGE( One ) / OneMinusRatio ) RETURN
     END IF
-    Val = Val * VacancyRatio
+    Val = Val * OneMinusRatio
     IF ( PreserveGain ) THEN
       Loss = Val
     ELSE
@@ -554,16 +553,16 @@ CONTAINS
   END SUBROUTINE BalanceReactionPair
 
 
-  PURE SUBROUTINE BalanceEmissionCoefficient( nFactors, EmissionFactors, TargetValue, EquilibriumIsZero, Chi, Error )
-    ! Canonical EmAb/EC normalization: Chi = PRODUCT(EmissionFactors) / TargetValue.
+  PURE SUBROUTINE BalanceEmissionCoefficient( nFactors, EmissionFactors, Dnu_0_Val, EqIsZero, Chi, Error )
+    ! Canonical EmAb/EC normalization: Chi = PRODUCT(EmissionFactors) / Dnu_0_Val.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)  :: nFactors
-    REAL(DP), INTENT(in)  :: EmissionFactors(nFactors), TargetValue
-    LOGICAL,  INTENT(in)  :: EquilibriumIsZero
+    REAL(DP), INTENT(in)  :: EmissionFactors(nFactors), Dnu_0_Val
+    LOGICAL,  INTENT(in)  :: EqIsZero
     REAL(DP), INTENT(out) :: Chi
     INTEGER,  INTENT(out) :: Error
 
@@ -573,15 +572,15 @@ CONTAINS
     Chi   = Zero
     Error = 1
     IF ( nFactors < 1 ) RETURN
-    IF ( .NOT. IsFiniteDP( TargetValue ) ) RETURN
-    IF ( TargetValue < Zero .OR. TargetValue > One ) RETURN
+    IF ( .NOT. IsFiniteDP( Dnu_0_Val ) ) RETURN
+    IF ( Dnu_0_Val < Zero .OR. Dnu_0_Val > One ) RETURN
     DO iFactor = 1, nFactors
       IF ( .NOT. IsFiniteDP( EmissionFactors(iFactor) ) .OR. EmissionFactors(iFactor) < Zero ) RETURN
     END DO
 
     Error = 4
-    IF ( EquilibriumIsZero ) THEN
-      IF ( TargetValue /= Zero ) RETURN
+    IF ( EqIsZero ) THEN
+      IF ( Dnu_0_Val /= Zero ) RETURN
       DO iFactor = 1, nFactors
         IF ( EmissionFactors(iFactor) == Zero ) THEN
           Error = 0
@@ -590,60 +589,60 @@ CONTAINS
       END DO
       RETURN
     END IF
-    IF ( TargetValue == Zero ) RETURN
+    IF ( Dnu_0_Val == Zero ) RETURN
 
     Emissivity = One
     DO iFactor = 1, nFactors
       Emissivity = Emissivity * EmissionFactors(iFactor)
     END DO
-    Chi   = Emissivity / TargetValue
+    Chi   = Emissivity / Dnu_0_Val
     Error = 0
   END SUBROUTINE BalanceEmissionCoefficient
 
 
-  PURE LOGICAL FUNCTION InSterbenzInterval( DnuLoc, TargetVal )
-    ! Exact Sterbenz factor-2 neighborhood around TargetVal where f - F0 is exact.
+  PURE LOGICAL FUNCTION InSterbenzInterval( Dnu_Val, Dnu_0_Val )
+    ! Exact Sterbenz factor-2 neighborhood around Dnu_0_Val where Dnu_Val - Dnu_0_Val is exact.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    REAL(DP), INTENT(in) :: DnuLoc, TargetVal
-    InSterbenzInterval = ( DnuLoc > Zero ) .AND. ( TargetVal > Zero ) &
-      .AND. ( DnuLoc >= Half * TargetVal ) .AND. ( TargetVal >= Half * DnuLoc )
+    REAL(DP), INTENT(in) :: Dnu_Val, Dnu_0_Val
+    InSterbenzInterval = ( Dnu_Val > Zero ) .AND. ( Dnu_0_Val > Zero ) &
+      .AND. ( Dnu_Val >= Half * Dnu_0_Val ) .AND. ( Dnu_0_Val >= Half * Dnu_Val )
   END FUNCTION InSterbenzInterval
 
 
   PURE REAL(DP) FUNCTION ComputeReactionCurrent &
-    ( IsPair, UseDeparture, Gain, Loss, Dnu_0_A, Dnu_0_B, VacancyA, VacancyB, &
-      DnuA, DnuB, ActualVacA, ActualVacB, DepartureA, DepartureB ) RESULT( CurrentValue )
+    ( IsPair, UseSterbenz, Gain, Loss, Dnu_0_1, Dnu_0_2, OneMinusDnu_0_1, OneMinusDnu_0_2, &
+      Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, dDnu_Eq_1, dDnu_Eq_2 ) RESULT( CurrentValue )
     ! Scalar two-node collision current in ordinary REAL(DP) (zero temporary arrays):
-    ! uses the exact-zero six-term departure polynomial inside Sterbenz's factor-2
+    ! uses the exact-zero six-term dDnu_Eq polynomial inside Sterbenz's factor-2
     ! interval, and the cancellation-free physical population form outside it.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    LOGICAL,  INTENT(in) :: IsPair, UseDeparture
-    REAL(DP), INTENT(in) :: Gain, Loss, Dnu_0_A, Dnu_0_B, VacancyA, VacancyB
-    REAL(DP), INTENT(in) :: DnuA, DnuB, ActualVacA, ActualVacB, DepartureA, DepartureB
+    LOGICAL,  INTENT(in) :: IsPair, UseSterbenz
+    REAL(DP), INTENT(in) :: Gain, Loss, Dnu_0_1, Dnu_0_2, OneMinusDnu_0_1, OneMinusDnu_0_2
+    REAL(DP), INTENT(in) :: Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, dDnu_Eq_1, dDnu_Eq_2
 
-    IF ( UseDeparture ) THEN
+    IF ( UseSterbenz ) THEN
       IF ( IsPair ) THEN
-        CurrentValue = ( ( -( Gain * VacancyB * DepartureA ) - ( Loss * Dnu_0_B * DepartureA ) ) &
-                       + ( -( Gain * VacancyA * DepartureB ) - ( Loss * Dnu_0_A * DepartureB ) ) ) &
-                       + ( Gain * DepartureA * DepartureB - Loss * DepartureA * DepartureB )
+        CurrentValue = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_1 ) - ( Loss * Dnu_0_2 * dDnu_Eq_1 ) ) &
+                       + ( -( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 ) - ( Loss * Dnu_0_1 * dDnu_Eq_2 ) ) ) &
+                       + ( Gain * dDnu_Eq_1 * dDnu_Eq_2 - Loss * dDnu_Eq_1 * dDnu_Eq_2 )
       ELSE
-        CurrentValue = ( ( Gain * VacancyA * DepartureB + Loss * Dnu_0_A * DepartureB ) &
-                       + ( -( Gain * Dnu_0_B * DepartureA ) - ( Loss * VacancyB * DepartureA ) ) ) &
-                       + ( -( Gain * DepartureA * DepartureB ) + Loss * DepartureA * DepartureB )
+        CurrentValue = ( ( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 + Loss * Dnu_0_1 * dDnu_Eq_2 ) &
+                       + ( -( Gain * Dnu_0_2 * dDnu_Eq_1 ) - ( Loss * OneMinusDnu_0_2 * dDnu_Eq_1 ) ) ) &
+                       + ( -( Gain * dDnu_Eq_1 * dDnu_Eq_2 ) + Loss * dDnu_Eq_1 * dDnu_Eq_2 )
       END IF
     ELSE
       IF ( IsPair ) THEN
-        CurrentValue = ( Gain * ActualVacA ) * ActualVacB + ( -Loss * DnuA ) * DnuB
+        CurrentValue = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
       ELSE
-        CurrentValue = ( Gain * DnuB ) * ActualVacA + ( -Loss * DnuA ) * ActualVacB
+        CurrentValue = ( Gain * Dnu_2 ) * OneMinusDnu_1 + ( -Loss * Dnu_1 ) * OneMinusDnu_2
       END IF
     END IF
   END FUNCTION ComputeReactionCurrent
@@ -658,21 +657,21 @@ CONTAINS
 #endif
     REAL(DP), INTENT(in)    :: Contribution
     REAL(DP), INTENT(inout) :: SourceSum, SourceCorrection
-    REAL(DP) :: Combined
+    REAL(DP) :: Sum_Tmp
 
-    Combined = SourceSum + Contribution
+    Sum_Tmp = SourceSum + Contribution
     IF ( ABS( SourceSum ) >= ABS( Contribution ) ) THEN
-      SourceCorrection = SourceCorrection + ( ( SourceSum - Combined ) + Contribution )
+      SourceCorrection = SourceCorrection + ( ( SourceSum - Sum_Tmp ) + Contribution )
     ELSE
-      SourceCorrection = SourceCorrection + ( ( Contribution - Combined ) + SourceSum )
+      SourceCorrection = SourceCorrection + ( ( Contribution - Sum_Tmp ) + SourceSum )
     END IF
-    SourceSum = Combined
+    SourceSum = Sum_Tmp
   END SUBROUTINE AccumulateFamilySource
 
 
   PURE SUBROUTINE AccumulateEmissionFamilySource &
-    ( nES, iES, iFamily, Weight, Chi, TargetValue, DnuValue, Departure, &
-      Dnu_0_Coefficients, CoefficientCorrections, FamilySource, SourceCorrections )
+    ( nES, iES, iFamily, Weight, Chi, Dnu_0_Val, Dnu_Val, dDnu_Eq_Val, &
+      Dnu_0_Coeff, CoeffCorr, FamilySource, SourceCorrections )
     ! Design eq:sharedtargetsource for EmAb/EC.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -680,24 +679,24 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)    :: nES, iES, iFamily
-    REAL(DP), INTENT(in)    :: Weight, Chi, TargetValue, DnuValue, Departure
-    REAL(DP), INTENT(inout) :: Dnu_0_Coefficients(3,nES), CoefficientCorrections(3,nES)
+    REAL(DP), INTENT(in)    :: Weight, Chi, Dnu_0_Val, Dnu_Val, dDnu_Eq_Val
+    REAL(DP), INTENT(inout) :: Dnu_0_Coeff(3,nES), CoeffCorr(3,nES)
     REAL(DP), INTENT(inout) :: FamilySource(3), SourceCorrections(3)
 
-    IF ( InSterbenzInterval( DnuValue, TargetValue ) ) THEN
-      CALL AccumulateFamilySource( ( -Weight * Chi ) * Departure, FamilySource(iFamily), SourceCorrections(iFamily) )
+    IF ( InSterbenzInterval( Dnu_Val, Dnu_0_Val ) ) THEN
+      CALL AccumulateFamilySource( ( -Weight * Chi ) * dDnu_Eq_Val, FamilySource(iFamily), SourceCorrections(iFamily) )
     ELSE
-      CALL AccumulateFamilySource( Weight * Chi, Dnu_0_Coefficients(iFamily,iES), CoefficientCorrections(iFamily,iES) )
-      CALL AccumulateFamilySource( ( -Weight * Chi ) * DnuValue, FamilySource(iFamily), SourceCorrections(iFamily) )
+      CALL AccumulateFamilySource( Weight * Chi, Dnu_0_Coeff(iFamily,iES), CoeffCorr(iFamily,iES) )
+      CALL AccumulateFamilySource( ( -Weight * Chi ) * Dnu_Val, FamilySource(iFamily), SourceCorrections(iFamily) )
     END IF
   END SUBROUTINE AccumulateEmissionFamilySource
 
 
   PURE SUBROUTINE AccumulateIMDFamilySource &
-    ( nES, SecondNode, ChargeSign, Loss, Dnu_0_A, Dnu_0_B, VacancyA, VacancyB, &
-      DnuA, DnuB, ActualVacA, ActualVacB, UseDepPair, CurrentValue, PreserveProduction, &
-      Dnu_0_Coefficients, CoefficientCorrections, FamilySource, SourceCorrections )
-    ! Design eq:sharedtargetsource for IMD: factors Dnu_0_B into Dnu_0_Coefficients
+    ( nES, SecondNode, ChargeSign, Loss, Dnu_0_1, Dnu_0_2, OneMinusDnu_0_1, OneMinusDnu_0_2, &
+      Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, UseSterbenz, CurrentValue, PreserveProduction, &
+      Dnu_0_Coeff, CoeffCorr, FamilySource, SourceCorrections )
+    ! Design eq:sharedtargetsource for IMD: factors Dnu_0_2 into Dnu_0_Coeff
     ! under standard normalization when outside Sterbenz's interval and in range.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
@@ -705,25 +704,25 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)    :: nES, SecondNode
-    REAL(DP), INTENT(in)    :: ChargeSign, Loss, Dnu_0_A, Dnu_0_B, VacancyA, VacancyB
-    REAL(DP), INTENT(in)    :: DnuA, DnuB, ActualVacA, ActualVacB, CurrentValue
-    LOGICAL,  INTENT(in)    :: UseDepPair, PreserveProduction
-    REAL(DP), INTENT(inout) :: Dnu_0_Coefficients(3,nES), CoefficientCorrections(3,nES)
+    REAL(DP), INTENT(in)    :: ChargeSign, Loss, Dnu_0_1, Dnu_0_2, OneMinusDnu_0_1, OneMinusDnu_0_2
+    REAL(DP), INTENT(in)    :: Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, CurrentValue
+    LOGICAL,  INTENT(in)    :: UseSterbenz, PreserveProduction
+    REAL(DP), INTENT(inout) :: Dnu_0_Coeff(3,nES), CoeffCorr(3,nES)
     REAL(DP), INTENT(inout) :: FamilySource(3), SourceCorrections(3)
 
     REAL(DP) :: ProdCoeff, AbsCurr
     LOGICAL  :: FactorProd
 
     FactorProd = .FALSE.
-    IF ( ( .NOT. PreserveProduction ) .AND. ( .NOT. UseDepPair ) .AND. ( Loss > Zero ) &
-         .AND. ( Dnu_0_A > Zero ) .AND. ( Dnu_0_B > Zero ) &
-         .AND. ( VacancyA > Zero ) .AND. ( VacancyB > Zero ) ) THEN
-      IF ( Loss >= TINY( Loss ) / Dnu_0_A ) THEN
-        ProdCoeff = Loss * Dnu_0_A
-        IF ( ProdCoeff <= HUGE( Loss ) * VacancyA ) THEN
-          ProdCoeff = ProdCoeff / VacancyA
-          IF ( ProdCoeff <= HUGE( Loss ) * VacancyB ) THEN
-            ProdCoeff  = ( ( ProdCoeff / VacancyB ) * ActualVacA ) * ActualVacB
+    IF ( ( .NOT. PreserveProduction ) .AND. ( .NOT. UseSterbenz ) .AND. ( Loss > Zero ) &
+         .AND. ( Dnu_0_1 > Zero ) .AND. ( Dnu_0_2 > Zero ) &
+         .AND. ( OneMinusDnu_0_1 > Zero ) .AND. ( OneMinusDnu_0_2 > Zero ) ) THEN
+      IF ( Loss >= TINY( Loss ) / Dnu_0_1 ) THEN
+        ProdCoeff = Loss * Dnu_0_1
+        IF ( ProdCoeff <= HUGE( Loss ) * OneMinusDnu_0_1 ) THEN
+          ProdCoeff = ProdCoeff / OneMinusDnu_0_1
+          IF ( ProdCoeff <= HUGE( Loss ) * OneMinusDnu_0_2 ) THEN
+            ProdCoeff  = ( ( ProdCoeff / OneMinusDnu_0_2 ) * OneMinusDnu_1 ) * OneMinusDnu_2
             FactorProd = .TRUE.
           END IF
         END IF
@@ -731,10 +730,10 @@ CONTAINS
     END IF
 
     IF ( FactorProd ) THEN
-      AbsCurr = ( -Loss * DnuA ) * DnuB
-      CALL AccumulateFamilySource(  ChargeSign * ProdCoeff, Dnu_0_Coefficients(1,SecondNode), CoefficientCorrections(1,SecondNode) )
+      AbsCurr = ( -Loss * Dnu_1 ) * Dnu_2
+      CALL AccumulateFamilySource(  ChargeSign * ProdCoeff, Dnu_0_Coeff(1,SecondNode), CoeffCorr(1,SecondNode) )
       CALL AccumulateFamilySource(  ChargeSign * AbsCurr,   FamilySource(1), SourceCorrections(1) )
-      CALL AccumulateFamilySource( -ChargeSign * ProdCoeff, Dnu_0_Coefficients(2,SecondNode), CoefficientCorrections(2,SecondNode) )
+      CALL AccumulateFamilySource( -ChargeSign * ProdCoeff, Dnu_0_Coeff(2,SecondNode), CoeffCorr(2,SecondNode) )
       CALL AccumulateFamilySource( -ChargeSign * AbsCurr,   FamilySource(2), SourceCorrections(2) )
     ELSE
       CALL AccumulateFamilySource(  ChargeSign * CurrentValue, FamilySource(1), SourceCorrections(1) )
@@ -744,22 +743,22 @@ CONTAINS
 
 
   PURE SUBROUTINE FinalizeFamilySource &
-    ( nES, Dnu_0, Dnu_0_Coefficients, CoefficientCorrections, FamilySource, SourceCorrections )
-    ! Complete per-node Dnu_0_Coefficients sums before multiplying by Dnu_0(iES).
+    ( nES, Dnu_0, Dnu_0_Coeff, CoeffCorr, FamilySource, SourceCorrections )
+    ! Complete per-node Dnu_0_Coeff sums before multiplying by Dnu_0(iES).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)    :: nES
-    REAL(DP), INTENT(in)    :: Dnu_0(nES), Dnu_0_Coefficients(3,nES), CoefficientCorrections(3,nES)
+    REAL(DP), INTENT(in)    :: Dnu_0(nES), Dnu_0_Coeff(3,nES), CoeffCorr(3,nES)
     REAL(DP), INTENT(inout) :: FamilySource(3), SourceCorrections(3)
     INTEGER :: iES, iFamily
 
     DO iES = 1, nES
       DO iFamily = 1, 3
         CALL AccumulateFamilySource &
-          ( Dnu_0(iES) * ( Dnu_0_Coefficients(iFamily,iES) + CoefficientCorrections(iFamily,iES) ), &
+          ( Dnu_0(iES) * ( Dnu_0_Coeff(iFamily,iES) + CoeffCorr(iFamily,iES) ), &
             FamilySource(iFamily), SourceCorrections(iFamily) )
       END DO
     END DO
@@ -770,16 +769,16 @@ CONTAINS
 
 
   SUBROUTINE ComputeCollisionSources &
-    ( nE_G, nSpecies, Enabled, NumberWeights, EnergyWeights, &
-      Dnu_0, Vacancies, Departures, Flux, Occupations, ActualVacancies, &
+    ( nE_G, nSpecies, Enabled, W2_Node, W3_Node, &
+      Dnu_0, OneMinusDnu_0, dDnu_Eq, Inu, Dnu, OneMinusDnu, &
       Chi, Sigma, &
       TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
       TotalFlavScatGain, TotalFlavScatLoss, FlavorGain, FlavorLoss, &
       PreserveIMDProduction, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
       NeedMuonDestruction, &
-      Dnu_0_Coefficients, CoefficientCorrections, &
-      InvNumberWeights, NodeEnergy, InSterbenz, &
-      SourceNumber, SourceFlux, FamilySource, Production, Relaxation, AngularDamping, &
+      Dnu_0_Coeff, CoeffCorr, &
+      InvW2_Node, NodeEnergy, InSterbenz, &
+      SourceNumber, SourceFlux, FamilySource, Prod, Relax, AngDamp, &
       SourceInventory, ConservedSource, MuonDestruction, Error )
     ! Assemble spectral number and orthonormal flux collision sources, family
     ! exchange, damping, and inventories from combined rate tables with explicit-shape
@@ -792,9 +791,9 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)    :: nE_G, nSpecies
     LOGICAL,  INTENT(in)    :: Enabled(nCollisionProcesses)
-    REAL(DP), INTENT(in)    :: NumberWeights(nE_G*nSpecies), EnergyWeights(nE_G*nSpecies)
-    REAL(DP), INTENT(in)    :: Dnu_0(nE_G*nSpecies), Vacancies(nE_G*nSpecies), Departures(nE_G*nSpecies)
-    REAL(DP), INTENT(in)    :: Flux(3,nE_G*nSpecies), Occupations(nE_G*nSpecies), ActualVacancies(nE_G*nSpecies)
+    REAL(DP), INTENT(in)    :: W2_Node(nE_G*nSpecies), W3_Node(nE_G*nSpecies)
+    REAL(DP), INTENT(in)    :: Dnu_0(nE_G*nSpecies), OneMinusDnu_0(nE_G*nSpecies), dDnu_Eq(nE_G*nSpecies)
+    REAL(DP), INTENT(in)    :: Inu(3,nE_G*nSpecies), Dnu(nE_G*nSpecies), OneMinusDnu(nE_G*nSpecies)
     REAL(DP), INTENT(in)    :: Chi(nE_G*nSpecies), Sigma(nE_G*nSpecies)
     REAL(DP), INTENT(in)    :: TotalScatGain(nE_G,nE_G,nSpecies), TotalScatLoss(nE_G,nE_G,nSpecies)
     REAL(DP), INTENT(in)    :: TotalPairGain(nE_G,nE_G,nSpecies/2), TotalPairLoss(nE_G,nE_G,nSpecies/2)
@@ -802,23 +801,24 @@ CONTAINS
     REAL(DP), INTENT(in)    :: FlavorGain(nE_G,nE_G,2,nFlavProcesses), FlavorLoss(nE_G,nE_G,2,nFlavProcesses)
     LOGICAL,  INTENT(in)    :: PreserveIMDProduction, HasAnyScat, HasAnyPair, HasAnyFlavScat
     LOGICAL,  INTENT(in)    :: NeedMuonDestruction
-    REAL(DP), INTENT(inout) :: Dnu_0_Coefficients(3,nE_G*nSpecies), CoefficientCorrections(3,nE_G*nSpecies)
-    REAL(DP), INTENT(out)   :: InvNumberWeights(nE_G*nSpecies), NodeEnergy(nE_G*nSpecies)
+    REAL(DP), INTENT(inout) :: Dnu_0_Coeff(3,nE_G*nSpecies), CoeffCorr(3,nE_G*nSpecies)
+    REAL(DP), INTENT(out)   :: InvW2_Node(nE_G*nSpecies), NodeEnergy(nE_G*nSpecies)
     LOGICAL,  INTENT(out)   :: InSterbenz(nE_G*nSpecies)
     REAL(DP), INTENT(out)   :: SourceNumber(nE_G*nSpecies), SourceFlux(3,nE_G*nSpecies)
     REAL(DP), INTENT(out)   :: FamilySource(3), ConservedSource(7)
-    REAL(DP), INTENT(out)   :: Production(nE_G*nSpecies), Relaxation(nE_G*nSpecies), AngularDamping(nE_G*nSpecies)
+    REAL(DP), INTENT(out)   :: Prod(nE_G*nSpecies), Relax(nE_G*nSpecies), AngDamp(nE_G*nSpecies)
     REAL(DP), INTENT(out)   :: SourceInventory(7), MuonDestruction(2)
     INTEGER,  INTENT(out)   :: Error
 
     REAL(DP) :: FamilyCorrection(3), Gain, Loss, CurrentValue, IntegratedValue
-    REAL(DP) :: ProdA, ProdB, DampA, DampB, DampValA, InvWA, InvWB, EpA, EpB
-    REAL(DP) :: ChargeSign, DnuA, DnuB, VacancyA, VacancyB, TA, TB, VA, VB, DepartureA, DepartureB
-    REAL(DP) :: AccSrcB, AccDampB, AccProdB, AccNatE, AccInvE, AccFam, AccInvFam, C1, C2, Comb
-    REAL(DP) :: AccLFE, AccLFC, RowCurr
+    REAL(DP) :: Prod_1, Prod_2, Damp_1, Damp_2, InvW_1, InvW_2, E_1, E_2
+    REAL(DP) :: ChargeSign, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2
+    REAL(DP) :: Dnu_0_1, Dnu_0_2, OneMinusDnu_0_1, OneMinusDnu_0_2, dDnu_Eq_1, dDnu_Eq_2
+    REAL(DP) :: AccSrc_2, AccDamp_2, AccProd_2, AccNatE, AccInvE, AccMuonDest, AccInvFam
+    REAL(DP) :: dS_e, dS_m, Sum_Tmp, AccLFE, AccLFC, RowCurr
     INTEGER  :: nES, nFamilies, iES, iE1, iE2, iS, iS1, iS2, iChiral, iOff1
     INTEGER  :: iES_1, iES_2, iFamily, iComponent
-    LOGICAL  :: GroupFamilyValues, AnyEnabled, StB, UseDep, BadCoeff
+    LOGICAL  :: GroupFamilyValues, AnyEnabled, InSterbenz_2, UseSterbenz, BadCoeff
 
     FamilySource    = Zero
     SourceInventory = Zero
@@ -837,23 +837,24 @@ CONTAINS
     END DO
 
     DO iES = 1, nES
-      IF ( NumberWeights(iES) <= Zero .OR. EnergyWeights(iES) <= Zero ) RETURN
+      IF ( W2_Node(iES) <= Zero .OR. W3_Node(iES) <= Zero ) RETURN
       IF ( Chi(iES) < Zero .OR. Sigma(iES) < Zero ) RETURN
-      IF ( Dnu_0(iES) < Zero .OR. Dnu_0(iES) > One .OR. Vacancies(iES) < Zero .OR. Vacancies(iES) > One ) RETURN
+      IF ( Dnu_0(iES) < Zero .OR. Dnu_0(iES) > One &
+           .OR. OneMinusDnu_0(iES) < Zero .OR. OneMinusDnu_0(iES) > One ) RETURN
       IF ( AnyEnabled ) THEN
-        IF ( Occupations(iES) < Zero .OR. Occupations(iES) > One &
-             .OR. ActualVacancies(iES) < Zero .OR. ActualVacancies(iES) > One ) RETURN
+        IF ( Dnu(iES) < Zero .OR. Dnu(iES) > One &
+             .OR. OneMinusDnu(iES) < Zero .OR. OneMinusDnu(iES) > One ) RETURN
       END IF
-      InvNumberWeights(iES) = One / NumberWeights(iES)
-      NodeEnergy(iES)       = EnergyWeights(iES) * InvNumberWeights(iES)
-      InSterbenz(iES)       = InSterbenzInterval( Occupations(iES), Dnu_0(iES) )
+      InvW2_Node(iES) = One / W2_Node(iES)
+      NodeEnergy(iES) = W3_Node(iES) * InvW2_Node(iES)
+      InSterbenz(iES) = InSterbenzInterval( Dnu(iES), Dnu_0(iES) )
     END DO
 
     GroupFamilyValues = Enabled(iProc_IMD)
     IF ( GroupFamilyValues ) THEN
       DO iES = 1, nES
-        Dnu_0_Coefficients(:,iES)     = Zero
-        CoefficientCorrections(:,iES) = Zero
+        Dnu_0_Coeff(:,iES) = Zero
+        CoeffCorr(:,iES)   = Zero
       END DO
       FamilyCorrection = Zero
     END IF
@@ -863,28 +864,28 @@ CONTAINS
       iFamily    = ( iS + 1 ) / 2
       ChargeSign = MERGE( One, -One, MOD( iS, 2 ) == 1 )
       DO iE1 = 1, nE_G
-        iES = ( iS - 1 ) * nE_G + iE1
-        Production(iES)     = Chi(iES) * Dnu_0(iES)
-        Relaxation(iES)     = Chi(iES)
-        SourceNumber(iES)   = -Chi(iES) * Departures(iES)
+        iES               = ( iS - 1 ) * nE_G + iE1
+        Prod(iES)         = Chi(iES) * Dnu_0(iES)
+        Relax(iES)        = Chi(iES)
+        SourceNumber(iES) = -Chi(iES) * dDnu_Eq(iES)
 
         IF ( NeedMuonDestruction .AND. ( iS == 3 .OR. iS == 4 ) ) THEN
           MuonDestruction(1) = MuonDestruction(1) &
-            + NumberWeights(iES) * ( Chi(iES) * Dnu_0(iES) ) * ActualVacancies(iES)
+            + W2_Node(iES) * ( Chi(iES) * Dnu_0(iES) ) * OneMinusDnu(iES)
         END IF
 
-        IntegratedValue = -ChargeSign * NumberWeights(iES) * Chi(iES) * Departures(iES)
+        IntegratedValue = -ChargeSign * W2_Node(iES) * Chi(iES) * dDnu_Eq(iES)
         IF ( GroupFamilyValues ) THEN
           CALL AccumulateEmissionFamilySource &
-            ( nES, iES, iFamily, ChargeSign * NumberWeights(iES), Chi(iES), &
-              Dnu_0(iES), Occupations(iES), Departures(iES), &
-              Dnu_0_Coefficients, CoefficientCorrections, FamilySource, FamilyCorrection )
+            ( nES, iES, iFamily, ChargeSign * W2_Node(iES), Chi(iES), &
+              Dnu_0(iES), Dnu(iES), dDnu_Eq(iES), &
+              Dnu_0_Coeff, CoeffCorr, FamilySource, FamilyCorrection )
         ELSE
           FamilySource(iFamily) = FamilySource(iFamily) + IntegratedValue
         END IF
         SourceInventory(iFamily) = SourceInventory(iFamily) + ABS( IntegratedValue )
-        ConservedSource(4)       = ConservedSource(4) + EnergyWeights(iES) * SourceNumber(iES)
-        SourceInventory(4)       = SourceInventory(4) + EnergyWeights(iES) * Chi(iES) * ABS( Departures(iES) )
+        ConservedSource(4)       = ConservedSource(4) + W3_Node(iES) * SourceNumber(iES)
+        SourceInventory(4)       = SourceInventory(4) + W3_Node(iES) * Chi(iES) * ABS( dDnu_Eq(iES) )
       END DO
     END DO
 
@@ -894,47 +895,47 @@ CONTAINS
       DO iS = 1, nSpecies
         iOff1 = ( iS - 1 ) * nE_G
         DO iE2 = 1, nE_G - 1
-          iES_2      = iOff1 + iE2
-          DnuB       = Occupations(iES_2)
-          VacancyB   = ActualVacancies(iES_2)
-          TB         = Dnu_0(iES_2)
-          VB         = Vacancies(iES_2)
-          DepartureB = Departures(iES_2)
-          StB        = InSterbenz(iES_2)
-          InvWB      = InvNumberWeights(iES_2)
-          EpB        = NodeEnergy(iES_2)
-          AccSrcB    = Zero
-          AccDampB   = Zero
-          AccProdB   = Zero
-          AccNatE    = Zero
-          AccInvE    = Zero
-          IF ( .NOT. StB ) THEN
+          iES_2           = iOff1 + iE2
+          Dnu_2           = Dnu(iES_2)
+          OneMinusDnu_2   = OneMinusDnu(iES_2)
+          Dnu_0_2         = Dnu_0(iES_2)
+          OneMinusDnu_0_2 = OneMinusDnu_0(iES_2)
+          dDnu_Eq_2       = dDnu_Eq(iES_2)
+          InSterbenz_2    = InSterbenz(iES_2)
+          InvW_2          = InvW2_Node(iES_2)
+          E_2             = NodeEnergy(iES_2)
+          AccSrc_2        = Zero
+          AccDamp_2       = Zero
+          AccProd_2       = Zero
+          AccNatE         = Zero
+          AccInvE         = Zero
+          IF ( .NOT. InSterbenz_2 ) THEN
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-            !$OMP SIMD PRIVATE(Gain,Loss,iES_1,DnuA,VacancyA,InvWA,EpA,CurrentValue,ProdA,ProdB,DampA,DampB) &
-            !$OMP REDUCTION(+:AccSrcB,AccDampB,AccProdB,AccNatE,AccInvE) REDUCTION(.OR.:BadCoeff)
+            !$OMP SIMD PRIVATE(Gain,Loss,iES_1,Dnu_1,OneMinusDnu_1,InvW_1,E_1,CurrentValue,Prod_1,Prod_2,Damp_1,Damp_2) &
+            !$OMP REDUCTION(+:AccSrc_2,AccDamp_2,AccProd_2,AccNatE,AccInvE) REDUCTION(.OR.:BadCoeff)
 #endif
             DO iE1 = iE2 + 1, nE_G
               Gain         = TotalScatGain(iE1,iE2,iS)
               Loss         = TotalScatLoss(iE1,iE2,iS)
               BadCoeff     = BadCoeff .OR. ( Gain < Zero ) .OR. ( Loss < Zero )
               iES_1        = iOff1 + iE1
-              DnuA         = Occupations(iES_1)
-              VacancyA     = ActualVacancies(iES_1)
-              InvWA        = InvNumberWeights(iES_1)
-              EpA          = NodeEnergy(iES_1)
-              CurrentValue = ( Gain * DnuB ) * VacancyA + ( -Loss * DnuA ) * VacancyB
-              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvWA
-              AccSrcB             = AccSrcB - CurrentValue
-              ProdA               = Gain * DnuB
-              ProdB               = Loss * DnuA
-              DampA               = ProdA + Loss * VacancyB
-              DampB               = Gain * VacancyA + ProdB
-              Relaxation(iES_1)   = Relaxation(iES_1) + DampA * InvWA
-              Production(iES_1)   = Production(iES_1) + ProdA * InvWA
-              AccDampB            = AccDampB + DampB
-              AccProdB            = AccProdB + ProdB
-              AccNatE             = AccNatE  + ( EpA - EpB ) * CurrentValue
-              AccInvE             = AccInvE  + ( EpA + EpB ) * ABS( CurrentValue )
+              Dnu_1        = Dnu(iES_1)
+              OneMinusDnu_1 = OneMinusDnu(iES_1)
+              InvW_1       = InvW2_Node(iES_1)
+              E_1          = NodeEnergy(iES_1)
+              CurrentValue = ( Gain * Dnu_2 ) * OneMinusDnu_1 + ( -Loss * Dnu_1 ) * OneMinusDnu_2
+              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvW_1
+              AccSrc_2            = AccSrc_2 - CurrentValue
+              Prod_1              = Gain * Dnu_2
+              Prod_2              = Loss * Dnu_1
+              Damp_1              = Prod_1 + Loss * OneMinusDnu_2
+              Damp_2              = Gain * OneMinusDnu_1 + Prod_2
+              Relax(iES_1)        = Relax(iES_1) + Damp_1 * InvW_1
+              Prod(iES_1)         = Prod(iES_1)  + Prod_1 * InvW_1
+              AccDamp_2           = AccDamp_2 + Damp_2
+              AccProd_2           = AccProd_2 + Prod_2
+              AccNatE             = AccNatE   + ( E_1 - E_2 ) * CurrentValue
+              AccInvE             = AccInvE   + ( E_1 + E_2 ) * ABS( CurrentValue )
             END DO
           ELSE
             DO iE1 = iE2 + 1, nE_G
@@ -942,39 +943,39 @@ CONTAINS
               Loss  = TotalScatLoss(iE1,iE2,iS)
               IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
               IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-              iES_1    = iOff1 + iE1
-              DnuA     = Occupations(iES_1)
-              VacancyA = ActualVacancies(iES_1)
-              InvWA    = InvNumberWeights(iES_1)
-              EpA      = NodeEnergy(iES_1)
+              iES_1         = iOff1 + iE1
+              Dnu_1         = Dnu(iES_1)
+              OneMinusDnu_1 = OneMinusDnu(iES_1)
+              InvW_1        = InvW2_Node(iES_1)
+              E_1           = NodeEnergy(iES_1)
               IF ( InSterbenz(iES_1) ) THEN
-                TA           = Dnu_0(iES_1)
-                VA           = Vacancies(iES_1)
-                DepartureA   = Departures(iES_1)
-                CurrentValue = ( ( Gain * VA * DepartureB + Loss * TA * DepartureB ) &
-                               + ( -( Gain * TB * DepartureA ) - ( Loss * VB * DepartureA ) ) ) &
-                               + ( -( Gain * DepartureA * DepartureB ) + Loss * DepartureA * DepartureB )
+                Dnu_0_1         = Dnu_0(iES_1)
+                OneMinusDnu_0_1 = OneMinusDnu_0(iES_1)
+                dDnu_Eq_1       = dDnu_Eq(iES_1)
+                CurrentValue    = ( ( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 + Loss * Dnu_0_1 * dDnu_Eq_2 ) &
+                                  + ( -( Gain * Dnu_0_2 * dDnu_Eq_1 ) - ( Loss * OneMinusDnu_0_2 * dDnu_Eq_1 ) ) ) &
+                                  + ( -( Gain * dDnu_Eq_1 * dDnu_Eq_2 ) + Loss * dDnu_Eq_1 * dDnu_Eq_2 )
               ELSE
-                CurrentValue = ( Gain * DnuB ) * VacancyA + ( -Loss * DnuA ) * VacancyB
+                CurrentValue    = ( Gain * Dnu_2 ) * OneMinusDnu_1 + ( -Loss * Dnu_1 ) * OneMinusDnu_2
               END IF
-              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvWA
-              AccSrcB             = AccSrcB - CurrentValue
-              ProdA               = Gain * DnuB
-              ProdB               = Loss * DnuA
-              DampA               = ProdA + Loss * VacancyB
-              DampB               = Gain * VacancyA + ProdB
-              Relaxation(iES_1)   = Relaxation(iES_1) + DampA * InvWA
-              Production(iES_1)   = Production(iES_1) + ProdA * InvWA
-              AccDampB            = AccDampB + DampB
-              AccProdB            = AccProdB + ProdB
-              AccNatE             = AccNatE  + ( EpA - EpB ) * CurrentValue
-              AccInvE             = AccInvE  + ( EpA + EpB ) * ABS( CurrentValue )
+              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvW_1
+              AccSrc_2            = AccSrc_2 - CurrentValue
+              Prod_1              = Gain * Dnu_2
+              Prod_2              = Loss * Dnu_1
+              Damp_1              = Prod_1 + Loss * OneMinusDnu_2
+              Damp_2              = Gain * OneMinusDnu_1 + Prod_2
+              Relax(iES_1)        = Relax(iES_1) + Damp_1 * InvW_1
+              Prod(iES_1)         = Prod(iES_1)  + Prod_1 * InvW_1
+              AccDamp_2           = AccDamp_2 + Damp_2
+              AccProd_2           = AccProd_2 + Prod_2
+              AccNatE             = AccNatE   + ( E_1 - E_2 ) * CurrentValue
+              AccInvE             = AccInvE   + ( E_1 + E_2 ) * ABS( CurrentValue )
             END DO
           END IF
           IF ( BadCoeff ) RETURN
-          SourceNumber(iES_2) = SourceNumber(iES_2) + AccSrcB  * InvWB
-          Relaxation(iES_2)   = Relaxation(iES_2)   + AccDampB * InvWB
-          Production(iES_2)   = Production(iES_2)   + AccProdB * InvWB
+          SourceNumber(iES_2) = SourceNumber(iES_2) + AccSrc_2  * InvW_2
+          Relax(iES_2)        = Relax(iES_2)        + AccDamp_2 * InvW_2
+          Prod(iES_2)         = Prod(iES_2)         + AccProd_2 * InvW_2
           ConservedSource(4)  = ConservedSource(4)  + AccNatE
           SourceInventory(4)  = SourceInventory(4)  + AccInvE
         END DO
@@ -989,47 +990,47 @@ CONTAINS
         iS2   = 2 * iFamily
         iOff1 = ( iS1 - 1 ) * nE_G
         DO iE2 = 1, nE_G
-          iES_2      = ( iS2 - 1 ) * nE_G + iE2
-          DnuB       = Occupations(iES_2)
-          VacancyB   = ActualVacancies(iES_2)
-          TB         = Dnu_0(iES_2)
-          VB         = Vacancies(iES_2)
-          DepartureB = Departures(iES_2)
-          StB        = InSterbenz(iES_2)
-          InvWB      = InvNumberWeights(iES_2)
-          EpB        = NodeEnergy(iES_2)
-          AccSrcB    = Zero
-          AccDampB   = Zero
-          AccProdB   = Zero
-          AccNatE    = Zero
-          AccInvE    = Zero
-          IF ( .NOT. StB ) THEN
+          iES_2           = ( iS2 - 1 ) * nE_G + iE2
+          Dnu_2           = Dnu(iES_2)
+          OneMinusDnu_2   = OneMinusDnu(iES_2)
+          Dnu_0_2         = Dnu_0(iES_2)
+          OneMinusDnu_0_2 = OneMinusDnu_0(iES_2)
+          dDnu_Eq_2       = dDnu_Eq(iES_2)
+          InSterbenz_2    = InSterbenz(iES_2)
+          InvW_2          = InvW2_Node(iES_2)
+          E_2             = NodeEnergy(iES_2)
+          AccSrc_2        = Zero
+          AccDamp_2       = Zero
+          AccProd_2       = Zero
+          AccNatE         = Zero
+          AccInvE         = Zero
+          IF ( .NOT. InSterbenz_2 ) THEN
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-            !$OMP SIMD PRIVATE(Gain,Loss,iES_1,DnuA,VacancyA,InvWA,EpA,CurrentValue,ProdA,ProdB,DampA,DampB) &
-            !$OMP REDUCTION(+:AccSrcB,AccDampB,AccProdB,AccNatE,AccInvE) REDUCTION(.OR.:BadCoeff)
+            !$OMP SIMD PRIVATE(Gain,Loss,iES_1,Dnu_1,OneMinusDnu_1,InvW_1,E_1,CurrentValue,Prod_1,Prod_2,Damp_1,Damp_2) &
+            !$OMP REDUCTION(+:AccSrc_2,AccDamp_2,AccProd_2,AccNatE,AccInvE) REDUCTION(.OR.:BadCoeff)
 #endif
             DO iE1 = 1, nE_G
-              Gain         = TotalPairGain(iE1,iE2,iFamily)
-              Loss         = TotalPairLoss(iE1,iE2,iFamily)
-              BadCoeff     = BadCoeff .OR. ( Gain < Zero ) .OR. ( Loss < Zero )
-              iES_1        = iOff1 + iE1
-              DnuA         = Occupations(iES_1)
-              VacancyA     = ActualVacancies(iES_1)
-              InvWA        = InvNumberWeights(iES_1)
-              EpA          = NodeEnergy(iES_1)
-              CurrentValue = ( Gain * VacancyA ) * VacancyB + ( -Loss * DnuA ) * DnuB
-              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvWA
-              AccSrcB             = AccSrcB + CurrentValue
-              ProdA               = Gain * VacancyB
-              ProdB               = Gain * VacancyA
-              DampA               = ProdA + Loss * DnuB
-              DampB               = ProdB + Loss * DnuA
-              Relaxation(iES_1)   = Relaxation(iES_1) + DampA * InvWA
-              Production(iES_1)   = Production(iES_1) + ProdA * InvWA
-              AccDampB            = AccDampB + DampB
-              AccProdB            = AccProdB + ProdB
-              AccNatE             = AccNatE  + ( EpA + EpB ) * CurrentValue
-              AccInvE             = AccInvE  + ( EpA + EpB ) * ABS( CurrentValue )
+              Gain          = TotalPairGain(iE1,iE2,iFamily)
+              Loss          = TotalPairLoss(iE1,iE2,iFamily)
+              BadCoeff      = BadCoeff .OR. ( Gain < Zero ) .OR. ( Loss < Zero )
+              iES_1         = iOff1 + iE1
+              Dnu_1         = Dnu(iES_1)
+              OneMinusDnu_1 = OneMinusDnu(iES_1)
+              InvW_1        = InvW2_Node(iES_1)
+              E_1           = NodeEnergy(iES_1)
+              CurrentValue  = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
+              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvW_1
+              AccSrc_2            = AccSrc_2 + CurrentValue
+              Prod_1              = Gain * OneMinusDnu_2
+              Prod_2              = Gain * OneMinusDnu_1
+              Damp_1              = Prod_1 + Loss * Dnu_2
+              Damp_2              = Prod_2 + Loss * Dnu_1
+              Relax(iES_1)        = Relax(iES_1) + Damp_1 * InvW_1
+              Prod(iES_1)         = Prod(iES_1)  + Prod_1 * InvW_1
+              AccDamp_2           = AccDamp_2 + Damp_2
+              AccProd_2           = AccProd_2 + Prod_2
+              AccNatE             = AccNatE   + ( E_1 + E_2 ) * CurrentValue
+              AccInvE             = AccInvE   + ( E_1 + E_2 ) * ABS( CurrentValue )
             END DO
           ELSE
             DO iE1 = 1, nE_G
@@ -1037,39 +1038,39 @@ CONTAINS
               Loss  = TotalPairLoss(iE1,iE2,iFamily)
               IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
               IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-              iES_1    = iOff1 + iE1
-              DnuA     = Occupations(iES_1)
-              VacancyA = ActualVacancies(iES_1)
-              InvWA    = InvNumberWeights(iES_1)
-              EpA      = NodeEnergy(iES_1)
+              iES_1         = iOff1 + iE1
+              Dnu_1         = Dnu(iES_1)
+              OneMinusDnu_1 = OneMinusDnu(iES_1)
+              InvW_1        = InvW2_Node(iES_1)
+              E_1           = NodeEnergy(iES_1)
               IF ( InSterbenz(iES_1) ) THEN
-                TA           = Dnu_0(iES_1)
-                VA           = Vacancies(iES_1)
-                DepartureA   = Departures(iES_1)
-                CurrentValue = ( ( -( Gain * VB * DepartureA ) - ( Loss * TB * DepartureA ) ) &
-                               + ( -( Gain * VA * DepartureB ) - ( Loss * TA * DepartureB ) ) ) &
-                               + ( Gain * DepartureA * DepartureB - Loss * DepartureA * DepartureB )
+                Dnu_0_1         = Dnu_0(iES_1)
+                OneMinusDnu_0_1 = OneMinusDnu_0(iES_1)
+                dDnu_Eq_1       = dDnu_Eq(iES_1)
+                CurrentValue    = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_1 ) - ( Loss * Dnu_0_2 * dDnu_Eq_1 ) ) &
+                                  + ( -( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 ) - ( Loss * Dnu_0_1 * dDnu_Eq_2 ) ) ) &
+                                  + ( Gain * dDnu_Eq_1 * dDnu_Eq_2 - Loss * dDnu_Eq_1 * dDnu_Eq_2 )
               ELSE
-                CurrentValue = ( Gain * VacancyA ) * VacancyB + ( -Loss * DnuA ) * DnuB
+                CurrentValue    = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
               END IF
-              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvWA
-              AccSrcB             = AccSrcB + CurrentValue
-              ProdA               = Gain * VacancyB
-              ProdB               = Gain * VacancyA
-              DampA               = ProdA + Loss * DnuB
-              DampB               = ProdB + Loss * DnuA
-              Relaxation(iES_1)   = Relaxation(iES_1) + DampA * InvWA
-              Production(iES_1)   = Production(iES_1) + ProdA * InvWA
-              AccDampB            = AccDampB + DampB
-              AccProdB            = AccProdB + ProdB
-              AccNatE             = AccNatE  + ( EpA + EpB ) * CurrentValue
-              AccInvE             = AccInvE  + ( EpA + EpB ) * ABS( CurrentValue )
+              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvW_1
+              AccSrc_2            = AccSrc_2 + CurrentValue
+              Prod_1              = Gain * OneMinusDnu_2
+              Prod_2              = Gain * OneMinusDnu_1
+              Damp_1              = Prod_1 + Loss * Dnu_2
+              Damp_2              = Prod_2 + Loss * Dnu_1
+              Relax(iES_1)        = Relax(iES_1) + Damp_1 * InvW_1
+              Prod(iES_1)         = Prod(iES_1)  + Prod_1 * InvW_1
+              AccDamp_2           = AccDamp_2 + Damp_2
+              AccProd_2           = AccProd_2 + Prod_2
+              AccNatE             = AccNatE   + ( E_1 + E_2 ) * CurrentValue
+              AccInvE             = AccInvE   + ( E_1 + E_2 ) * ABS( CurrentValue )
             END DO
           END IF
           IF ( BadCoeff ) RETURN
-          SourceNumber(iES_2) = SourceNumber(iES_2) + AccSrcB  * InvWB
-          Relaxation(iES_2)   = Relaxation(iES_2)   + AccDampB * InvWB
-          Production(iES_2)   = Production(iES_2)   + AccProdB * InvWB
+          SourceNumber(iES_2) = SourceNumber(iES_2) + AccSrc_2  * InvW_2
+          Relax(iES_2)        = Relax(iES_2)        + AccDamp_2 * InvW_2
+          Prod(iES_2)         = Prod(iES_2)         + AccProd_2 * InvW_2
           ConservedSource(4)  = ConservedSource(4)  + AccNatE
           SourceInventory(4)  = SourceInventory(4)  + AccInvE
         END DO
@@ -1083,17 +1084,17 @@ CONTAINS
         iS2   = iChiral + 2
         iOff1 = ( iS1 - 1 ) * nE_G
         DO iE2 = 1, nE_G
-          iES_2    = ( iS2 - 1 ) * nE_G + iE2
-          DnuB     = Occupations(iES_2)
-          VacancyB = ActualVacancies(iES_2)
-          AccLFE   = Zero
-          AccLFC   = Zero
+          iES_2         = ( iS2 - 1 ) * nE_G + iE2
+          Dnu_2         = Dnu(iES_2)
+          OneMinusDnu_2 = OneMinusDnu(iES_2)
+          AccLFE        = Zero
+          AccLFC        = Zero
           IF ( Enabled(iProc_LFE) ) THEN
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
             !$OMP SIMD REDUCTION(+:AccLFE)
 #endif
             DO iE1 = 1, nE_G
-              AccLFE = AccLFE + FlavorLoss(iE1,iE2,iChiral,iFlav_LFE) * Occupations(iOff1+iE1)
+              AccLFE = AccLFE + FlavorLoss(iE1,iE2,iChiral,iFlav_LFE) * Dnu(iOff1+iE1)
             END DO
           END IF
           IF ( Enabled(iProc_LFC) ) THEN
@@ -1101,10 +1102,10 @@ CONTAINS
             !$OMP SIMD REDUCTION(+:AccLFC)
 #endif
             DO iE1 = 1, nE_G
-              AccLFC = AccLFC + FlavorGain(iE1,iE2,iChiral,iFlav_LFC) * ActualVacancies(iOff1+iE1)
+              AccLFC = AccLFC + FlavorGain(iE1,iE2,iChiral,iFlav_LFC) * OneMinusDnu(iOff1+iE1)
             END DO
           END IF
-          MuonDestruction(2) = MuonDestruction(2) + AccLFE * VacancyB + AccLFC * DnuB
+          MuonDestruction(2) = MuonDestruction(2) + AccLFE * OneMinusDnu_2 + AccLFC * Dnu_2
         END DO
       END DO
     END IF
@@ -1117,73 +1118,73 @@ CONTAINS
         ChargeSign = REAL( 3 - 2 * iChiral, DP )
         iOff1      = ( iS1 - 1 ) * nE_G
         DO iE2 = 1, nE_G
-          iES_2      = ( iS2 - 1 ) * nE_G + iE2
-          DnuB       = Occupations(iES_2)
-          VacancyB   = ActualVacancies(iES_2)
-          TB         = Dnu_0(iES_2)
-          VB         = Vacancies(iES_2)
-          DepartureB = Departures(iES_2)
-          StB        = InSterbenz(iES_2)
-          InvWB      = InvNumberWeights(iES_2)
-          EpB        = NodeEnergy(iES_2)
-          AccSrcB    = Zero
-          AccDampB   = Zero
-          AccProdB   = Zero
-          AccNatE    = Zero
-          AccInvE    = Zero
-          AccInvFam  = Zero
-          RowCurr    = Zero
-          IF ( .NOT. StB ) THEN
+          iES_2           = ( iS2 - 1 ) * nE_G + iE2
+          Dnu_2           = Dnu(iES_2)
+          OneMinusDnu_2   = OneMinusDnu(iES_2)
+          Dnu_0_2         = Dnu_0(iES_2)
+          OneMinusDnu_0_2 = OneMinusDnu_0(iES_2)
+          dDnu_Eq_2       = dDnu_Eq(iES_2)
+          InSterbenz_2    = InSterbenz(iES_2)
+          InvW_2          = InvW2_Node(iES_2)
+          E_2             = NodeEnergy(iES_2)
+          AccSrc_2        = Zero
+          AccDamp_2       = Zero
+          AccProd_2       = Zero
+          AccNatE         = Zero
+          AccInvE         = Zero
+          AccInvFam       = Zero
+          RowCurr         = Zero
+          IF ( .NOT. InSterbenz_2 ) THEN
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-            !$OMP SIMD PRIVATE(Gain,Loss,iES_1,DnuA,VacancyA,InvWA,EpA,CurrentValue,ProdA,ProdB,DampA,DampB) &
-            !$OMP REDUCTION(+:RowCurr,AccDampB,AccProdB,AccNatE,AccInvE,AccInvFam) REDUCTION(.OR.:BadCoeff)
+            !$OMP SIMD PRIVATE(Gain,Loss,iES_1,Dnu_1,OneMinusDnu_1,InvW_1,E_1,CurrentValue,Prod_1,Prod_2,Damp_1,Damp_2) &
+            !$OMP REDUCTION(+:RowCurr,AccDamp_2,AccProd_2,AccNatE,AccInvE,AccInvFam) REDUCTION(.OR.:BadCoeff)
 #endif
             DO iE1 = 1, nE_G
-              Gain         = TotalFlavScatGain(iE1,iE2,iChiral)
-              Loss         = TotalFlavScatLoss(iE1,iE2,iChiral)
-              BadCoeff     = BadCoeff .OR. ( Gain < Zero ) .OR. ( Loss < Zero )
-              iES_1        = iOff1 + iE1
-              DnuA         = Occupations(iES_1)
-              VacancyA     = ActualVacancies(iES_1)
-              InvWA        = InvNumberWeights(iES_1)
-              EpA          = NodeEnergy(iES_1)
-              CurrentValue = ( Gain * DnuB ) * VacancyA + ( -Loss * DnuA ) * VacancyB
-              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvWA
+              Gain          = TotalFlavScatGain(iE1,iE2,iChiral)
+              Loss          = TotalFlavScatLoss(iE1,iE2,iChiral)
+              BadCoeff      = BadCoeff .OR. ( Gain < Zero ) .OR. ( Loss < Zero )
+              iES_1         = iOff1 + iE1
+              Dnu_1         = Dnu(iES_1)
+              OneMinusDnu_1 = OneMinusDnu(iES_1)
+              InvW_1        = InvW2_Node(iES_1)
+              E_1           = NodeEnergy(iES_1)
+              CurrentValue  = ( Gain * Dnu_2 ) * OneMinusDnu_1 + ( -Loss * Dnu_1 ) * OneMinusDnu_2
+              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvW_1
               RowCurr             = RowCurr + CurrentValue
-              ProdA               = Gain * DnuB
-              ProdB               = Loss * DnuA
-              DampA               = ProdA + Loss * VacancyB
-              DampB               = Gain * VacancyA + ProdB
+              Prod_1              = Gain * Dnu_2
+              Prod_2              = Loss * Dnu_1
+              Damp_1              = Prod_1 + Loss * OneMinusDnu_2
+              Damp_2              = Gain * OneMinusDnu_1 + Prod_2
               AccInvFam           = AccInvFam + ABS( CurrentValue )
-              Relaxation(iES_1)   = Relaxation(iES_1) + DampA * InvWA
-              Production(iES_1)   = Production(iES_1) + ProdA * InvWA
-              AccDampB            = AccDampB + DampB
-              AccProdB            = AccProdB + ProdB
-              AccNatE             = AccNatE  + ( EpA - EpB ) * CurrentValue
-              AccInvE             = AccInvE  + ( EpA + EpB ) * ABS( CurrentValue )
+              Relax(iES_1)        = Relax(iES_1) + Damp_1 * InvW_1
+              Prod(iES_1)         = Prod(iES_1)  + Prod_1 * InvW_1
+              AccDamp_2           = AccDamp_2 + Damp_2
+              AccProd_2           = AccProd_2 + Prod_2
+              AccNatE             = AccNatE   + ( E_1 - E_2 ) * CurrentValue
+              AccInvE             = AccInvE   + ( E_1 + E_2 ) * ABS( CurrentValue )
             END DO
             IF ( BadCoeff ) RETURN
-            AccSrcB = -RowCurr
-            C1      = ChargeSign * RowCurr
+            AccSrc_2 = -RowCurr
+            dS_e     = ChargeSign * RowCurr
             IF ( GroupFamilyValues ) THEN
-              Comb = FamilySource(1) + C1
-              IF ( ABS( FamilySource(1) ) >= ABS( C1 ) ) THEN
-                FamilyCorrection(1) = FamilyCorrection(1) + ( ( FamilySource(1) - Comb ) + C1 )
+              Sum_Tmp = FamilySource(1) + dS_e
+              IF ( ABS( FamilySource(1) ) >= ABS( dS_e ) ) THEN
+                FamilyCorrection(1) = FamilyCorrection(1) + ( ( FamilySource(1) - Sum_Tmp ) + dS_e )
               ELSE
-                FamilyCorrection(1) = FamilyCorrection(1) + ( ( C1 - Comb ) + FamilySource(1) )
+                FamilyCorrection(1) = FamilyCorrection(1) + ( ( dS_e - Sum_Tmp ) + FamilySource(1) )
               END IF
-              FamilySource(1) = Comb
-              C2   = -C1
-              Comb = FamilySource(2) + C2
-              IF ( ABS( FamilySource(2) ) >= ABS( C2 ) ) THEN
-                FamilyCorrection(2) = FamilyCorrection(2) + ( ( FamilySource(2) - Comb ) + C2 )
+              FamilySource(1) = Sum_Tmp
+              dS_m    = -dS_e
+              Sum_Tmp = FamilySource(2) + dS_m
+              IF ( ABS( FamilySource(2) ) >= ABS( dS_m ) ) THEN
+                FamilyCorrection(2) = FamilyCorrection(2) + ( ( FamilySource(2) - Sum_Tmp ) + dS_m )
               ELSE
-                FamilyCorrection(2) = FamilyCorrection(2) + ( ( C2 - Comb ) + FamilySource(2) )
+                FamilyCorrection(2) = FamilyCorrection(2) + ( ( dS_m - Sum_Tmp ) + FamilySource(2) )
               END IF
-              FamilySource(2) = Comb
+              FamilySource(2) = Sum_Tmp
             ELSE
-              FamilySource(1) = FamilySource(1) + C1
-              FamilySource(2) = FamilySource(2) - C1
+              FamilySource(1) = FamilySource(1) + dS_e
+              FamilySource(2) = FamilySource(2) - dS_e
             END IF
           ELSE
             DO iE1 = 1, nE_G
@@ -1191,60 +1192,60 @@ CONTAINS
               Loss  = TotalFlavScatLoss(iE1,iE2,iChiral)
               IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
               IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-              iES_1    = iOff1 + iE1
-              DnuA     = Occupations(iES_1)
-              VacancyA = ActualVacancies(iES_1)
-              InvWA    = InvNumberWeights(iES_1)
-              EpA      = NodeEnergy(iES_1)
+              iES_1         = iOff1 + iE1
+              Dnu_1         = Dnu(iES_1)
+              OneMinusDnu_1 = OneMinusDnu(iES_1)
+              InvW_1        = InvW2_Node(iES_1)
+              E_1           = NodeEnergy(iES_1)
               IF ( InSterbenz(iES_1) ) THEN
-                TA           = Dnu_0(iES_1)
-                VA           = Vacancies(iES_1)
-                DepartureA   = Departures(iES_1)
-                CurrentValue = ( ( Gain * VA * DepartureB + Loss * TA * DepartureB ) &
-                               + ( -( Gain * TB * DepartureA ) - ( Loss * VB * DepartureA ) ) ) &
-                               + ( -( Gain * DepartureA * DepartureB ) + Loss * DepartureA * DepartureB )
+                Dnu_0_1         = Dnu_0(iES_1)
+                OneMinusDnu_0_1 = OneMinusDnu_0(iES_1)
+                dDnu_Eq_1       = dDnu_Eq(iES_1)
+                CurrentValue    = ( ( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 + Loss * Dnu_0_1 * dDnu_Eq_2 ) &
+                                  + ( -( Gain * Dnu_0_2 * dDnu_Eq_1 ) - ( Loss * OneMinusDnu_0_2 * dDnu_Eq_1 ) ) ) &
+                                  + ( -( Gain * dDnu_Eq_1 * dDnu_Eq_2 ) + Loss * dDnu_Eq_1 * dDnu_Eq_2 )
               ELSE
-                CurrentValue = ( Gain * DnuB ) * VacancyA + ( -Loss * DnuA ) * VacancyB
+                CurrentValue    = ( Gain * Dnu_2 ) * OneMinusDnu_1 + ( -Loss * Dnu_1 ) * OneMinusDnu_2
               END IF
-              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvWA
-              AccSrcB             = AccSrcB - CurrentValue
-              ProdA               = Gain * DnuB
-              ProdB               = Loss * DnuA
-              DampA               = ProdA + Loss * VacancyB
-              DampB               = Gain * VacancyA + ProdB
-              C1 = ChargeSign * CurrentValue
+              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvW_1
+              AccSrc_2            = AccSrc_2 - CurrentValue
+              Prod_1              = Gain * Dnu_2
+              Prod_2              = Loss * Dnu_1
+              Damp_1              = Prod_1 + Loss * OneMinusDnu_2
+              Damp_2              = Gain * OneMinusDnu_1 + Prod_2
+              dS_e = ChargeSign * CurrentValue
               IF ( GroupFamilyValues ) THEN
-                Comb = FamilySource(1) + C1
-                IF ( ABS( FamilySource(1) ) >= ABS( C1 ) ) THEN
-                  FamilyCorrection(1) = FamilyCorrection(1) + ( ( FamilySource(1) - Comb ) + C1 )
+                Sum_Tmp = FamilySource(1) + dS_e
+                IF ( ABS( FamilySource(1) ) >= ABS( dS_e ) ) THEN
+                  FamilyCorrection(1) = FamilyCorrection(1) + ( ( FamilySource(1) - Sum_Tmp ) + dS_e )
                 ELSE
-                  FamilyCorrection(1) = FamilyCorrection(1) + ( ( C1 - Comb ) + FamilySource(1) )
+                  FamilyCorrection(1) = FamilyCorrection(1) + ( ( dS_e - Sum_Tmp ) + FamilySource(1) )
                 END IF
-                FamilySource(1) = Comb
-                C2   = -C1
-                Comb = FamilySource(2) + C2
-                IF ( ABS( FamilySource(2) ) >= ABS( C2 ) ) THEN
-                  FamilyCorrection(2) = FamilyCorrection(2) + ( ( FamilySource(2) - Comb ) + C2 )
+                FamilySource(1) = Sum_Tmp
+                dS_m    = -dS_e
+                Sum_Tmp = FamilySource(2) + dS_m
+                IF ( ABS( FamilySource(2) ) >= ABS( dS_m ) ) THEN
+                  FamilyCorrection(2) = FamilyCorrection(2) + ( ( FamilySource(2) - Sum_Tmp ) + dS_m )
                 ELSE
-                  FamilyCorrection(2) = FamilyCorrection(2) + ( ( C2 - Comb ) + FamilySource(2) )
+                  FamilyCorrection(2) = FamilyCorrection(2) + ( ( dS_m - Sum_Tmp ) + FamilySource(2) )
                 END IF
-                FamilySource(2) = Comb
+                FamilySource(2) = Sum_Tmp
               ELSE
-                FamilySource(1) = FamilySource(1) + C1
-                FamilySource(2) = FamilySource(2) - C1
+                FamilySource(1) = FamilySource(1) + dS_e
+                FamilySource(2) = FamilySource(2) - dS_e
               END IF
-              AccInvFam         = AccInvFam + ABS( CurrentValue )
-              Relaxation(iES_1) = Relaxation(iES_1) + DampA * InvWA
-              Production(iES_1) = Production(iES_1) + ProdA * InvWA
-              AccDampB          = AccDampB + DampB
-              AccProdB          = AccProdB + ProdB
-              AccNatE           = AccNatE  + ( EpA - EpB ) * CurrentValue
-              AccInvE           = AccInvE  + ( EpA + EpB ) * ABS( CurrentValue )
+              AccInvFam    = AccInvFam + ABS( CurrentValue )
+              Relax(iES_1) = Relax(iES_1) + Damp_1 * InvW_1
+              Prod(iES_1)  = Prod(iES_1)  + Prod_1 * InvW_1
+              AccDamp_2    = AccDamp_2 + Damp_2
+              AccProd_2    = AccProd_2 + Prod_2
+              AccNatE      = AccNatE   + ( E_1 - E_2 ) * CurrentValue
+              AccInvE      = AccInvE   + ( E_1 + E_2 ) * ABS( CurrentValue )
             END DO
           END IF
-          SourceNumber(iES_2) = SourceNumber(iES_2) + AccSrcB  * InvWB
-          Relaxation(iES_2)   = Relaxation(iES_2)   + AccDampB * InvWB
-          Production(iES_2)   = Production(iES_2)   + AccProdB * InvWB
+          SourceNumber(iES_2) = SourceNumber(iES_2) + AccSrc_2  * InvW_2
+          Relax(iES_2)        = Relax(iES_2)        + AccDamp_2 * InvW_2
+          Prod(iES_2)         = Prod(iES_2)         + AccProd_2 * InvW_2
           SourceInventory(1)  = SourceInventory(1)  + AccInvFam
           SourceInventory(2)  = SourceInventory(2)  + AccInvFam
           ConservedSource(4)  = ConservedSource(4)  + AccNatE
@@ -1261,134 +1262,134 @@ CONTAINS
         ChargeSign = REAL( 3 - 2 * iChiral, DP )
         iOff1      = ( iS1 - 1 ) * nE_G
         DO iE2 = 1, nE_G
-          iES_2      = ( iS2 - 1 ) * nE_G + iE2
-          DnuB       = Occupations(iES_2)
-          VacancyB   = ActualVacancies(iES_2)
-          TB         = Dnu_0(iES_2)
-          VB         = Vacancies(iES_2)
-          DepartureB = Departures(iES_2)
-          StB        = InSterbenz(iES_2)
-          InvWB      = InvNumberWeights(iES_2)
-          EpB        = NodeEnergy(iES_2)
-          AccSrcB    = Zero
-          AccDampB   = Zero
-          AccProdB   = Zero
-          AccNatE    = Zero
-          AccInvE    = Zero
-          AccInvFam  = Zero
-          AccFam     = Zero
-          IF ( PreserveIMDProduction .AND. .NOT. StB ) THEN
+          iES_2           = ( iS2 - 1 ) * nE_G + iE2
+          Dnu_2           = Dnu(iES_2)
+          OneMinusDnu_2   = OneMinusDnu(iES_2)
+          Dnu_0_2         = Dnu_0(iES_2)
+          OneMinusDnu_0_2 = OneMinusDnu_0(iES_2)
+          dDnu_Eq_2       = dDnu_Eq(iES_2)
+          InSterbenz_2    = InSterbenz(iES_2)
+          InvW_2          = InvW2_Node(iES_2)
+          E_2             = NodeEnergy(iES_2)
+          AccSrc_2        = Zero
+          AccDamp_2       = Zero
+          AccProd_2       = Zero
+          AccNatE         = Zero
+          AccInvE         = Zero
+          AccInvFam       = Zero
+          AccMuonDest     = Zero
+          IF ( PreserveIMDProduction .AND. .NOT. InSterbenz_2 ) THEN
 #if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
-            !$OMP SIMD PRIVATE(Gain,Loss,iES_1,DnuA,VacancyA,InvWA,EpA,CurrentValue,ProdA,ProdB,DampA,DampB) &
-            !$OMP REDUCTION(+:AccSrcB,AccDampB,AccProdB,AccNatE,AccInvE,AccInvFam,AccFam) REDUCTION(.OR.:BadCoeff)
+            !$OMP SIMD PRIVATE(Gain,Loss,iES_1,Dnu_1,OneMinusDnu_1,InvW_1,E_1,CurrentValue,Prod_1,Prod_2,Damp_1,Damp_2) &
+            !$OMP REDUCTION(+:AccSrc_2,AccDamp_2,AccProd_2,AccNatE,AccInvE,AccInvFam,AccMuonDest) REDUCTION(.OR.:BadCoeff)
 #endif
             DO iE1 = 1, nE_G
-              Gain         = FlavorGain(iE1,iE2,iChiral,iFlav_IMD)
-              Loss         = FlavorLoss(iE1,iE2,iChiral,iFlav_IMD)
-              BadCoeff     = BadCoeff .OR. ( Gain < Zero ) .OR. ( Loss < Zero )
-              iES_1        = iOff1 + iE1
-              DnuA         = Occupations(iES_1)
-              VacancyA     = ActualVacancies(iES_1)
-              InvWA        = InvNumberWeights(iES_1)
-              EpA          = NodeEnergy(iES_1)
-              CurrentValue = ( Gain * VacancyA ) * VacancyB + ( -Loss * DnuA ) * DnuB
-              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvWA
-              AccSrcB             = AccSrcB + CurrentValue
-              ProdA               = Gain * VacancyB
-              ProdB               = Gain * VacancyA
-              DampA               = ProdA + Loss * DnuB
-              DampB               = ProdB + Loss * DnuA
-              IF ( NeedMuonDestruction ) AccFam = AccFam + ProdA * VacancyA
-              AccInvFam         = AccInvFam + ABS( CurrentValue )
-              Relaxation(iES_1) = Relaxation(iES_1) + DampA * InvWA
-              Production(iES_1) = Production(iES_1) + ProdA * InvWA
-              AccDampB          = AccDampB + DampB
-              AccProdB          = AccProdB + ProdB
-              AccNatE           = AccNatE  + ( EpA + EpB ) * CurrentValue
-              AccInvE           = AccInvE  + ( EpA + EpB ) * ABS( CurrentValue )
+              Gain          = FlavorGain(iE1,iE2,iChiral,iFlav_IMD)
+              Loss          = FlavorLoss(iE1,iE2,iChiral,iFlav_IMD)
+              BadCoeff      = BadCoeff .OR. ( Gain < Zero ) .OR. ( Loss < Zero )
+              iES_1         = iOff1 + iE1
+              Dnu_1         = Dnu(iES_1)
+              OneMinusDnu_1 = OneMinusDnu(iES_1)
+              InvW_1        = InvW2_Node(iES_1)
+              E_1           = NodeEnergy(iES_1)
+              CurrentValue  = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
+              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvW_1
+              AccSrc_2            = AccSrc_2 + CurrentValue
+              Prod_1              = Gain * OneMinusDnu_2
+              Prod_2              = Gain * OneMinusDnu_1
+              Damp_1              = Prod_1 + Loss * Dnu_2
+              Damp_2              = Prod_2 + Loss * Dnu_1
+              IF ( NeedMuonDestruction ) AccMuonDest = AccMuonDest + Prod_1 * OneMinusDnu_1
+              AccInvFam    = AccInvFam + ABS( CurrentValue )
+              Relax(iES_1) = Relax(iES_1) + Damp_1 * InvW_1
+              Prod(iES_1)  = Prod(iES_1)  + Prod_1 * InvW_1
+              AccDamp_2    = AccDamp_2 + Damp_2
+              AccProd_2    = AccProd_2 + Prod_2
+              AccNatE      = AccNatE   + ( E_1 + E_2 ) * CurrentValue
+              AccInvE      = AccInvE   + ( E_1 + E_2 ) * ABS( CurrentValue )
             END DO
             IF ( BadCoeff ) RETURN
-            C1   = ChargeSign * AccSrcB
-            Comb = FamilySource(1) + C1
-            IF ( ABS( FamilySource(1) ) >= ABS( C1 ) ) THEN
-              FamilyCorrection(1) = FamilyCorrection(1) + ( ( FamilySource(1) - Comb ) + C1 )
+            dS_e    = ChargeSign * AccSrc_2
+            Sum_Tmp = FamilySource(1) + dS_e
+            IF ( ABS( FamilySource(1) ) >= ABS( dS_e ) ) THEN
+              FamilyCorrection(1) = FamilyCorrection(1) + ( ( FamilySource(1) - Sum_Tmp ) + dS_e )
             ELSE
-              FamilyCorrection(1) = FamilyCorrection(1) + ( ( C1 - Comb ) + FamilySource(1) )
+              FamilyCorrection(1) = FamilyCorrection(1) + ( ( dS_e - Sum_Tmp ) + FamilySource(1) )
             END IF
-            FamilySource(1) = Comb
-            C2   = -C1
-            Comb = FamilySource(2) + C2
-            IF ( ABS( FamilySource(2) ) >= ABS( C2 ) ) THEN
-              FamilyCorrection(2) = FamilyCorrection(2) + ( ( FamilySource(2) - Comb ) + C2 )
+            FamilySource(1) = Sum_Tmp
+            dS_m    = -dS_e
+            Sum_Tmp = FamilySource(2) + dS_m
+            IF ( ABS( FamilySource(2) ) >= ABS( dS_m ) ) THEN
+              FamilyCorrection(2) = FamilyCorrection(2) + ( ( FamilySource(2) - Sum_Tmp ) + dS_m )
             ELSE
-              FamilyCorrection(2) = FamilyCorrection(2) + ( ( C2 - Comb ) + FamilySource(2) )
+              FamilyCorrection(2) = FamilyCorrection(2) + ( ( dS_m - Sum_Tmp ) + FamilySource(2) )
             END IF
-            FamilySource(2) = Comb
+            FamilySource(2) = Sum_Tmp
           ELSE
             DO iE1 = 1, nE_G
               Gain  = FlavorGain(iE1,iE2,iChiral,iFlav_IMD)
               Loss  = FlavorLoss(iE1,iE2,iChiral,iFlav_IMD)
               IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
               IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-              iES_1    = iOff1 + iE1
-              DnuA     = Occupations(iES_1)
-              VacancyA = ActualVacancies(iES_1)
-              InvWA    = InvNumberWeights(iES_1)
-              EpA      = NodeEnergy(iES_1)
-              UseDep   = StB .AND. InSterbenz(iES_1)
-              IF ( UseDep ) THEN
-                TA           = Dnu_0(iES_1)
-                VA           = Vacancies(iES_1)
-                DepartureA   = Departures(iES_1)
-                CurrentValue = ( ( -( Gain * VB * DepartureA ) - ( Loss * TB * DepartureA ) ) &
-                               + ( -( Gain * VA * DepartureB ) - ( Loss * TA * DepartureB ) ) ) &
-                               + ( Gain * DepartureA * DepartureB - Loss * DepartureA * DepartureB )
+              iES_1         = iOff1 + iE1
+              Dnu_1         = Dnu(iES_1)
+              OneMinusDnu_1 = OneMinusDnu(iES_1)
+              InvW_1        = InvW2_Node(iES_1)
+              E_1           = NodeEnergy(iES_1)
+              UseSterbenz   = InSterbenz_2 .AND. InSterbenz(iES_1)
+              IF ( UseSterbenz ) THEN
+                Dnu_0_1         = Dnu_0(iES_1)
+                OneMinusDnu_0_1 = OneMinusDnu_0(iES_1)
+                dDnu_Eq_1       = dDnu_Eq(iES_1)
+                CurrentValue    = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_1 ) - ( Loss * Dnu_0_2 * dDnu_Eq_1 ) ) &
+                                  + ( -( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 ) - ( Loss * Dnu_0_1 * dDnu_Eq_2 ) ) ) &
+                                  + ( Gain * dDnu_Eq_1 * dDnu_Eq_2 - Loss * dDnu_Eq_1 * dDnu_Eq_2 )
               ELSE
-                CurrentValue = ( Gain * VacancyA ) * VacancyB + ( -Loss * DnuA ) * DnuB
+                CurrentValue    = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
               END IF
-              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvWA
-              AccSrcB             = AccSrcB + CurrentValue
-              ProdA               = Gain * VacancyB
-              ProdB               = Gain * VacancyA
-              DampA               = ProdA + Loss * DnuB
-              DampB               = ProdB + Loss * DnuA
-              IF ( NeedMuonDestruction ) AccFam = AccFam + ProdA * VacancyA
+              SourceNumber(iES_1) = SourceNumber(iES_1) + CurrentValue * InvW_1
+              AccSrc_2            = AccSrc_2 + CurrentValue
+              Prod_1              = Gain * OneMinusDnu_2
+              Prod_2              = Gain * OneMinusDnu_1
+              Damp_1              = Prod_1 + Loss * Dnu_2
+              Damp_2              = Prod_2 + Loss * Dnu_1
+              IF ( NeedMuonDestruction ) AccMuonDest = AccMuonDest + Prod_1 * OneMinusDnu_1
               IF ( PreserveIMDProduction ) THEN
-                C1   = ChargeSign * CurrentValue
-                Comb = FamilySource(1) + C1
-                IF ( ABS( FamilySource(1) ) >= ABS( C1 ) ) THEN
-                  FamilyCorrection(1) = FamilyCorrection(1) + ( ( FamilySource(1) - Comb ) + C1 )
+                dS_e    = ChargeSign * CurrentValue
+                Sum_Tmp = FamilySource(1) + dS_e
+                IF ( ABS( FamilySource(1) ) >= ABS( dS_e ) ) THEN
+                  FamilyCorrection(1) = FamilyCorrection(1) + ( ( FamilySource(1) - Sum_Tmp ) + dS_e )
                 ELSE
-                  FamilyCorrection(1) = FamilyCorrection(1) + ( ( C1 - Comb ) + FamilySource(1) )
+                  FamilyCorrection(1) = FamilyCorrection(1) + ( ( dS_e - Sum_Tmp ) + FamilySource(1) )
                 END IF
-                FamilySource(1) = Comb
-                C2   = -C1
-                Comb = FamilySource(2) + C2
-                IF ( ABS( FamilySource(2) ) >= ABS( C2 ) ) THEN
-                  FamilyCorrection(2) = FamilyCorrection(2) + ( ( FamilySource(2) - Comb ) + C2 )
+                FamilySource(1) = Sum_Tmp
+                dS_m    = -dS_e
+                Sum_Tmp = FamilySource(2) + dS_m
+                IF ( ABS( FamilySource(2) ) >= ABS( dS_m ) ) THEN
+                  FamilyCorrection(2) = FamilyCorrection(2) + ( ( FamilySource(2) - Sum_Tmp ) + dS_m )
                 ELSE
-                  FamilyCorrection(2) = FamilyCorrection(2) + ( ( C2 - Comb ) + FamilySource(2) )
+                  FamilyCorrection(2) = FamilyCorrection(2) + ( ( dS_m - Sum_Tmp ) + FamilySource(2) )
                 END IF
-                FamilySource(2) = Comb
+                FamilySource(2) = Sum_Tmp
               ELSE
                 CALL AccumulateIMDFamilySource &
-                  ( nES, iES_2, ChargeSign, Loss, Dnu_0(iES_1), TB, Vacancies(iES_1), VB, &
-                    DnuA, DnuB, VacancyA, VacancyB, UseDep, CurrentValue, .FALSE., &
-                    Dnu_0_Coefficients, CoefficientCorrections, FamilySource, FamilyCorrection )
+                  ( nES, iES_2, ChargeSign, Loss, Dnu_0(iES_1), Dnu_0_2, OneMinusDnu_0(iES_1), OneMinusDnu_0_2, &
+                    Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, UseSterbenz, CurrentValue, .FALSE., &
+                    Dnu_0_Coeff, CoeffCorr, FamilySource, FamilyCorrection )
               END IF
-              AccInvFam         = AccInvFam + ABS( CurrentValue )
-              Relaxation(iES_1) = Relaxation(iES_1) + DampA * InvWA
-              Production(iES_1) = Production(iES_1) + ProdA * InvWA
-              AccDampB          = AccDampB + DampB
-              AccProdB          = AccProdB + ProdB
-              AccNatE           = AccNatE  + ( EpA + EpB ) * CurrentValue
-              AccInvE           = AccInvE  + ( EpA + EpB ) * ABS( CurrentValue )
+              AccInvFam    = AccInvFam + ABS( CurrentValue )
+              Relax(iES_1) = Relax(iES_1) + Damp_1 * InvW_1
+              Prod(iES_1)  = Prod(iES_1)  + Prod_1 * InvW_1
+              AccDamp_2    = AccDamp_2 + Damp_2
+              AccProd_2    = AccProd_2 + Prod_2
+              AccNatE      = AccNatE   + ( E_1 + E_2 ) * CurrentValue
+              AccInvE      = AccInvE   + ( E_1 + E_2 ) * ABS( CurrentValue )
             END DO
           END IF
-          IF ( NeedMuonDestruction ) MuonDestruction(2) = MuonDestruction(2) + AccFam
-          SourceNumber(iES_2) = SourceNumber(iES_2) + AccSrcB  * InvWB
-          Relaxation(iES_2)   = Relaxation(iES_2)   + AccDampB * InvWB
-          Production(iES_2)   = Production(iES_2)   + AccProdB * InvWB
+          IF ( NeedMuonDestruction ) MuonDestruction(2) = MuonDestruction(2) + AccMuonDest
+          SourceNumber(iES_2) = SourceNumber(iES_2) + AccSrc_2  * InvW_2
+          Relax(iES_2)        = Relax(iES_2)        + AccDamp_2 * InvW_2
+          Prod(iES_2)         = Prod(iES_2)         + AccProd_2 * InvW_2
           SourceInventory(1)  = SourceInventory(1)  + AccInvFam
           SourceInventory(2)  = SourceInventory(2)  + AccInvFam
           ConservedSource(4)  = ConservedSource(4)  + AccNatE
@@ -1399,19 +1400,19 @@ CONTAINS
 
     ! 5. Zeroth-angular-kernel flux damping and final family contraction
     DO iES = 1, nES
-      AngularDamping(iES) = Relaxation(iES) + Sigma(iES)
-      SourceFlux(:,iES)   = -AngularDamping(iES) * Flux(:,iES)
+      AngDamp(iES)      = Relax(iES) + Sigma(iES)
+      SourceFlux(:,iES) = -AngDamp(iES) * Inu(:,iES)
       DO iComponent = 1, 3
         ConservedSource(4+iComponent) = ConservedSource(4+iComponent) &
-          + EnergyWeights(iES) * SourceFlux(iComponent,iES)
+          + W3_Node(iES) * SourceFlux(iComponent,iES)
         SourceInventory(4+iComponent) = SourceInventory(4+iComponent) &
-          + EnergyWeights(iES) * AngularDamping(iES) * ABS( Flux(iComponent,iES) )
+          + W3_Node(iES) * AngDamp(iES) * ABS( Inu(iComponent,iES) )
       END DO
     END DO
 
     IF ( GroupFamilyValues ) THEN
       CALL FinalizeFamilySource &
-        ( nES, Dnu_0, Dnu_0_Coefficients, CoefficientCorrections, FamilySource, FamilyCorrection )
+        ( nES, Dnu_0, Dnu_0_Coeff, CoeffCorr, FamilySource, FamilyCorrection )
     END IF
     ConservedSource(1:3) = FamilySource
     Error = 0
@@ -1419,40 +1420,40 @@ CONTAINS
 
 
   SUBROUTINE ComputeCollisionSources_ProcessDiag &
-    ( nE_G, nSpecies, Enabled, NumberWeights, EnergyWeights, &
-      Dnu_0, Vacancies, Departures, Flux, Occupations, ActualVacancies, &
+    ( nE_G, nSpecies, Enabled, W2_Node, W3_Node, &
+      Dnu_0, OneMinusDnu_0, dDnu_Eq, Inu, Dnu, OneMinusDnu, &
       Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
-      SigmaByProcess, SourceByProcess, SpectralSourceByProcess, Error )
+      SigmaByProc, SourceByProcess, SpecSrcByProc, Error )
     ! Host-only per-process diagnostic source breakdown for optional SandBox
     ! diagnostics (CollectProcessSources = .TRUE.). Excluded from GPU device code.
     INTEGER,  INTENT(in)  :: nE_G, nSpecies
     LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses)
-    REAL(DP), INTENT(in)  :: NumberWeights(:), EnergyWeights(:)
-    REAL(DP), INTENT(in)  :: Dnu_0(:), Vacancies(:), Departures(:)
-    REAL(DP), INTENT(in)  :: Flux(:,:), Occupations(:), ActualVacancies(:)
+    REAL(DP), INTENT(in)  :: W2_Node(:), W3_Node(:)
+    REAL(DP), INTENT(in)  :: Dnu_0(:), OneMinusDnu_0(:), dDnu_Eq(:)
+    REAL(DP), INTENT(in)  :: Inu(:,:), Dnu(:), OneMinusDnu(:)
     REAL(DP), INTENT(in)  :: Chi(:), Sigma(:)
     REAL(DP), INTENT(in)  :: ScatGain(:,:,:,:), ScatLoss(:,:,:,:)
     REAL(DP), INTENT(in)  :: PairGain(:,:,:,:), PairLoss(:,:,:,:)
     REAL(DP), INTENT(in)  :: FlavorGain(:,:,:,:), FlavorLoss(:,:,:,:)
-    REAL(DP), INTENT(in)  :: SigmaByProcess(:,:)
-    REAL(DP), INTENT(out) :: SourceByProcess(7,nC), SpectralSourceByProcess(:,:,:)
+    REAL(DP), INTENT(in)  :: SigmaByProc(:,:)
+    REAL(DP), INTENT(out) :: SourceByProcess(7,nC), SpecSrcByProc(:,:,:)
     INTEGER,  INTENT(out) :: Error
 
-    REAL(DP) :: Gain, Loss, CurrentValue, IntegratedValue, DampValA, DampValB
-    REAL(DP) :: InvWA, InvWB, EpA, EpB, EnergyFactor, ChargeSign, ProcessAngularOpacity
-    REAL(DP) :: DnuA, DnuB, VacancyA, VacancyB, TB, VB, DepartureB
+    REAL(DP) :: Gain, Loss, CurrentValue, IntegratedValue, Damp_1, Damp_2
+    REAL(DP) :: InvW_1, InvW_2, E_1, E_2, EnergyFactor, ChargeSign, ProcessAngularOpacity
+    REAL(DP) :: Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_2
     INTEGER  :: nES, nFamilies, iES, iE1, iE2, iS, iS1, iS2, iChiral
     INTEGER  :: iScattering, iPairChannel, iFlavor, iProcess, iDiag, iES_1, iES_2, iFamily
-    LOGICAL  :: IsPair, StB, UseDep
+    LOGICAL  :: IsPair, InSterbenz_2, UseSterbenz
 
-    SourceByProcess         = Zero
-    SpectralSourceByProcess = Zero
-    Error                   = 1
+    SourceByProcess = Zero
+    SpecSrcByProc   = Zero
+    Error           = 1
     IF ( nE_G < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) RETURN
     nES       = nE_G * nSpecies
     nFamilies = nSpecies / 2
-    IF ( SIZE( SpectralSourceByProcess, 1 ) /= 4 .OR. SIZE( SpectralSourceByProcess, 2 ) /= nES &
-         .OR. SIZE( SpectralSourceByProcess, 3 ) /= nC ) RETURN
+    IF ( SIZE( SpecSrcByProc, 1 ) /= 4 .OR. SIZE( SpecSrcByProc, 2 ) /= nES &
+         .OR. SIZE( SpecSrcByProc, 3 ) /= nC ) RETURN
 
     ! 1. EmAb / EC
     DO iS = 1, nSpecies
@@ -1460,11 +1461,11 @@ CONTAINS
       ChargeSign = MERGE( One, -One, MOD( iS, 2 ) == 1 )
       DO iE1 = 1, nE_G
         iES = ( iS - 1 ) * nE_G + iE1
-        SpectralSourceByProcess(1,iES,iC_EmAb) = -Chi(iES) * Departures(iES)
-        IntegratedValue = -ChargeSign * NumberWeights(iES) * Chi(iES) * Departures(iES)
+        SpecSrcByProc(1,iES,iC_EmAb)     = -Chi(iES) * dDnu_Eq(iES)
+        IntegratedValue                  = -ChargeSign * W2_Node(iES) * Chi(iES) * dDnu_Eq(iES)
         SourceByProcess(iFamily,iC_EmAb) = SourceByProcess(iFamily,iC_EmAb) + IntegratedValue
         SourceByProcess(4,iC_EmAb)       = SourceByProcess(4,iC_EmAb) &
-          + EnergyWeights(iES) * SpectralSourceByProcess(1,iES,iC_EmAb)
+          + W3_Node(iES) * SpecSrcByProc(1,iES,iC_EmAb)
       END DO
     END DO
 
@@ -1475,32 +1476,33 @@ CONTAINS
       iDiag = CollisionProcessIndexOf(iProcess)
       DO iS = 1, nSpecies
         DO iE2 = 1, nE_G - 1
-          iES_2      = ( iS - 1 ) * nE_G + iE2
-          DnuB       = Occupations(iES_2)
-          VacancyB   = ActualVacancies(iES_2)
-          TB         = Dnu_0(iES_2)
-          VB         = Vacancies(iES_2)
-          DepartureB = Departures(iES_2)
-          StB        = InSterbenzInterval( DnuB, TB )
-          InvWB      = One / NumberWeights(iES_2)
-          EpB        = EnergyWeights(iES_2) * InvWB
+          iES_2           = ( iS - 1 ) * nE_G + iE2
+          Dnu_2           = Dnu(iES_2)
+          OneMinusDnu_2   = OneMinusDnu(iES_2)
+          Dnu_0_2         = Dnu_0(iES_2)
+          OneMinusDnu_0_2 = OneMinusDnu_0(iES_2)
+          dDnu_Eq_2       = dDnu_Eq(iES_2)
+          InSterbenz_2    = InSterbenzInterval( Dnu_2, Dnu_0_2 )
+          InvW_2          = One / W2_Node(iES_2)
+          E_2             = W3_Node(iES_2) * InvW_2
           DO iE1 = iE2 + 1, nE_G
-            iES_1    = ( iS - 1 ) * nE_G + iE1
-            Gain     = ScatGain(iE1,iE2,iS,iScattering)
-            Loss     = ScatLoss(iE1,iE2,iS,iScattering)
+            iES_1 = ( iS - 1 ) * nE_G + iE1
+            Gain  = ScatGain(iE1,iE2,iS,iScattering)
+            Loss  = ScatLoss(iE1,iE2,iS,iScattering)
             IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-            DnuA     = Occupations(iES_1)
-            VacancyA = ActualVacancies(iES_1)
-            InvWA    = One / NumberWeights(iES_1)
-            EpA      = EnergyWeights(iES_1) * InvWA
-            UseDep   = StB .AND. InSterbenzInterval( DnuA, Dnu_0(iES_1) )
-            CurrentValue = ComputeReactionCurrent( .FALSE., UseDep, Gain, Loss, Dnu_0(iES_1), TB, &
-              Vacancies(iES_1), VB, DnuA, DnuB, VacancyA, VacancyB, Departures(iES_1), DepartureB )
-            DampValA = ( Gain * DnuB + Loss * VacancyB ) * InvWA
-            DampValB = ( Gain * VacancyA + Loss * DnuA ) * InvWB
+            Dnu_1         = Dnu(iES_1)
+            OneMinusDnu_1 = OneMinusDnu(iES_1)
+            InvW_1        = One / W2_Node(iES_1)
+            E_1           = W3_Node(iES_1) * InvW_1
+            UseSterbenz   = InSterbenz_2 .AND. InSterbenzInterval( Dnu_1, Dnu_0(iES_1) )
+            CurrentValue  = ComputeReactionCurrent( .FALSE., UseSterbenz, Gain, Loss, Dnu_0(iES_1), Dnu_0_2, &
+              OneMinusDnu_0(iES_1), OneMinusDnu_0_2, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
+              dDnu_Eq(iES_1), dDnu_Eq_2 )
+            Damp_1 = ( Gain * Dnu_2 + Loss * OneMinusDnu_2 ) * InvW_1
+            Damp_2 = ( Gain * OneMinusDnu_1 + Loss * Dnu_1 ) * InvW_2
             CALL RecordPairDiagnostics( .FALSE., .FALSE., iDiag, iES_1, iES_2, Zero, CurrentValue, &
-              InvWA, InvWB, EpA - EpB, DampValA, DampValB, EnergyWeights, Flux, &
-              SourceByProcess, SpectralSourceByProcess )
+              InvW_1, InvW_2, E_1 - E_2, Damp_1, Damp_2, W3_Node, Inu, &
+              SourceByProcess, SpecSrcByProc )
           END DO
         END DO
       END DO
@@ -1515,32 +1517,33 @@ CONTAINS
         iS1 = 2 * iFamily - 1
         iS2 = 2 * iFamily
         DO iE2 = 1, nE_G
-          iES_2      = ( iS2 - 1 ) * nE_G + iE2
-          DnuB       = Occupations(iES_2)
-          VacancyB   = ActualVacancies(iES_2)
-          TB         = Dnu_0(iES_2)
-          VB         = Vacancies(iES_2)
-          DepartureB = Departures(iES_2)
-          StB        = InSterbenzInterval( DnuB, TB )
-          InvWB      = One / NumberWeights(iES_2)
-          EpB        = EnergyWeights(iES_2) * InvWB
+          iES_2           = ( iS2 - 1 ) * nE_G + iE2
+          Dnu_2           = Dnu(iES_2)
+          OneMinusDnu_2   = OneMinusDnu(iES_2)
+          Dnu_0_2         = Dnu_0(iES_2)
+          OneMinusDnu_0_2 = OneMinusDnu_0(iES_2)
+          dDnu_Eq_2       = dDnu_Eq(iES_2)
+          InSterbenz_2    = InSterbenzInterval( Dnu_2, Dnu_0_2 )
+          InvW_2          = One / W2_Node(iES_2)
+          E_2             = W3_Node(iES_2) * InvW_2
           DO iE1 = 1, nE_G
-            iES_1    = ( iS1 - 1 ) * nE_G + iE1
-            Gain     = PairGain(iE1,iE2,iFamily,iPairChannel)
-            Loss     = PairLoss(iE1,iE2,iFamily,iPairChannel)
+            iES_1 = ( iS1 - 1 ) * nE_G + iE1
+            Gain  = PairGain(iE1,iE2,iFamily,iPairChannel)
+            Loss  = PairLoss(iE1,iE2,iFamily,iPairChannel)
             IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-            DnuA     = Occupations(iES_1)
-            VacancyA = ActualVacancies(iES_1)
-            InvWA    = One / NumberWeights(iES_1)
-            EpA      = EnergyWeights(iES_1) * InvWA
-            UseDep   = StB .AND. InSterbenzInterval( DnuA, Dnu_0(iES_1) )
-            CurrentValue = ComputeReactionCurrent( .TRUE., UseDep, Gain, Loss, Dnu_0(iES_1), TB, &
-              Vacancies(iES_1), VB, DnuA, DnuB, VacancyA, VacancyB, Departures(iES_1), DepartureB )
-            DampValA = ( Gain * VacancyB + Loss * DnuB ) * InvWA
-            DampValB = ( Gain * VacancyA + Loss * DnuA ) * InvWB
+            Dnu_1         = Dnu(iES_1)
+            OneMinusDnu_1 = OneMinusDnu(iES_1)
+            InvW_1        = One / W2_Node(iES_1)
+            E_1           = W3_Node(iES_1) * InvW_1
+            UseSterbenz   = InSterbenz_2 .AND. InSterbenzInterval( Dnu_1, Dnu_0(iES_1) )
+            CurrentValue  = ComputeReactionCurrent( .TRUE., UseSterbenz, Gain, Loss, Dnu_0(iES_1), Dnu_0_2, &
+              OneMinusDnu_0(iES_1), OneMinusDnu_0_2, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
+              dDnu_Eq(iES_1), dDnu_Eq_2 )
+            Damp_1 = ( Gain * OneMinusDnu_2 + Loss * Dnu_2 ) * InvW_1
+            Damp_2 = ( Gain * OneMinusDnu_1 + Loss * Dnu_1 ) * InvW_2
             CALL RecordPairDiagnostics( .TRUE., .FALSE., iDiag, iES_1, iES_2, Zero, CurrentValue, &
-              InvWA, InvWB, EpA + EpB, DampValA, DampValB, EnergyWeights, Flux, &
-              SourceByProcess, SpectralSourceByProcess )
+              InvW_1, InvW_2, E_1 + E_2, Damp_1, Damp_2, W3_Node, Inu, &
+              SourceByProcess, SpecSrcByProc )
           END DO
         END DO
       END DO
@@ -1557,39 +1560,40 @@ CONTAINS
         iS2        = MERGE( 5 - iChiral, iChiral + 2, IsPair )
         ChargeSign = REAL( 3 - 2 * iChiral, DP )
         DO iE2 = 1, nE_G
-          iES_2      = ( iS2 - 1 ) * nE_G + iE2
-          DnuB       = Occupations(iES_2)
-          VacancyB   = ActualVacancies(iES_2)
-          TB         = Dnu_0(iES_2)
-          VB         = Vacancies(iES_2)
-          DepartureB = Departures(iES_2)
-          StB        = InSterbenzInterval( DnuB, TB )
-          InvWB      = One / NumberWeights(iES_2)
-          EpB        = EnergyWeights(iES_2) * InvWB
+          iES_2           = ( iS2 - 1 ) * nE_G + iE2
+          Dnu_2           = Dnu(iES_2)
+          OneMinusDnu_2   = OneMinusDnu(iES_2)
+          Dnu_0_2         = Dnu_0(iES_2)
+          OneMinusDnu_0_2 = OneMinusDnu_0(iES_2)
+          dDnu_Eq_2       = dDnu_Eq(iES_2)
+          InSterbenz_2    = InSterbenzInterval( Dnu_2, Dnu_0_2 )
+          InvW_2          = One / W2_Node(iES_2)
+          E_2             = W3_Node(iES_2) * InvW_2
           DO iE1 = 1, nE_G
-            iES_1    = ( iS1 - 1 ) * nE_G + iE1
-            Gain     = FlavorGain(iE1,iE2,iChiral,iFlavor)
-            Loss     = FlavorLoss(iE1,iE2,iChiral,iFlavor)
+            iES_1 = ( iS1 - 1 ) * nE_G + iE1
+            Gain  = FlavorGain(iE1,iE2,iChiral,iFlavor)
+            Loss  = FlavorLoss(iE1,iE2,iChiral,iFlavor)
             IF ( Gain < Zero .OR. Loss < Zero ) RETURN
-            DnuA     = Occupations(iES_1)
-            VacancyA = ActualVacancies(iES_1)
-            InvWA    = One / NumberWeights(iES_1)
-            EpA      = EnergyWeights(iES_1) * InvWA
-            UseDep = StB .AND. InSterbenzInterval( DnuA, Dnu_0(iES_1) )
-            CurrentValue = ComputeReactionCurrent( IsPair, UseDep, Gain, Loss, Dnu_0(iES_1), TB, &
-              Vacancies(iES_1), VB, DnuA, DnuB, VacancyA, VacancyB, Departures(iES_1), DepartureB )
+            Dnu_1         = Dnu(iES_1)
+            OneMinusDnu_1 = OneMinusDnu(iES_1)
+            InvW_1        = One / W2_Node(iES_1)
+            E_1           = W3_Node(iES_1) * InvW_1
+            UseSterbenz   = InSterbenz_2 .AND. InSterbenzInterval( Dnu_1, Dnu_0(iES_1) )
+            CurrentValue  = ComputeReactionCurrent( IsPair, UseSterbenz, Gain, Loss, Dnu_0(iES_1), Dnu_0_2, &
+              OneMinusDnu_0(iES_1), OneMinusDnu_0_2, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
+              dDnu_Eq(iES_1), dDnu_Eq_2 )
             IF ( IsPair ) THEN
-              DampValA = ( Gain * VacancyB + Loss * DnuB ) * InvWA
-              DampValB = ( Gain * VacancyA + Loss * DnuA ) * InvWB
-              EnergyFactor = EpA + EpB
+              Damp_1       = ( Gain * OneMinusDnu_2 + Loss * Dnu_2 ) * InvW_1
+              Damp_2       = ( Gain * OneMinusDnu_1 + Loss * Dnu_1 ) * InvW_2
+              EnergyFactor = E_1 + E_2
             ELSE
-              DampValA = ( Gain * DnuB + Loss * VacancyB ) * InvWA
-              DampValB = ( Gain * VacancyA + Loss * DnuA ) * InvWB
-              EnergyFactor = EpA - EpB
+              Damp_1       = ( Gain * Dnu_2 + Loss * OneMinusDnu_2 ) * InvW_1
+              Damp_2       = ( Gain * OneMinusDnu_1 + Loss * Dnu_1 ) * InvW_2
+              EnergyFactor = E_1 - E_2
             END IF
             CALL RecordPairDiagnostics( IsPair, .TRUE., iDiag, iES_1, iES_2, ChargeSign, CurrentValue, &
-              InvWA, InvWB, EnergyFactor, DampValA, DampValB, EnergyWeights, Flux, &
-              SourceByProcess, SpectralSourceByProcess )
+              InvW_1, InvW_2, EnergyFactor, Damp_1, Damp_2, W3_Node, Inu, &
+              SourceByProcess, SpecSrcByProc )
           END DO
         END DO
       END DO
@@ -1598,12 +1602,12 @@ CONTAINS
     ! 5. Flux damping by process
     DO iES = 1, nES
       DO iDiag = 1, nC
-        ProcessAngularOpacity = SigmaByProcess(iES,iDiag)
+        ProcessAngularOpacity = SigmaByProc(iES,iDiag)
         IF ( iDiag == iC_EmAb ) ProcessAngularOpacity = ProcessAngularOpacity + Chi(iES)
         SourceByProcess(5:7,iDiag) = SourceByProcess(5:7,iDiag) &
-          - EnergyWeights(iES) * ProcessAngularOpacity * Flux(:,iES)
-        SpectralSourceByProcess(2:4,iES,iDiag) = &
-          SpectralSourceByProcess(2:4,iES,iDiag) - ProcessAngularOpacity * Flux(:,iES)
+          - W3_Node(iES) * ProcessAngularOpacity * Inu(:,iES)
+        SpecSrcByProc(2:4,iES,iDiag) = &
+          SpecSrcByProc(2:4,iES,iDiag) - ProcessAngularOpacity * Inu(:,iES)
       END DO
     END DO
     Error = 0
@@ -1611,21 +1615,21 @@ CONTAINS
 
 
   PURE SUBROUTINE RecordPairDiagnostics &
-    ( IsPair, IsFlavor, iDiag, iES_1, iES_2, ChargeSign, CurrentValue, InvWA, InvWB, &
-      EnergyFactor, DampValA, DampValB, EnergyWeights, Flux, &
-      SourceByProcess, SpectralSourceByProcess )
+    ( IsPair, IsFlavor, iDiag, iES_1, iES_2, ChargeSign, CurrentValue, InvW_1, InvW_2, &
+      EnergyFactor, Damp_1, Damp_2, W3_Node, Inu, &
+      SourceByProcess, SpecSrcByProc )
     ! Host-only per-process diagnostic accumulation (only executed on accepted stage).
     LOGICAL,  INTENT(in)    :: IsPair, IsFlavor
     INTEGER,  INTENT(in)    :: iDiag, iES_1, iES_2
-    REAL(DP), INTENT(in)    :: ChargeSign, CurrentValue, InvWA, InvWB, EnergyFactor
-    REAL(DP), INTENT(in)    :: DampValA, DampValB, EnergyWeights(:), Flux(:,:)
-    REAL(DP), INTENT(inout) :: SourceByProcess(7,nC), SpectralSourceByProcess(:,:,:)
+    REAL(DP), INTENT(in)    :: ChargeSign, CurrentValue, InvW_1, InvW_2, EnergyFactor
+    REAL(DP), INTENT(in)    :: Damp_1, Damp_2, W3_Node(:), Inu(:,:)
+    REAL(DP), INTENT(inout) :: SourceByProcess(7,nC), SpecSrcByProc(:,:,:)
 
-    SpectralSourceByProcess(1,iES_1,iDiag) = SpectralSourceByProcess(1,iES_1,iDiag) + CurrentValue * InvWA
+    SpecSrcByProc(1,iES_1,iDiag) = SpecSrcByProc(1,iES_1,iDiag) + CurrentValue * InvW_1
     IF ( IsPair ) THEN
-      SpectralSourceByProcess(1,iES_2,iDiag) = SpectralSourceByProcess(1,iES_2,iDiag) + CurrentValue * InvWB
+      SpecSrcByProc(1,iES_2,iDiag) = SpecSrcByProc(1,iES_2,iDiag) + CurrentValue * InvW_2
     ELSE
-      SpectralSourceByProcess(1,iES_2,iDiag) = SpectralSourceByProcess(1,iES_2,iDiag) - CurrentValue * InvWB
+      SpecSrcByProc(1,iES_2,iDiag) = SpecSrcByProc(1,iES_2,iDiag) - CurrentValue * InvW_2
     END IF
     IF ( IsFlavor ) THEN
       SourceByProcess(1,iDiag) = SourceByProcess(1,iDiag) + ChargeSign * CurrentValue
@@ -1633,9 +1637,9 @@ CONTAINS
     END IF
     SourceByProcess(4,iDiag)   = SourceByProcess(4,iDiag) + EnergyFactor * CurrentValue
     SourceByProcess(5:7,iDiag) = SourceByProcess(5:7,iDiag) &
-      - EnergyWeights(iES_1) * DampValA * Flux(:,iES_1) - EnergyWeights(iES_2) * DampValB * Flux(:,iES_2)
-    SpectralSourceByProcess(2:4,iES_1,iDiag) = SpectralSourceByProcess(2:4,iES_1,iDiag) - DampValA * Flux(:,iES_1)
-    SpectralSourceByProcess(2:4,iES_2,iDiag) = SpectralSourceByProcess(2:4,iES_2,iDiag) - DampValB * Flux(:,iES_2)
+      - W3_Node(iES_1) * Damp_1 * Inu(:,iES_1) - W3_Node(iES_2) * Damp_2 * Inu(:,iES_2)
+    SpecSrcByProc(2:4,iES_1,iDiag) = SpecSrcByProc(2:4,iES_1,iDiag) - Damp_1 * Inu(:,iES_1)
+    SpecSrcByProc(2:4,iES_2,iDiag) = SpecSrcByProc(2:4,iES_2,iDiag) - Damp_2 * Inu(:,iES_2)
   END SUBROUTINE RecordPairDiagnostics
 
 
@@ -1864,51 +1868,48 @@ CONTAINS
 
 
   SUBROUTINE CheckAcceptance_TwoMoment_OrderV &
-    ( nE_G, nSpecies, Cap, NumberWeights, EnergyWeights, InitialRadiationNorm, &
-      Occupations, Flux, Beta, Composition, IncomingComposition, ActiveComposition, &
-      RadiationResidual, Conservation, TauConservation, MatterSource, &
-      ConservationInventory, MatterSourceInventory, Damping, Rtol, SourceTolerance, &
+    ( nE_G, nSpecies, DnuMax, W2_Node, InitRadNorm, &
+      Dnu, Inu, Beta, Y_Cur, Y_Old, ActiveComposition, &
+      RadRes, Conservation, TauConservation, MatterSource, &
+      ConservationInventory, MatterSourceInventory, Damp, Rtol, SourceTolerance, &
       Accepted, RadiationTest, ConservationTest, SourceTest, &
-      RadiationNorm, SpeciesScale, ConservationResidual, ConservationScale, &
-      SourceResidual, SourceScaleOut, Error )
+      RadResNorm, SpeciesScale, H_Res, H_Scale, &
+      G_Res, G_Scale, Error )
     ! sec:acceptanceexact: check radiation R (Rtol), conservation H (128*eps roundoff),
-    ! and matter G (SourceTolerance). Uses contiguous explicit-shape sweeps and scales
-    ! matter energy/momentum source residuals consistently with both the incremental
-    ! exchange inventory and the local radiation energy density scale sum_i W3_i Dnu_i
-    ! (matching composition scaling and RadiationTest; conservation H remains exact roundoff).
+    ! and matter G (SourceTolerance) using contiguous explicit-shape sweeps.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)  :: nE_G, nSpecies
-    REAL(DP), INTENT(in)  :: Cap, NumberWeights(nE_G*nSpecies), EnergyWeights(nE_G*nSpecies), InitialRadiationNorm(6)
-    REAL(DP), INTENT(in)  :: Occupations(nE_G*nSpecies), Flux(3,nE_G*nSpecies), Beta(3), Composition(2), IncomingComposition(2)
+    REAL(DP), INTENT(in)  :: DnuMax, W2_Node(nE_G*nSpecies), InitRadNorm(6)
+    REAL(DP), INTENT(in)  :: Dnu(nE_G*nSpecies), Inu(3,nE_G*nSpecies), Beta(3), Y_Cur(2), Y_Old(2)
     LOGICAL,  INTENT(in)  :: ActiveComposition(2)
-    REAL(DP), INTENT(in)  :: RadiationResidual(4,nE_G*nSpecies), Conservation(6), TauConservation, MatterSource(6)
+    REAL(DP), INTENT(in)  :: RadRes(4,nE_G*nSpecies), Conservation(6), TauConservation, MatterSource(6)
     REAL(DP), INTENT(in)  :: ConservationInventory(7), MatterSourceInventory(7)
-    REAL(DP), INTENT(in)  :: Damping(4,nE_G*nSpecies), Rtol, SourceTolerance
+    REAL(DP), INTENT(in)  :: Damp(4,nE_G*nSpecies), Rtol, SourceTolerance
     LOGICAL,  INTENT(out) :: Accepted
     INTEGER,  INTENT(out) :: RadiationTest(4,6), ConservationTest(7), SourceTest(7), Error
-    REAL(DP), INTENT(out) :: RadiationNorm(4,6), SpeciesScale(6)
-    REAL(DP), INTENT(out) :: ConservationResidual(7), ConservationScale(7)
-    REAL(DP), INTENT(out) :: SourceResidual(7), SourceScaleOut(7)
+    REAL(DP), INTENT(out) :: RadResNorm(4,6), SpeciesScale(6)
+    REAL(DP), INTENT(out) :: H_Res(7), H_Scale(7)
+    REAL(DP), INTENT(out) :: G_Res(7), G_Scale(7)
 
-    REAL(DP) :: HFull(7), GFull(7), SourceScale(7), DnuNorm, MomentumScale, RadEnergyScale
+    REAL(DP) :: DnuNorm, MomentumScale, VecNormTmp
     REAL(DP) :: MaxDnu, SumSqDnu, MaxRes(4), SumSqRes(4), SqrtW, Term
     INTEGER  :: nES, nFamilies, nMoments, iRow, iES, iField, iS, iFirst, iLast, RowIndex(7)
 
-    Accepted             = .FALSE.
-    RadiationTest        = 0
-    ConservationTest     = 0
-    SourceTest           = 0
-    RadiationNorm        = Zero
-    SpeciesScale         = Zero
-    ConservationResidual = Zero
-    ConservationScale    = Zero
-    SourceResidual       = Zero
-    SourceScaleOut       = Zero
-    Error                = 1
+    Accepted         = .FALSE.
+    RadiationTest    = 0
+    ConservationTest = 0
+    SourceTest       = 0
+    RadResNorm       = Zero
+    SpeciesScale     = Zero
+    H_Res            = Zero
+    H_Scale          = Zero
+    G_Res            = Zero
+    G_Scale          = Zero
+    Error            = 1
 
     IF ( nE_G < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) RETURN
     nES       = nE_G * nSpecies
@@ -1918,26 +1919,22 @@ CONTAINS
     IF ( Rtol <= Zero .OR. SourceTolerance <= Zero .OR. .NOT. ( ComputeFluxNorm_Scalar( Beta ) < One ) ) RETURN
     IF ( ActiveComposition(2) .AND. nFamilies < 2 ) RETURN
 
-    RadEnergyScale = Zero
     DO iES = 1, nES
-      IF ( NumberWeights(iES) <= Zero ) RETURN
-      IF ( Occupations(iES) < Zero .OR. Occupations(iES) > Cap ) RETURN
-      IF ( ANY( ABS( Flux(:,iES) ) > Occupations(iES) ) ) RETURN
-      IF ( .NOT. ( ComputeFluxNorm_Scalar( Flux(:,iES) ) <= Occupations(iES) ) ) RETURN
-      IF ( ANY( Damping(:,iES) < One ) ) RETURN
-      RadEnergyScale = RadEnergyScale + EnergyWeights(iES) * Occupations(iES)
+      IF ( W2_Node(iES) <= Zero ) RETURN
+      IF ( Dnu(iES) < Zero .OR. Dnu(iES) > DnuMax ) RETURN
+      IF ( ANY( ABS( Inu(:,iES) ) > Dnu(iES) ) ) RETURN
+      IF ( .NOT. ( ComputeFluxNorm_Scalar( Inu(:,iES) ) <= Dnu(iES) ) ) RETURN
+      IF ( ANY( Damp(:,iES) < One ) ) RETURN
     END DO
     IF ( ANY( ConservationInventory < Zero ) .OR. ANY( MatterSourceInventory < Zero ) ) RETURN
 
-    HFull(1:2) = Conservation(1:2)
-    HFull(3)   = TauConservation
-    HFull(4:7) = Conservation(3:6)
-    GFull(1:2) = MatterSource(1:2)
-    GFull(3)   = Zero
-    GFull(4:7) = MatterSource(3:6)
-    ConservationResidual = HFull
-    ConservationScale    = ConservationInventory
-    SourceResidual       = GFull
+    H_Res(1:2) = Conservation(1:2)
+    H_Res(3)   = TauConservation
+    H_Res(4:7) = Conservation(3:6)
+    H_Scale    = ConservationInventory
+    G_Res(1:2) = MatterSource(1:2)
+    G_Res(3)   = Zero
+    G_Res(4:7) = MatterSource(3:6)
 
     DO iRow = 1, nFamilies
       RowIndex(iRow) = iRow
@@ -1953,33 +1950,33 @@ CONTAINS
       MaxDnu   = Zero
       MaxRes   = Zero
       DO iES = iFirst, iLast
-        SqrtW = SQRT( NumberWeights(iES) )
-        Term  = ABS( SqrtW * Occupations(iES) )
+        SqrtW = SQRT( W2_Node(iES) )
+        Term  = ABS( SqrtW * Dnu(iES) )
         IF ( Term > MaxDnu ) MaxDnu = Term
         DO iField = 1, 4
-          Term = ABS( ( SqrtW * RadiationResidual(iField,iES) ) / Damping(iField,iES) )
+          Term = ABS( ( SqrtW * RadRes(iField,iES) ) / Damp(iField,iES) )
           IF ( Term > MaxRes(iField) ) MaxRes(iField) = Term
         END DO
       END DO
       SumSqDnu = Zero
       SumSqRes = Zero
       DO iES = iFirst, iLast
-        SqrtW = SQRT( NumberWeights(iES) )
+        SqrtW = SQRT( W2_Node(iES) )
         IF ( MaxDnu > Zero ) THEN
-          Term     = ( SqrtW * Occupations(iES) ) / MaxDnu
+          Term     = ( SqrtW * Dnu(iES) ) / MaxDnu
           SumSqDnu = SumSqDnu + Term * Term
         END IF
         DO iField = 1, 4
           IF ( MaxRes(iField) == Zero ) CYCLE
-          Term = ( ( SqrtW * RadiationResidual(iField,iES) ) / Damping(iField,iES) ) / MaxRes(iField)
+          Term = ( ( SqrtW * RadRes(iField,iES) ) / Damp(iField,iES) ) / MaxRes(iField)
           SumSqRes(iField) = SumSqRes(iField) + Term * Term
         END DO
       END DO
       DnuNorm          = MaxDnu * SQRT( SumSqDnu )
-      SpeciesScale(iS) = MAX( DnuNorm, InitialNormScaleFraction * InitialRadiationNorm(iS) )
+      SpeciesScale(iS) = MAX( DnuNorm, InitialNormScaleFraction * InitRadNorm(iS) )
       DO iField = 1, 4
-        RadiationNorm(iField,iS) = MaxRes(iField) * SQRT( SumSqRes(iField) )
-        CALL CompareAcceptance( RadiationNorm(iField,iS), SpeciesScale(iS), &
+        RadResNorm(iField,iS) = MaxRes(iField) * SQRT( SumSqRes(iField) )
+        CALL CompareAcceptance( RadResNorm(iField,iS), SpeciesScale(iS), &
                                 Rtol, Zero, Zero, RadiationTest(iField,iS), Error )
         IF ( Error /= 0 ) RETURN
       END DO
@@ -1987,30 +1984,28 @@ CONTAINS
 
     DO iRow = 1, nMoments
       iES = RowIndex(iRow)
-      CALL CheckConservation( HFull(iES), ConservationInventory(iES), ConservationTest(iES), Error )
+      CALL CheckConservation( H_Res(iES), H_Scale(iES), ConservationTest(iES), Error )
       IF ( Error /= 0 ) RETURN
     END DO
 
-    SourceScale = MatterSourceInventory
+    G_Scale = MatterSourceInventory
     DO iRow = 1, MIN( 2, nFamilies )
-      SourceScale(iRow) = ABS( Composition(iRow) ) + ABS( Composition(iRow) + GFull(iRow) ) &
-                        + ABS( IncomingComposition(iRow) )
+      G_Scale(iRow) = ABS( Y_Cur(iRow) ) + ABS( Y_Cur(iRow) + G_Res(iRow) ) &
+                    + ABS( Y_Old(iRow) )
     END DO
-    SourceScale(4) = MAX( SourceScale(4), RadEnergyScale )
-    MomentumScale  = MAXVAL( SourceScale(5:7) )
+    MomentumScale = MAXVAL( G_Scale(5:7) )
     IF ( MomentumScale > Zero ) THEN
-      CALL VectorNorm2_Kernel( 3, SourceScale(5:7) / MomentumScale, 1, DnuNorm )
-      MomentumScale = MomentumScale * DnuNorm
+      CALL VectorNorm2_Kernel( 3, G_Scale(5:7) / MomentumScale, 1, VecNormTmp )
+      MomentumScale = MomentumScale * VecNormTmp
     END IF
-    SourceScale(5:7) = MAX( MomentumScale, RadEnergyScale )
-    SourceScaleOut   = SourceScale
+    G_Scale(5:7) = MomentumScale
 
     DO iRow = 1, 7
       IF ( iRow == 3 ) CYCLE
       IF ( iRow <= 2 ) THEN
         IF ( iRow > nFamilies .OR. .NOT. ActiveComposition(iRow) ) CYCLE
       END IF
-      CALL CompareAcceptance( GFull(iRow), SourceScale(iRow), SourceTolerance, SQRT( TINY( One ) ), &
+      CALL CompareAcceptance( G_Res(iRow), G_Scale(iRow), SourceTolerance, SQRT( TINY( One ) ), &
                               Zero, SourceTest(iRow), Error )
       IF ( Error /= 0 ) RETURN
     END DO

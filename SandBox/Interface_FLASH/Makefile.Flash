@@ -24,6 +24,14 @@ include $(THORNADO_DIR)/Build/Makefile_Defines
 include $(THORNADO_DIR)/Build/Makefile_Path
 include $(THORNADO_DIR)/Build/Makefile_Thornado_Dependencies
 
+# Flash-X only links Thornado for TwoMoment neutrino transport (plus the
+# non-relativistic Euler positivity/slope limiters on fluid patches).
+# Disable unused Euler hydro GPU kernels (ComputeTimeStep_Euler_NonRelativistic,
+# Euler_DiscontinuityDetectionModule) and unused EquationOfStateModule_TABLE
+# vector GPU kernels so OpenMP/OpenACC offload linking does not compile dead
+# device bitcode.
+DEFINES += -DTHORNADO_EULER_NOGPU -DTHORNADO_FLASH_INTERFACE
+
 ## DEFINES   += -DTHORNADO_DEBUG
 
 # BUILDFLAG can be passed to the Makefile to choose specific
@@ -89,23 +97,18 @@ OBJS = \
        ReferenceElementModuleX_Lagrange.o \
        ReferenceElementModuleE_Lagrange.o \
        ReferenceElementModule_Lagrange.o \
-       ReferenceElementModuleZ.o \
        MeshModule.o \
        GeometryFieldsModuleE.o \
        GeometryFieldsModule.o \
        GeometryComputationModule.o \
        GeometryComputationModuleE.o \
-       GeometryComputationModule_XCFC.o \
        FluidFieldsModule.o \
        RadiationFieldsModule.o \
        EquationOfStateModule.o \
        EquationOfStateModule_TABLE.o \
        EquationOfStateModule_IDEAL.o \
        Euler_BoundaryConditionsModule.o \
-       Euler_CharacteristicDecompositionModule.o \
-       Euler_CharacteristicDecompositionModule_NonRelativistic_IDEAL.o \
        Euler_CharacteristicDecompositionModule_NonRelativistic_TABLE.o \
-       Euler_dgDiscretizationModule.o \
        Euler_DiscontinuityDetectionModule.o \
        Euler_UtilitiesModule.o \
        Euler_UtilitiesModule_NonRelativistic.o \
@@ -123,7 +126,6 @@ OBJS = \
        TwoMoment_MeshRefinementModule.o \
        TwoMoment_SlopeLimiterModule.o \
        TwoMoment_TimersModule.o \
-       NeutrinoOpacitiesModule.o \
        OpacityModule_TABLE.o \
        NeutrinoOpacitiesComputationModule.o \
        NeutrinoLeptonInteractionsModule.o \
@@ -133,9 +135,7 @@ OBJS = \
 
 ifeq ($(TWOMOMENT_ORDER),ORDER_V)
 OBJS += \
-       TwoMoment_TroubledCellIndicatorModule.o \
-       TwoMoment_OpacityModule.o \
-       TwoMoment_DiscretizationModule_Collisions.o
+       TwoMoment_TroubledCellIndicatorModule.o
 # Balanced-AA values-only objects (zero Newton/retained backend).
 OBJS += \
        DiscreteEquilibriumModule.o \
@@ -220,7 +220,6 @@ TwoMoment_BalancedCollisionModule_OrderV.o TwoMoment_BalancedSolverModule_OrderV
 
 ifeq ($(PE_ENV),CRAY)
 EquationOfStateModule_TABLE.o: private FLAGS += -h ipa1
-Euler_dgDiscretizationModule.o: private FLAGS += -h ipa1
 TwoMoment_UtilitiesModule.o: private FLAGS += -h ipa1
 TwoMoment_PositivityLimiterModule.o: private FLAGS += -h ipa1
 TwoMoment_NeutrinoMatterSolverModule.o: private FLAGS += -h ipa1
@@ -296,13 +295,8 @@ TimeSteppingModule_Flash.o: \
   TwoMoment_PositivityLimiterModule.o \
   Euler_BoundaryConditionsModule.o \
   TwoMoment_DiscretizationModule_Streaming.o \
-  ReferenceElementModuleZ.o \
-  TwoMoment_OpacityModule.o \
-  TwoMoment_DiscretizationModule_Collisions.o \
   Euler_SlopeLimiterModule_NonRelativistic_TABLE.o \
   Euler_PositivityLimiterModule_NonRelativistic_TABLE.o \
-  InputOutputModuleHDF.o \
-  Euler_dgDiscretizationModule.o \
   TwoMoment_NeutrinoMatterSolverModule.o \
   TwoMoment_DiscretizationModule_Collisions_Neutrinos.o \
   PhysicalConstantsModule.o \
@@ -345,13 +339,8 @@ ThornadoInitializationModule.o: \
   TwoMoment_PositivityLimiterModule.o \
   Euler_BoundaryConditionsModule.o \
   TwoMoment_DiscretizationModule_Streaming.o \
-  ReferenceElementModuleZ.o \
-  TwoMoment_OpacityModule.o \
-  TwoMoment_DiscretizationModule_Collisions.o \
   Euler_SlopeLimiterModule_NonRelativistic_TABLE.o \
   Euler_PositivityLimiterModule_NonRelativistic_TABLE.o \
-  InputOutputModuleHDF.o \
-  Euler_dgDiscretizationModule.o \
   TwoMoment_MeshRefinementModule.o \
   TwoMoment_NeutrinoMatterSolverModule.o \
   ThornadoInitializationModule.F90

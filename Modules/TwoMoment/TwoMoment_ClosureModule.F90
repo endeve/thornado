@@ -1020,6 +1020,10 @@ CONTAINS
     INTEGER  :: iDim
     REAL(DP) :: LargestRatio
 
+    ! Unit-sphere Euclidean norm roundoff tolerance (4*EPSILON(1)) for valid
+    ! boundary vectors with |Inu_Ortho(i)| <= Dnu whose 3-norm rounds above 1.
+    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = Four * EPSILON( One )
+
     FluxRatio     = Zero
     FluxRatioNorm = Zero
     Error         = 1
@@ -1043,7 +1047,11 @@ CONTAINS
       FluxRatioNorm = LargestRatio * SQRT( ( FluxRatio(1) / LargestRatio )**2 &
                                          + ( FluxRatio(2) / LargestRatio )**2 &
                                          + ( FluxRatio(3) / LargestRatio )**2 )
-    IF ( FluxRatioNorm > One ) RETURN
+    IF ( FluxRatioNorm > One ) THEN
+      IF ( FluxRatioNorm > One + UnitNormRoundoffTolerance ) RETURN
+      FluxRatio     = FluxRatio / FluxRatioNorm
+      FluxRatioNorm = One
+    END IF
     Error = 0
 
   END SUBROUTINE ComputeMinerboRatio_Scalar

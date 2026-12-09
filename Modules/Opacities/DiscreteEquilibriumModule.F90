@@ -19,8 +19,8 @@ CONTAINS
 
 
   SUBROUTINE LimitEquilibriumValues &
-    ( Energy, QuadratureWeights, Reconstruction, Dnu_0, UpperCap, ElementMeans, Error, &
-      Vacancies_Option )
+    ( Energy, QuadratureWeights, Reconstruction, Dnu_0, DnuMax, ElementMeans, Error, &
+      OneMinusDnu_0_Option )
 
     ! Limit one species at one independent spatial DG node.
     ! Energy(nDOFE,nE) uses the caller's common energy units.
@@ -28,13 +28,13 @@ CONTAINS
     ! Reconstruction(nFaces,nDOFE) maps nodal values to constrained energy
     ! faces/nodes. Dnu_0(nDOFE,nE) is the disjoint inout dimensionless
     ! target; ElementMeans(nE) receives the frozen E**2-weighted means, capped
-    ! only by UpperCap. When Vacancies_Option(nDOFE,nE) is supplied with
-    ! the exact Fermi-Dirac vacancy 1 - Dnu_0, degenerate cells (mean vacancy
-    ! below 1/2) are limited identically in vacancy space [1 - UpperCap,
-    ! UpperVacancy] to prevent catastrophic cancellation and roundoff-margin
-    ! discontinuities near Dnu_0 -> 1. All other arguments are read-only and
-    ! must not alias Dnu_0/ElementMeans/Vacancies_Option. There are no
-    ! allocations, EOS or coefficient calls.
+    ! only by DnuMax. When OneMinusDnu_0_Option(nDOFE,nE) is supplied with
+    ! the exact Fermi-Dirac complement 1 - Dnu_0, degenerate cells (mean
+    ! complement below 1/2) are limited identically in 1 - Dnu_0 space
+    ! [1 - DnuMax, UpperOneMinusDnu] to prevent catastrophic cancellation and
+    ! roundoff-margin discontinuities near Dnu_0 -> 1. All other arguments are
+    ! read-only and must not alias Dnu_0/ElementMeans/OneMinusDnu_0_Option.
+    ! There are no allocations, EOS or coefficient calls.
     ! Error = 0: every represented reconstruction satisfies its bounds;
     ! Error = 1: invalid interface/domain;
     ! Error = 2: infeasible neighboring mean;
@@ -51,10 +51,10 @@ CONTAINS
     REAL(DP), INTENT(in)              :: QuadratureWeights(:)
     REAL(DP), INTENT(in)              :: Reconstruction(:,:)
     REAL(DP), INTENT(inout)           :: Dnu_0(:,:)
-    REAL(DP), INTENT(in)              :: UpperCap
+    REAL(DP), INTENT(in)              :: DnuMax
     REAL(DP), INTENT(out)             :: ElementMeans(:)
     INTEGER,  INTENT(out)             :: Error
-    REAL(DP), INTENT(inout), OPTIONAL :: Vacancies_Option(:,:)
+    REAL(DP), INTENT(inout), OPTIONAL :: OneMinusDnu_0_Option(:,:)
 
     ! One ordinary contraction followed, only if necessary, by its existing
     ! reconstruction-roundoff correction and a second verification.
@@ -63,20 +63,20 @@ CONTAINS
 
     INTEGER  :: nDOFE, nE, nFaces, iE, iNodeE, iFace, iCheck
     INTEGER  :: nReconstructionOperations
-    LOGICAL  :: HaveVacancies
-    REAL(DP) :: EnergyScale, TotalWeight, MeanCorrection, VacancyMeanCorrection, LocalWeight
-    REAL(DP) :: LowerBound, MinVacancy, UpperVacancy, CurrVacancyMean, NextVacancyMean
+    LOGICAL  :: HaveOneMinusDnu_0
+    REAL(DP) :: EnergyScale, TotalWeight, MeanCorrection, OneMinusMeanCorr, LocalWeight
+    REAL(DP) :: LowerBound, MinOneMinusDnu, UpperOneMinusDnu, CurrOneMinusMean, NextOneMinusMean
     REAL(DP) :: MinimumValue, MaximumValue, FaceValue, Theta, Denominator, RatioValue
     REAL(DP) :: Original(nDOFEMax)
     REAL(DP) :: UnitRoundoff, GammaValue, ReconstructionMagnitude, FaceRoundoff
     REAL(DP) :: SafeNumerator, UnderflowMargin
 
-    ElementMeans     = Zero
-    Error         = 1
-    nDOFE        = SIZE( Energy, 1 )
-    nE        = SIZE( Energy, 2 )
-    nFaces        = SIZE( Reconstruction, 1 )
-    HaveVacancies = PRESENT( Vacancies_Option )
+    ElementMeans      = Zero
+    Error             = 1
+    nDOFE             = SIZE( Energy, 1 )
+    nE                = SIZE( Energy, 2 )
+    nFaces            = SIZE( Reconstruction, 1 )
+    HaveOneMinusDnu_0 = PRESENT( OneMinusDnu_0_Option )
 
     IF ( MIN( nDOFE, nE ) < 1 .OR. nDOFE > nDOFEMax ) RETURN
     IF ( SIZE( Dnu_0, 1 ) /= nDOFE .OR. SIZE( Dnu_0, 2 ) /= nE &
@@ -84,13 +84,14 @@ CONTAINS
          .OR. SIZE( Reconstruction, 2 ) /= nDOFE &
          .OR. nFaces < nDOFE &
          .OR. SIZE( ElementMeans ) /= nE ) RETURN
-    IF ( HaveVacancies ) THEN
-      IF ( SIZE( Vacancies_Option, 1 ) /= nDOFE .OR. SIZE( Vacancies_Option, 2 ) /= nE ) RETURN
+    IF ( HaveOneMinusDnu_0 ) THEN
+      IF ( SIZE( OneMinusDnu_0_Option, 1 ) /= nDOFE &
+           .OR. SIZE( OneMinusDnu_0_Option, 2 ) /= nE ) RETURN
     END IF
 
-    IF ( .NOT. IsFiniteDP( UpperCap ) ) RETURN
-    IF ( UpperCap <= Zero .OR. UpperCap > One - EPSILON( One ) ) RETURN
-    MinVacancy = One - UpperCap
+    IF ( .NOT. IsFiniteDP( DnuMax ) ) RETURN
+    IF ( DnuMax <= Zero .OR. DnuMax > One - EPSILON( One ) ) RETURN
+    MinOneMinusDnu = One - DnuMax
 
     DO iNodeE = 1, nDOFE
       IF ( .NOT. IsFiniteDP( QuadratureWeights(iNodeE) ) ) RETURN
@@ -105,8 +106,8 @@ CONTAINS
         IF ( .NOT. IsFiniteDP( Energy(iNodeE,iE) ) ) RETURN
         IF ( Energy(iNodeE,iE) <= Zero ) RETURN
         IF ( .NOT. IsFiniteDP( Dnu_0(iNodeE,iE) ) ) RETURN
-        IF ( HaveVacancies ) THEN
-          IF ( .NOT. IsFiniteDP( Vacancies_Option(iNodeE,iE) ) ) RETURN
+        IF ( HaveOneMinusDnu_0 ) THEN
+          IF ( .NOT. IsFiniteDP( OneMinusDnu_0_Option(iNodeE,iE) ) ) RETURN
         END IF
       END DO
     END DO
@@ -118,42 +119,42 @@ CONTAINS
       DO iNodeE = 1, nDOFE
         EnergyScale = MAX( EnergyScale, Energy(iNodeE,iE) )
       END DO
-      TotalWeight       = Zero
-      MeanCorrection    = Zero
-      VacancyMeanCorrection = Zero
+      TotalWeight      = Zero
+      MeanCorrection   = Zero
+      OneMinusMeanCorr = Zero
       DO iNodeE = 1, nDOFE
         LocalWeight = QuadratureWeights(iNodeE) * ( Energy(iNodeE,iE) / EnergyScale )**2
         TotalWeight = TotalWeight + LocalWeight
         IF ( iNodeE > 1 ) THEN
           MeanCorrection = MeanCorrection + LocalWeight * ( Dnu_0(iNodeE,iE) - Dnu_0(1,iE) )
-          IF ( HaveVacancies ) &
-            VacancyMeanCorrection = VacancyMeanCorrection &
-              + LocalWeight * ( Vacancies_Option(iNodeE,iE) - Vacancies_Option(1,iE) )
+          IF ( HaveOneMinusDnu_0 ) &
+            OneMinusMeanCorr = OneMinusMeanCorr &
+              + LocalWeight * ( OneMinusDnu_0_Option(iNodeE,iE) - OneMinusDnu_0_Option(1,iE) )
         END IF
       END DO
       IF ( TotalWeight <= Zero ) RETURN
       ElementMeans(iE) = Dnu_0(1,iE) + MeanCorrection / TotalWeight
-      IF ( HaveVacancies ) THEN
-        CurrVacancyMean = Vacancies_Option(1,iE) + VacancyMeanCorrection / TotalWeight
-        IF ( CurrVacancyMean < Half ) THEN
-          IF ( CurrVacancyMean < MinVacancy ) THEN
-            Vacancies_Option(:,iE) = MinVacancy
-            ElementMeans(iE)       = UpperCap
-            Dnu_0(:,iE)            = UpperCap
+      IF ( HaveOneMinusDnu_0 ) THEN
+        CurrOneMinusMean = OneMinusDnu_0_Option(1,iE) + OneMinusMeanCorr / TotalWeight
+        IF ( CurrOneMinusMean < Half ) THEN
+          IF ( CurrOneMinusMean < MinOneMinusDnu ) THEN
+            OneMinusDnu_0_Option(:,iE) = MinOneMinusDnu
+            ElementMeans(iE)           = DnuMax
+            Dnu_0(:,iE)                = DnuMax
           ELSE
-            ElementMeans(iE) = One - CurrVacancyMean
+            ElementMeans(iE) = One - CurrOneMinusMean
           END IF
         ELSE
-          IF ( ElementMeans(iE) > UpperCap ) THEN
-            ElementMeans(iE)       = UpperCap
-            Dnu_0(:,iE)            = UpperCap
-            Vacancies_Option(:,iE) = MinVacancy
+          IF ( ElementMeans(iE) > DnuMax ) THEN
+            ElementMeans(iE)           = DnuMax
+            Dnu_0(:,iE)                = DnuMax
+            OneMinusDnu_0_Option(:,iE) = MinOneMinusDnu
           END IF
         END IF
       ELSE
-        IF ( ElementMeans(iE) > UpperCap ) THEN
-          ElementMeans(iE) = UpperCap
-          Dnu_0(:,iE)      = UpperCap
+        IF ( ElementMeans(iE) > DnuMax ) THEN
+          ElementMeans(iE) = DnuMax
+          Dnu_0(:,iE)      = DnuMax
         END IF
       END IF
     END DO
@@ -166,71 +167,71 @@ CONTAINS
     ! Flush-To-Zero (FTZ) modes under aggressive -O3 never collapse the margin to 0.
     UnderflowMargin           = REAL( nReconstructionOperations, DP ) * TINY( One )
 
-    ! Stream CurrVacancyMean / NextVacancyMean over ascending iE without a
-    ! 512-element per-thread GPU stack buffer; Vacancies_Option(:,iE) and
-    ! Vacancies_Option(:,iE+1) are still untouched post-Pass-1 values when read.
-    CurrVacancyMean = One - ElementMeans(1)
-    IF ( HaveVacancies .AND. ElementMeans(1) > Half ) THEN
+    ! Stream CurrOneMinusMean / NextOneMinusMean over ascending iE without a
+    ! 512-element per-thread GPU stack buffer; OneMinusDnu_0_Option(:,iE) and
+    ! OneMinusDnu_0_Option(:,iE+1) are still untouched post-Pass-1 values when read.
+    CurrOneMinusMean = One - ElementMeans(1)
+    IF ( HaveOneMinusDnu_0 .AND. ElementMeans(1) > Half ) THEN
       EnergyScale = Zero
       DO iNodeE = 1, nDOFE
         EnergyScale = MAX( EnergyScale, Energy(iNodeE,1) )
       END DO
-      TotalWeight           = Zero
-      VacancyMeanCorrection = Zero
+      TotalWeight      = Zero
+      OneMinusMeanCorr = Zero
       DO iNodeE = 1, nDOFE
         LocalWeight = QuadratureWeights(iNodeE) * ( Energy(iNodeE,1) / EnergyScale )**2
         TotalWeight = TotalWeight + LocalWeight
         IF ( iNodeE > 1 ) &
-          VacancyMeanCorrection = VacancyMeanCorrection &
-            + LocalWeight * ( Vacancies_Option(iNodeE,1) - Vacancies_Option(1,1) )
+          OneMinusMeanCorr = OneMinusMeanCorr &
+            + LocalWeight * ( OneMinusDnu_0_Option(iNodeE,1) - OneMinusDnu_0_Option(1,1) )
       END DO
-      CurrVacancyMean = Vacancies_Option(1,1) + VacancyMeanCorrection / TotalWeight
-      IF ( CurrVacancyMean >= Half ) CurrVacancyMean = One - ElementMeans(1)
+      CurrOneMinusMean = OneMinusDnu_0_Option(1,1) + OneMinusMeanCorr / TotalWeight
+      IF ( CurrOneMinusMean >= Half ) CurrOneMinusMean = One - ElementMeans(1)
     END IF
 
     DO iE = 1, nE
-      LowerBound      = Zero
-      NextVacancyMean = One
+      LowerBound       = Zero
+      NextOneMinusMean = One
       IF ( iE < nE ) THEN
-        LowerBound      = ElementMeans(iE+1)
-        NextVacancyMean = One - ElementMeans(iE+1)
-        IF ( HaveVacancies .AND. ElementMeans(iE+1) > Half ) THEN
+        LowerBound       = ElementMeans(iE+1)
+        NextOneMinusMean = One - ElementMeans(iE+1)
+        IF ( HaveOneMinusDnu_0 .AND. ElementMeans(iE+1) > Half ) THEN
           EnergyScale = Zero
           DO iNodeE = 1, nDOFE
             EnergyScale = MAX( EnergyScale, Energy(iNodeE,iE+1) )
           END DO
-          TotalWeight           = Zero
-          VacancyMeanCorrection = Zero
+          TotalWeight      = Zero
+          OneMinusMeanCorr = Zero
           DO iNodeE = 1, nDOFE
             LocalWeight = QuadratureWeights(iNodeE) * ( Energy(iNodeE,iE+1) / EnergyScale )**2
             TotalWeight = TotalWeight + LocalWeight
             IF ( iNodeE > 1 ) &
-              VacancyMeanCorrection = VacancyMeanCorrection &
-                + LocalWeight * ( Vacancies_Option(iNodeE,iE+1) - Vacancies_Option(1,iE+1) )
+              OneMinusMeanCorr = OneMinusMeanCorr &
+                + LocalWeight * ( OneMinusDnu_0_Option(iNodeE,iE+1) - OneMinusDnu_0_Option(1,iE+1) )
           END DO
-          NextVacancyMean = Vacancies_Option(1,iE+1) + VacancyMeanCorrection / TotalWeight
-          IF ( NextVacancyMean >= Half ) NextVacancyMean = One - ElementMeans(iE+1)
+          NextOneMinusMean = OneMinusDnu_0_Option(1,iE+1) + OneMinusMeanCorr / TotalWeight
+          IF ( NextOneMinusMean >= Half ) NextOneMinusMean = One - ElementMeans(iE+1)
         END IF
-        UpperVacancy = NextVacancyMean
+        UpperOneMinusDnu = NextOneMinusMean
       ELSE IF ( nE > 1 ) THEN
         IF ( ElementMeans(nE-1) > Zero ) &
           LowerBound = ElementMeans(nE) * ( ElementMeans(nE) / ElementMeans(nE-1) )
-        UpperVacancy = One - LowerBound
+        UpperOneMinusDnu = One - LowerBound
       ELSE
-        UpperVacancy = One
+        UpperOneMinusDnu = One
       END IF
 
-      IF ( HaveVacancies .AND. CurrVacancyMean < Half ) THEN
-        ! Degenerate cell (mean F0 > 1/2): limit identically in vacancy space
-        ! V = 1 - F0 in [MinVacancy, UpperVacancy] so all face reconstructions
-        ! and roundoff margins retain full relative precision near F0 -> 1.
+      IF ( HaveOneMinusDnu_0 .AND. CurrOneMinusMean < Half ) THEN
+        ! Degenerate cell (mean Dnu_0 > 1/2): limit identically in 1 - Dnu_0
+        ! space [MinOneMinusDnu, UpperOneMinusDnu] so all face reconstructions
+        ! and roundoff margins retain full relative precision near Dnu_0 -> 1.
         Error = 2
-        IF ( CurrVacancyMean < MinVacancy .OR. CurrVacancyMean > UpperVacancy ) RETURN
+        IF ( CurrOneMinusMean < MinOneMinusDnu .OR. CurrOneMinusMean > UpperOneMinusDnu ) RETURN
 
-        MinimumValue = MinVacancy
-        MaximumValue = UpperVacancy
+        MinimumValue = MinOneMinusDnu
+        MaximumValue = UpperOneMinusDnu
         DO iNodeE = 1, nDOFE
-          Original(iNodeE) = Vacancies_Option(iNodeE,iE)
+          Original(iNodeE) = OneMinusDnu_0_Option(iNodeE,iE)
         END DO
 
         DO iFace = 1, nFaces
@@ -243,38 +244,38 @@ CONTAINS
         END DO
 
         Theta = One
-        IF ( MinimumValue < MinVacancy ) THEN
-          Denominator = CurrVacancyMean - MinimumValue
+        IF ( MinimumValue < MinOneMinusDnu ) THEN
+          Denominator = CurrOneMinusMean - MinimumValue
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( CurrVacancyMean - MinVacancy ) / Denominator )
+            Theta = MIN( Theta, ( CurrOneMinusMean - MinOneMinusDnu ) / Denominator )
         END IF
-        IF ( MaximumValue > UpperVacancy ) THEN
-          Denominator = MaximumValue - CurrVacancyMean
+        IF ( MaximumValue > UpperOneMinusDnu ) THEN
+          Denominator = MaximumValue - CurrOneMinusMean
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( UpperVacancy - CurrVacancyMean ) / Denominator )
+            Theta = MIN( Theta, ( UpperOneMinusDnu - CurrOneMinusMean ) / Denominator )
         END IF
 
         DO iCheck = 1, nLimiterChecks
           IF ( Theta < One ) THEN
             DO iNodeE = 1, nDOFE
-              Vacancies_Option(iNodeE,iE) = CurrVacancyMean + Theta * ( Original(iNodeE) - CurrVacancyMean )
+              OneMinusDnu_0_Option(iNodeE,iE) = CurrOneMinusMean + Theta * ( Original(iNodeE) - CurrOneMinusMean )
             END DO
           END IF
 
           Error = 0
           DO iFace = 1, nFaces
-            FaceValue = Vacancies_Option(1,iE)
+            FaceValue = OneMinusDnu_0_Option(1,iE)
             DO iNodeE = 2, nDOFE
               FaceValue = FaceValue &
-                + Reconstruction(iFace,iNodeE) * ( Vacancies_Option(iNodeE,iE) - Vacancies_Option(1,iE) )
+                + Reconstruction(iFace,iNodeE) * ( OneMinusDnu_0_Option(iNodeE,iE) - OneMinusDnu_0_Option(1,iE) )
             END DO
-            IF ( FaceValue < MinVacancy .OR. FaceValue > UpperVacancy ) Error = 4
+            IF ( FaceValue < MinOneMinusDnu .OR. FaceValue > UpperOneMinusDnu ) Error = 4
           END DO
           IF ( Error == 0 .OR. iCheck == nLimiterChecks ) EXIT
 
           FaceRoundoff = Zero
           DO iFace = 1, nFaces
-            ReconstructionMagnitude = ABS( CurrVacancyMean ) + ABS( Original(1) )
+            ReconstructionMagnitude = ABS( CurrOneMinusMean ) + ABS( Original(1) )
             DO iNodeE = 2, nDOFE
               ReconstructionMagnitude = ReconstructionMagnitude &
                 + ABS( Reconstruction(iFace,iNodeE) ) * ( ABS( Original(iNodeE) ) + ABS( Original(1) ) )
@@ -282,30 +283,38 @@ CONTAINS
             FaceRoundoff = MAX( FaceRoundoff, GammaValue * ReconstructionMagnitude + UnderflowMargin )
           END DO
 
-          IF ( MinimumValue < MinVacancy ) THEN
-            SafeNumerator = MAX( Zero, ( CurrVacancyMean - MinVacancy ) - FaceRoundoff )
-            Denominator   = CurrVacancyMean - MinimumValue
-            RatioValue    = SafeNumerator / Denominator
-            Theta         = MIN( Theta, RatioValue )
+          IF ( MinimumValue < MinOneMinusDnu ) THEN
+            SafeNumerator = MAX( Zero, ( CurrOneMinusMean - MinOneMinusDnu ) - FaceRoundoff )
+            Denominator   = CurrOneMinusMean - MinimumValue
+            IF ( Denominator > Zero ) THEN
+              RatioValue = SafeNumerator / Denominator
+              Theta      = MIN( Theta, RatioValue )
+            ELSE
+              Theta      = Zero
+            END IF
           END IF
-          IF ( MaximumValue > UpperVacancy ) THEN
-            SafeNumerator = MAX( Zero, ( UpperVacancy - CurrVacancyMean ) - FaceRoundoff )
-            Denominator   = MaximumValue - CurrVacancyMean
-            RatioValue    = SafeNumerator / Denominator
-            Theta         = MIN( Theta, RatioValue )
+          IF ( MaximumValue > UpperOneMinusDnu ) THEN
+            SafeNumerator = MAX( Zero, ( UpperOneMinusDnu - CurrOneMinusMean ) - FaceRoundoff )
+            Denominator   = MaximumValue - CurrOneMinusMean
+            IF ( Denominator > Zero ) THEN
+              RatioValue = SafeNumerator / Denominator
+              Theta      = MIN( Theta, RatioValue )
+            ELSE
+              Theta      = Zero
+            END IF
           END IF
         END DO
 
         IF ( Error /= 0 ) RETURN
         DO iNodeE = 1, nDOFE
-          Dnu_0(iNodeE,iE) = MIN( UpperCap, One - Vacancies_Option(iNodeE,iE) )
+          Dnu_0(iNodeE,iE) = MIN( DnuMax, One - OneMinusDnu_0_Option(iNodeE,iE) )
         END DO
       ELSE
         Error = 2
-        IF ( ElementMeans(iE) < LowerBound .OR. ElementMeans(iE) > UpperCap ) RETURN
+        IF ( ElementMeans(iE) < LowerBound .OR. ElementMeans(iE) > DnuMax ) RETURN
 
         MinimumValue = LowerBound
-        MaximumValue = UpperCap
+        MaximumValue = DnuMax
         DO iNodeE = 1, nDOFE
           Original(iNodeE) = Dnu_0(iNodeE,iE)
         END DO
@@ -325,10 +334,10 @@ CONTAINS
           IF ( Denominator > Zero ) &
             Theta = MIN( Theta, ( ElementMeans(iE) - LowerBound ) / Denominator )
         END IF
-        IF ( MaximumValue > UpperCap ) THEN
+        IF ( MaximumValue > DnuMax ) THEN
           Denominator = MaximumValue - ElementMeans(iE)
           IF ( Denominator > Zero ) &
-            Theta = MIN( Theta, ( UpperCap - ElementMeans(iE) ) / Denominator )
+            Theta = MIN( Theta, ( DnuMax - ElementMeans(iE) ) / Denominator )
         END IF
 
         DO iCheck = 1, nLimiterChecks
@@ -345,12 +354,12 @@ CONTAINS
               FaceValue = FaceValue &
                 + Reconstruction(iFace,iNodeE) * ( Dnu_0(iNodeE,iE) - Dnu_0(1,iE) )
             END DO
-            IF ( FaceValue < LowerBound .OR. FaceValue > UpperCap ) Error = 4
+            IF ( FaceValue < LowerBound .OR. FaceValue > DnuMax ) Error = 4
           END DO
           IF ( Error == 0 .OR. iCheck == nLimiterChecks ) EXIT
 
           ! sec:limiterrepair: round Theta inward by the reconstruction-roundoff
-          ! bound so every represented face satisfies [LowerBound, UpperCap].
+          ! bound so every represented face satisfies [LowerBound, DnuMax].
           FaceRoundoff = Zero
           DO iFace = 1, nFaces
             ReconstructionMagnitude = ABS( ElementMeans(iE) ) + ABS( Original(1) )
@@ -364,25 +373,33 @@ CONTAINS
           IF ( MinimumValue < LowerBound ) THEN
             SafeNumerator = MAX( Zero, ( ElementMeans(iE) - LowerBound ) - FaceRoundoff )
             Denominator   = ElementMeans(iE) - MinimumValue
-            RatioValue    = SafeNumerator / Denominator
-            Theta         = MIN( Theta, RatioValue )
+            IF ( Denominator > Zero ) THEN
+              RatioValue = SafeNumerator / Denominator
+              Theta      = MIN( Theta, RatioValue )
+            ELSE
+              Theta      = Zero
+            END IF
           END IF
-          IF ( MaximumValue > UpperCap ) THEN
-            SafeNumerator = MAX( Zero, ( UpperCap - ElementMeans(iE) ) - FaceRoundoff )
+          IF ( MaximumValue > DnuMax ) THEN
+            SafeNumerator = MAX( Zero, ( DnuMax - ElementMeans(iE) ) - FaceRoundoff )
             Denominator   = MaximumValue - ElementMeans(iE)
-            RatioValue    = SafeNumerator / Denominator
-            Theta         = MIN( Theta, RatioValue )
+            IF ( Denominator > Zero ) THEN
+              RatioValue = SafeNumerator / Denominator
+              Theta      = MIN( Theta, RatioValue )
+            ELSE
+              Theta      = Zero
+            END IF
           END IF
         END DO
 
         IF ( Error /= 0 ) RETURN
-        IF ( HaveVacancies ) THEN
+        IF ( HaveOneMinusDnu_0 ) THEN
           DO iNodeE = 1, nDOFE
-            Vacancies_Option(iNodeE,iE) = One - Dnu_0(iNodeE,iE)
+            OneMinusDnu_0_Option(iNodeE,iE) = One - Dnu_0(iNodeE,iE)
           END DO
         END IF
       END IF
-      CurrVacancyMean = NextVacancyMean
+      CurrOneMinusMean = NextOneMinusMean
     END DO
 
     Error = 0
