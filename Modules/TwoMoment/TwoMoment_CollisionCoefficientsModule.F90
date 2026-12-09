@@ -84,8 +84,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   ! Stage-shared energy grid, DG limiter operators, and coupling configuration
   ! (allocated and mapped once; read-only inside GPU kernels).
   LOGICAL :: CoeffInitialized = .FALSE.
-  INTEGER :: nE_G_Mod = 0, nSpecies_Mod = 0, nDOFE_Mod = 0, nE_Mod = 0
-  INTEGER :: nFaces_Mod = 0, nX_P_Mod = 0, nECFine_Mod = 1, nUpperPairs_Mod = 0
+  INTEGER :: nE_G_Coeff = 0, nSpecies_Coeff = 0, nDOFE_Mod = 0, nE_Mod = 0
+  INTEGER :: nFaces_Mod = 0, nX_P_Coeff = 0, nECFine_Mod = 1, nUpperPairs_Mod = 0
   INTEGER :: nMuonPts_Mod = 0, nLeptonScatPts_Mod = 0, nChargedTablePts_Mod = 0
   LOGICAL :: UseGeneralNES_Mod = .FALSE.
   LOGICAL :: UseLeptonTables_Mod(5) = .FALSE.
@@ -114,8 +114,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
 
 #if defined(THORNADO_OMP_OL)
   !$OMP DECLARE TARGET &
-  !$OMP ( CoeffInitialized, nE_G_Mod, nSpecies_Mod, nDOFE_Mod, nE_Mod, &
-  !$OMP   nFaces_Mod, nX_P_Mod, nECFine_Mod, nUpperPairs_Mod, &
+  !$OMP ( CoeffInitialized, nE_G_Coeff, nSpecies_Coeff, nDOFE_Mod, nE_Mod, &
+  !$OMP   nFaces_Mod, nX_P_Coeff, nECFine_Mod, nUpperPairs_Mod, &
   !$OMP   nMuonPts_Mod, nLeptonScatPts_Mod, nChargedTablePts_Mod, &
   !$OMP   UseGeneralNES_Mod, UseLeptonTables_Mod, &
   !$OMP   NNSWeakMagnetism_Mod, NNSManyBody_Mod, &
@@ -133,8 +133,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   !$OMP   Muon_Coeffs1, Muon_Coeffs23 )
 #elif defined(THORNADO_OACC)
   !$ACC DECLARE CREATE &
-  !$ACC ( CoeffInitialized, nE_G_Mod, nSpecies_Mod, nDOFE_Mod, nE_Mod, &
-  !$ACC   nFaces_Mod, nX_P_Mod, nECFine_Mod, nUpperPairs_Mod, &
+  !$ACC ( CoeffInitialized, nE_G_Coeff, nSpecies_Coeff, nDOFE_Mod, nE_Mod, &
+  !$ACC   nFaces_Mod, nX_P_Coeff, nECFine_Mod, nUpperPairs_Mod, &
   !$ACC   nMuonPts_Mod, nLeptonScatPts_Mod, nChargedTablePts_Mod, &
   !$ACC   UseGeneralNES_Mod, UseLeptonTables_Mod, &
   !$ACC   NNSWeakMagnetism_Mod, NNSManyBody_Mod, &
@@ -233,9 +233,9 @@ CONTAINS
     nLeptonScatPoints   = MERGE( nX_P, 1, GeneralNES .OR. nSpecies >= 4 )
     nChargedTablePoints = MERGE( nX_P, 1, ANY(UseLeptonTables(1:2)) )
     NeedAlloc = .NOT. CoeffInitialized &
-      .OR. nE_G_Mod /= nE_G .OR. nSpecies_Mod /= nSpecies .OR. nDOFE_Mod /= nDOFE &
+      .OR. nE_G_Coeff /= nE_G .OR. nSpecies_Coeff /= nSpecies .OR. nDOFE_Mod /= nDOFE &
       .OR. nE_Mod /= nE .OR. nFaces_Mod /= nFaces &
-      .OR. nX_P_Mod < nX_P .OR. nECFine_Mod /= nECFine &
+      .OR. nX_P_Coeff < nX_P .OR. nECFine_Mod /= nECFine &
       .OR. nMuonPts_Mod < nMuonPoints &
       .OR. nLeptonScatPts_Mod < nLeptonScatPoints &
       .OR. nChargedTablePts_Mod < nChargedTablePoints
@@ -270,12 +270,12 @@ CONTAINS
         CALL FinalizeCollisionCoefficients()
         RETURN
       END IF
-      nE_G_Mod             = nE_G
-      nSpecies_Mod         = nSpecies
+      nE_G_Coeff             = nE_G
+      nSpecies_Coeff         = nSpecies
       nDOFE_Mod            = nDOFE
       nE_Mod               = nE
       nFaces_Mod           = nFaces
-      nX_P_Mod             = nX_P
+      nX_P_Coeff             = nX_P
       nECFine_Mod          = nECFine
       nUpperPairs_Mod      = nUpperPairs
       nMuonPts_Mod         = nMuonPoints
@@ -323,8 +323,8 @@ CONTAINS
     IF ( NeedAlloc ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET UPDATE TO &
-      !$OMP ( CoeffInitialized, nE_G_Mod, nSpecies_Mod, nDOFE_Mod, nE_Mod, &
-      !$OMP   nFaces_Mod, nX_P_Mod, nECFine_Mod, nUpperPairs_Mod, &
+      !$OMP ( CoeffInitialized, nE_G_Coeff, nSpecies_Coeff, nDOFE_Mod, nE_Mod, &
+      !$OMP   nFaces_Mod, nX_P_Coeff, nECFine_Mod, nUpperPairs_Mod, &
       !$OMP   nMuonPts_Mod, nLeptonScatPts_Mod, nChargedTablePts_Mod, &
       !$OMP   UseGeneralNES_Mod, UseLeptonTables_Mod, &
       !$OMP   NNSWeakMagnetism_Mod, NNSManyBody_Mod )
@@ -342,8 +342,8 @@ CONTAINS
       !$OMP             Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, &
       !$OMP             Muon_Coeffs1, Muon_Coeffs23 )
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE DEVICE( CoeffInitialized, nE_G_Mod, nSpecies_Mod, nDOFE_Mod, nE_Mod, &
-      !$ACC                nFaces_Mod, nX_P_Mod, nECFine_Mod, nUpperPairs_Mod, &
+      !$ACC UPDATE DEVICE( CoeffInitialized, nE_G_Coeff, nSpecies_Coeff, nDOFE_Mod, nE_Mod, &
+      !$ACC                nFaces_Mod, nX_P_Coeff, nECFine_Mod, nUpperPairs_Mod, &
       !$ACC                nMuonPts_Mod, nLeptonScatPts_Mod, nChargedTablePts_Mod, &
       !$ACC                UseGeneralNES_Mod, UseLeptonTables_Mod, &
       !$ACC                NNSWeakMagnetism_Mod, NNSManyBody_Mod )
@@ -453,12 +453,12 @@ CONTAINS
     IF ( ALLOCATED(Muon_Coeffs1) )         DEALLOCATE( Muon_Coeffs1 )
     IF ( ALLOCATED(Muon_Coeffs23) )        DEALLOCATE( Muon_Coeffs23 )
     CoeffInitialized     = .FALSE.
-    nE_G_Mod             = 0
-    nSpecies_Mod         = 0
+    nE_G_Coeff             = 0
+    nSpecies_Coeff         = 0
     nDOFE_Mod            = 0
     nE_Mod               = 0
     nFaces_Mod           = 0
-    nX_P_Mod             = 0
+    nX_P_Coeff             = 0
     nECFine_Mod          = 1
     nUpperPairs_Mod      = 0
     nMuonPts_Mod         = 0
@@ -552,9 +552,9 @@ CONTAINS
     LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
     REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonPairCap
     REAL(DP), INTENT(inout) :: kT, T_MeV, Log10T
-    REAL(DP), INTENT(inout) :: Dnu_0(nE_G_Mod*nSpecies_Mod), OneMinusDnu_0(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: Log_F0(nE_G_Mod*nSpecies_Mod), Log_OneMinusF0(nE_G_Mod*nSpecies_Mod)
-    LOGICAL,  INTENT(inout) :: EqIsZero(nE_G_Mod*nSpecies_Mod)
+    REAL(DP), INTENT(inout) :: Dnu_0(nE_G_Coeff*nSpecies_Coeff), OneMinusDnu_0(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: Log_F0(nE_G_Coeff*nSpecies_Coeff), Log_OneMinusF0(nE_G_Coeff*nSpecies_Coeff)
+    LOGICAL,  INTENT(inout) :: EqIsZero(nE_G_Coeff*nSpecies_Coeff)
     LOGICAL,  INTENT(inout) :: ValuesReady, EquilibriumReady, RatesReady, ActualCoefficients
     INTEGER,  INTENT(inout) :: TargetEvaluations, CoefficientEvaluations
     LOGICAL,  INTENT(out)   :: NeedRatesOut, ReuseNonMuon, ReuseMuon
@@ -573,7 +573,7 @@ CONTAINS
     StageCode    = iStage_EvalCoefficients
     ReasonCode   = iReason_InvalidInput
 
-    IF ( .NOT. CoeffInitialized .OR. iX < 1 .OR. iX > nX_P_Mod ) RETURN
+    IF ( .NOT. CoeffInitialized .OR. iX < 1 .OR. iX > nX_P_Coeff ) RETURN
 
     PrevHaveRates = HaveCachedState .AND. EquilibriumReady .AND. RatesReady
     NeedEq        = NeedEquilibrium
@@ -602,7 +602,7 @@ CONTAINS
       ActualCoefficients = .FALSE.
     END IF
 
-    nES = nE_G_Mod * nSpecies_Mod
+    nES = nE_G_Coeff * nSpecies_Coeff
     IF ( nES < 1 .OR. nES > nMaxEnergySpeciesNodes .OR. nE_Mod > nMaxEnergySpeciesNodes ) RETURN
     IF ( SIZE(Dnu_0) /= nES .OR. SIZE(OneMinusDnu_0) /= nES .OR. SIZE(EqIsZero) /= nES ) RETURN
 
@@ -679,8 +679,8 @@ CONTAINS
     LOGICAL,  INTENT(in)    :: ElectronActive, MuonActive, BoundMuonCoefficients
     LOGICAL,  INTENT(inout) :: HaveMuE, HaveMuM, HaveMuNP
     REAL(DP), INTENT(inout) :: MuE, MuM, MuN, MuP, MuonPairCap
-    REAL(DP), INTENT(inout) :: Dnu_0(nE_G_Mod*nSpecies_Mod), OneMinusDnu_0(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: Log_F0(nE_G_Mod*nSpecies_Mod), Log_OneMinusF0(nE_G_Mod*nSpecies_Mod)
+    REAL(DP), INTENT(inout) :: Dnu_0(nE_G_Coeff*nSpecies_Coeff), OneMinusDnu_0(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: Log_F0(nE_G_Coeff*nSpecies_Coeff), Log_OneMinusF0(nE_G_Coeff*nSpecies_Coeff)
     INTEGER,  INTENT(out)   :: Error
 
     REAL(DP) :: TargetMuE, TargetMuM, MuNu, Chirality, Occupied, OneMinusF0, Arg, f0_Max
@@ -690,8 +690,8 @@ CONTAINS
     Error     = 1
     nNodes    = nDOFE_Mod
     nElements = nE_Mod
-    nE_G      = nE_G_Mod
-    nSpecies  = nSpecies_Mod
+    nE_G      = nE_G_Coeff
+    nSpecies  = nSpecies_Coeff
     IF ( DnuMax <= 0.0_DP .OR. DnuMax > 1.0_DP ) RETURN
 
     f0_Max           = MIN( DnuMax, 1.0_DP - EPSILON(1.0_DP) )
@@ -789,27 +789,27 @@ CONTAINS
     REAL(DP), INTENT(in)    :: D, T, Ye, Ym, T_In, Ye_In
     LOGICAL,  INTENT(in)    :: CollectProcessSources, ReuseNonMuon, ReuseMuon
     LOGICAL,  INTENT(in)    :: EmAbECIsoEnabled(4), SpectralEnabled(nCollisionProcesses)
-    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(out)   :: Chi(nE_G_Mod*nSpecies_Mod), Sigma(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(out)   :: ScatGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod,nScatProcesses)
-    REAL(DP), INTENT(out)   :: ScatLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod,nScatProcesses)
-    REAL(DP), INTENT(out)   :: PairGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2,nPairProcesses)
-    REAL(DP), INTENT(out)   :: PairLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2,nPairProcesses)
-    REAL(DP), INTENT(out)   :: FlavorGain(nE_G_Mod,nE_G_Mod,2,nFlavProcesses)
-    REAL(DP), INTENT(out)   :: FlavorLoss(nE_G_Mod,nE_G_Mod,2,nFlavProcesses)
-    REAL(DP), INTENT(out)   :: TotalScatGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod)
-    REAL(DP), INTENT(out)   :: TotalScatLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod)
-    REAL(DP), INTENT(out)   :: TotalPairGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2)
-    REAL(DP), INTENT(out)   :: TotalPairLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2)
-    REAL(DP), INTENT(out)   :: SigmaByProc(nE_G_Mod*nSpecies_Mod,nC)
+    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(out)   :: Chi(nE_G_Coeff*nSpecies_Coeff), Sigma(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(out)   :: ScatGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff,nScatProcesses)
+    REAL(DP), INTENT(out)   :: ScatLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff,nScatProcesses)
+    REAL(DP), INTENT(out)   :: PairGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2,nPairProcesses)
+    REAL(DP), INTENT(out)   :: PairLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2,nPairProcesses)
+    REAL(DP), INTENT(out)   :: FlavorGain(nE_G_Coeff,nE_G_Coeff,2,nFlavProcesses)
+    REAL(DP), INTENT(out)   :: FlavorLoss(nE_G_Coeff,nE_G_Coeff,2,nFlavProcesses)
+    REAL(DP), INTENT(out)   :: TotalScatGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff)
+    REAL(DP), INTENT(out)   :: TotalScatLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff)
+    REAL(DP), INTENT(out)   :: TotalPairGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2)
+    REAL(DP), INTENT(out)   :: TotalPairLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2)
+    REAL(DP), INTENT(out)   :: SigmaByProc(nE_G_Coeff*nSpecies_Coeff,nC)
     INTEGER,  INTENT(out)   :: Error
 
     REAL(DP) :: FourPiE2
     INTEGER  :: nE_G, nSpecies, nES, iN_E, iS, iChiral, iES
 
     Error    = 1
-    nE_G     = nE_G_Mod
-    nSpecies = nSpecies_Mod
+    nE_G     = nE_G_Coeff
+    nSpecies = nSpecies_Coeff
     nES      = nE_G * nSpecies
     IF ( nES > nMaxEnergySpeciesNodes .OR. SIZE(Dnu_0) /= nES ) RETURN
 
@@ -941,30 +941,30 @@ CONTAINS
     REAL(DP), INTENT(in)    :: D, T, Ye, Ym
     LOGICAL,  INTENT(in)    :: CollectProcessSources
     LOGICAL,  INTENT(in)    :: SpectralEnabled(nCollisionProcesses)
-    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Mod*nSpecies_Mod), OneMinusDnu_0(nE_G_Mod*nSpecies_Mod)
-    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Mod*nSpecies_Mod)
+    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Coeff*nSpecies_Coeff), OneMinusDnu_0(nE_G_Coeff*nSpecies_Coeff)
+    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Coeff*nSpecies_Coeff)
     REAL(DP), INTENT(in)    :: kT, Log10T
     LOGICAL,  INTENT(in)    :: HaveMuE, HaveMuNP
     REAL(DP), INTENT(in)    :: MuE, MuN, MuP
-    REAL(DP), INTENT(inout) :: Sigma(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: ScatGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod,nScatProcesses)
-    REAL(DP), INTENT(inout) :: ScatLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod,nScatProcesses)
-    REAL(DP), INTENT(inout) :: PairGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2,nPairProcesses)
-    REAL(DP), INTENT(inout) :: PairLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2,nPairProcesses)
-    REAL(DP), INTENT(inout) :: TotalScatGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: TotalScatLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: TotalPairGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2)
-    REAL(DP), INTENT(inout) :: TotalPairLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2)
-    REAL(DP), INTENT(inout) :: SigmaByProc(nE_G_Mod*nSpecies_Mod,nC)
+    REAL(DP), INTENT(inout) :: Sigma(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: ScatGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff,nScatProcesses)
+    REAL(DP), INTENT(inout) :: ScatLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff,nScatProcesses)
+    REAL(DP), INTENT(inout) :: PairGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2,nPairProcesses)
+    REAL(DP), INTENT(inout) :: PairLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2,nPairProcesses)
+    REAL(DP), INTENT(inout) :: TotalScatGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: TotalScatLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: TotalPairGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2)
+    REAL(DP), INTENT(inout) :: TotalPairLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2)
+    REAL(DP), INTENT(inout) :: SigmaByProc(nE_G_Coeff*nSpecies_Coeff,nC)
     INTEGER,  INTENT(out)   :: Error
 
     REAL(DP) :: KernelScale, NodeMinFloor
     INTEGER  :: nE_G, nSpecies, nES, iES
 
     Error    = 1
-    nE_G     = nE_G_Mod
-    nSpecies = nSpecies_Mod
+    nE_G     = nE_G_Coeff
+    nSpecies = nSpecies_Coeff
     nES      = nE_G * nSpecies
     IF ( SIZE(W2_Node) /= nES ) RETURN
 
@@ -1084,7 +1084,7 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)  :: iX
     LOGICAL,  INTENT(in)  :: SpectralEnabled(nCollisionProcesses), ReuseNonMuon, ReuseMuon
-    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Mod*nSpecies_Mod)
+    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Coeff*nSpecies_Coeff)
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: KernelUnitScale
@@ -1099,8 +1099,8 @@ CONTAINS
     TableEnabled       = LeptonEnabled .AND. UseLeptonTables_Mod
     IF ( .NOT. ANY(TableEnabled) ) RETURN
 
-    nE_G            = nE_G_Mod
-    nSpecies        = nSpecies_Mod
+    nE_G            = nE_G_Coeff
+    nSpecies        = nSpecies_Coeff
     KernelUnitScale = 1.0_DP / (Centimeter * MeV**3)
 
     DO iChannel = 1, 2
@@ -1163,7 +1163,7 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)  :: iX, iE1, iE3
     LOGICAL,  INTENT(in)  :: SpectralEnabled(nCollisionProcesses), ReuseNonMuon, ReuseMuon
-    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Mod*nSpecies_Mod)
+    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Coeff*nSpecies_Coeff)
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: KernelUnitScale, MuE_MeV, MuM_MeV, ReverseKernel
@@ -1177,8 +1177,8 @@ CONTAINS
     DirectEnabled      = LeptonEnabled .AND. .NOT. UseLeptonTables_Mod
     IF ( .NOT. ANY(DirectEnabled) ) RETURN
 
-    nE_G            = nE_G_Mod
-    nSpecies        = nSpecies_Mod
+    nE_G            = nE_G_Coeff
+    nSpecies        = nSpecies_Coeff
     KernelUnitScale = 1.0_DP / (Centimeter * MeV**3)
     MuE_MeV         = MuE / MeV
     MuM_MeV         = MuM / MeV
@@ -1261,7 +1261,7 @@ CONTAINS
 
     iE1             = UpperPairE1(iPair)
     iE3             = UpperPairE3(iPair)
-    nSpecies        = nSpecies_Mod
+    nSpecies        = nSpecies_Coeff
     KernelUnitScale = 1.0_DP / (Centimeter * MeV**3)
     MuE_MeV         = MuE / MeV
     MuM_MeV         = MuM / MeV
@@ -1297,7 +1297,7 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)  :: iX, iE1, iE3
     LOGICAL,  INTENT(in)  :: SpectralEnabled(nCollisionProcesses), ReuseMuon
-    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Mod*nSpecies_Mod)
+    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Coeff*nSpecies_Coeff)
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: KernelUnitScale, MuE_MeV, MuM_MeV, ReverseKernel
@@ -1310,7 +1310,7 @@ CONTAINS
     EnableLFC = SpectralEnabled(iProc_LFC) .AND. ( .NOT. ReuseMuon ) .AND. ( .NOT. UseLeptonTables_Mod(4) )
     IF ( .NOT. ( EnableLFE .OR. EnableLFC ) ) RETURN
 
-    nE_G            = nE_G_Mod
+    nE_G            = nE_G_Coeff
     KernelUnitScale = 1.0_DP / (Centimeter * MeV**3)
     MuE_MeV         = MuE / MeV
     MuM_MeV         = MuM / MeV
@@ -1358,7 +1358,7 @@ CONTAINS
     ! Skips NES when ReuseNonMuon=.TRUE., and NMS/LFE/LFC/IMD when ReuseMuon=.TRUE.
     INTEGER,  INTENT(in)  :: iX
     LOGICAL,  INTENT(in)  :: SpectralEnabled(nCollisionProcesses), ReuseNonMuon, ReuseMuon
-    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Mod*nSpecies_Mod)
+    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Coeff*nSpecies_Coeff)
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: KernelUnitScale, MuE_MeV, MuM_MeV, ReverseKernel
@@ -1371,8 +1371,8 @@ CONTAINS
     DirectEnabled      = LeptonEnabled .AND. .NOT. UseLeptonTables_Mod
     IF ( .NOT. ANY(DirectEnabled) ) RETURN
 
-    nE_G            = nE_G_Mod
-    nSpecies        = nSpecies_Mod
+    nE_G            = nE_G_Coeff
+    nSpecies        = nSpecies_Coeff
     KernelUnitScale = 1.0_DP / (Centimeter * MeV**3)
     MuE_MeV         = MuE / MeV
     MuM_MeV         = MuM / MeV
@@ -1595,7 +1595,7 @@ CONTAINS
 
     MuNu  = MuM - (MuN - MuP)
     InvkT = 1.0_DP / kT
-    DO iN_E = 1, nE_G_Mod
+    DO iN_E = 1, nE_G_Coeff
       DO iChiral = 1, 2
         Chirality  = MERGE( 1.0_DP, -1.0_DP, iChiral == 1 )
         InputValue = MERGE( MuonAbs2D_Tmp(1,iN_E,iX), &
@@ -1640,26 +1640,26 @@ CONTAINS
     LOGICAL,  INTENT(in)    :: BoundMuonCoefficients, CollectProcessSources
     LOGICAL,  INTENT(in)    :: ElectronActive, MuonActive
     LOGICAL,  INTENT(in)    :: EmAbECIsoEnabled(4), SpectralEnabled(nCollisionProcesses)
-    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Mod*nSpecies_Mod), OneMinusDnu_0(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: Log_F0(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: Log_OneMinusF0(nE_G_Mod*nSpecies_Mod)
-    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Mod*nSpecies_Mod)
+    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Coeff*nSpecies_Coeff), OneMinusDnu_0(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: Log_F0(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: Log_OneMinusF0(nE_G_Coeff*nSpecies_Coeff)
+    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Coeff*nSpecies_Coeff)
     REAL(DP), INTENT(in)    :: MuE, MuM, kT
-    REAL(DP), INTENT(inout) :: Chi(nE_G_Mod*nSpecies_Mod), Sigma(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: ScatGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod,nScatProcesses)
-    REAL(DP), INTENT(inout) :: ScatLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod,nScatProcesses)
-    REAL(DP), INTENT(inout) :: PairGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2,nPairProcesses)
-    REAL(DP), INTENT(inout) :: PairLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2,nPairProcesses)
-    REAL(DP), INTENT(inout) :: FlavorGain(nE_G_Mod,nE_G_Mod,2,nFlavProcesses)
-    REAL(DP), INTENT(inout) :: FlavorLoss(nE_G_Mod,nE_G_Mod,2,nFlavProcesses)
-    REAL(DP), INTENT(inout) :: TotalScatGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: TotalScatLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: TotalPairGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2)
-    REAL(DP), INTENT(inout) :: TotalPairLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2)
-    REAL(DP), INTENT(out)   :: TotalFlavScatGain(nE_G_Mod,nE_G_Mod,2)
-    REAL(DP), INTENT(out)   :: TotalFlavScatLoss(nE_G_Mod,nE_G_Mod,2)
-    REAL(DP), INTENT(inout) :: SigmaByProc(nE_G_Mod*nSpecies_Mod,nC)
+    REAL(DP), INTENT(inout) :: Chi(nE_G_Coeff*nSpecies_Coeff), Sigma(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: ScatGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff,nScatProcesses)
+    REAL(DP), INTENT(inout) :: ScatLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff,nScatProcesses)
+    REAL(DP), INTENT(inout) :: PairGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2,nPairProcesses)
+    REAL(DP), INTENT(inout) :: PairLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2,nPairProcesses)
+    REAL(DP), INTENT(inout) :: FlavorGain(nE_G_Coeff,nE_G_Coeff,2,nFlavProcesses)
+    REAL(DP), INTENT(inout) :: FlavorLoss(nE_G_Coeff,nE_G_Coeff,2,nFlavProcesses)
+    REAL(DP), INTENT(inout) :: TotalScatGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: TotalScatLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: TotalPairGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2)
+    REAL(DP), INTENT(inout) :: TotalPairLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2)
+    REAL(DP), INTENT(out)   :: TotalFlavScatGain(nE_G_Coeff,nE_G_Coeff,2)
+    REAL(DP), INTENT(out)   :: TotalFlavScatLoss(nE_G_Coeff,nE_G_Coeff,2)
+    REAL(DP), INTENT(inout) :: SigmaByProc(nE_G_Coeff*nSpecies_Coeff,nC)
     LOGICAL,  INTENT(out)   :: PreserveIMDProduction, HasCombinedRates
     LOGICAL,  INTENT(out)   :: HasAnyScat, HasAnyPair, HasAnyFlavScat
     LOGICAL,  INTENT(inout) :: RatesReady, ActualCoefficients, ValuesReady
@@ -1672,8 +1672,8 @@ CONTAINS
     INTEGER  :: nE_G, nSpecies, nES, iE1, iE2, iS, iS1, iS2, iChiral, iES_1, iES_2, iES, iChannel
 
     Error    = 1
-    nE_G     = nE_G_Mod
-    nSpecies = nSpecies_Mod
+    nE_G     = nE_G_Coeff
+    nSpecies = nSpecies_Coeff
     nES      = nE_G * nSpecies
     IF ( SIZE(W2_Node) /= nES ) RETURN
 
@@ -1843,17 +1843,17 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)    :: iScattering, nKernelComp
     LOGICAL,  INTENT(in)    :: IsPerSpecies, UseCouplings, CollectProcessSources
-    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: KernelScale, Kernel(nE_G_Mod,nE_G_Mod,nKernelComp)
-    REAL(DP), INTENT(in)    :: Couplings(2,nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: OpacityWeights(nE_G_Mod), Energy(nE_G_Mod), T
-    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Mod*nSpecies_Mod), OneMinusDnu_0(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: Dnu_0_Ratio_Loc(nE_G_Mod*nSpecies_Mod), InvDnu_0_Ratio_Loc(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: ScatGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod,nScatProcesses)
-    REAL(DP), INTENT(inout) :: ScatLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod,nScatProcesses)
-    REAL(DP), INTENT(inout) :: TotalScatGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: TotalScatLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod)
+    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: KernelScale, Kernel(nE_G_Coeff,nE_G_Coeff,nKernelComp)
+    REAL(DP), INTENT(in)    :: Couplings(2,nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: OpacityWeights(nE_G_Coeff), Energy(nE_G_Coeff), T
+    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Coeff*nSpecies_Coeff), OneMinusDnu_0(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: Dnu_0_Ratio_Loc(nE_G_Coeff*nSpecies_Coeff), InvDnu_0_Ratio_Loc(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: ScatGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff,nScatProcesses)
+    REAL(DP), INTENT(inout) :: ScatLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff,nScatProcesses)
+    REAL(DP), INTENT(inout) :: TotalScatGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: TotalScatLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff)
     INTEGER,  INTENT(out)   :: Error
 
     INTEGER  :: nE_G, nSpecies, iS, iE1, iE2, iES_1, iES_2, iComponent
@@ -1956,16 +1956,16 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)    :: iPairChannel
     LOGICAL,  INTENT(in)    :: UseCouplings, CollectProcessSources
-    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: KernelScale, Kernel(nE_G_Mod,nE_G_Mod,2)
-    REAL(DP), INTENT(in)    :: Couplings(2,nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Mod*nSpecies_Mod), OpacityWeights(nE_G_Mod)
-    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Mod*nSpecies_Mod), OneMinusDnu_0(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: Dnu_0_Ratio_Loc(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: PairGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2,nPairProcesses)
-    REAL(DP), INTENT(inout) :: PairLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2,nPairProcesses)
-    REAL(DP), INTENT(inout) :: TotalPairGain(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2)
-    REAL(DP), INTENT(inout) :: TotalPairLoss(nE_G_Mod,nE_G_Mod,nSpecies_Mod/2)
+    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: KernelScale, Kernel(nE_G_Coeff,nE_G_Coeff,2)
+    REAL(DP), INTENT(in)    :: Couplings(2,nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Coeff*nSpecies_Coeff), OpacityWeights(nE_G_Coeff)
+    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Coeff*nSpecies_Coeff), OneMinusDnu_0(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: Dnu_0_Ratio_Loc(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: PairGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2,nPairProcesses)
+    REAL(DP), INTENT(inout) :: PairLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2,nPairProcesses)
+    REAL(DP), INTENT(inout) :: TotalPairGain(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2)
+    REAL(DP), INTENT(inout) :: TotalPairLoss(nE_G_Coeff,nE_G_Coeff,nSpecies_Coeff/2)
     INTEGER,  INTENT(out)   :: Error
 
     INTEGER  :: nE_G, nFamilies, iFamily, iS1, iS2, iE1, iE2, iES_1, iES_2, iE_Lo, iE_Hi, k1, k2
@@ -2058,12 +2058,12 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)    :: iX, iFlavorChannel
-    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Mod*nSpecies_Mod), OneMinusDnu_0(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: Dnu_0_Ratio_Loc(nE_G_Mod*nSpecies_Mod), InvDnu_0_Ratio_Loc(nE_G_Mod*nSpecies_Mod)
-    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: FlavorGain(nE_G_Mod,nE_G_Mod,2,nFlavProcesses)
-    REAL(DP), INTENT(inout) :: FlavorLoss(nE_G_Mod,nE_G_Mod,2,nFlavProcesses)
+    REAL(DP), INTENT(in)    :: W2_Node(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: Dnu_0(nE_G_Coeff*nSpecies_Coeff), OneMinusDnu_0(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: Dnu_0_Ratio_Loc(nE_G_Coeff*nSpecies_Coeff), InvDnu_0_Ratio_Loc(nE_G_Coeff*nSpecies_Coeff)
+    LOGICAL,  INTENT(in)    :: EqIsZero(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: FlavorGain(nE_G_Coeff,nE_G_Coeff,2,nFlavProcesses)
+    REAL(DP), INTENT(inout) :: FlavorLoss(nE_G_Coeff,nE_G_Coeff,2,nFlavProcesses)
     INTEGER,  INTENT(out)   :: Error
 
     INTEGER  :: nE_G, iChiral, iS1, iS2, iE1, iE2, iES_1, iES_2
@@ -2071,7 +2071,7 @@ CONTAINS
     REAL(DP) :: PairDnu_0(2), PairOneMinusDnu_0(2)
     LOGICAL  :: PairZero(2)
 
-    nE_G = nE_G_Mod
+    nE_G = nE_G_Coeff
     DO iChiral = 1, 2
       iS1 = iChiral
       iS2 = iChiral + 2
@@ -2135,10 +2135,10 @@ CONTAINS
 #endif
     INTEGER,  INTENT(in)    :: Process, iColDiag
     LOGICAL,  INTENT(in)    :: CollectDiag
-    REAL(DP), INTENT(in)    :: Kernel(nE_G_Mod,nE_G_Mod,2), Couplings(2,nSpecies_Mod)
-    REAL(DP), INTENT(in)    :: KernelScale, OpacityWeights(nE_G_Mod)
-    REAL(DP), INTENT(inout) :: Sigma(nE_G_Mod*nSpecies_Mod)
-    REAL(DP), INTENT(inout) :: SigmaByProc(nE_G_Mod*nSpecies_Mod,nC)
+    REAL(DP), INTENT(in)    :: Kernel(nE_G_Coeff,nE_G_Coeff,2), Couplings(2,nSpecies_Coeff)
+    REAL(DP), INTENT(in)    :: KernelScale, OpacityWeights(nE_G_Coeff)
+    REAL(DP), INTENT(inout) :: Sigma(nE_G_Coeff*nSpecies_Coeff)
+    REAL(DP), INTENT(inout) :: SigmaByProc(nE_G_Coeff*nSpecies_Coeff,nC)
 
     REAL(DP) :: DiagVal
     INTEGER  :: nE_G, nSpecies, iS, iN_E, iES, iComponent
@@ -2170,8 +2170,8 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     REAL(DP), INTENT(in)    :: D, T, Ye, Ym, Log10T
-    REAL(DP), INTENT(inout) :: KernelWorkspace(nE_G_Mod,nE_G_Mod)
-    REAL(DP), INTENT(out)   :: Kernel(nE_G_Mod,nE_G_Mod)
+    REAL(DP), INTENT(inout) :: KernelWorkspace(nE_G_Coeff,nE_G_Coeff)
+    REAL(DP), INTENT(out)   :: Kernel(nE_G_Coeff,nE_G_Coeff)
     INTEGER,  INTENT(out)   :: Error
 
     REAL(DP), PARAMETER :: BremPairWeight_np = 28.0_DP / 3.0_DP
@@ -2218,7 +2218,7 @@ CONTAINS
     REAL(DP), INTENT(in)  :: kT, Log10T
     LOGICAL,  INTENT(in)  :: HaveMuE, HaveMuNP
     REAL(DP), INTENT(in)  :: MuE, MuN, MuP
-    REAL(DP), INTENT(out) :: Kernel(nE_G_Mod,nE_G_Mod,2)
+    REAL(DP), INTENT(out) :: Kernel(nE_G_Coeff,nE_G_Coeff,2)
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: Mu_Table, Coordinate(2)
@@ -2270,7 +2270,7 @@ CONTAINS
     REAL(DP) :: Coordinate(2), Response, WM1, WM2, Val
     INTEGER  :: nE_G, iNucleon, iE1, iE2, TableComp
 
-    nE_G = nE_G_Mod
+    nE_G = nE_G_Coeff
     Kernel_Tmp(:,:,:,iX) = 0.0_DP
     IF ( NNSWeakMagnetism_Mod ) THEN
       IF ( .NOT. ALLOCATED(NNS_Xi_Nu_N) .OR. .NOT. ALLOCATED(NNS_Xi_Nu_P) &
@@ -2335,8 +2335,8 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)  :: iX
-    REAL(DP), INTENT(in)  :: D, T, Ye, Ym, T_In, Ye_In, Dnu_0(nE_G_Mod)
-    REAL(DP), INTENT(out) :: Chi(nE_G_Mod)
+    REAL(DP), INTENT(in)  :: D, T, Ye, Ym, T_In, Ye_In, Dnu_0(nE_G_Coeff)
+    REAL(DP), INTENT(out) :: Chi(nE_G_Coeff)
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP), PARAMETER :: Normalization = AvogadroConstantMKS * 2.0_DP * (Pi * SpeedOfLightCGS)**2 * hbarMeVs**3 / Centimeter
@@ -2344,7 +2344,7 @@ CONTAINS
     INTEGER  :: nE_G, iN_E
 
     Chi  = 0.0_DP
-    nE_G = nE_G_Mod
+    nE_G = nE_G_Coeff
 
     CALL ComputeHeavyMassFraction_TABLE( D, T, Ye, Ym, Xh )
     IF ( Xh == 0.0_DP ) THEN

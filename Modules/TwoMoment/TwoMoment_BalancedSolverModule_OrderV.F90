@@ -136,7 +136,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   REAL(DP), ALLOCATABLE :: InitC2P_Res(:,:,:)
 
   ! Per-point equilibrium and radiation fields.
-  REAL(DP), ALLOCATABLE :: Dnu(:,:), OneMinusDnu(:,:), Dnu_0(:,:), OneMinusDnu_0(:,:)
+  REAL(DP), ALLOCATABLE :: Dnu(:,:), OneMinusDnu(:,:), Dnu_0_Node(:,:), OneMinusDnu_0(:,:)
   REAL(DP), ALLOCATABLE :: dDnu_Eq(:,:), Inu(:,:,:)
   REAL(DP), ALLOCATABLE :: Log_F0(:,:), Log_OneMinusF0(:,:)
   LOGICAL,  ALLOCATABLE :: EqIsZero(:,:)
@@ -221,7 +221,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   !$OMP   dNF_Cap, &
   !$OMP   Prod, Relax, AngDamp, Damp, RadRes, &
   !$OMP   NF_In, DI_In, InitC2P_Res, &
-  !$OMP   Dnu, OneMinusDnu, Dnu_0, OneMinusDnu_0, &
+  !$OMP   Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
   !$OMP   dDnu_Eq, Inu, Log_F0, &
   !$OMP   Log_OneMinusF0, EqIsZero, &
   !$OMP   Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
@@ -276,7 +276,7 @@ MODULE TwoMoment_BalancedSolverModule_OrderV
   !$ACC   dNF_Cap, &
   !$ACC   Prod, Relax, AngDamp, Damp, RadRes, &
   !$ACC   NF_In, DI_In, InitC2P_Res, &
-  !$ACC   Dnu, OneMinusDnu, Dnu_0, OneMinusDnu_0, &
+  !$ACC   Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
   !$ACC   dDnu_Eq, Inu, Log_F0, &
   !$ACC   Log_OneMinusF0, EqIsZero, &
   !$ACC   Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
@@ -446,7 +446,7 @@ CONTAINS
       Damp(4,nES,nX_P), RadRes(4,nES,nX_P), &
       NF_In(4,nES,nX_P), DI_In(4,nES,nX_P), &
       InitC2P_Res(4,nES,nX_P), &
-      Dnu(nES,nX_P), OneMinusDnu(nES,nX_P), Dnu_0(nES,nX_P), OneMinusDnu_0(nES,nX_P), &
+      Dnu(nES,nX_P), OneMinusDnu(nES,nX_P), Dnu_0_Node(nES,nX_P), OneMinusDnu_0(nES,nX_P), &
       dDnu_Eq(nES,nX_P), Inu(3,nES,nX_P), &
       Log_F0(nES,nX_P), Log_OneMinusF0(nES,nX_P), EqIsZero(nES,nX_P), &
       Chi(nES,nX_P), Sigma(nES,nX_P), &
@@ -556,7 +556,7 @@ CONTAINS
     !$OMP   dNF_Cap, &
     !$OMP   Prod, Relax, AngDamp, Damp, RadRes, &
     !$OMP   NF_In, DI_In, InitC2P_Res, &
-    !$OMP   Dnu, OneMinusDnu, Dnu_0, OneMinusDnu_0, &
+    !$OMP   Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
     !$OMP   dDnu_Eq, Inu, &
     !$OMP   Log_F0, Log_OneMinusF0, EqIsZero, &
     !$OMP   Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
@@ -614,7 +614,7 @@ CONTAINS
     !$ACC   dNF_Cap, &
     !$ACC   Prod, Relax, AngDamp, Damp, RadRes, &
     !$ACC   NF_In, DI_In, InitC2P_Res, &
-    !$ACC   Dnu, OneMinusDnu, Dnu_0, OneMinusDnu_0, &
+    !$ACC   Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
     !$ACC   dDnu_Eq, Inu, &
     !$ACC   Log_F0, Log_OneMinusF0, EqIsZero, &
     !$ACC   Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
@@ -678,7 +678,7 @@ CONTAINS
     !$OMP   dNF_Cap, &
     !$OMP   Prod, Relax, AngDamp, Damp, RadRes, &
     !$OMP   NF_In, DI_In, InitC2P_Res, &
-    !$OMP   Dnu, OneMinusDnu, Dnu_0, OneMinusDnu_0, &
+    !$OMP   Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
     !$OMP   dDnu_Eq, Inu, &
     !$OMP   Log_F0, Log_OneMinusF0, EqIsZero, &
     !$OMP   Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
@@ -732,7 +732,7 @@ CONTAINS
     !$ACC   dNF_Cap, &
     !$ACC   Prod, Relax, AngDamp, Damp, RadRes, &
     !$ACC   NF_In, DI_In, InitC2P_Res, &
-    !$ACC   Dnu, OneMinusDnu, Dnu_0, OneMinusDnu_0, &
+    !$ACC   Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
     !$ACC   dDnu_Eq, Inu, &
     !$ACC   Log_F0, Log_OneMinusF0, EqIsZero, &
     !$ACC   Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
@@ -787,7 +787,7 @@ CONTAINS
       dNF_Cap, &
       Prod, Relax, AngDamp, Damp, RadRes, &
       NF_In, DI_In, InitC2P_Res, &
-      Dnu, OneMinusDnu, Dnu_0, OneMinusDnu_0, &
+      Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
       dDnu_Eq, Inu, Log_F0, &
         Log_OneMinusF0, EqIsZero, &
       Chi, Sigma, ScatGain, ScatLoss, PairGain, PairLoss, &
@@ -1128,7 +1128,7 @@ CONTAINS
     RadiationResidual = RadRes(:,:,iX)
     IncomingConserved = NF_In(:,:,iX)
     IncomingPrimitive = DI_In(:,:,iX)
-    Dnu_0_Out             = Dnu_0(:,iX)
+    Dnu_0_Out             = Dnu_0_Node(:,iX)
     Vacancies         = OneMinusDnu_0(:,iX)
     Chi_Out               = Chi(:,iX)
     IF ( HasDiagnostics ) THEN
@@ -1244,7 +1244,7 @@ CONTAINS
     nS          = nSpecies_Mod
     nUpperPairs = ( nE_G * ( nE_G + 1 ) ) / 2
 
-    ! --- Recover primitive state (if needed), EOS T(E) & potentials, discrete Dnu_0 ---
+    ! --- Recover primitive state (if needed), EOS T(E) & potentials, discrete Dnu_0_Node ---
     CALL RecoverStateAndEquilibrium_Range &
       ( 1, nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
         MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEval )
@@ -1266,7 +1266,7 @@ CONTAINS
           ( iX, D_old(iX), T(iX), Ye(iX), Ym(iX), &
             T_old(iX), Ye_old(iX), CollectProcessSources, &
             ReuseNonMuon(iX), ReuseMuon(iX), &
-            EmAbECIso(:,iX), Enabled(:,iX), Dnu_0(:,iX), &
+            EmAbECIso(:,iX), Enabled(:,iX), Dnu_0_Node(:,iX), &
             Chi(:,iX), Sigma(:,iX), &
             ScatGain(:,:,:,:,iDiagnosticPoint), ScatLoss(:,:,:,:,iDiagnosticPoint), &
             PairGain(:,:,:,:,iDiagnosticPoint), PairLoss(:,:,:,:,iDiagnosticPoint), &
@@ -1291,7 +1291,7 @@ CONTAINS
         CALL ComputeScatteringAndPairRates_Point &
           ( iX, D_old(iX), T(iX), Ye(iX), Ym(iX), &
             CollectProcessSources, Enabled(:,iX), W2_Node(:,iX), &
-            Dnu_0(:,iX), OneMinusDnu_0(:,iX), EqIsZero(:,iX), &
+            Dnu_0_Node(:,iX), OneMinusDnu_0(:,iX), EqIsZero(:,iX), &
             kT(iX), Log10T(iX), &
             HaveMuE(iX), HaveMuNP(iX), &
             MuE(iX), MuN(iX), MuP(iX), &
@@ -1316,7 +1316,7 @@ CONTAINS
           CALL ComputeLeptonicTableKernels_Point &
             ( iX, Enabled(:,iX), ReuseNonMuon(iX), ReuseMuon(iX), &
               T_MeV(iX), MuE(iX), MuM(iX), &
-              Dnu_0(:,iX), StageErr )
+              Dnu_0_Node(:,iX), StageErr )
           IF ( StageErr /= 0 ) StageError(iX) = StageErr
         END DO
       END IF
@@ -1358,7 +1358,7 @@ CONTAINS
               END IF
               CALL ComputeLeptonicDirectLFELFC_Pair &
                 ( iX, iE1, iE3, Enabled(:,iX), ReuseMuon(iX), &
-                  T_MeV(iX), MuE(iX), MuM(iX), Dnu_0(:,iX), StageErr )
+                  T_MeV(iX), MuE(iX), MuM(iX), Dnu_0_Node(:,iX), StageErr )
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
               EnergyPairError(iE1,iE3,iX) = StageErr
 #else
@@ -1471,7 +1471,7 @@ CONTAINS
           ( iX, D_old(iX), T(iX), BoundMuon(iX), CollectProcessSources, &
             ActiveMatter(1,iX), ActiveMatter(2,iX), &
             EmAbECIso(:,iX), Enabled(:,iX), W2_Node(:,iX), &
-            Dnu_0(:,iX), OneMinusDnu_0(:,iX), Log_F0(:,iX), &
+            Dnu_0_Node(:,iX), OneMinusDnu_0(:,iX), Log_F0(:,iX), &
               Log_OneMinusF0(:,iX), &
             EqIsZero(:,iX), &
             MuE(iX), MuM(iX), kT(iX), &
@@ -1633,7 +1633,7 @@ CONTAINS
           ( iX, D_old(iX), T(iX), Ye(iX), Ym(iX), &
             T_old(iX), Ye_old(iX), CollectProcessSources, &
             ReuseNonMuon(iX), ReuseMuon(iX), &
-            EmAbECIso(:,iX), Enabled(:,iX), Dnu_0(:,iX), &
+            EmAbECIso(:,iX), Enabled(:,iX), Dnu_0_Node(:,iX), &
             Chi(:,iX), Sigma(:,iX), &
             ScatGain(:,:,:,:,iDiagnosticPoint), ScatLoss(:,:,:,:,iDiagnosticPoint), &
             PairGain(:,:,:,:,iDiagnosticPoint), PairLoss(:,:,:,:,iDiagnosticPoint), &
@@ -1647,7 +1647,7 @@ CONTAINS
           CALL ComputeScatteringAndPairRates_Point &
             ( iX, D_old(iX), T(iX), Ye(iX), Ym(iX), &
               CollectProcessSources, Enabled(:,iX), W2_Node(:,iX), &
-              Dnu_0(:,iX), OneMinusDnu_0(:,iX), EqIsZero(:,iX), &
+              Dnu_0_Node(:,iX), OneMinusDnu_0(:,iX), EqIsZero(:,iX), &
               kT(iX), Log10T(iX), &
               HaveMuE(iX), HaveMuNP(iX), &
               MuE(iX), MuN(iX), MuP(iX), &
@@ -1664,7 +1664,7 @@ CONTAINS
           CALL ComputeLeptonicTableKernels_Point &
             ( iX, Enabled(:,iX), ReuseNonMuon(iX), ReuseMuon(iX), &
               T_MeV(iX), MuE(iX), MuM(iX), &
-              Dnu_0(:,iX), StageErr )
+              Dnu_0_Node(:,iX), StageErr )
           IF ( StageErr /= 0 ) StageError(iX) = StageErr
         END IF
 
@@ -1672,7 +1672,7 @@ CONTAINS
           CALL ComputeLeptonicDirectKernels_Point &
             ( iX, Enabled(:,iX), ReuseNonMuon(iX), ReuseMuon(iX), &
               T_MeV(iX), MuE(iX), MuM(iX), &
-              Dnu_0(:,iX), StageErr )
+              Dnu_0_Node(:,iX), StageErr )
           IF ( StageErr /= 0 ) StageError(iX) = StageErr
         END IF
 
@@ -1706,7 +1706,7 @@ CONTAINS
           ( iX, D_old(iX), T(iX), BoundMuon(iX), CollectProcessSources, &
             ActiveMatter(1,iX), ActiveMatter(2,iX), &
             EmAbECIso(:,iX), Enabled(:,iX), W2_Node(:,iX), &
-            Dnu_0(:,iX), OneMinusDnu_0(:,iX), Log_F0(:,iX), &
+            Dnu_0_Node(:,iX), OneMinusDnu_0(:,iX), Log_F0(:,iX), &
               Log_OneMinusF0(:,iX), &
             EqIsZero(:,iX), &
             MuE(iX), MuM(iX), kT(iX), &
@@ -2030,7 +2030,7 @@ CONTAINS
     ( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
       MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEval )
     ! Host launcher: recover primitive state when needed, check (T, Ye, Ym)
-    ! cache and coefficient budget, evaluate EOS T(E), chemical potentials, and discrete Dnu_0.
+    ! cache and coefficient budget, evaluate EOS T(E), chemical potentials, and discrete Dnu_0_Node.
     INTEGER,  INTENT(in)  :: iX_Start, iX_End, nE_G, nSpecies, MaxCoefficientEvaluations, MaxRecoveryIterations
     REAL(DP), INTENT(in)  :: Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
     INTEGER,  INTENT(out) :: nNeedEval
@@ -2131,7 +2131,7 @@ CONTAINS
           T(iX), HaveMuE(iX), HaveMuM(iX), HaveMuNP(iX), &
           MuE(iX), MuM(iX), MuN(iX), MuP(iX), MuonPairCap(iX), &
           kT(iX), T_MeV(iX), Log10T(iX), &
-          Dnu_0(:,iX), OneMinusDnu_0(:,iX), Log_F0(:,iX), Log_OneMinusF0(:,iX), &
+          Dnu_0_Node(:,iX), OneMinusDnu_0(:,iX), Log_F0(:,iX), Log_OneMinusF0(:,iX), &
           EqIsZero(:,iX), &
           ValuesReady(iX), Dnu_0_Ready(iX), RatesReady(iX), ActualCoeffs(iX), &
           WorkCounts(iWork_TargetEvaluations,iX), WorkCounts(iWork_CoefficientEvaluations,iX), &
@@ -2212,20 +2212,20 @@ CONTAINS
         Dnu(iES,iX)           = DI_Capped(1,iES,iX)
         Inu(:,iES,iX)         = DI_Capped(2:4,iES,iX)
         OneMinusDnu(iES,iX) = One - Dnu(iES,iX)
-        dDnu_Eq(iES,iX)  = ( DI_In(1,iES,iX) - Dnu_0(iES,iX) ) &
+        dDnu_Eq(iES,iX)  = ( DI_In(1,iES,iX) - Dnu_0_Node(iES,iX) ) &
           + dDI(1,iES,iX) + ( DI_Capped(1,iES,iX) - DI_Uncapped(1,iES,iX) )
 
         IF ( DI_Uncapped(1,iES,iX) == Zero ) THEN
-          dDnu_Eq(iES,iX) = -Dnu_0(iES,iX)
+          dDnu_Eq(iES,iX) = -Dnu_0_Node(iES,iX)
         END IF
         IF ( DI_Uncapped(1,iES,iX) <= DnuMax ) CYCLE
-        dDnu_Eq(iES,iX) = DnuMax - Dnu_0(iES,iX)
+        dDnu_Eq(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
       END DO
 
       MuonDestr(:,iX) = Zero
       CALL ComputeCollisionSources &
         ( nE_G, nSpecies, Enabled(:,iX), W2_Node(:,iX), W3_Node(:,iX), &
-          Dnu_0(:,iX), OneMinusDnu_0(:,iX), dDnu_Eq(:,iX), Inu(:,:,iX), &
+          Dnu_0_Node(:,iX), OneMinusDnu_0(:,iX), dDnu_Eq(:,iX), Inu(:,:,iX), &
           Dnu(:,iX), OneMinusDnu(:,iX), &
           Chi(:,iX), Sigma(:,iX), &
           TotalScatGain(:,:,:,iX), TotalScatLoss(:,:,:,iX), &
@@ -2526,7 +2526,7 @@ CONTAINS
         END IF
 
         dDnu_Map(iES,iX)           = dDI_Map(1)
-        dDnu_Eq_Map(iES,iX) = ( DI_In(1,iES,iX) - Dnu_0(iES,iX) ) &
+        dDnu_Eq_Map(iES,iX) = ( DI_In(1,iES,iX) - Dnu_0_Node(iES,iX) ) &
                                            + ( dDI(1,iES,iX) + dDI_Map(1) )
         FluxRatio_Map = Zero
         IF ( Dnu_Map(iES,iX) > Zero ) FluxRatio_Map = Inu_Map / Dnu_Map(iES,iX)
@@ -2596,9 +2596,9 @@ CONTAINS
             Dnu_Work(iES,iX) = Dnu_Map(iES,iX) + dDnu_Corr(iES,iX)
             Dnu_Cap(iES,iX)        = MIN( DnuMax, Dnu_Work(iES,iX) )
             dDnu_Eq_Cap(iES,iX)  = dDnu_Eq_Map(iES,iX) + dDnu_Corr(iES,iX)
-            IF ( Dnu_Work(iES,iX) <= Zero ) dDnu_Eq_Cap(iES,iX) = -Dnu_0(iES,iX)
-            IF ( Dnu_Work(iES,iX) >= DnuMax )  dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0(iES,iX)
-            InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0(iES,iX) )
+            IF ( Dnu_Work(iES,iX) <= Zero ) dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
+            IF ( Dnu_Work(iES,iX) >= DnuMax )  dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
+            InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
           END DO
         END DO
 
@@ -2654,7 +2654,7 @@ CONTAINS
                 iES_2      = (iS2 - 1) * nE_G + iE2
                 Dnu_2       = Dnu_Cap(iES_2,iX)
                 OneMinusDnu_2   = One - Dnu_2
-                Dnu_0_2         = Dnu_0(iES_2,iX)
+                Dnu_0_2         = Dnu_0_Node(iES_2,iX)
                 OneMinusDnu_0_2         = OneMinusDnu_0(iES_2,iX)
                 dDnu_Eq_2 = dDnu_Eq_Cap(iES_2,iX)
                 InSterbenz_2        = InSterbenz(iES_2,iX)
@@ -2667,7 +2667,7 @@ CONTAINS
                   OneMinusDnu_1 = One - Dnu_1
                   IF ( InSterbenz_2 .AND. InSterbenz(iES_1,iX) ) THEN
                     Curr = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_Cap(iES_1,iX) ) - ( Loss * Dnu_0_2 * dDnu_Eq_Cap(iES_1,iX) ) ) &
-                           + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_2 ) - ( Loss * Dnu_0(iES_1,iX) * dDnu_Eq_2 ) ) ) &
+                           + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_2 ) - ( Loss * Dnu_0_Node(iES_1,iX) * dDnu_Eq_2 ) ) ) &
                            + ( Gain * dDnu_Eq_Cap(iES_1,iX) * dDnu_Eq_2 - Loss * dDnu_Eq_Cap(iES_1,iX) * dDnu_Eq_2 )
                   ELSE
                     Curr = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
@@ -2691,7 +2691,7 @@ CONTAINS
                   iES_2      = (iS2 - 1) * nE_G + iE2
                   Dnu_2       = Dnu_Cap(iES_2,iX)
                   OneMinusDnu_2   = One - Dnu_2
-                  Dnu_0_2         = Dnu_0(iES_2,iX)
+                  Dnu_0_2         = Dnu_0_Node(iES_2,iX)
                   OneMinusDnu_0_2         = OneMinusDnu_0(iES_2,iX)
                   dDnu_Eq_2 = dDnu_Eq_Cap(iES_2,iX)
                   InSterbenz_2        = InSterbenz(iES_2,iX)
@@ -2704,7 +2704,7 @@ CONTAINS
                     OneMinusDnu_1 = One - Dnu_1
                     IF ( InSterbenz_2 .AND. InSterbenz(iES_1,iX) ) THEN
                       Curr = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_Cap(iES_1,iX) ) - ( Loss * Dnu_0_2 * dDnu_Eq_Cap(iES_1,iX) ) ) &
-                             + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_2 ) - ( Loss * Dnu_0(iES_1,iX) * dDnu_Eq_2 ) ) ) &
+                             + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_2 ) - ( Loss * Dnu_0_Node(iES_1,iX) * dDnu_Eq_2 ) ) ) &
                              + ( Gain * dDnu_Eq_Cap(iES_1,iX) * dDnu_Eq_2 - Loss * dDnu_Eq_Cap(iES_1,iX) * dDnu_Eq_2 )
                     ELSE
                       Curr = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
@@ -2732,7 +2732,7 @@ CONTAINS
                   iES_2      = (iS2 - 1) * nE_G + iE2
                   Dnu_2       = Dnu_Cap(iES_2,iX)
                   OneMinusDnu_2   = One - Dnu_2
-                  Dnu_0_2         = Dnu_0(iES_2,iX)
+                  Dnu_0_2         = Dnu_0_Node(iES_2,iX)
                   OneMinusDnu_0_2         = OneMinusDnu_0(iES_2,iX)
                   dDnu_Eq_2 = dDnu_Eq_Cap(iES_2,iX)
                   InSterbenz_2        = InSterbenz(iES_2,iX)
@@ -2744,7 +2744,7 @@ CONTAINS
                     Dnu_1     = Dnu_Cap(iES_1,iX)
                     OneMinusDnu_1 = One - Dnu_1
                     IF ( InSterbenz_2 .AND. InSterbenz(iES_1,iX) ) THEN
-                      Curr = ( ( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_2 + Loss * Dnu_0(iES_1,iX) * dDnu_Eq_2 ) &
+                      Curr = ( ( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_2 + Loss * Dnu_0_Node(iES_1,iX) * dDnu_Eq_2 ) &
                              + ( -( Gain * Dnu_0_2 * dDnu_Eq_Cap(iES_1,iX) ) - ( Loss * OneMinusDnu_0_2 * dDnu_Eq_Cap(iES_1,iX) ) ) ) &
                              + ( -( Gain * dDnu_Eq_Cap(iES_1,iX) * dDnu_Eq_2 ) + Loss * dDnu_Eq_Cap(iES_1,iX) * dDnu_Eq_2 )
                     ELSE
@@ -2871,7 +2871,7 @@ CONTAINS
             iES_2      = (iS2 - 1) * nE_G + iE2
             Dnu_2       = Dnu_Cap(iES_2,iX)
             OneMinusDnu_2   = One - Dnu_2
-            Dnu_0_2         = Dnu_0(iES_2,iX)
+            Dnu_0_2         = Dnu_0_Node(iES_2,iX)
             OneMinusDnu_0_2         = OneMinusDnu_0(iES_2,iX)
             dDnu_Eq_2 = dDnu_Eq_Cap(iES_2,iX)
             InSterbenz_2        = InSterbenz(iES_2,iX)
@@ -2881,7 +2881,8 @@ CONTAINS
               OneMinusDnu_1 = One - Dnu_1
               Curr = ComputeReactionCurrent( .TRUE., InSterbenz(iES_1,iX) .AND. InSterbenz_2, &
                 TotalPairGain(iE1,iE2,iFamily,iX), TotalPairLoss(iE1,iE2,iFamily,iX), &
-                Dnu_0(iES_1,iX), Dnu_0_2, OneMinusDnu_0(iES_1,iX), OneMinusDnu_0_2, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
+                Dnu_0_Node(iES_1,iX), Dnu_0_2, OneMinusDnu_0(iES_1,iX), OneMinusDnu_0_2, &
+                Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
                 dDnu_Eq_Cap(iES_1,iX), dDnu_Eq_2 )
               NumConst = NumConst - Two * dt * Curr
             END DO
@@ -3146,8 +3147,8 @@ CONTAINS
               FamilyNode(FamilyCount(iFamily),iFamily,iX) = iES
               Dnu_Cap(iES,iX)                              = MIN( DnuMax, Dnu_Map(iES,iX) )
               dDnu_Eq_Cap(iES,iX)                        = dDnu_Eq_Map(iES,iX)
-              IF ( Dnu_Map(iES,iX) >= DnuMax )  dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0(iES,iX)
-              IF ( Dnu_Map(iES,iX) == Zero ) dDnu_Eq_Cap(iES,iX) = -Dnu_0(iES,iX)
+              IF ( Dnu_Map(iES,iX) >= DnuMax )  dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
+              IF ( Dnu_Map(iES,iX) == Zero ) dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
             END DO
           END DO
 
@@ -3173,11 +3174,11 @@ CONTAINS
               iS = ( iES - 1 ) / nE_G + 1
               IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
               iFamily = ( iS + 1 ) / 2
-              InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0(iES,iX) )
+              InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
               IF ( GroupTarget ) THEN
                 CALL AccumulateEmissionFamilySource &
                   ( nES, iES, iFamily, ChargeSign_ES(iES) * W2_Node(iES,iX), &
-                    Chi(iES,iX), Dnu_0(iES,iX), Dnu_Cap(iES,iX), dDnu_Eq_Cap(iES,iX), &
+                    Chi(iES,iX), Dnu_0_Node(iES,iX), Dnu_Cap(iES,iX), dDnu_Eq_Cap(iES,iX), &
                     Dnu_0_Coeff(:,:,iX), CoeffCorr(:,:,iX), S_Family, SourceCorrection )
               ELSE
                 S_Family(iFamily) = S_Family(iFamily) - ChargeSign_ES(iES) * W2_Node(iES,iX) &
@@ -3197,7 +3198,7 @@ CONTAINS
                     iES_2      = (iS2 - 1) * nE_G + iE2
                     Dnu_2       = Dnu_Cap(iES_2,iX)
                     OneMinusDnu_2   = One - Dnu_2
-                    Dnu_0_2         = Dnu_0(iES_2,iX)
+                    Dnu_0_2         = Dnu_0_Node(iES_2,iX)
                     OneMinusDnu_0_2         = OneMinusDnu_0(iES_2,iX)
                     dDnu_Eq_B = dDnu_Eq_Cap(iES_2,iX)
                     InSterbenz_2        = InSterbenz(iES_2,iX)
@@ -3244,7 +3245,7 @@ CONTAINS
                         OneMinusDnu_1 = One - Dnu_1
                         IF ( InSterbenz(iES_1,iX) ) THEN
                           dDnu_Eq_A = dDnu_Eq_Cap(iES_1,iX)
-                          Val = ( ( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_B + Loss * Dnu_0(iES_1,iX) * dDnu_Eq_B ) &
+                          Val = ( ( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_B + Loss * Dnu_0_Node(iES_1,iX) * dDnu_Eq_B ) &
                                 + ( -( Gain * Dnu_0_2 * dDnu_Eq_A ) - ( Loss * OneMinusDnu_0_2 * dDnu_Eq_A ) ) ) &
                                 + ( -( Gain * dDnu_Eq_A * dDnu_Eq_B ) + Loss * dDnu_Eq_A * dDnu_Eq_B )
                         ELSE
@@ -3287,7 +3288,7 @@ CONTAINS
                     iES_2      = (iS2 - 1) * nE_G + iE2
                     Dnu_2       = Dnu_Cap(iES_2,iX)
                     OneMinusDnu_2   = One - Dnu_2
-                    Dnu_0_2         = Dnu_0(iES_2,iX)
+                    Dnu_0_2         = Dnu_0_Node(iES_2,iX)
                     OneMinusDnu_0_2         = OneMinusDnu_0(iES_2,iX)
                     dDnu_Eq_B = dDnu_Eq_Cap(iES_2,iX)
                     InSterbenz_2        = InSterbenz(iES_2,iX)
@@ -3330,7 +3331,8 @@ CONTAINS
                         IF ( InSterbenz(iES_1,iX) ) THEN
                           dDnu_Eq_A = dDnu_Eq_Cap(iES_1,iX)
                           Val = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_A ) - ( Loss * Dnu_0_2 * dDnu_Eq_A ) ) &
-                                + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_B ) - ( Loss * Dnu_0(iES_1,iX) * dDnu_Eq_B ) ) ) &
+                                + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_B ) &
+                                    - ( Loss * Dnu_0_Node(iES_1,iX) * dDnu_Eq_B ) ) ) &
                                 + ( Gain * dDnu_Eq_A * dDnu_Eq_B - Loss * dDnu_Eq_A * dDnu_Eq_B )
                         ELSE
                           Val = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
@@ -3364,13 +3366,15 @@ CONTAINS
                         IF ( UseSterbenz ) THEN
                           dDnu_Eq_A = dDnu_Eq_Cap(iES_1,iX)
                           Val = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_A ) - ( Loss * Dnu_0_2 * dDnu_Eq_A ) ) &
-                                + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_B ) - ( Loss * Dnu_0(iES_1,iX) * dDnu_Eq_B ) ) ) &
+                                + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_B ) &
+                                    - ( Loss * Dnu_0_Node(iES_1,iX) * dDnu_Eq_B ) ) ) &
                                 + ( Gain * dDnu_Eq_A * dDnu_Eq_B - Loss * dDnu_Eq_A * dDnu_Eq_B )
                         ELSE
                           Val = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
                         END IF
                         CALL AccumulateIMDFamilySource( nES, iES_2, ChargeSign, Loss, &
-                          Dnu_0(iES_1,iX), Dnu_0_2, OneMinusDnu_0(iES_1,iX), OneMinusDnu_0_2, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, UseSterbenz, &
+                          Dnu_0_Node(iES_1,iX), Dnu_0_2, OneMinusDnu_0(iES_1,iX), OneMinusDnu_0_2, &
+                          Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, UseSterbenz, &
                           Val, .FALSE., Dnu_0_Coeff(:,:,iX), CoeffCorr(:,:,iX), &
                           S_Family, SourceCorrection )
                       END DO
@@ -3381,7 +3385,7 @@ CONTAINS
             END IF
 
             IF ( GroupTarget ) THEN
-              CALL FinalizeFamilySource( nES, Dnu_0(:,iX), Dnu_0_Coeff(:,:,iX), &
+              CALL FinalizeFamilySource( nES, Dnu_0_Node(:,iX), Dnu_0_Coeff(:,:,iX), &
                                          CoeffCorr(:,:,iX), S_Family, SourceCorrection )
             END IF
 
@@ -3571,7 +3575,7 @@ CONTAINS
                       Dnu_Raw_Node          = Dnu_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Try(iFamily)
                       Dnu_Hi(iES,iX) = MIN( DnuMax, MAX( Zero, Dnu_Raw_Node ) )
                       IF ( MuonDestrStep(2) > Zero .AND. iFamily == 2 ) THEN
-                        LocalDeparture = Dnu_Hi(iES,iX) - Dnu_0(iES,iX)
+                        LocalDeparture = Dnu_Hi(iES,iX) - Dnu_0_Node(iES,iX)
                         IF ( Dnu_Raw_Node > Zero .AND. Dnu_Raw_Node < DnuMax ) LocalDeparture = &
                           dDnu_Eq_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Try(iFamily)
                         S_Mu_Try = S_Mu_Try &
@@ -3591,10 +3595,10 @@ CONTAINS
                       dDnu_Eq_Flav(iES,iX) = dDnu_Eq_Map(iES,iX) &
                         + NodeDir(iES,iX) * Lambda_Try(iFamily)
                     ELSE
-                      dDnu_Eq_Flav(iES,iX) = Dnu_Hi(iES,iX) - Dnu_0(iES,iX)
+                      dDnu_Eq_Flav(iES,iX) = Dnu_Hi(iES,iX) - Dnu_0_Node(iES,iX)
                     END IF
                     OneMinusDnu_Flav(iES,iX) = One - Dnu_Hi(iES,iX)
-                    InSterbenz(iES,iX)    = InSterbenzInterval( Dnu_Hi(iES,iX), Dnu_0(iES,iX) )
+                    InSterbenz(iES,iX)    = InSterbenzInterval( Dnu_Hi(iES,iX), Dnu_0_Node(iES,iX) )
                   END DO
 
                   IF ( HasAnyFlavScat(iX) ) THEN
@@ -3611,7 +3615,7 @@ CONTAINS
                         OneMinusDnu_2 = OneMinusDnu_Flav(iES_2,iX)
                         InSterbenz_2      = InSterbenz(iES_2,iX)
                         IF ( InSterbenz_2 ) THEN
-                          Dnu_0_2         = Dnu_0(iES_2,iX)
+                          Dnu_0_2         = Dnu_0_Node(iES_2,iX)
                           OneMinusDnu_0_2         = OneMinusDnu_0(iES_2,iX)
                           dDnu_Eq_B = dDnu_Eq_Flav(iES_2,iX)
                           DO iE1 = 1, nE_G
@@ -3622,7 +3626,7 @@ CONTAINS
                             IF ( InSterbenz(iES_1,iX) ) THEN
                               dDnu_Eq_1 = dDnu_Eq_Flav(iES_1,iX)
                               LocalSum = LocalSum + ( ( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_B &
-                                                      + Loss * Dnu_0(iES_1,iX) * dDnu_Eq_B ) &
+                                                      + Loss * Dnu_0_Node(iES_1,iX) * dDnu_Eq_B ) &
                                                     + ( -( Gain * Dnu_0_2 * dDnu_Eq_1 ) - ( Loss * OneMinusDnu_0_2 * dDnu_Eq_1 ) ) ) &
                                                     + ( -( Gain * dDnu_Eq_1 * dDnu_Eq_B ) + Loss * dDnu_Eq_1 * dDnu_Eq_B )
                             ELSE
@@ -3660,7 +3664,7 @@ CONTAINS
                         OneMinusDnu_2 = OneMinusDnu_Flav(iES_2,iX)
                         InSterbenz_2      = InSterbenz(iES_2,iX)
                         IF ( InSterbenz_2 ) THEN
-                          Dnu_0_2         = Dnu_0(iES_2,iX)
+                          Dnu_0_2         = Dnu_0_Node(iES_2,iX)
                           OneMinusDnu_0_2         = OneMinusDnu_0(iES_2,iX)
                           dDnu_Eq_B = dDnu_Eq_Flav(iES_2,iX)
                           DO iE1 = 1, nE_G
@@ -3672,7 +3676,7 @@ CONTAINS
                               dDnu_Eq_1 = dDnu_Eq_Flav(iES_1,iX)
                               LocalSum = LocalSum + ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_1 ) - ( Loss * Dnu_0_2 * dDnu_Eq_1 ) ) &
                                                     + ( -( Gain * OneMinusDnu_0(iES_1,iX) * dDnu_Eq_B ) &
-                                                        - ( Loss * Dnu_0(iES_1,iX) * dDnu_Eq_B ) ) ) &
+                                                        - ( Loss * Dnu_0_Node(iES_1,iX) * dDnu_Eq_B ) ) ) &
                                                     + ( Gain * dDnu_Eq_1 * dDnu_Eq_B - Loss * dDnu_Eq_1 * dDnu_Eq_B )
                             ELSE
                               LocalSum = LocalSum + ( Gain * OneMinusDnu_Flav(iES_1,iX) ) * OneMinusDnu_2 &
@@ -4203,8 +4207,8 @@ CONTAINS
                 END IF
                 Dnu_Cap(iES,iX)       = MIN( DnuMax, Dnu_New )
                 dDnu_Eq_Cap(iES,iX) = dDnu_Eq_Map(iES,iX) + dDnu_Corr(iES,iX)
-                IF ( Dnu_New >= DnuMax )  dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0(iES,iX)
-                IF ( Dnu_New == Zero ) dDnu_Eq_Cap(iES,iX) = -Dnu_0(iES,iX)
+                IF ( Dnu_New >= DnuMax )  dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
+                IF ( Dnu_New == Zero ) dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
               END DO
             END DO
             IF ( Error /= 0 ) EXIT
@@ -4225,8 +4229,8 @@ CONTAINS
             DO iES = (iS - 1) * nE_G + 1, iS * nE_G
               Dnu_Cap(iES,iX) = MIN( DnuMax, Dnu_Map(iES,iX) )
               SingleDeparture         = dDnu_Eq_Map(iES,iX)
-              IF ( Dnu_Map(iES,iX) >= DnuMax )  SingleDeparture = DnuMax - Dnu_0(iES,iX)
-              IF ( Dnu_Map(iES,iX) == Zero ) SingleDeparture = -Dnu_0(iES,iX)
+              IF ( Dnu_Map(iES,iX) >= DnuMax )  SingleDeparture = DnuMax - Dnu_0_Node(iES,iX)
+              IF ( Dnu_Map(iES,iX) == Zero ) SingleDeparture = -Dnu_0_Node(iES,iX)
               S_Family(1) = -ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
               Defect(1)  = ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Map(1,iES,iX) &
                            - dt * S_Family(1)
@@ -4262,8 +4266,8 @@ CONTAINS
                 Dnu_New                         = Zero
               END IF
               SingleDeparture = dDnu_Eq_Map(iES,iX) + dDnu_Corr(iES,iX)
-              IF ( Dnu_New >= DnuMax )  SingleDeparture = DnuMax - Dnu_0(iES,iX)
-              IF ( Dnu_New == Zero ) SingleDeparture = -Dnu_0(iES,iX)
+              IF ( Dnu_New >= DnuMax )  SingleDeparture = DnuMax - Dnu_0_Node(iES,iX)
+              IF ( Dnu_New == Zero ) SingleDeparture = -Dnu_0_Node(iES,iX)
               FamilyChargeChange(iFamily) = FamilyChargeChange(iFamily) &
                 - dt * ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
             END DO
@@ -4695,7 +4699,7 @@ CONTAINS
     IF ( RatesReady(iX) .AND. ValuesReady(iX) ) THEN
       CALL ComputeCollisionSources_ProcessDiag &
         ( nE_G, nSpecies, Enabled(:,iX), W2_Node(:,iX), W3_Node(:,iX), &
-          Dnu_0(:,iX), OneMinusDnu_0(:,iX), dDnu_Eq(:,iX), Inu(:,:,iX), &
+          Dnu_0_Node(:,iX), OneMinusDnu_0(:,iX), dDnu_Eq(:,iX), Inu(:,:,iX), &
           Dnu(:,iX), OneMinusDnu(:,iX), &
           Chi(:,iX), Sigma(:,iX), &
           ScatGain(:,:,:,:,iDiagnosticPoint), ScatLoss(:,:,:,:,iDiagnosticPoint), &
@@ -5245,7 +5249,7 @@ CONTAINS
       DnuChange    = MAX( -Dnu_Map(iES,iX), DnuDirLocal * Breakpoint(RefBreak) )
       DnuBefore    = Dnu_Map(iES,iX) + DnuChange
       DnuAfter     = MIN( DnuMax, DnuBefore )
-      DnuDeparture = DnuAfter - Dnu_0(iES,iX)
+      DnuDeparture = DnuAfter - Dnu_0_Node(iES,iX)
       IF ( DnuBefore > Zero .AND. DnuBefore < DnuMax ) DnuDeparture = dDnu_Eq_Map(iES,iX) + DnuChange
       IF ( UseMaterialResponse ) THEN
         ChargeTerm = dNF_Map(1,iES,iX) + dN_dDnu(iES,iX) * DnuChange &
