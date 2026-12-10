@@ -1291,12 +1291,12 @@ CONTAINS
         END DO
       END DO
 
-      ! --- GPU Stage 1B: EmAb/EC/Iso lookups + conventional aligned-table cell setup (1 CU per point) ---
+      ! --- GPU Stage 1B: EmAb/EC/Iso lookups + conventional aligned-table cell setup (SPMD per point) ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PRIVATE( iDiagnosticPoint, iMuonPoint, StageErr ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iDiagnosticPoint, iMuonPoint, StageErr ) &
       !$OMP FIRSTPRIVATE( nActive, CollectProcessSources )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG PRIVATE( iDiagnosticPoint, iMuonPoint, StageErr ) &
+      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iDiagnosticPoint, iMuonPoint, StageErr ) &
       !$ACC FIRSTPRIVATE( nActive, CollectProcessSources )
 #endif
       DO iX = 1, nActive
@@ -1400,12 +1400,12 @@ CONTAINS
         END DO
       END DO
 
-      ! --- GPU Stage 1F: Table-backed general-lepton kernels (1 CU per point) ---
+      ! --- GPU Stage 1F: Table-backed general-lepton kernels (SPMD per point) ---
       IF ( RunLeptonTables ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
 #endif
         DO iX = 1, nActive
           IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
@@ -1457,12 +1457,12 @@ CONTAINS
         END DO
       END IF
 
-      ! --- GPU Stage 1H: Method-2 2D muon EmAb (1 CU per point prep + COLLAPSE(3) quadrature) ---
+      ! --- GPU Stage 1H: Method-2 2D muon EmAb (SPMD per-point prep + COLLAPSE(3) quadrature) ---
       IF ( RunMuonEmAb2D ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
 #endif
         DO iX = 1, nActive
           IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
@@ -1497,10 +1497,10 @@ CONTAINS
 
       ! --- GPU Stage 1I: Pre-assembly error reduction, CombineMuonEmAb2D, and error-buffer reset ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PRIVATE( StageErr, ErrReduce, iE1, iE3, iES, iN_E, iReaction ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( StageErr, ErrReduce, iE1, iE3, iES, iN_E, iReaction ) &
       !$OMP FIRSTPRIVATE( nActive, nE_G, nES, RunMuonEmAb2D )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG PRIVATE( StageErr, ErrReduce, iE1, iE3, iES, iN_E, iReaction ) &
+      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( StageErr, ErrReduce, iE1, iE3, iES, iN_E, iReaction ) &
       !$ACC FIRSTPRIVATE( nActive, nE_G, nES, RunMuonEmAb2D )
 #endif
       DO iX = 1, nActive
@@ -1621,10 +1621,10 @@ CONTAINS
 
       ! --- GPU Stage 1M: Finalize rate-assembly status and metadata per point ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PRIVATE( ErrReduce, iE1, iE3, iES ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( ErrReduce, iE1, iE3, iES ) &
       !$OMP FIRSTPRIVATE( nActive, nE_G, nES, nS )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG PRIVATE( ErrReduce, iE1, iE3, iES ) &
+      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( ErrReduce, iE1, iE3, iES ) &
       !$ACC FIRSTPRIVATE( nActive, nE_G, nES, nS )
 #endif
       DO iX = 1, nActive
@@ -2093,7 +2093,7 @@ CONTAINS
     REAL(DP) :: LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, EnergyDef
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( nES, iES, iS, iS2, iFamily, iFP, RecIters, Error, FailureNode, &
     !$OMP          gA, gB, gKeep, gDrop, iGroup, GroupMap, ExchFromRec, BypassFlag, &
     !$OMP          SpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor, &
@@ -2101,7 +2101,7 @@ CONTAINS
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt, Cap, InteractionsEnabled, &
     !$OMP               CollectProcessSources, MaxUpdates, MaxRecoveryIterations )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG &
+    !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( nES, iES, iS, iS2, iFamily, iFP, RecIters, Error, FailureNode, &
     !$ACC          gA, gB, gKeep, gDrop, iGroup, GroupMap, ExchFromRec, BypassFlag, &
     !$ACC          SpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor, &
@@ -2381,13 +2381,13 @@ CONTAINS
 
     nNeedEval = 0
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( RecIters, Error, EvalOp, EvalReason, NeedTempInversion, NeedEq, NeedRates, NeedRatesOut, TempGuess ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
     !$OMP               Yp_Min, Yp_Max, V_Max, MaxCoefficientEvaluations, MaxRecoveryIterations ) &
     !$OMP REDUCTION( +: nNeedEval )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG &
+    !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( RecIters, Error, EvalOp, EvalReason, NeedTempInversion, NeedEq, NeedRates, NeedRatesOut, TempGuess ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
     !$ACC               Yp_Min, Yp_Max, V_Max, MaxCoefficientEvaluations, MaxRecoveryIterations ) &
@@ -2626,9 +2626,9 @@ CONTAINS
       END DO
     END DO
 
-    ! --- GPU Kernel 2C: Per-point reductions, FinalizeFamilySource, acceptance, lazy C2P (1 CU per point) ---
+    ! --- GPU Kernel 2C: Per-point reductions, FinalizeFamilySource, acceptance, lazy C2P (SPMD per point) ---
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( iES, iS, iComponent, iMuonPoint, iFirst, iLast, Error, ErrReduce, &
     !$OMP          ResidualAccepted, HasBetaChg, C2PPass, Y_Cur, Y_Old, Beta, dBeta, &
     !$OMP          BetaDotdI, dExch_Node, dFrame_Node, dExch_Sum, dFrame_Sum, MovingSrc, NumFrameInv, &
@@ -2642,7 +2642,7 @@ CONTAINS
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax, Rtol, SourceTolerance, MaxUpdates ) &
     !$OMP REDUCTION( +: nStillActive )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG &
+    !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iES, iS, iComponent, iMuonPoint, iFirst, iLast, Error, ErrReduce, &
     !$ACC          ResidualAccepted, HasBetaChg, C2PPass, Y_Cur, Y_Old, Beta, dBeta, &
     !$ACC          BetaDotdI, dExch_Node, dFrame_Node, dExch_Sum, dFrame_Sum, MovingSrc, NumFrameInv, &
@@ -3216,7 +3216,7 @@ CONTAINS
     REAL(DP) :: SumCurr, SumPair1, SumPair2, SumFlav
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( iES, iFP, nES, Error, NodeErrLoc, EvalReason, iGroup, iLocal, iS, iChannel, iChiral, iFamily, &
     !$OMP          iSpeciesIndex, iFirst, iLast, iE1, iE2, iS1, iS2, iES_1, iES_2, SpeciesIndex, &
     !$OMP          LocalIndex, MovingFrame, StiffLoss, HaveDir, HasEmAb, HasFlav, StiffFam, &
@@ -3230,7 +3230,7 @@ CONTAINS
     !$OMP          ScaledDet, SpeciesStep, SumCurr, SumPair1, SumPair2, SumFlav ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt, DnuMax )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG &
+    !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iES, iFP, nES, Error, NodeErrLoc, EvalReason, iGroup, iLocal, iS, iChannel, iChiral, iFamily, &
     !$ACC          iSpeciesIndex, iFirst, iLast, iE1, iE2, iS1, iS2, iES_1, iES_2, SpeciesIndex, &
     !$ACC          LocalIndex, MovingFrame, StiffLoss, HaveDir, HasEmAb, HasFlav, StiffFam, &
@@ -3818,7 +3818,7 @@ CONTAINS
     REAL(DP), PARAMETER :: QuadraticEndpointRoundoffFactor = 64.0_DP
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( iES, iComponent, iFP, iFP0, nES, Error, EvalReason, iGroup, iLocal, iS, iFamily, &
     !$OMP          iFlavor, iChiral, iE1, iE2, nBreakpoints, Piece, iPass, iS1, iS2, iES_1, iES_2, &
     !$OMP          iOff1, FamilyCount, SingleBreakpointNode, SingleFamilyNode, nBreak_e, nBreak_m, iBreak_e, iBreak_m, &
@@ -3844,7 +3844,7 @@ CONTAINS
     !$OMP          Dnu_Raw, LocalSum, dDnu_Eq_1, sGain, sLoss, dDnu_1, dDnu_2, LocalLin, LocalQuad ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt, DnuMax )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG &
+    !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iES, iComponent, iFP, iFP0, nES, Error, EvalReason, iGroup, iLocal, iS, iFamily, &
     !$ACC          iFlavor, iChiral, iE1, iE2, nBreakpoints, Piece, iPass, iS1, iS2, iES_1, iES_2, &
     !$ACC          iOff1, FamilyCount, SingleBreakpointNode, SingleFamilyNode, nBreak_e, nBreak_m, iBreak_e, iBreak_m, &
@@ -5106,7 +5106,7 @@ CONTAINS
 
     nES = nE_G * nSpecies
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( Error, ConeErr, NodeErr, NodeIters, FailReason, iES, iS, iField, iCol, iFP, iFP0, iFirst, iLast, &
     !$OMP          iStepPhase, HistoryIndex, RecIters, iFamily, iC, TestStatus, CheckErr, &
     !$OMP          RefLeptonTest, WasInitialHistory, KeepMapState, AnyChanged, AnyStepNonZero, &
@@ -5122,7 +5122,7 @@ CONTAINS
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
     !$OMP               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG &
+    !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( Error, ConeErr, NodeErr, NodeIters, FailReason, iES, iS, iField, iCol, iFP, iFP0, iFirst, iLast, &
     !$ACC          iStepPhase, HistoryIndex, RecIters, iFamily, iC, TestStatus, CheckErr, &
     !$ACC          RefLeptonTest, WasInitialHistory, KeepMapState, AnyChanged, AnyStepNonZero, &
