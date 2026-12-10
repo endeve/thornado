@@ -38,6 +38,9 @@ MODULE TwoMoment_PositivityLimiterModule
     L_X3_Dn, L_X3_Up
   USE LinearAlgebraModule, ONLY: &
     MatrixMatrixMultiply
+  USE MeshModule, ONLY: &
+    MeshE, &
+    MeshX
   USE GeometryFieldsModuleE, ONLY: &
     nGE, iGE_Ep2, iGE_Ep3
   USE GeometryFieldsModule, ONLY: &
@@ -1003,12 +1006,16 @@ CONTAINS
     iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
     iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
 
+    ASSOCIATE &
+      ( dZ1 => MeshE    % Width, dZ2 => MeshX(1) % Width, &
+        dZ3 => MeshX(2) % Width, dZ4 => MeshX(3) % Width )
+
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: GE, GX, U_F, U_R )
+    !$OMP MAP( to: GE, GX, U_F, U_R, dZ1, dZ2, dZ3, dZ4 )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA ASYNC &
-    !$ACC COPYIN( GE, GX, U_F, U_R )
+    !$ACC COPYIN( GE, GX, U_F, U_R, dZ1, dZ2, dZ3, dZ4 )
 #endif
 
 #if   defined( THORNADO_OMP_OL )
@@ -1520,15 +1527,17 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: GE, GX, U_F ) &
+    !$OMP MAP( release: GE, GX, U_F, dZ1, dZ2, dZ3, dZ4 ) &
     !$OMP MAP( from: U_R )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA ASYNC &
-    !$ACC DELETE( GE, GX, U_F ) &
+    !$ACC DELETE( GE, GX, U_F, dZ1, dZ2, dZ3, dZ4 ) &
     !$ACC COPYOUT( U_R )
 
     !$ACC WAIT
 #endif
+
+    END ASSOCIATE
 
     dEnergyMomentum_PL_TwoMoment = EnergyMomentum_1 - EnergyMomentum_0
 
@@ -2621,16 +2630,14 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP MAP( to: dZ1, dZ2, dZ3, dZ4 ) &
     !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$OMP PRIVATE( iNodeZ, V_u_1, V_u_2, V_u_3 ) &
     !$OMP PRIVATE( SUM_E )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG COLLAPSE(5) ASYNC &
-    !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4 ) &
     !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$ACC PRIVATE( SUM_E ) &
-    !$ACC PRESENT( ApplyEnergyLimiter, &
+    !$ACC PRESENT( ApplyEnergyLimiter, dZ1, dZ2, dZ3, dZ4, &
     !$ACC          Weights_Q, GE, GX, U_F, U_R, Energy )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5) &
@@ -2763,19 +2770,17 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
-    !$OMP MAP( to: dZ1, dZ2, dZ3, dZ4 ) &
     !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$OMP MAP( tofrom: SUM_N, SUM_G1, SUM_G2, SUM_G3 ) &
     !$OMP PRIVATE( iNodeZ, V_d_1, V_d_2, V_d_3, V_u_1, V_u_2, V_u_3, W3_K ) &
     !$OMP REDUCTION( +: SUM_N, SUM_G1, SUM_G2, SUM_G3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4 ) &
     !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$ACC COPY( SUM_N, SUM_G1, SUM_G2, SUM_G3 ) &
     !$ACC PRIVATE( iNodeZ, V_d_1, V_d_2, V_d_3, V_u_1, V_u_2, V_u_3, W3_K ) &
     !$ACC REDUCTION( +: SUM_N, SUM_G1, SUM_G2, SUM_G3 ) &
-    !$ACC PRESENT( Weights_Q, GE, GX, U_F, U_R )
+    !$ACC PRESENT( Weights_Q, GE, GX, U_F, U_R, dZ1, dZ2, dZ3, dZ4 )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7) &
     !$OMP PRIVATE( iNodeZ, V_d_1, V_d_2, V_d_3, V_u_1, V_u_2, V_u_3, W3_K ) &

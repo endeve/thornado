@@ -340,8 +340,9 @@ CONTAINS
 
     CALL TimersStart( Timer_Streaming )
 
-    ASSOCIATE ( dZ1 => MeshE    % Width, dZ2 => MeshX(1) % Width, &
-                dZ3 => MeshX(2) % Width, dZ4 => MeshX(3) % Width )
+    ASSOCIATE ( xZ1 => MeshE    % Center, dZ1 => MeshE    % Width, &
+                dZ2 => MeshX(1) % Width,  dZ3 => MeshX(2) % Width, &
+                dZ4 => MeshX(3) % Width )
 
     iX_B0 = iZ_B0(2:4)
     iX_E0 = iZ_E0(2:4)
@@ -373,12 +374,12 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
+    !$OMP MAP( to: xZ1, dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
     !$OMP          iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, U_F, U_R ) &
     !$OMP MAP( alloc: dU_R )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
-    !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
+    !$ACC COPYIN( xZ1, dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
     !$ACC         iX_B0, iX_E0, iX_B1, iX_E1, GE, GX, U_F, U_R ) &
     !$ACC CREATE( dU_R )
 #endif
@@ -574,12 +575,12 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( from: dU_R, U_R, U_F ) &
-    !$OMP MAP( release: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
+    !$OMP MAP( release: xZ1, dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
     !$OMP               iX_B0, iX_E0, iX_B1, iX_E1, GE, GX )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
     !$ACC COPYOUT( dU_R, U_R, U_F ) &
-    !$ACC DELETE( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
+    !$ACC DELETE( xZ1, dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
     !$ACC         iX_B0, iX_E0, iX_B1, iX_E1, GE, GX )
     !$ACC WAIT
 #endif
@@ -666,12 +667,14 @@ CONTAINS
         dZ3 => MeshX(2) % Width, &
         dZ4 => MeshX(3) % Width )
 
+    ! dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1 are already mapped in
+    ! ComputeIncrement_TwoMoment_Explicit; map only local iZP_B0, iZP_E0 here.
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: dZ1, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$OMP MAP( to: iZP_B0, iZP_E0 )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
-    !$ACC COPYIN( dZ1, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$ACC COPYIN( iZP_B0, iZP_E0 )
 #endif
 
     CALL InitializeIncrement_Divergence_X &
@@ -1268,10 +1271,10 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: dZ1, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$OMP MAP( release: iZP_B0, iZP_E0 )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
-    !$ACC DELETE( dZ1, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$ACC DELETE( iZP_B0, iZP_E0 )
 #endif
 
     END ASSOCIATE ! dZ1, etc.
@@ -1353,12 +1356,14 @@ CONTAINS
         dZ3 => MeshX(2) % Width, &
         dZ4 => MeshX(3) % Width )
 
+    ! dZ1..dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1 are already mapped in
+    ! ComputeIncrement_TwoMoment_Explicit; map only local iZP_B0, iZP_E0 here.
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$OMP MAP( to: iZP_B0, iZP_E0 )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
-    !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$ACC COPYIN( iZP_B0, iZP_E0 )
 #endif
 
     CALL InitializeIncrement_Divergence_X &
@@ -1956,10 +1961,10 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$OMP MAP( release: iZP_B0, iZP_E0 )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
-    !$ACC DELETE( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$ACC DELETE( iZP_B0, iZP_E0 )
 #endif
 
     END ASSOCIATE ! dZ1, etc.
@@ -2041,12 +2046,14 @@ CONTAINS
         dZ3 => MeshX(2) % Width, &
         dZ4 => MeshX(3) % Width )
 
+    ! dZ1..dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1 are already mapped in
+    ! ComputeIncrement_TwoMoment_Explicit; map only local iZP_B0, iZP_E0 here.
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$OMP MAP( to: iZP_B0, iZP_E0 )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
-    !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$ACC COPYIN( iZP_B0, iZP_E0 )
 #endif
 
     CALL InitializeIncrement_Divergence_X &
@@ -2644,10 +2651,10 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$OMP MAP( release: iZP_B0, iZP_E0 )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
-    !$ACC DELETE( dZ1, dZ2, dZ3, dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$ACC DELETE( iZP_B0, iZP_E0 )
 #endif
 
     END ASSOCIATE ! dZ1, etc.
@@ -2727,14 +2734,14 @@ CONTAINS
         dZ3 => MeshX(2) % Width, &
         dZ4 => MeshX(3) % Width )
 
+    ! xZ1, dZ1..dZ4, iZ_B0, iZ_E0, iZ_B1, iZ_E1 are already mapped in
+    ! ComputeIncrement_TwoMoment_Explicit; map only local iZP_B0, iZP_E0 here.
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: xZ1, dZ1, dZ2, dZ3, dZ4, &
-    !$OMP          iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$OMP MAP( to: iZP_B0, iZP_E0 )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
-    !$ACC COPYIN( xZ1, dZ1, dZ2, dZ3, dZ4, &
-    !$ACC         iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$ACC COPYIN( iZP_B0, iZP_E0 )
 #endif
 
     CALL InitializeIncrement_ObserverCorrections &
@@ -3345,12 +3352,10 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: xZ1, dZ1, dZ2, dZ3, dZ4, &
-    !$OMP               iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$OMP MAP( release: iZP_B0, iZP_E0 )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
-    !$ACC DELETE( xZ1, dZ1, dZ2, dZ3, dZ4, &
-    !$ACC         iZ_B0, iZ_E0, iZ_B1, iZ_E1, iZP_B0, iZP_E0 )
+    !$ACC DELETE( iZP_B0, iZP_E0 )
 #endif
 
     END ASSOCIATE ! dZ1, etc.

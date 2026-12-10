@@ -1901,19 +1901,41 @@ CONTAINS
     REAL(DP), DIMENSION(1:), INTENT(in)  :: D, Ev, Ne, Nm
     REAL(DP), DIMENSION(1:), INTENT(out) :: T, Em, Ye, Ym
 
-    INTEGER :: iP, nP, Error(SIZE(D))
+    INTEGER :: nP
+
+    nP = SIZE( D )
+    CALL ComputeThermodynamicStates_Auxiliary_TABLE_Vector_Explicit &
+           ( nP, D, Ev, Ne, Nm, T, Em, Ye, Ym )
+
+  END SUBROUTINE ComputeThermodynamicStates_Auxiliary_TABLE_Vector
+
+
+  SUBROUTINE ComputeThermodynamicStates_Auxiliary_TABLE_Vector_Explicit &
+    ( nP, D, Ev, Ne, Nm, T, Em, Ye, Ym )
+
+    INTEGER,  INTENT(in)  :: nP
+    REAL(DP), INTENT(in)  :: D(nP), Ev(nP), Ne(nP), Nm(nP)
+    REAL(DP), INTENT(out) :: T(nP), Em(nP), Ye(nP), Ym(nP)
+
+    INTEGER  :: iP, nTeams, TeamThreads, Error(nP)
     REAL(DP) :: D_P, E_P, Ye_P, Ym_P
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-    nP = SIZE( D )
+    ! Target at least 128 GPU teams so 1D/2D/3D batches spread across CUs/SMs
+    ! instead of landing on 1..16 CUs under default 256-thread teams.
+    TeamThreads = MAX( 1, MIN( 64, ( MAX( 1, nP ) + 127 ) / 128 ) )
+    nTeams      = ( MAX( 1, nP ) + TeamThreads - 1 ) / TeamThreads
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP NUM_TEAMS( nTeams ) THREAD_LIMIT( TeamThreads ) &
+    !$OMP FIRSTPRIVATE( nP ) &
     !$OMP MAP( to: D, Ev, Ne, Nm ) &
     !$OMP MAP( from: T, Em, Ye, Ym, Error )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PARALLEL LOOP GANG VECTOR NUM_GANGS( nTeams ) &
+    !$ACC FIRSTPRIVATE( nP ) &
     !$ACC COPYIN( D, Ev, Ne, Nm ) &
     !$ACC COPYOUT( T, Em, Ye, Ym, Error )
 #elif defined(THORNADO_OMP)
@@ -1955,7 +1977,7 @@ CONTAINS
 
 #endif
 
-  END SUBROUTINE ComputeThermodynamicStates_Auxiliary_TABLE_Vector
+  END SUBROUTINE ComputeThermodynamicStates_Auxiliary_TABLE_Vector_Explicit
 
   SUBROUTINE ComputeAuxiliary_Fluid_TABLE_Scalar &
     ( D, Ev, Ne, Nm, P, T, Ye, Ym, S, Em, Gm, Cs )

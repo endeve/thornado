@@ -434,19 +434,52 @@ CONTAINS
     INTEGER,  DIMENSION(:), INTENT(in)  :: PositionIndexZ
     INTEGER,  DIMENSION(:), INTENT(out), OPTIONAL :: nIterations_Option
 
-    ! --- Parameters ---
-    ! Register-resident per-node Anderson C2P (M=2, MaxIterations=100, Rtol=1e-8)
-    ! using the exact Schur-complement inversion DET = 1 - v . A. Eliminates
-    ! per-call heap allocations and per-iteration host/device synchronization.
+    INTEGER :: nZ, nX
+
+    nZ = SIZE( N, 1 )
+    nX = SIZE( V_u_1, 1 )
+
+    CALL TimersStart( Timer_Streaming_NumericalFlux_RHS )
+
+    ! Forward to explicit-shape workers so Cray CCE 20 does not emit per-call
+    ! dope-vector hipMemcpyHtoD (__amd_rocclr_copyBuffer) launches for the 16
+    ! assumed-shape dummy arguments.
+    IF ( PRESENT( nIterations_Option ) ) THEN
+      CALL ComputePrimitive_TwoMoment_Vector_WithIters &
+             ( nZ, nX, N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+               V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
+               PositionIndexZ, nIterations_Option )
+    ELSE
+      CALL ComputePrimitive_TwoMoment_Vector_NoIters &
+             ( nZ, nX, N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+               V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
+               PositionIndexZ )
+    END IF
+
+    CALL TimersStop( Timer_Streaming_NumericalFlux_RHS )
+
+  END SUBROUTINE ComputePrimitive_TwoMoment_Vector
+
+
+  SUBROUTINE ComputePrimitive_TwoMoment_Vector_WithIters &
+    ( nZ, nX, N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+      V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
+      PositionIndexZ, nIterations )
+
+    INTEGER,  INTENT(in)  :: nZ, nX
+    REAL(DP), INTENT(in)  :: N(nZ), G_d_1(nZ), G_d_2(nZ), G_d_3(nZ)
+    REAL(DP), INTENT(out) :: D(nZ), I_u_1(nZ), I_u_2(nZ), I_u_3(nZ)
+    REAL(DP), INTENT(in)  :: V_u_1(nX), V_u_2(nX), V_u_3(nX)
+    REAL(DP), INTENT(in)  :: Gm_dd_11(nX), Gm_dd_22(nX), Gm_dd_33(nX)
+    INTEGER,  INTENT(in)  :: PositionIndexZ(nZ)
+    INTEGER,  INTENT(out) :: nIterations(nZ)
 
     INTEGER,  PARAMETER :: M = 2
     INTEGER,  PARAMETER :: MaxIterations = 100
     REAL(DP), PARAMETER :: Rtol = 1.0d-08
 
-    ! --- Local Variables ---
-
-    INTEGER  :: nZ, iX, iZ, k, Mk, i
-    LOGICAL  :: CONVERGED, HasIterationsOut
+    INTEGER  :: iX, iZ, k, Mk, i
+    LOGICAL  :: CONVERGED
     REAL(DP) :: N_loc, G1_loc, G2_loc, G3_loc
     REAL(DP) :: V1_loc, V2_loc, V3_loc
     REAL(DP) :: Gm11_loc, Gm22_loc, Gm33_loc
@@ -456,292 +489,319 @@ CONTAINS
     REAL(DP) :: UVEC(4), CVEC(4), GVEC(4,M), FVEC(4,M), GVECm(4), FVECm(4), Alpha(M)
     REAL(DP) :: ResidualSq, NativeSq, RtolSq
 
-    nZ               = SIZE( N, 1 )
-    RtolSq           = Rtol * Rtol
-    HasIterationsOut = PRESENT( nIterations_Option )
+    RtolSq = Rtol * Rtol
 
-    CALL TimersStart( Timer_Streaming_NumericalFlux_RHS )
-
-    IF ( HasIterationsOut ) THEN
 #if   defined( THORNADO_OMP_OL )
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-      !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
-      !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
-      !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-      !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
-      !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
-      !$OMP          ResidualSq, NativeSq )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP FIRSTPRIVATE( nZ, RtolSq ) &
+    !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$OMP          ResidualSq, NativeSq )
 #elif defined( THORNADO_OACC   )
-      !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
-      !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
-      !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-      !$ACC          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
-      !$ACC          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
-      !$ACC          ResidualSq, NativeSq ) &
-      !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
-      !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
-      !$ACC          PositionIndexZ, nIterations_Option )
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( nZ, RtolSq ) &
+    !$ACC PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$ACC          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$ACC          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$ACC          ResidualSq, NativeSq ) &
+    !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+    !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
+    !$ACC          PositionIndexZ, nIterations )
 #elif defined( THORNADO_OMP    )
-      !$OMP PARALLEL DO &
-      !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
-      !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
-      !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-      !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
-      !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
-      !$OMP          ResidualSq, NativeSq )
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$OMP          ResidualSq, NativeSq )
 #endif
-      DO iZ = 1, nZ
-        N_loc  = N    (iZ)
-        G1_loc = G_d_1(iZ)
-        G2_loc = G_d_2(iZ)
-        G3_loc = G_d_3(iZ)
-        IF ( N_loc == Zero .AND. G1_loc == Zero .AND. G2_loc == Zero .AND. G3_loc == Zero ) THEN
-          D    (iZ) = Zero
-          I_u_1(iZ) = Zero
-          I_u_2(iZ) = Zero
-          I_u_3(iZ) = Zero
-          nIterations_Option(iZ) = 0
-          CYCLE
+    DO iZ = 1, nZ
+      N_loc  = N    (iZ)
+      G1_loc = G_d_1(iZ)
+      G2_loc = G_d_2(iZ)
+      G3_loc = G_d_3(iZ)
+      IF ( N_loc == Zero .AND. G1_loc == Zero .AND. G2_loc == Zero .AND. G3_loc == Zero ) THEN
+        D    (iZ) = Zero
+        I_u_1(iZ) = Zero
+        I_u_2(iZ) = Zero
+        I_u_3(iZ) = Zero
+        nIterations(iZ) = 0
+        CYCLE
+      END IF
+
+      iX       = PositionIndexZ(iZ)
+      Gm11_loc = Gm_dd_11(iX)
+      Gm22_loc = Gm_dd_22(iX)
+      Gm33_loc = Gm_dd_33(iX)
+      InvGm11  = One / Gm11_loc
+      InvGm22  = One / Gm22_loc
+      InvGm33  = One / Gm33_loc
+      V1_loc   = V_u_1(iX)
+      V2_loc   = V_u_2(iX)
+      V3_loc   = V_u_3(iX)
+
+      IF ( V1_loc == Zero .AND. V2_loc == Zero .AND. V3_loc == Zero ) THEN
+        D    (iZ) = N_loc
+        I_u_1(iZ) = G1_loc * InvGm11
+        I_u_2(iZ) = G2_loc * InvGm22
+        I_u_3(iZ) = G3_loc * InvGm33
+        nIterations(iZ) = 1
+        CYCLE
+      END IF
+
+      CVEC(1) = N_loc
+      CVEC(2) = G1_loc
+      CVEC(3) = G2_loc
+      CVEC(4) = G3_loc
+      NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
+      N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
+
+      D_loc  = N_loc
+      Id1    = G1_loc
+      Id2    = G2_loc
+      Id3    = G3_loc
+      I1_loc = Id1 * InvGm11
+      I2_loc = Id2 * InvGm22
+      I3_loc = Id3 * InvGm33
+
+      k         = 0
+      CONVERGED = .FALSE.
+      DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
+        k  = k + 1
+        Mk = MIN( M, k )
+
+        UVEC(1) = D_loc
+        UVEC(2) = Id1
+        UVEC(3) = Id2
+        UVEC(4) = Id3
+
+        k_dd = EddingtonTensorComponents_dd &
+                 ( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
+
+        A_d_1 = V1_loc * k_dd(1,1) + V2_loc * k_dd(1,2) + V3_loc * k_dd(1,3)
+        A_d_2 = V1_loc * k_dd(1,2) + V2_loc * k_dd(2,2) + V3_loc * k_dd(2,3)
+        A_d_3 = V1_loc * k_dd(1,3) + V2_loc * k_dd(2,3) + V3_loc * k_dd(3,3)
+
+        DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        D_Cand = N_minus_vDotG / DET
+
+        GVEC(1,Mk) = D_Cand
+        GVEC(2,Mk) = G1_loc - A_d_1 * D_Cand
+        GVEC(3,Mk) = G2_loc - A_d_2 * D_Cand
+        GVEC(4,Mk) = G3_loc - A_d_3 * D_Cand
+        FVEC(:,Mk) = GVEC(:,Mk) - UVEC
+
+        IF ( Mk == 1 ) THEN
+          GVECm = GVEC(:,1)
+        ELSE
+          Alpha = Alpha_LS( M, Mk, FVEC )
+          GVECm = Zero
+          DO i = 1, Mk
+            GVECm = GVECm + Alpha(i) * GVEC(:,i)
+          END DO
         END IF
 
-        iX       = PositionIndexZ(iZ)
-        Gm11_loc = Gm_dd_11(iX)
-        Gm22_loc = Gm_dd_22(iX)
-        Gm33_loc = Gm_dd_33(iX)
-        InvGm11  = One / Gm11_loc
-        InvGm22  = One / Gm22_loc
-        InvGm33  = One / Gm33_loc
-        V1_loc   = V_u_1(iX)
-        V2_loc   = V_u_2(iX)
-        V3_loc   = V_u_3(iX)
-
-        IF ( V1_loc == Zero .AND. V2_loc == Zero .AND. V3_loc == Zero ) THEN
-          D    (iZ) = N_loc
-          I_u_1(iZ) = G1_loc * InvGm11
-          I_u_2(iZ) = G2_loc * InvGm22
-          I_u_3(iZ) = G3_loc * InvGm33
-          nIterations_Option(iZ) = 1
-          CYCLE
+        FVECm      = GVECm - UVEC
+        ResidualSq = FVECm(1)*FVECm(1) + FVECm(2)*FVECm(2) + FVECm(3)*FVECm(3) + FVECm(4)*FVECm(4)
+        IF ( ResidualSq <= RtolSq * NativeSq ) THEN
+          CONVERGED = .TRUE.
+        ELSE IF ( Mk == M ) THEN
+          FVEC(:,1) = FVEC(:,2)
+          GVEC(:,1) = GVEC(:,2)
         END IF
 
-        CVEC(1) = N_loc
-        CVEC(2) = G1_loc
-        CVEC(3) = G2_loc
-        CVEC(4) = G3_loc
-        NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
-        N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
-
-        D_loc  = N_loc
-        Id1    = G1_loc
-        Id2    = G2_loc
-        Id3    = G3_loc
+        D_loc  = GVECm(1)
+        Id1    = GVECm(2)
+        Id2    = GVECm(3)
+        Id3    = GVECm(4)
         I1_loc = Id1 * InvGm11
         I2_loc = Id2 * InvGm22
         I3_loc = Id3 * InvGm33
-
-        k         = 0
-        CONVERGED = .FALSE.
-        DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
-          k  = k + 1
-          Mk = MIN( M, k )
-
-          UVEC(1) = D_loc
-          UVEC(2) = Id1
-          UVEC(3) = Id2
-          UVEC(4) = Id3
-
-          k_dd = EddingtonTensorComponents_dd &
-                   ( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
-
-          A_d_1 = V1_loc * k_dd(1,1) + V2_loc * k_dd(1,2) + V3_loc * k_dd(1,3)
-          A_d_2 = V1_loc * k_dd(1,2) + V2_loc * k_dd(2,2) + V3_loc * k_dd(2,3)
-          A_d_3 = V1_loc * k_dd(1,3) + V2_loc * k_dd(2,3) + V3_loc * k_dd(3,3)
-
-          DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
-          D_Cand = N_minus_vDotG / DET
-
-          GVEC(1,Mk) = D_Cand
-          GVEC(2,Mk) = G1_loc - A_d_1 * D_Cand
-          GVEC(3,Mk) = G2_loc - A_d_2 * D_Cand
-          GVEC(4,Mk) = G3_loc - A_d_3 * D_Cand
-          FVEC(:,Mk) = GVEC(:,Mk) - UVEC
-
-          IF ( Mk == 1 ) THEN
-            GVECm = GVEC(:,1)
-          ELSE
-            Alpha = Alpha_LS( M, Mk, FVEC )
-            GVECm = Zero
-            DO i = 1, Mk
-              GVECm = GVECm + Alpha(i) * GVEC(:,i)
-            END DO
-          END IF
-
-          FVECm      = GVECm - UVEC
-          ResidualSq = FVECm(1)*FVECm(1) + FVECm(2)*FVECm(2) + FVECm(3)*FVECm(3) + FVECm(4)*FVECm(4)
-          IF ( ResidualSq <= RtolSq * NativeSq ) THEN
-            CONVERGED = .TRUE.
-          ELSE IF ( Mk == M ) THEN
-            FVEC(:,1) = FVEC(:,2)
-            GVEC(:,1) = GVEC(:,2)
-          END IF
-
-          D_loc  = GVECm(1)
-          Id1    = GVECm(2)
-          Id2    = GVECm(3)
-          Id3    = GVECm(4)
-          I1_loc = Id1 * InvGm11
-          I2_loc = Id2 * InvGm22
-          I3_loc = Id3 * InvGm33
-        END DO
-
-        D    (iZ) = D_loc
-        I_u_1(iZ) = I1_loc
-        I_u_2(iZ) = I2_loc
-        I_u_3(iZ) = I3_loc
-        nIterations_Option(iZ) = k
       END DO
-    ELSE
+
+      D    (iZ) = D_loc
+      I_u_1(iZ) = I1_loc
+      I_u_2(iZ) = I2_loc
+      I_u_3(iZ) = I3_loc
+      nIterations(iZ) = k
+    END DO
+
+  END SUBROUTINE ComputePrimitive_TwoMoment_Vector_WithIters
+
+
+  SUBROUTINE ComputePrimitive_TwoMoment_Vector_NoIters &
+    ( nZ, nX, N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+      V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, PositionIndexZ )
+
+    INTEGER,  INTENT(in)  :: nZ, nX
+    REAL(DP), INTENT(in)  :: N(nZ), G_d_1(nZ), G_d_2(nZ), G_d_3(nZ)
+    REAL(DP), INTENT(out) :: D(nZ), I_u_1(nZ), I_u_2(nZ), I_u_3(nZ)
+    REAL(DP), INTENT(in)  :: V_u_1(nX), V_u_2(nX), V_u_3(nX)
+    REAL(DP), INTENT(in)  :: Gm_dd_11(nX), Gm_dd_22(nX), Gm_dd_33(nX)
+    INTEGER,  INTENT(in)  :: PositionIndexZ(nZ)
+
+    INTEGER,  PARAMETER :: M = 2
+    INTEGER,  PARAMETER :: MaxIterations = 100
+    REAL(DP), PARAMETER :: Rtol = 1.0d-08
+
+    INTEGER  :: iX, iZ, k, Mk, i
+    LOGICAL  :: CONVERGED
+    REAL(DP) :: N_loc, G1_loc, G2_loc, G3_loc
+    REAL(DP) :: V1_loc, V2_loc, V3_loc
+    REAL(DP) :: Gm11_loc, Gm22_loc, Gm33_loc
+    REAL(DP) :: InvGm11, InvGm22, InvGm33
+    REAL(DP) :: D_loc, I1_loc, I2_loc, I3_loc, Id1, Id2, Id3
+    REAL(DP) :: k_dd(3,3), A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG
+    REAL(DP) :: UVEC(4), CVEC(4), GVEC(4,M), FVEC(4,M), GVECm(4), FVECm(4), Alpha(M)
+    REAL(DP) :: ResidualSq, NativeSq, RtolSq
+
+    RtolSq = Rtol * Rtol
+
 #if   defined( THORNADO_OMP_OL )
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-      !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
-      !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
-      !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-      !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
-      !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
-      !$OMP          ResidualSq, NativeSq )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP FIRSTPRIVATE( nZ, RtolSq ) &
+    !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$OMP          ResidualSq, NativeSq )
 #elif defined( THORNADO_OACC   )
-      !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
-      !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
-      !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-      !$ACC          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
-      !$ACC          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
-      !$ACC          ResidualSq, NativeSq ) &
-      !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
-      !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
-      !$ACC          PositionIndexZ )
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( nZ, RtolSq ) &
+    !$ACC PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$ACC          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$ACC          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$ACC          ResidualSq, NativeSq ) &
+    !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
+    !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
+    !$ACC          PositionIndexZ )
 #elif defined( THORNADO_OMP    )
-      !$OMP PARALLEL DO &
-      !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
-      !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
-      !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-      !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
-      !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
-      !$OMP          ResidualSq, NativeSq )
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE( iX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
+    !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
+    !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
+    !$OMP          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
+    !$OMP          N_minus_vDotG, UVEC, CVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
+    !$OMP          ResidualSq, NativeSq )
 #endif
-      DO iZ = 1, nZ
-        N_loc  = N    (iZ)
-        G1_loc = G_d_1(iZ)
-        G2_loc = G_d_2(iZ)
-        G3_loc = G_d_3(iZ)
-        IF ( N_loc == Zero .AND. G1_loc == Zero .AND. G2_loc == Zero .AND. G3_loc == Zero ) THEN
-          D    (iZ) = Zero
-          I_u_1(iZ) = Zero
-          I_u_2(iZ) = Zero
-          I_u_3(iZ) = Zero
-          CYCLE
+    DO iZ = 1, nZ
+      N_loc  = N    (iZ)
+      G1_loc = G_d_1(iZ)
+      G2_loc = G_d_2(iZ)
+      G3_loc = G_d_3(iZ)
+      IF ( N_loc == Zero .AND. G1_loc == Zero .AND. G2_loc == Zero .AND. G3_loc == Zero ) THEN
+        D    (iZ) = Zero
+        I_u_1(iZ) = Zero
+        I_u_2(iZ) = Zero
+        I_u_3(iZ) = Zero
+        CYCLE
+      END IF
+
+      iX       = PositionIndexZ(iZ)
+      Gm11_loc = Gm_dd_11(iX)
+      Gm22_loc = Gm_dd_22(iX)
+      Gm33_loc = Gm_dd_33(iX)
+      InvGm11  = One / Gm11_loc
+      InvGm22  = One / Gm22_loc
+      InvGm33  = One / Gm33_loc
+      V1_loc   = V_u_1(iX)
+      V2_loc   = V_u_2(iX)
+      V3_loc   = V_u_3(iX)
+
+      IF ( V1_loc == Zero .AND. V2_loc == Zero .AND. V3_loc == Zero ) THEN
+        D    (iZ) = N_loc
+        I_u_1(iZ) = G1_loc * InvGm11
+        I_u_2(iZ) = G2_loc * InvGm22
+        I_u_3(iZ) = G3_loc * InvGm33
+        CYCLE
+      END IF
+
+      CVEC(1) = N_loc
+      CVEC(2) = G1_loc
+      CVEC(3) = G2_loc
+      CVEC(4) = G3_loc
+      NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
+      N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
+
+      D_loc  = N_loc
+      Id1    = G1_loc
+      Id2    = G2_loc
+      Id3    = G3_loc
+      I1_loc = Id1 * InvGm11
+      I2_loc = Id2 * InvGm22
+      I3_loc = Id3 * InvGm33
+
+      k         = 0
+      CONVERGED = .FALSE.
+      DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
+        k  = k + 1
+        Mk = MIN( M, k )
+
+        UVEC(1) = D_loc
+        UVEC(2) = Id1
+        UVEC(3) = Id2
+        UVEC(4) = Id3
+
+        k_dd = EddingtonTensorComponents_dd &
+                 ( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
+
+        A_d_1 = V1_loc * k_dd(1,1) + V2_loc * k_dd(1,2) + V3_loc * k_dd(1,3)
+        A_d_2 = V1_loc * k_dd(1,2) + V2_loc * k_dd(2,2) + V3_loc * k_dd(2,3)
+        A_d_3 = V1_loc * k_dd(1,3) + V2_loc * k_dd(2,3) + V3_loc * k_dd(3,3)
+
+        DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        D_Cand = N_minus_vDotG / DET
+
+        GVEC(1,Mk) = D_Cand
+        GVEC(2,Mk) = G1_loc - A_d_1 * D_Cand
+        GVEC(3,Mk) = G2_loc - A_d_2 * D_Cand
+        GVEC(4,Mk) = G3_loc - A_d_3 * D_Cand
+        FVEC(:,Mk) = GVEC(:,Mk) - UVEC
+
+        IF ( Mk == 1 ) THEN
+          GVECm = GVEC(:,1)
+        ELSE
+          Alpha = Alpha_LS( M, Mk, FVEC )
+          GVECm = Zero
+          DO i = 1, Mk
+            GVECm = GVECm + Alpha(i) * GVEC(:,i)
+          END DO
         END IF
 
-        iX       = PositionIndexZ(iZ)
-        Gm11_loc = Gm_dd_11(iX)
-        Gm22_loc = Gm_dd_22(iX)
-        Gm33_loc = Gm_dd_33(iX)
-        InvGm11  = One / Gm11_loc
-        InvGm22  = One / Gm22_loc
-        InvGm33  = One / Gm33_loc
-        V1_loc   = V_u_1(iX)
-        V2_loc   = V_u_2(iX)
-        V3_loc   = V_u_3(iX)
-
-        IF ( V1_loc == Zero .AND. V2_loc == Zero .AND. V3_loc == Zero ) THEN
-          D    (iZ) = N_loc
-          I_u_1(iZ) = G1_loc * InvGm11
-          I_u_2(iZ) = G2_loc * InvGm22
-          I_u_3(iZ) = G3_loc * InvGm33
-          CYCLE
+        FVECm      = GVECm - UVEC
+        ResidualSq = FVECm(1)*FVECm(1) + FVECm(2)*FVECm(2) + FVECm(3)*FVECm(3) + FVECm(4)*FVECm(4)
+        IF ( ResidualSq <= RtolSq * NativeSq ) THEN
+          CONVERGED = .TRUE.
+        ELSE IF ( Mk == M ) THEN
+          FVEC(:,1) = FVEC(:,2)
+          GVEC(:,1) = GVEC(:,2)
         END IF
 
-        CVEC(1) = N_loc
-        CVEC(2) = G1_loc
-        CVEC(3) = G2_loc
-        CVEC(4) = G3_loc
-        NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
-        N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
-
-        D_loc  = N_loc
-        Id1    = G1_loc
-        Id2    = G2_loc
-        Id3    = G3_loc
+        D_loc  = GVECm(1)
+        Id1    = GVECm(2)
+        Id2    = GVECm(3)
+        Id3    = GVECm(4)
         I1_loc = Id1 * InvGm11
         I2_loc = Id2 * InvGm22
         I3_loc = Id3 * InvGm33
-
-        k         = 0
-        CONVERGED = .FALSE.
-        DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
-          k  = k + 1
-          Mk = MIN( M, k )
-
-          UVEC(1) = D_loc
-          UVEC(2) = Id1
-          UVEC(3) = Id2
-          UVEC(4) = Id3
-
-          k_dd = EddingtonTensorComponents_dd &
-                   ( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
-
-          A_d_1 = V1_loc * k_dd(1,1) + V2_loc * k_dd(1,2) + V3_loc * k_dd(1,3)
-          A_d_2 = V1_loc * k_dd(1,2) + V2_loc * k_dd(2,2) + V3_loc * k_dd(2,3)
-          A_d_3 = V1_loc * k_dd(1,3) + V2_loc * k_dd(2,3) + V3_loc * k_dd(3,3)
-
-          DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
-          D_Cand = N_minus_vDotG / DET
-
-          GVEC(1,Mk) = D_Cand
-          GVEC(2,Mk) = G1_loc - A_d_1 * D_Cand
-          GVEC(3,Mk) = G2_loc - A_d_2 * D_Cand
-          GVEC(4,Mk) = G3_loc - A_d_3 * D_Cand
-          FVEC(:,Mk) = GVEC(:,Mk) - UVEC
-
-          IF ( Mk == 1 ) THEN
-            GVECm = GVEC(:,1)
-          ELSE
-            Alpha = Alpha_LS( M, Mk, FVEC )
-            GVECm = Zero
-            DO i = 1, Mk
-              GVECm = GVECm + Alpha(i) * GVEC(:,i)
-            END DO
-          END IF
-
-          FVECm      = GVECm - UVEC
-          ResidualSq = FVECm(1)*FVECm(1) + FVECm(2)*FVECm(2) + FVECm(3)*FVECm(3) + FVECm(4)*FVECm(4)
-          IF ( ResidualSq <= RtolSq * NativeSq ) THEN
-            CONVERGED = .TRUE.
-          ELSE IF ( Mk == M ) THEN
-            FVEC(:,1) = FVEC(:,2)
-            GVEC(:,1) = GVEC(:,2)
-          END IF
-
-          D_loc  = GVECm(1)
-          Id1    = GVECm(2)
-          Id2    = GVECm(3)
-          Id3    = GVECm(4)
-          I1_loc = Id1 * InvGm11
-          I2_loc = Id2 * InvGm22
-          I3_loc = Id3 * InvGm33
-        END DO
-
-        D    (iZ) = D_loc
-        I_u_1(iZ) = I1_loc
-        I_u_2(iZ) = I2_loc
-        I_u_3(iZ) = I3_loc
       END DO
-    END IF
 
-    CALL TimersStop( Timer_Streaming_NumericalFlux_RHS )
+      D    (iZ) = D_loc
+      I_u_1(iZ) = I1_loc
+      I_u_2(iZ) = I2_loc
+      I_u_3(iZ) = I3_loc
+    END DO
 
-  END SUBROUTINE ComputePrimitive_TwoMoment_Vector
+  END SUBROUTINE ComputePrimitive_TwoMoment_Vector_NoIters
 
 
   SUBROUTINE ComputePrimitive_TwoMoment_Vector_Richardson &
