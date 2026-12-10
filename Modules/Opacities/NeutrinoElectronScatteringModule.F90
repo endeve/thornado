@@ -14,15 +14,15 @@ MODULE NeutrinoElectronScatteringModule
 #endif
   IMPLICIT NONE
   PRIVATE
-  INTEGER :: NE=0,NX=0,NL=2,NCurrents=4
+  INTEGER :: nE_NES=0,nX_NES=0,nL_NES=2,nCurrents_NES=4
   REAL(DP), ALLOCATABLE :: Energies(:),Thermal(:),MuElectron(:)
   ! Raw Bruenn-normalized coefficients: four independent neutrino/current
   ! combinations, stored in the de-excitation triangle for both moments.
   REAL(DP), ALLOCATABLE :: PhiElectron(:,:,:,:,:)
 #if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET(NE,NX,NL,NCurrents,Energies,Thermal,MuElectron,PhiElectron)
+    !$OMP DECLARE TARGET(nE_NES,nX_NES,nL_NES,nCurrents_NES,Energies,Thermal,MuElectron,PhiElectron)
 #elif defined(THORNADO_OACC)
-    !$ACC DECLARE CREATE(NE,NX,NL,NCurrents,Energies,Thermal,MuElectron,PhiElectron)
+    !$ACC DECLARE CREATE(nE_NES,nX_NES,nL_NES,nCurrents_NES,Energies,Thermal,MuElectron,PhiElectron)
 #endif
   REAL(DP), PARAMETER :: KernelUnit=One/(Centimeter*MeV**3)
   PUBLIC :: InitializeGeneralNES,FinalizeGeneralNES,ComputeGeneralNESKernels
@@ -36,10 +36,10 @@ CONTAINS
     LOGICAL :: RequestedTables(nLeptonicTableProcesses)
 #endif
     IF(ALLOCATED(Energies))CALL FinalizeGeneralNES
-    NE=SIZE(E);NX=NPoints;NCurrents=MIN(nSpecies,4)
-    NL=2
-    IF(PRESENT(FirstMoment_Option))NL=MERGE(2,1,FirstMoment_Option)
-    ALLOCATE(Energies(NE),Thermal(NX),MuElectron(NX),PhiElectron(NE,NE,NCurrents,NX,NL))
+    nE_NES=SIZE(E);nX_NES=NPoints;nCurrents_NES=MIN(nSpecies,4)
+    nL_NES=2
+    IF(PRESENT(FirstMoment_Option))nL_NES=MERGE(2,1,FirstMoment_Option)
+    ALLOCATE(Energies(nE_NES),Thermal(nX_NES),MuElectron(nX_NES),PhiElectron(nE_NES,nE_NES,nCurrents_NES,nX_NES,nL_NES))
     Energies=E;Thermal=Zero;MuElectron=Zero;PhiElectron=Zero
     ! Only NES is requested by this owner; other direct processes initialize
     ! through InitializeNeutrinoLeptonInteractions with their own selection.
@@ -50,9 +50,9 @@ CONTAINS
 #endif
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA MAP(to:Energies,Thermal,MuElectron,PhiElectron)
-    !$OMP TARGET UPDATE TO(NE,NX,NL,NCurrents)
+    !$OMP TARGET UPDATE TO(nE_NES,nX_NES,nL_NES,nCurrents_NES)
 #elif defined(THORNADO_OACC)
-    !$ACC UPDATE DEVICE(Energies,Thermal,MuElectron,PhiElectron,NE,NX,NL,NCurrents)
+    !$ACC UPDATE DEVICE(Energies,Thermal,MuElectron,PhiElectron,nE_NES,nX_NES,nL_NES,nCurrents_NES)
 #endif
   END SUBROUTINE InitializeGeneralNES
 
@@ -61,11 +61,11 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA MAP(delete:Energies,Thermal,MuElectron,PhiElectron)
 #endif
-    DEALLOCATE(Energies,Thermal,MuElectron,PhiElectron);NE=0;NX=0
+    DEALLOCATE(Energies,Thermal,MuElectron,PhiElectron);nE_NES=0;nX_NES=0
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE TO(NE,NX)
+    !$OMP TARGET UPDATE TO(nE_NES,nX_NES)
 #elif defined(THORNADO_OACC)
-    !$ACC UPDATE DEVICE(NE,NX)
+    !$ACC UPDATE DEVICE(nE_NES,nX_NES)
 #endif
   END SUBROUTINE FinalizeGeneralNES
 
@@ -99,7 +99,7 @@ CONTAINS
 #ifdef MICROPHYSICS_WEAKLIB
     IF(ElectronScatteringTableReady)THEN
       CALL InterpolateElectronScatteringTable(Thermal,MuElectron,Active,NPoints,Indices,PhiElectron,LookupError)
-      CALL CheckLeptonKernelLookup(LookupError,NE,D,T,Ye,Ym)
+      CALL CheckLeptonKernelLookup(LookupError,nE_NES,D,T,Ye,Ym)
       RETURN
     END IF
 #endif
@@ -111,17 +111,17 @@ CONTAINS
     !$OMP PARALLEL DO COLLAPSE(3) PRIVATE(X,S,L,P,Wanted,E1,E3)
 #endif
     DO A=1,NPoints
-    DO J=1,NE
-    DO I=1,NE
+    DO J=1,nE_NES
+    DO I=1,nE_NES
       X=A
       IF(PRESENT(Indices))X=Indices(A)
       IF(I>J)CYCLE
       PhiElectron(I,J,:,X,:)=Zero
       IF(.NOT.Active(X))CYCLE
       E1=Energies(J)/MeV;E3=Energies(I)/MeV
-      Wanted=.FALSE.;Wanted(1:2*NCurrents)=.TRUE.
+      Wanted=.FALSE.;Wanted(1:2*nCurrents_NES)=.TRUE.
 #ifdef MICROPHYSICS_WEAKLIB
-      CALL CalculateAllPhout(J,I,E1,E3,Thermal(X),MuElectron(X),Zero,P(:,1:NL),NL,Wanted)
+      CALL CalculateAllPhout(J,I,E1,E3,Thermal(X),MuElectron(X),Zero,P(:,1:nL_NES),nL_NES,Wanted)
 #else
       P=Zero
 #endif
@@ -131,18 +131,18 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ATOMIC WRITE
 #endif
-        LookupError=(INT(X-1,INT64)*NE+J-1)*NE+I
+        LookupError=(INT(X-1,INT64)*nE_NES+J-1)*nE_NES+I
         CYCLE
       END IF
-      DO L=1,NL
-      DO S=1,NCurrents
+      DO L=1,nL_NES
+      DO S=1,nCurrents_NES
         PhiElectron(I,J,S,X,L)=P(2*S-1,L)+P(2*S,L)
       END DO
       END DO
     END DO
     END DO
     END DO
-    CALL CheckLeptonKernelLookup(LookupError,NE,D,T,Ye,Ym)
+    CALL CheckLeptonKernelLookup(LookupError,nE_NES,D,T,Ye,Ym)
   END SUBROUTINE ComputeGeneralNESKernels
 
   REAL(DP) FUNCTION GetGeneralNESKernel(S,R,Q,X,Moment)
@@ -177,12 +177,12 @@ CONTAINS
 #endif
     DO A=1,NPoints
     DO S=1,nSpecies
-    DO J=1,NE
+    DO J=1,nE_NES
       X=A
       IF(PRESENT(Indices))X=Indices(A)
       SumIn=Zero;SumOut=Zero;SumR=Zero
       IF(Active(X))THEN
-        DO I=1,NE
+        DO I=1,nE_NES
           F=GetGeneralNESKernel(S,I,J,X,1)*KernelUnit
           DB=DiscreteScatteringBalance(F0(MIN(I,J),S,X),F0(MAX(I,J),S,X), &
             MIN(Energies(I),Energies(J)),MAX(Energies(I),Energies(J)),T(X))
@@ -222,12 +222,12 @@ CONTAINS
 #endif
     DO A=1,NPoints
     DO S=1,nSpecies
-    DO J=1,NE
+    DO J=1,nE_NES
       X=A
       IF(PRESENT(Indices))X=Indices(A)
       SumIn=Zero;SumOut=Zero
       IF(Active(X))THEN
-        DO I=1,NE
+        DO I=1,nE_NES
           F=GetGeneralNESKernel(S,I,J,X,2)*KernelUnit
           DB=DiscreteScatteringBalance(F0(MIN(I,J),S,X),F0(MAX(I,J),S,X), &
             MIN(Energies(I),Energies(J)),MAX(Energies(I),Energies(J)),T(X))
