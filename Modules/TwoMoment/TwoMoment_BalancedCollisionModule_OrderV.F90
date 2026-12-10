@@ -109,7 +109,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   PUBLIC :: InSterbenzInterval, ComputeReactionCurrent
   PUBLIC :: AccumulateFamilySource, AccumulateEmissionFamilySource
   PUBLIC :: AccumulateIMDFamilySource, FinalizeFamilySource
-  PUBLIC :: ComputeCollisionSources, ComputeCollisionSources_ProcessDiag
+  PUBLIC :: ComputeCollisionSources, ComputeCollisionSources_Node, ComputeCollisionSources_ProcessDiag
   PUBLIC :: ComputeMovingIncrement, ComputeMovingMoments
   PUBLIC :: CheckConservation, ComputeAcceptanceNorm, CompareAcceptance
   PUBLIC :: ComputeInitialRadiationNorm, CheckAcceptance_TwoMoment_OrderV
@@ -1417,6 +1417,438 @@ CONTAINS
     ConservedSource(1:3) = FamilySource
     Error = 0
   END SUBROUTINE ComputeCollisionSources
+
+
+  SUBROUTINE ComputeCollisionSources_Node &
+    ( iES, nE_G, nSpecies, Enabled, W2_Node, W3_Node, &
+      Dnu_0, OneMinusDnu_0, dDnu_Eq, Inu_Node, Dnu, OneMinusDnu, &
+      Chi_Val, Sigma_Val, &
+      TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
+      TotalFlavScatGain, TotalFlavScatLoss, FlavorGain, FlavorLoss, &
+      PreserveIMDProduction, HasAnyScat, HasAnyPair, HasAnyFlavScat, &
+      NeedMuonDestruction, InvW2_Node, NodeEnergy, InSterbenz, &
+      Dnu_0_Coeff_Node, CoeffCorr_Node, &
+      SourceNum_Out, SourceFlux_Out, Prod_Out, Relax_Out, AngDamp_Out, &
+      NodePartial, Error )
+    ! Race-free per-node collision source evaluation for COLLAPSE(2) GPU launch
+    ! over (iX, iES). Computes SourceNum/Flux, Prod, Relax, AngDamp, per-node
+    ! Dnu_0_Coeff/CoeffCorr (exclusively owned by iES), and 13 partial reduction
+    ! scalars in NodePartial(1:13):
+    !   1..3: FamSrc(1:3), 4..6: FamInv(1:3), 7: NatE, 8: InvE,
+    !   9..10: MuonDestruction(1:2), 11..13: FamCorr(1:3).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: iES, nE_G, nSpecies
+    LOGICAL,  INTENT(in)  :: Enabled(nCollisionProcesses)
+    REAL(DP), INTENT(in)  :: W2_Node(nE_G*nSpecies), W3_Node(nE_G*nSpecies)
+    REAL(DP), INTENT(in)  :: Dnu_0(nE_G*nSpecies), OneMinusDnu_0(nE_G*nSpecies), dDnu_Eq(nE_G*nSpecies)
+    REAL(DP), INTENT(in)  :: Inu_Node(3), Dnu(nE_G*nSpecies), OneMinusDnu(nE_G*nSpecies)
+    REAL(DP), INTENT(in)  :: Chi_Val, Sigma_Val
+    REAL(DP), INTENT(in)  :: TotalScatGain(nE_G,nE_G,nSpecies), TotalScatLoss(nE_G,nE_G,nSpecies)
+    REAL(DP), INTENT(in)  :: TotalPairGain(nE_G,nE_G,nSpecies/2), TotalPairLoss(nE_G,nE_G,nSpecies/2)
+    REAL(DP), INTENT(in)  :: TotalFlavScatGain(nE_G,nE_G,2), TotalFlavScatLoss(nE_G,nE_G,2)
+    REAL(DP), INTENT(in)  :: FlavorGain(nE_G,nE_G,2,nFlavProcesses), FlavorLoss(nE_G,nE_G,2,nFlavProcesses)
+    LOGICAL,  INTENT(in)  :: PreserveIMDProduction, HasAnyScat, HasAnyPair, HasAnyFlavScat
+    LOGICAL,  INTENT(in)  :: NeedMuonDestruction
+    REAL(DP), INTENT(in)  :: InvW2_Node(nE_G*nSpecies), NodeEnergy(nE_G*nSpecies)
+    LOGICAL,  INTENT(in)  :: InSterbenz(nE_G*nSpecies)
+    REAL(DP), INTENT(out) :: Dnu_0_Coeff_Node(3), CoeffCorr_Node(3)
+    REAL(DP), INTENT(out) :: SourceNum_Out, SourceFlux_Out(3), Prod_Out, Relax_Out, AngDamp_Out
+    REAL(DP), INTENT(out) :: NodePartial(13)
+    INTEGER,  INTENT(out) :: Error
+
+    INTEGER  :: iS, iE, iFamily, iOff, iOffOther, iE1, iE2, iES_1, iES_2, iChiral, iS1, iS2
+    LOGICAL  :: GroupFamilyValues, InSterbenz_My, UseSterbenz, FactorProd
+    REAL(DP) :: ChargeSign, ChSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My
+    REAL(DP) :: Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My
+    REAL(DP) :: SrcNum_Loc, Prod_Loc, Relax_Loc, AccSrc, AccDamp, AccProd
+    REAL(DP) :: FamSrc_Loc(3), FamCorr_Loc(3), FamInv_Loc(3)
+    REAL(DP) :: NatE_Loc, InvE_Loc, MuonDest1_Loc, MuonDest2_Loc
+    REAL(DP) :: Gain, Loss, CurrentValue, IntegratedValue, Prod_1, Prod_2, Damp_1, Damp_2
+    REAL(DP) :: AccLFE, AccLFC, dS_e, ProdCoeff, AbsCurr
+
+    Error            = 0
+    Dnu_0_Coeff_Node = Zero
+    CoeffCorr_Node   = Zero
+    FamSrc_Loc       = Zero
+    FamCorr_Loc      = Zero
+    FamInv_Loc       = Zero
+    NatE_Loc         = Zero
+    InvE_Loc         = Zero
+    MuonDest1_Loc    = Zero
+    MuonDest2_Loc    = Zero
+
+    iS               = ( iES - 1 ) / nE_G + 1
+    iE               = iES - ( iS - 1 ) * nE_G
+    iFamily          = ( iS + 1 ) / 2
+    ChargeSign       = MERGE( One, -One, MOD( iS, 2 ) == 1 )
+    InvW_My          = InvW2_Node(iES)
+    E_My             = NodeEnergy(iES)
+    Dnu_My           = Dnu(iES)
+    OneMinusDnu_My   = OneMinusDnu(iES)
+    Dnu_0_My         = Dnu_0(iES)
+    OneMinusDnu_0_My = OneMinusDnu_0(iES)
+    dDnu_Eq_My       = dDnu_Eq(iES)
+    InSterbenz_My    = InSterbenz(iES)
+    GroupFamilyValues = Enabled(iProc_IMD)
+
+    ! 1. EmAb / EC
+    Prod_Loc   = Chi_Val * Dnu_0_My
+    Relax_Loc  = Chi_Val
+    SrcNum_Loc = -Chi_Val * dDnu_Eq_My
+    IF ( NeedMuonDestruction .AND. ( iS == 3 .OR. iS == 4 ) ) THEN
+      MuonDest1_Loc = W2_Node(iES) * Prod_Loc * OneMinusDnu_My
+    END IF
+    IntegratedValue = -ChargeSign * W2_Node(iES) * Chi_Val * dDnu_Eq_My
+    IF ( GroupFamilyValues ) THEN
+      IF ( InSterbenz_My ) THEN
+        CALL AccumulateFamilySource &
+          ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * dDnu_Eq_My, &
+            FamSrc_Loc(iFamily), FamCorr_Loc(iFamily) )
+      ELSE
+        CALL AccumulateFamilySource &
+          ( ChargeSign * W2_Node(iES) * Chi_Val, &
+            Dnu_0_Coeff_Node(iFamily), CoeffCorr_Node(iFamily) )
+        CALL AccumulateFamilySource &
+          ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * Dnu_My, &
+            FamSrc_Loc(iFamily), FamCorr_Loc(iFamily) )
+      END IF
+    ELSE
+      FamSrc_Loc(iFamily) = IntegratedValue
+    END IF
+    FamInv_Loc(iFamily) = ABS( IntegratedValue )
+    NatE_Loc            = W3_Node(iES) * SrcNum_Loc
+    InvE_Loc            = W3_Node(iES) * Chi_Val * ABS( dDnu_Eq_My )
+
+    ! 2. Within-species scattering: combined NNS + NES + NMS (iE1 > iE2)
+    IF ( HasAnyScat ) THEN
+      iOff = ( iS - 1 ) * nE_G
+      ! 2a. This node as iE1 > iE2 (unit-stride iE across lanes; owns pair energy sum)
+      DO iE2 = 1, iE - 1
+        Gain = TotalScatGain(iE,iE2,iS)
+        Loss = TotalScatLoss(iE,iE2,iS)
+        IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+        IF ( Gain < Zero .OR. Loss < Zero ) THEN
+          Error = 1
+          RETURN
+        END IF
+        iES_2        = iOff + iE2
+        UseSterbenz  = InSterbenz_My .AND. InSterbenz(iES_2)
+        CurrentValue = ComputeReactionCurrent &
+          ( .FALSE., UseSterbenz, Gain, Loss, &
+            Dnu_0_My, Dnu_0(iES_2), OneMinusDnu_0_My, OneMinusDnu_0(iES_2), &
+            Dnu_My, Dnu(iES_2), OneMinusDnu_My, OneMinusDnu(iES_2), &
+            dDnu_Eq_My, dDnu_Eq(iES_2) )
+        SrcNum_Loc = SrcNum_Loc + CurrentValue * InvW_My
+        Prod_1     = Gain * Dnu(iES_2)
+        Damp_1     = Prod_1 + Loss * OneMinusDnu(iES_2)
+        Relax_Loc  = Relax_Loc + Damp_1 * InvW_My
+        Prod_Loc   = Prod_Loc  + Prod_1 * InvW_My
+        NatE_Loc   = NatE_Loc  + ( E_My - NodeEnergy(iES_2) ) * CurrentValue
+        InvE_Loc   = InvE_Loc  + ( E_My + NodeEnergy(iES_2) ) * ABS( CurrentValue )
+      END DO
+      ! 2b. This node as iE2 < iE1
+      AccSrc  = Zero
+      AccDamp = Zero
+      AccProd = Zero
+      DO iE1 = iE + 1, nE_G
+        Gain = TotalScatGain(iE1,iE,iS)
+        Loss = TotalScatLoss(iE1,iE,iS)
+        IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+        IF ( Gain < Zero .OR. Loss < Zero ) THEN
+          Error = 1
+          RETURN
+        END IF
+        iES_1        = iOff + iE1
+        UseSterbenz  = InSterbenz(iES_1) .AND. InSterbenz_My
+        CurrentValue = ComputeReactionCurrent &
+          ( .FALSE., UseSterbenz, Gain, Loss, &
+            Dnu_0(iES_1), Dnu_0_My, OneMinusDnu_0(iES_1), OneMinusDnu_0_My, &
+            Dnu(iES_1), Dnu_My, OneMinusDnu(iES_1), OneMinusDnu_My, &
+            dDnu_Eq(iES_1), dDnu_Eq_My )
+        AccSrc  = AccSrc  - CurrentValue
+        Prod_2  = Loss * Dnu(iES_1)
+        Damp_2  = Gain * OneMinusDnu(iES_1) + Prod_2
+        AccDamp = AccDamp + Damp_2
+        AccProd = AccProd + Prod_2
+      END DO
+      SrcNum_Loc = SrcNum_Loc + AccSrc  * InvW_My
+      Relax_Loc  = Relax_Loc  + AccDamp * InvW_My
+      Prod_Loc   = Prod_Loc   + AccProd * InvW_My
+    END IF
+
+    ! 3. Within-family pair processes: combined Pair + NuPair + Brem
+    IF ( HasAnyPair ) THEN
+      IF ( MOD( iS, 2 ) == 1 ) THEN
+        ! Odd species (iS1, iE1 = iE; unit-stride iE across lanes)
+        iOffOther = iS * nE_G
+        DO iE2 = 1, nE_G
+          Gain = TotalPairGain(iE,iE2,iFamily)
+          Loss = TotalPairLoss(iE,iE2,iFamily)
+          IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+          IF ( Gain < Zero .OR. Loss < Zero ) THEN
+            Error = 1
+            RETURN
+          END IF
+          iES_2        = iOffOther + iE2
+          UseSterbenz  = InSterbenz_My .AND. InSterbenz(iES_2)
+          CurrentValue = ComputeReactionCurrent &
+            ( .TRUE., UseSterbenz, Gain, Loss, &
+              Dnu_0_My, Dnu_0(iES_2), OneMinusDnu_0_My, OneMinusDnu_0(iES_2), &
+              Dnu_My, Dnu(iES_2), OneMinusDnu_My, OneMinusDnu(iES_2), &
+              dDnu_Eq_My, dDnu_Eq(iES_2) )
+          SrcNum_Loc = SrcNum_Loc + CurrentValue * InvW_My
+          Prod_1     = Gain * OneMinusDnu(iES_2)
+          Damp_1     = Prod_1 + Loss * Dnu(iES_2)
+          Relax_Loc  = Relax_Loc + Damp_1 * InvW_My
+          Prod_Loc   = Prod_Loc  + Prod_1 * InvW_My
+        END DO
+      ELSE
+        ! Even species (iS2, iE2 = iE; owns pair energy sum)
+        iOffOther = ( iS - 2 ) * nE_G
+        AccSrc    = Zero
+        AccDamp   = Zero
+        AccProd   = Zero
+        DO iE1 = 1, nE_G
+          Gain = TotalPairGain(iE1,iE,iFamily)
+          Loss = TotalPairLoss(iE1,iE,iFamily)
+          IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+          IF ( Gain < Zero .OR. Loss < Zero ) THEN
+            Error = 1
+            RETURN
+          END IF
+          iES_1        = iOffOther + iE1
+          UseSterbenz  = InSterbenz(iES_1) .AND. InSterbenz_My
+          CurrentValue = ComputeReactionCurrent &
+            ( .TRUE., UseSterbenz, Gain, Loss, &
+              Dnu_0(iES_1), Dnu_0_My, OneMinusDnu_0(iES_1), OneMinusDnu_0_My, &
+              Dnu(iES_1), Dnu_My, OneMinusDnu(iES_1), OneMinusDnu_My, &
+              dDnu_Eq(iES_1), dDnu_Eq_My )
+          AccSrc   = AccSrc  + CurrentValue
+          Prod_2   = Gain * OneMinusDnu(iES_1)
+          Damp_2   = Prod_2 + Loss * Dnu(iES_1)
+          AccDamp  = AccDamp + Damp_2
+          AccProd  = AccProd + Prod_2
+          NatE_Loc = NatE_Loc + ( NodeEnergy(iES_1) + E_My ) * CurrentValue
+          InvE_Loc = InvE_Loc + ( NodeEnergy(iES_1) + E_My ) * ABS( CurrentValue )
+        END DO
+        SrcNum_Loc = SrcNum_Loc + AccSrc  * InvW_My
+        Relax_Loc  = Relax_Loc  + AccDamp * InvW_My
+        Prod_Loc   = Prod_Loc   + AccProd * InvW_My
+      END IF
+    END IF
+
+    ! 4. Cross-family electron-muon flavor processes: LFE, LFC, IMD (species 1..4)
+    IF ( iS <= 4 .AND. nSpecies >= 4 ) THEN
+      IF ( NeedMuonDestruction .AND. ( Enabled(iProc_LFE) .OR. Enabled(iProc_LFC) ) &
+           .AND. ( iS == 3 .OR. iS == 4 ) ) THEN
+        iChiral   = iS - 2
+        iOffOther = ( iChiral - 1 ) * nE_G
+        AccLFE    = Zero
+        AccLFC    = Zero
+        IF ( Enabled(iProc_LFE) ) THEN
+          DO iE1 = 1, nE_G
+            AccLFE = AccLFE + FlavorLoss(iE1,iE,iChiral,iFlav_LFE) * Dnu(iOffOther+iE1)
+          END DO
+        END IF
+        IF ( Enabled(iProc_LFC) ) THEN
+          DO iE1 = 1, nE_G
+            AccLFC = AccLFC + FlavorGain(iE1,iE,iChiral,iFlav_LFC) * OneMinusDnu(iOffOther+iE1)
+          END DO
+        END IF
+        MuonDest2_Loc = MuonDest2_Loc + AccLFE * OneMinusDnu_My + AccLFC * Dnu_My
+      END IF
+
+      IF ( HasAnyFlavScat ) THEN
+        IF ( iS <= 2 ) THEN
+          iChiral   = iS
+          iS2       = iS + 2
+          iOffOther = ( iS2 - 1 ) * nE_G
+          DO iE2 = 1, nE_G
+            Gain = TotalFlavScatGain(iE,iE2,iChiral)
+            Loss = TotalFlavScatLoss(iE,iE2,iChiral)
+            IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+            IF ( Gain < Zero .OR. Loss < Zero ) THEN
+              Error = 1
+              RETURN
+            END IF
+            iES_2        = iOffOther + iE2
+            UseSterbenz  = InSterbenz_My .AND. InSterbenz(iES_2)
+            CurrentValue = ComputeReactionCurrent &
+              ( .FALSE., UseSterbenz, Gain, Loss, &
+                Dnu_0_My, Dnu_0(iES_2), OneMinusDnu_0_My, OneMinusDnu_0(iES_2), &
+                Dnu_My, Dnu(iES_2), OneMinusDnu_My, OneMinusDnu(iES_2), &
+                dDnu_Eq_My, dDnu_Eq(iES_2) )
+            SrcNum_Loc = SrcNum_Loc + CurrentValue * InvW_My
+            Prod_1     = Gain * Dnu(iES_2)
+            Damp_1     = Prod_1 + Loss * OneMinusDnu(iES_2)
+            Relax_Loc  = Relax_Loc + Damp_1 * InvW_My
+            Prod_Loc   = Prod_Loc  + Prod_1 * InvW_My
+          END DO
+        ELSE
+          iChiral   = iS - 2
+          iS1       = iChiral
+          ChSign    = REAL( 3 - 2 * iChiral, DP )
+          iOffOther = ( iS1 - 1 ) * nE_G
+          AccSrc    = Zero
+          AccDamp   = Zero
+          AccProd   = Zero
+          DO iE1 = 1, nE_G
+            Gain = TotalFlavScatGain(iE1,iE,iChiral)
+            Loss = TotalFlavScatLoss(iE1,iE,iChiral)
+            IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+            IF ( Gain < Zero .OR. Loss < Zero ) THEN
+              Error = 1
+              RETURN
+            END IF
+            iES_1        = iOffOther + iE1
+            UseSterbenz  = InSterbenz(iES_1) .AND. InSterbenz_My
+            CurrentValue = ComputeReactionCurrent &
+              ( .FALSE., UseSterbenz, Gain, Loss, &
+                Dnu_0(iES_1), Dnu_0_My, OneMinusDnu_0(iES_1), OneMinusDnu_0_My, &
+                Dnu(iES_1), Dnu_My, OneMinusDnu(iES_1), OneMinusDnu_My, &
+                dDnu_Eq(iES_1), dDnu_Eq_My )
+            AccSrc        = AccSrc - CurrentValue
+            Prod_2        = Loss * Dnu(iES_1)
+            Damp_2        = Gain * OneMinusDnu(iES_1) + Prod_2
+            AccDamp       = AccDamp + Damp_2
+            AccProd       = AccProd + Prod_2
+            dS_e          = ChSign * CurrentValue
+            IF ( GroupFamilyValues ) THEN
+              CALL AccumulateFamilySource(  dS_e, FamSrc_Loc(1), FamCorr_Loc(1) )
+              CALL AccumulateFamilySource( -dS_e, FamSrc_Loc(2), FamCorr_Loc(2) )
+            ELSE
+              FamSrc_Loc(1) = FamSrc_Loc(1) + dS_e
+              FamSrc_Loc(2) = FamSrc_Loc(2) - dS_e
+            END IF
+            FamInv_Loc(1) = FamInv_Loc(1) + ABS( CurrentValue )
+            FamInv_Loc(2) = FamInv_Loc(2) + ABS( CurrentValue )
+            NatE_Loc      = NatE_Loc + ( NodeEnergy(iES_1) - E_My ) * CurrentValue
+            InvE_Loc      = InvE_Loc + ( NodeEnergy(iES_1) + E_My ) * ABS( CurrentValue )
+          END DO
+          SrcNum_Loc = SrcNum_Loc + AccSrc  * InvW_My
+          Relax_Loc  = Relax_Loc  + AccDamp * InvW_My
+          Prod_Loc   = Prod_Loc   + AccProd * InvW_My
+        END IF
+      END IF
+
+      IF ( Enabled(iProc_IMD) ) THEN
+        IF ( iS <= 2 ) THEN
+          iChiral   = iS
+          iS2       = 5 - iS
+          iOffOther = ( iS2 - 1 ) * nE_G
+          DO iE2 = 1, nE_G
+            Gain = FlavorGain(iE,iE2,iChiral,iFlav_IMD)
+            Loss = FlavorLoss(iE,iE2,iChiral,iFlav_IMD)
+            IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+            IF ( Gain < Zero .OR. Loss < Zero ) THEN
+              Error = 1
+              RETURN
+            END IF
+            iES_2        = iOffOther + iE2
+            UseSterbenz  = InSterbenz_My .AND. InSterbenz(iES_2)
+            CurrentValue = ComputeReactionCurrent &
+              ( .TRUE., UseSterbenz, Gain, Loss, &
+                Dnu_0_My, Dnu_0(iES_2), OneMinusDnu_0_My, OneMinusDnu_0(iES_2), &
+                Dnu_My, Dnu(iES_2), OneMinusDnu_My, OneMinusDnu(iES_2), &
+                dDnu_Eq_My, dDnu_Eq(iES_2) )
+            SrcNum_Loc = SrcNum_Loc + CurrentValue * InvW_My
+            Prod_1     = Gain * OneMinusDnu(iES_2)
+            Damp_1     = Prod_1 + Loss * Dnu(iES_2)
+            Relax_Loc  = Relax_Loc + Damp_1 * InvW_My
+            Prod_Loc   = Prod_Loc  + Prod_1 * InvW_My
+          END DO
+        ELSE
+          iChiral   = 5 - iS
+          iS1       = iChiral
+          ChSign    = REAL( 3 - 2 * iChiral, DP )
+          iOffOther = ( iS1 - 1 ) * nE_G
+          AccSrc    = Zero
+          AccDamp   = Zero
+          AccProd   = Zero
+          DO iE1 = 1, nE_G
+            Gain = FlavorGain(iE1,iE,iChiral,iFlav_IMD)
+            Loss = FlavorLoss(iE1,iE,iChiral,iFlav_IMD)
+            IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+            IF ( Gain < Zero .OR. Loss < Zero ) THEN
+              Error = 1
+              RETURN
+            END IF
+            iES_1        = iOffOther + iE1
+            UseSterbenz  = InSterbenz(iES_1) .AND. InSterbenz_My
+            CurrentValue = ComputeReactionCurrent &
+              ( .TRUE., UseSterbenz, Gain, Loss, &
+                Dnu_0(iES_1), Dnu_0_My, OneMinusDnu_0(iES_1), OneMinusDnu_0_My, &
+                Dnu(iES_1), Dnu_My, OneMinusDnu(iES_1), OneMinusDnu_My, &
+                dDnu_Eq(iES_1), dDnu_Eq_My )
+            AccSrc  = AccSrc + CurrentValue
+            Prod_1  = Gain * OneMinusDnu_My
+            Prod_2  = Gain * OneMinusDnu(iES_1)
+            Damp_2  = Prod_2 + Loss * Dnu(iES_1)
+            AccDamp = AccDamp + Damp_2
+            AccProd = AccProd + Prod_2
+            IF ( NeedMuonDestruction ) MuonDest2_Loc = MuonDest2_Loc + Prod_1 * OneMinusDnu(iES_1)
+            IF ( PreserveIMDProduction ) THEN
+              dS_e = ChSign * CurrentValue
+              CALL AccumulateFamilySource(  dS_e, FamSrc_Loc(1), FamCorr_Loc(1) )
+              CALL AccumulateFamilySource( -dS_e, FamSrc_Loc(2), FamCorr_Loc(2) )
+            ELSE
+              FactorProd = .FALSE.
+              IF ( ( .NOT. UseSterbenz ) .AND. ( Loss > Zero ) &
+                   .AND. ( Dnu_0(iES_1) > Zero ) .AND. ( Dnu_0_My > Zero ) &
+                   .AND. ( OneMinusDnu_0(iES_1) > Zero ) .AND. ( OneMinusDnu_0_My > Zero ) ) THEN
+                IF ( Loss >= TINY( Loss ) / Dnu_0(iES_1) ) THEN
+                  ProdCoeff = Loss * Dnu_0(iES_1)
+                  IF ( ProdCoeff <= HUGE( Loss ) * OneMinusDnu_0(iES_1) ) THEN
+                    ProdCoeff = ProdCoeff / OneMinusDnu_0(iES_1)
+                    IF ( ProdCoeff <= HUGE( Loss ) * OneMinusDnu_0_My ) THEN
+                      ProdCoeff  = ( ( ProdCoeff / OneMinusDnu_0_My ) * OneMinusDnu(iES_1) ) * OneMinusDnu_My
+                      FactorProd = .TRUE.
+                    END IF
+                  END IF
+                END IF
+              END IF
+              IF ( FactorProd ) THEN
+                AbsCurr = ( -Loss * Dnu(iES_1) ) * Dnu_My
+                CALL AccumulateFamilySource(  ChSign * ProdCoeff, Dnu_0_Coeff_Node(1), CoeffCorr_Node(1) )
+                CALL AccumulateFamilySource(  ChSign * AbsCurr,   FamSrc_Loc(1),       FamCorr_Loc(1) )
+                CALL AccumulateFamilySource( -ChSign * ProdCoeff, Dnu_0_Coeff_Node(2), CoeffCorr_Node(2) )
+                CALL AccumulateFamilySource( -ChSign * AbsCurr,   FamSrc_Loc(2),       FamCorr_Loc(2) )
+              ELSE
+                CALL AccumulateFamilySource(  ChSign * CurrentValue, FamSrc_Loc(1), FamCorr_Loc(1) )
+                CALL AccumulateFamilySource( -ChSign * CurrentValue, FamSrc_Loc(2), FamCorr_Loc(2) )
+              END IF
+            END IF
+            FamInv_Loc(1) = FamInv_Loc(1) + ABS( CurrentValue )
+            FamInv_Loc(2) = FamInv_Loc(2) + ABS( CurrentValue )
+            NatE_Loc      = NatE_Loc + ( NodeEnergy(iES_1) + E_My ) * CurrentValue
+            InvE_Loc      = InvE_Loc + ( NodeEnergy(iES_1) + E_My ) * ABS( CurrentValue )
+          END DO
+          SrcNum_Loc = SrcNum_Loc + AccSrc  * InvW_My
+          Relax_Loc  = Relax_Loc  + AccDamp * InvW_My
+          Prod_Loc   = Prod_Loc   + AccProd * InvW_My
+        END IF
+      END IF
+    END IF
+
+    ! 5. Zeroth-angular-kernel flux damping
+    AngDamp_Out    = Relax_Loc + Sigma_Val
+    SourceFlux_Out = -AngDamp_Out * Inu_Node
+    SourceNum_Out  = SrcNum_Loc
+    Prod_Out       = Prod_Loc
+    Relax_Out      = Relax_Loc
+
+    NodePartial(1:3)   = FamSrc_Loc
+    NodePartial(4:6)   = FamInv_Loc
+    NodePartial(7)     = NatE_Loc
+    NodePartial(8)     = InvE_Loc
+    NodePartial(9)     = MuonDest1_Loc
+    NodePartial(10)    = MuonDest2_Loc
+    NodePartial(11:13) = FamCorr_Loc
+  END SUBROUTINE ComputeCollisionSources_Node
 
 
   SUBROUTINE ComputeCollisionSources_ProcessDiag &

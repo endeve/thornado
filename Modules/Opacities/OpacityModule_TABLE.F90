@@ -197,6 +197,7 @@ MODULE OpacityModule_TABLE
 
 #if defined(MICROPHYSICS_WEAKLIB)
   PUBLIC :: ComputeEmAbIsoTables, ComputeAlignedOpacityTable, FermiScalingInRange
+  PUBLIC :: LocateAlignedOpacityCell, EvaluateAlignedOpacityEntry
   PUBLIC :: ComputeNuclearCaptureSpectrum
 #endif
   PUBLIC :: InitializeOpacities_TABLE
@@ -575,6 +576,157 @@ CONTAINS
     Error = 0
     RETURN
   END SUBROUTINE AlignedTableInterpolation
+
+
+  SUBROUTINE LocateAlignedOpacityCell &
+    ( Process, Component, Coordinate, Primary, Fractions, Error )
+    ! Locate the 2D table cell (Primary, Fractions) and validate table bounds once
+    ! per spatial point for parallel per-pair aligned-table evaluation via
+    ! EvaluateAlignedOpacityEntry. Identical grids, boundary extrapolation, and
+    ! validation to ComputeAlignedOpacityTable (Process: 1=NNS, 2=NES, 3=Pair,
+    ! 4=NuPair, 5=Brem).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: Process, Component
+    REAL(DP), INTENT(in)  :: Coordinate(2)
+    INTEGER,  INTENT(out) :: Primary(2)
+    REAL(DP), INTENT(out) :: Fractions(2)
+    INTEGER,  INTENT(out) :: Error
+
+    INTEGER :: Dim3, Dim4
+
+    Primary   = 0
+    Fractions = 0.0_DP
+    Error     = 1
+    IF ( Process < 1 .OR. Process > 5 .OR. Component < 1 .OR. Component > 2 ) RETURN
+    IF ( Process == 5 .AND. Component /= 1 ) RETURN
+    IF ( .NOT. ALLOCATED( LogTs_T ) ) RETURN
+
+    IF ( Process == 5 ) THEN
+      IF ( .NOT. ALLOCATED( LogDs_T ) ) RETURN
+      CALL LocateOpacityCoordinate( Coordinate(1), Grid=LogDs_T, Primary=Primary(1), &
+                                    FractionValue=Fractions(1), Error=Error, &
+                                    AllowBoundaryExtrapolation_Option=.TRUE. )
+    ELSE
+      CALL LocateOpacityCoordinate( Coordinate(1), Grid=LogTs_T, Primary=Primary(1), &
+                                    FractionValue=Fractions(1), Error=Error, &
+                                    AllowBoundaryExtrapolation_Option=.TRUE. )
+    END IF
+    IF ( Error /= 0 ) RETURN
+
+    SELECT CASE ( Process )
+    CASE ( 1 )
+      IF ( .NOT. ALLOCATED( MuBs_T ) .OR. .NOT. ALLOCATED( NNS_AT ) .OR. .NOT. ALLOCATED( OS_NNS ) ) THEN
+        Error = 1
+        RETURN
+      END IF
+      CALL LocateOpacityCoordinate( Coordinate(2), Grid=MuBs_T, Primary=Primary(2), &
+                                    FractionValue=Fractions(2), Error=Error, &
+                                    AllowBoundaryExtrapolation_Option=.TRUE. )
+      Dim3 = SIZE( NNS_AT, 3 )
+      Dim4 = SIZE( NNS_AT, 4 )
+    CASE ( 2:4 )
+      IF ( .NOT. ALLOCATED( LogEtas_T ) ) THEN
+        Error = 1
+        RETURN
+      END IF
+      IF ( Process == 2 ) THEN
+        IF ( .NOT. ALLOCATED( NES_AT ) .OR. .NOT. ALLOCATED( OS_NES ) ) THEN
+          Error = 1
+          RETURN
+        END IF
+        Dim3 = SIZE( NES_AT, 3 )
+        Dim4 = SIZE( NES_AT, 4 )
+      ELSE
+        IF ( .NOT. ALLOCATED( Pair_AT ) .OR. .NOT. ALLOCATED( OS_Pair ) ) THEN
+          Error = 1
+          RETURN
+        END IF
+        Dim3 = SIZE( Pair_AT, 3 )
+        Dim4 = SIZE( Pair_AT, 4 )
+      END IF
+      CALL LocateOpacityCoordinate( Coordinate(2), Grid=LogEtas_T, Primary=Primary(2), &
+                                    FractionValue=Fractions(2), Error=Error, &
+                                    AllowBoundaryExtrapolation_Option=.TRUE. )
+    CASE ( 5 )
+      IF ( .NOT. ALLOCATED( Brem_AT ) .OR. .NOT. ALLOCATED( OS_Brem ) ) THEN
+        Error = 1
+        RETURN
+      END IF
+      CALL LocateOpacityCoordinate( Coordinate(2), Grid=LogTs_T, Primary=Primary(2), &
+                                    FractionValue=Fractions(2), Error=Error, &
+                                    AllowBoundaryExtrapolation_Option=.TRUE. )
+      Dim3 = SIZE( Brem_AT, 3 )
+      Dim4 = SIZE( Brem_AT, 4 )
+    END SELECT
+    IF ( Error /= 0 ) RETURN
+
+    IF ( Primary(1) < 1 .OR. Primary(1) >= Dim3 .OR. Primary(2) < 1 .OR. Primary(2) >= Dim4 ) THEN
+      Error = 1
+      RETURN
+    END IF
+    Error = 0
+  END SUBROUTINE LocateAlignedOpacityCell
+
+
+  PURE REAL(DP) FUNCTION EvaluateAlignedOpacityEntry &
+    ( Process, Component, Primary, Fractions, iE1, iE2 ) RESULT( KernelVal )
+    ! Evaluate a single upper-triangle entry (iE1 <= iE2) of an aligned opacity
+    ! table using pre-validated cell coordinates (Primary, Fractions) from
+    ! LocateAlignedOpacityCell. Bit-identical to ComputeAlignedOpacityTable,
+    ! including NNS non-negativity/log-offset enforcement.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in) :: Process, Component, Primary(2), iE1, iE2
+    REAL(DP), INTENT(in) :: Fractions(2)
+
+    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
+    INTEGER  :: i1, i2
+    REAL(DP) :: w00, w10, w01, w11, t00, t10, t01, t11, LogOffset, CellMax
+
+    i1  = Primary(1)
+    i2  = Primary(2)
+    w00 = ( 1.0_DP - Fractions(1) ) * ( 1.0_DP - Fractions(2) ) * Ln10
+    w10 = Fractions(1)              * ( 1.0_DP - Fractions(2) ) * Ln10
+    w01 = ( 1.0_DP - Fractions(1) ) * Fractions(2)              * Ln10
+    w11 = Fractions(1)              * Fractions(2)              * Ln10
+
+    SELECT CASE ( Process )
+    CASE ( 1 )
+      t00 = NNS_AT(iE1,iE2,i1,  i2,  1,Component)
+      t10 = NNS_AT(iE1,iE2,i1+1,i2,  1,Component)
+      t01 = NNS_AT(iE1,iE2,i1,  i2+1,1,Component)
+      t11 = NNS_AT(iE1,iE2,i1+1,i2+1,1,Component)
+      KernelVal = EXP( w00 * t00 + w10 * t10 + w01 * t01 + w11 * t11 ) - OS_NNS(Component,1)
+      LogOffset = -HUGE( 1.0_DP )
+      IF ( OS_NNS(Component,1) > 0.0_DP ) LogOffset = LOG10( OS_NNS(Component,1) )
+      CellMax = MAX( t00, t10, t01, t11 )
+      IF ( CellMax <= LogOffset .OR. KernelVal < 0.0_DP ) KernelVal = 0.0_DP
+    CASE ( 2 )
+      KernelVal = EXP( w00 * NES_AT(iE1,iE2,i1,  i2,  Component,1) &
+                     + w10 * NES_AT(iE1,iE2,i1+1,i2,  Component,1) &
+                     + w01 * NES_AT(iE1,iE2,i1,  i2+1,Component,1) &
+                     + w11 * NES_AT(iE1,iE2,i1+1,i2+1,Component,1) ) - OS_NES(1,Component)
+    CASE ( 3, 4 )
+      KernelVal = EXP( w00 * Pair_AT(iE1,iE2,i1,  i2,  Component,1) &
+                     + w10 * Pair_AT(iE1,iE2,i1+1,i2,  Component,1) &
+                     + w01 * Pair_AT(iE1,iE2,i1,  i2+1,Component,1) &
+                     + w11 * Pair_AT(iE1,iE2,i1+1,i2+1,Component,1) ) - OS_Pair(1,Component)
+    CASE ( 5 )
+      KernelVal = EXP( w00 * Brem_AT(iE1,iE2,i1,  i2,  1,1) &
+                     + w10 * Brem_AT(iE1,iE2,i1+1,i2,  1,1) &
+                     + w01 * Brem_AT(iE1,iE2,i1,  i2+1,1,1) &
+                     + w11 * Brem_AT(iE1,iE2,i1+1,i2+1,1,1) ) - OS_Brem(1,1)
+    CASE DEFAULT
+      KernelVal = 0.0_DP
+    END SELECT
+  END FUNCTION EvaluateAlignedOpacityEntry
 #endif
 
 #if defined(MICROPHYSICS_WEAKLIB)
