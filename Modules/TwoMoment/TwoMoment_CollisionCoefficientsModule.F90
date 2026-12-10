@@ -42,7 +42,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   USE NeutrinoOpacitiesComputationModule, ONLY: &
     DiscreteScatteringBalance
   USE wlChargedLeptonScatteringTableModule, ONLY: &
-    InterpolateElectronScatteringTable_Point, InterpolateMuonScatteringTable_Point
+    InterpolateElectronScatteringTable_Point, InterpolateMuonScatteringTable_Point, &
+    LocateChargedLeptonScatteringCell_Point, InterpolateChargedLeptonScatteringTable_Pair
   USE wlLeptonicOpacityTableModule, ONLY: &
     LookupMixedLeptonKernelGrid
   USE wlGeneralLeptonScatteringModuleThornadoInterface, ONLY: &
@@ -118,6 +119,9 @@ MODULE TwoMoment_CollisionCoefficientsModule
   INTEGER,  ALLOCATABLE :: AlignedPrimary(:,:,:)
   REAL(DP), ALLOCATABLE :: AlignedFraction(:,:,:), NNS_Response(:)
   LOGICAL,  ALLOCATABLE :: NuPair_Swap(:), Brem_ChannelActive(:,:)
+  INTEGER,  ALLOCATABLE :: ChargedCellIT(:,:), ChargedCellIH(:,:), ChargedCellSwap(:,:)
+  REAL(DP), ALLOCATABLE :: ChargedCellW(:,:,:)
+  LOGICAL,  ALLOCATABLE :: ChargedCellActive(:,:)
 
 #if defined(THORNADO_OMP_OL)
   !$OMP DECLARE TARGET &
@@ -138,7 +142,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   !$OMP   LeptonDiag_Tmp, Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
   !$OMP   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, &
   !$OMP   Muon_Coeffs1, Muon_Coeffs23, &
-  !$OMP   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive )
+  !$OMP   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
+  !$OMP   ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
 #elif defined(THORNADO_OACC)
   !$ACC DECLARE CREATE &
   !$ACC ( CoeffInitialized, nE_G_Coeff, nSpecies_Coeff, nDOFE_Mod, nE_Mod, &
@@ -158,7 +163,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   !$ACC   LeptonDiag_Tmp, Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
   !$ACC   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, &
   !$ACC   Muon_Coeffs1, Muon_Coeffs23, &
-  !$ACC   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive )
+  !$ACC   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
+  !$ACC   ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
 #endif
 
   PUBLIC :: InitializeCollisionCoefficients, FinalizeCollisionCoefficients
@@ -173,6 +179,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   PUBLIC :: EvaluateConventionalPair_Pair
   PUBLIC :: ComputeScatteringAndPairRates_Point
   PUBLIC :: ComputeLeptonicTableKernels_Point
+  PUBLIC :: PrepareLeptonicTableCells_Point
+  PUBLIC :: EvaluateLeptonicTableScat_UpperPair
   PUBLIC :: ComputeLeptonicDirectKernels_Pair
   PUBLIC :: ComputeLeptonicDirectScatIMD_UpperPair
   PUBLIC :: ComputeLeptonicDirectLFELFC_Pair
@@ -285,6 +293,9 @@ CONTAINS
                 AlignedPrimary(2,nAlignedTableCells,nX_P), &
                 AlignedFraction(2,nAlignedTableCells,nX_P), &
                 NNS_Response(nX_P), NuPair_Swap(nX_P), Brem_ChannelActive(3,nX_P), &
+                ChargedCellIT(2,nChargedTablePoints), ChargedCellIH(2,nChargedTablePoints), &
+                ChargedCellSwap(2,nChargedTablePoints), ChargedCellW(6,2,nChargedTablePoints), &
+                ChargedCellActive(2,nX_P), &
                 STAT=iStat )
       IF ( iStat /= 0 ) THEN
         CALL FinalizeCollisionCoefficients()
@@ -361,7 +372,8 @@ CONTAINS
       !$OMP             LeptonDiag_Tmp, Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
       !$OMP             Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, &
       !$OMP             Muon_Coeffs1, Muon_Coeffs23, &
-      !$OMP             AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive )
+      !$OMP             AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
+      !$OMP             ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
 #elif defined(THORNADO_OACC)
       !$ACC UPDATE DEVICE( CoeffInitialized, nE_G_Coeff, nSpecies_Coeff, nDOFE_Mod, nE_Mod, &
       !$ACC                nFaces_Mod, nX_P_Coeff, nECFine_Mod, nUpperPairs_Mod, &
@@ -380,7 +392,8 @@ CONTAINS
       !$ACC         LeptonDiag_Tmp, Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
       !$ACC         Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, &
       !$ACC         Muon_Coeffs1, Muon_Coeffs23, &
-      !$ACC         AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive )
+      !$ACC         AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
+      !$ACC         ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
 #endif
     ELSE
 #if defined(THORNADO_OMP_OL)
@@ -421,7 +434,8 @@ CONTAINS
       !$OMP               LeptonDiag_Tmp, Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
       !$OMP               Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, &
       !$OMP               Muon_Coeffs1, Muon_Coeffs23, &
-      !$OMP               AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive )
+      !$OMP               AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
+      !$OMP               ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
 #elif defined(THORNADO_OACC)
       !$ACC EXIT DATA DELETE( EnergyCell_Mod, UpperPairE1, UpperPairE3, Energy_G, EnergyMeV_G, EnergyFrac_G, &
       !$ACC                   EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
@@ -435,7 +449,8 @@ CONTAINS
       !$ACC                   LeptonDiag_Tmp, Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
       !$ACC                   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, &
       !$ACC                   Muon_Coeffs1, Muon_Coeffs23, &
-      !$ACC                   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive )
+      !$ACC                   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
+      !$ACC                   ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
 #endif
     END IF
     IF ( ALLOCATED(EnergyCell_Mod) )       DEALLOCATE( EnergyCell_Mod )
@@ -481,6 +496,11 @@ CONTAINS
     IF ( ALLOCATED(NNS_Response) )         DEALLOCATE( NNS_Response )
     IF ( ALLOCATED(NuPair_Swap) )          DEALLOCATE( NuPair_Swap )
     IF ( ALLOCATED(Brem_ChannelActive) )   DEALLOCATE( Brem_ChannelActive )
+    IF ( ALLOCATED(ChargedCellIT) )        DEALLOCATE( ChargedCellIT )
+    IF ( ALLOCATED(ChargedCellIH) )        DEALLOCATE( ChargedCellIH )
+    IF ( ALLOCATED(ChargedCellSwap) )      DEALLOCATE( ChargedCellSwap )
+    IF ( ALLOCATED(ChargedCellW) )         DEALLOCATE( ChargedCellW )
+    IF ( ALLOCATED(ChargedCellActive) )    DEALLOCATE( ChargedCellActive )
     CoeffInitialized     = .FALSE.
     nE_G_Coeff             = 0
     nSpecies_Coeff         = 0
@@ -1188,6 +1208,116 @@ CONTAINS
       END IF
     END IF
   END SUBROUTINE ComputeLeptonicTableKernels_Point
+
+
+  SUBROUTINE PrepareLeptonicTableCells_Point &
+    ( iX, SpectralEnabled, ReuseNonMuon, ReuseMuon, T_MeV, MuE, MuM, Dnu_0, Error )
+    ! Locate bilinear log-T / eta cells for table-backed NES/NMS scattering once
+    ! per spatial point (for subsequent parallel per-(iE1,iE3) pair interpolation)
+    ! and evaluate any enabled mixed-lepton tables (LFE/LFC/IMD).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER,  INTENT(in)  :: iX
+    LOGICAL,  INTENT(in)  :: SpectralEnabled(nCollisionProcesses), ReuseNonMuon, ReuseMuon
+    REAL(DP), INTENT(in)  :: T_MeV, MuE, MuM, Dnu_0(nE_G_Coeff*nSpecies_Coeff)
+    INTEGER,  INTENT(out) :: Error
+
+    REAL(DP)       :: KernelUnitScale, MuMeV
+    INTEGER(INT64) :: ValueFailure
+    INTEGER        :: nE_G, iChannel
+    LOGICAL        :: LeptonEnabled(5), TableEnabled(5), MixedTableEnabled(3), GridOK
+
+    Error                   = 0
+    ChargedCellActive(:,iX) = .FALSE.
+
+    LeptonEnabled(1)   = SpectralEnabled(iProc_NES) .AND. UseGeneralNES_Mod .AND. ( .NOT. ReuseNonMuon )
+    LeptonEnabled(2:5) = SpectralEnabled(iProc_NMS:iProc_IMD) .AND. ( .NOT. ReuseMuon )
+    TableEnabled       = LeptonEnabled .AND. UseLeptonTables_Mod
+    IF ( .NOT. ANY(TableEnabled) ) RETURN
+
+    DO iChannel = 1, 2
+      IF ( .NOT. TableEnabled(iChannel) ) CYCLE
+      MuMeV = MERGE( MuE, MuM, iChannel == 1 ) / MeV
+      CALL LocateChargedLeptonScatteringCell_Point &
+        ( iChannel, T_MeV, MuMeV, &
+          ChargedCellIT(iChannel,iX), ChargedCellIH(iChannel,iX), ChargedCellSwap(iChannel,iX), &
+          ChargedCellW(1,iChannel,iX), ChargedCellW(2,iChannel,iX), &
+          ChargedCellW(3,iChannel,iX), ChargedCellW(4,iChannel,iX), &
+          ChargedCellW(5,iChannel,iX), ChargedCellW(6,iChannel,iX), &
+          ValueFailure )
+      IF ( ValueFailure /= 0_INT64 ) THEN
+        Error = 2
+        RETURN
+      END IF
+      ChargedCellActive(iChannel,iX) = .TRUE.
+    END DO
+
+    MixedTableEnabled = TableEnabled(3:5)
+    IF ( ANY(MixedTableEnabled) ) THEN
+      nE_G            = nE_G_Coeff
+      KernelUnitScale = 1.0_DP / (Centimeter * MeV**3)
+      CALL LookupMixedLeptonKernelGrid &
+        ( nE_G, EnergyMeV_G, T_MeV, MuE / MeV, MuM / MeV, MixedTableEnabled, &
+          Flavor_Tmp(:,:,:,:,iX), GridOK, MagnitudeScale_Option=KernelUnitScale, &
+          Dnu0_Elec_Option=Dnu_0(1:2*nE_G), ReverseKernel_Option=FlavorRev_Tmp(:,:,:,:,iX) )
+      IF ( .NOT. GridOK ) THEN
+        Error = 2
+        RETURN
+      END IF
+    END IF
+  END SUBROUTINE PrepareLeptonicTableCells_Point
+
+
+  SUBROUTINE EvaluateLeptonicTableScat_UpperPair( iX, iPair )
+    ! Interpolate table-backed NES/NMS scattering kernels for one upper-triangle
+    ! energy pair (I <= J) of spatial point iX using cell weights prepared by
+    ! PrepareLeptonicTableCells_Point. Race-free across all (iX, iPair).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    INTEGER, INTENT(in) :: iX, iPair
+
+    REAL(DP) :: KernelUnitScale, PhiPair(4)
+    INTEGER  :: I, J, nSpecies, iChannel, iS, iChiral
+    LOGICAL  :: ChargedChannel
+
+    IF ( .NOT. ( ChargedCellActive(1,iX) .OR. ChargedCellActive(2,iX) ) ) RETURN
+
+    I               = UpperPairE3(iPair)
+    J               = UpperPairE1(iPair)
+    nSpecies        = nSpecies_Coeff
+    KernelUnitScale = 1.0_DP / (Centimeter * MeV**3)
+
+    DO iChannel = 1, 2
+      IF ( .NOT. ChargedCellActive(iChannel,iX) ) CYCLE
+      CALL InterpolateChargedLeptonScatteringTable_Pair &
+        ( iChannel, I, J, 4, &
+          ChargedCellIT(iChannel,iX), ChargedCellIH(iChannel,iX), ChargedCellSwap(iChannel,iX), &
+          ChargedCellW(1,iChannel,iX), ChargedCellW(2,iChannel,iX), &
+          ChargedCellW(3,iChannel,iX), ChargedCellW(4,iChannel,iX), &
+          ChargedCellW(5,iChannel,iX), ChargedCellW(6,iChannel,iX), &
+          KernelUnitScale, PhiPair )
+
+      DO iS = 1, nSpecies
+        ChargedChannel = (iChannel == 1 .AND. iS <= 2) .OR. (iChannel == 2 .AND. iS >= 3 .AND. iS <= 4)
+        IF ( iChannel == 2 ) THEN
+          iChiral = MERGE( iNuE, iNuE_Bar, MOD(iS, 2) == 1 )
+          IF ( ChargedChannel ) iChiral = iS
+        ELSE
+          iChiral = MERGE( 1, 3, ChargedChannel ) + MERGE( 0, 1, MOD(iS, 2) == 1 )
+        END IF
+        LeptonScat_Tmp(I,J,iS,iChannel,iX) = PhiPair(iChiral)
+        IF ( I == J ) THEN
+          LeptonDiag_Tmp(J,iS,iChannel,iX) = PhiPair(iChiral) * OpacityWeights_Mod(J)
+        END IF
+      END DO
+    END DO
+  END SUBROUTINE EvaluateLeptonicTableScat_UpperPair
 
 
   SUBROUTINE ComputeLeptonicDirectKernels_Pair &

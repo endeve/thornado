@@ -83,6 +83,7 @@ MODULE TwoMoment_UtilitiesModule
 
   PUBLIC :: RecoverIncoming_TwoMoment
   PUBLIC :: InitializeIncomingRadiation
+  PUBLIC :: InitializeIncomingRadiation_Node
   PUBLIC :: InitializeComputePrimitive_TwoMoment
   PUBLIC :: FinalizeComputePrimitive_TwoMoment
   PUBLIC :: ComputePrimitive_TwoMoment
@@ -240,6 +241,100 @@ CONTAINS
     ExchangeFromRecovery = .TRUE.
     Error                = 0
   END SUBROUTINE InitializeIncomingRadiation
+
+
+  SUBROUTINE InitializeIncomingRadiation_Node &
+    ( NF_Node, Estimate_Node, Beta, DnuMax, MaxIterations, &
+      DI_In_Node, C2P_Res_Node, Lim_Exch_Node, dNF_Lim_Node, &
+      BinIterations, Error )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Single energy-species node incoming C2P recovery, entry cone limiting, and
+    ! forward-map roundoff residual. Matches InitializeIncomingRadiation per bin.
+    INTEGER,  INTENT(in)  :: MaxIterations
+    REAL(DP), INTENT(in)  :: NF_Node(4), Estimate_Node(4), Beta(3), DnuMax
+    REAL(DP), INTENT(out) :: DI_In_Node(4), C2P_Res_Node(4)
+    REAL(DP), INTENT(out) :: Lim_Exch_Node(4), dNF_Lim_Node(4)
+    INTEGER,  INTENT(out) :: BinIterations, Error
+
+    REAL(DP) :: Forward(4), Exchange(4), ZeroBeta(3), FluxNorm
+    REAL(DP) :: Recovered(4), Projected(4)
+    REAL(DP) :: dNF_Proj(4), dFrame_Proj(4)
+    LOGICAL  :: MovingFrame, InsideCone
+    INTEGER  :: iField, BinError
+
+    DI_In_Node    = Estimate_Node
+    C2P_Res_Node  = Zero
+    Lim_Exch_Node = Zero
+    dNF_Lim_Node  = Zero
+    BinIterations = 0
+    Error         = 1
+    ZeroBeta      = Zero
+
+    IF ( .NOT. ALL( IsFiniteDP( NF_Node ) ) .OR. .NOT. ALL( IsFiniteDP( Estimate_Node ) ) ) RETURN
+    IF ( .NOT. ALL( IsFiniteDP( Beta ) ) .OR. .NOT. IsFiniteDP( DnuMax ) ) RETURN
+    IF ( DnuMax <= Zero .OR. DnuMax > One ) RETURN
+
+    MovingFrame = ( Beta(1) /= Zero .OR. Beta(2) /= Zero .OR. Beta(3) /= Zero )
+    IF ( MovingFrame .AND. Estimate_Node(1) > Zero .AND. NF_Node(1) > Zero ) THEN
+      CALL RecoverIncoming_TwoMoment( NF_Node, Beta, DnuMax, MaxIterations, &
+                                      Recovered, BinIterations, BinError, &
+                                      Estimate_Option = Estimate_Node )
+    ELSE
+      CALL RecoverIncoming_TwoMoment( NF_Node, Beta, DnuMax, MaxIterations, &
+                                      Recovered, BinIterations, BinError )
+    END IF
+    IF ( BinError /= 0 ) THEN
+      Error = BinError
+      RETURN
+    END IF
+
+    FluxNorm   = ComputeFluxNorm_Scalar( Recovered(2:4) )
+    InsideCone = ( Recovered(1) >= Zero .AND. Recovered(1) <= DnuMax .AND. FluxNorm <= Recovered(1) )
+    IF ( InsideCone ) THEN
+      DI_In_Node    = Recovered
+      dNF_Lim_Node  = Zero
+      Lim_Exch_Node = Zero
+    ELSE
+      CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), DnuMax, &
+                                        Projected(1), Projected(2:4) )
+      DI_In_Node = Projected
+      IF ( FluxNorm <= Recovered(1) .AND. Recovered(1) >= Zero ) THEN
+        CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
+                                     Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
+                                     dNF_Proj, Lim_Exch_Node, dFrame_Proj, Error )
+        IF ( Error /= 0 ) RETURN
+        dNF_Lim_Node = dNF_Proj
+      ELSE
+        IF ( MovingFrame ) THEN
+          CALL ComputeMovingMoments( Projected(1), Projected(2:4), Beta, &
+                                     Forward, Exchange, Error )
+          IF ( Error /= 0 ) RETURN
+          dNF_Lim_Node = Forward - NF_Node
+        ELSE
+          dNF_Lim_Node = Projected - NF_Node
+        END IF
+        Lim_Exch_Node = Zero
+      END IF
+    END IF
+
+    IF ( MovingFrame ) THEN
+      CALL ComputeMovingMoments( DI_In_Node(1), DI_In_Node(2:4), Beta, &
+                                 Forward, Exchange, Error )
+      IF ( Error /= 0 ) RETURN
+      DO iField = 1, 4
+        C2P_Res_Node(iField) = Forward(iField) - ( NF_Node(iField) + dNF_Lim_Node(iField) )
+      END DO
+    ELSE
+      DO iField = 1, 4
+        C2P_Res_Node(iField) = DI_In_Node(iField) - ( NF_Node(iField) + dNF_Lim_Node(iField) )
+      END DO
+    END IF
+    Error = 0
+  END SUBROUTINE InitializeIncomingRadiation_Node
 
 
   SUBROUTINE RecoverIncoming_TwoMoment &
@@ -1781,6 +1876,7 @@ CONTAINS
     REAL(DP), PARAMETER :: RtolSq = Rtol * Rtol
 
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iS, iNodeZ, iNodeX, k, Mk, i
+    INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E
     LOGICAL  :: CONVERGED
     REAL(DP) :: N_loc, G1_loc, G2_loc, G3_loc
     REAL(DP) :: V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc
@@ -1790,17 +1886,24 @@ CONTAINS
     REAL(DP) :: UVEC(4), GVEC(4,M), FVEC(4,M), GVECm(4), FVECm(4), Alpha(M)
     REAL(DP) :: ResidualSq, NativeSq
 
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
+
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRESENT( iZ_B0, iZ_E0, CF, PF, GX )
+    !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRESENT( CF, PF, GX )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(4)
 #endif
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
+    DO iZ4 = iZ4_B, iZ4_E
+    DO iZ3 = iZ3_B, iZ3_E
+    DO iZ2 = iZ2_B, iZ2_E
     DO iNodeX = 1, nDOFX
 
       CALL ComputePrimitive_Euler_NonRelativistic &
@@ -1829,6 +1932,7 @@ CONTAINS
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$OMP PRIVATE( iNodeX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
@@ -1837,13 +1941,14 @@ CONTAINS
     !$OMP          ResidualSq, NativeSq )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$ACC PRIVATE( iNodeX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
     !$ACC          Id1, Id2, Id3, k_dd, A_d_1, A_d_2, A_d_3, DET, D_Cand, &
     !$ACC          N_minus_vDotG, UVEC, GVEC, FVEC, GVECm, FVECm, Alpha, &
     !$ACC          ResidualSq, NativeSq ) &
-    !$ACC PRESENT( iZ_B0, iZ_E0, CR, PR, PF, GX )
+    !$ACC PRESENT( CR, PR, PF, GX )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNodeX, k, Mk, i, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
@@ -1854,10 +1959,10 @@ CONTAINS
     !$OMP          ResidualSq, NativeSq )
 #endif
     DO iS  = 1, nSpecies
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iZ4 = iZ4_B, iZ4_E
+    DO iZ3 = iZ3_B, iZ3_E
+    DO iZ2 = iZ2_B, iZ2_E
+    DO iZ1 = iZ1_B, iZ1_E
     DO iNodeZ = 1, nDOFZ
 
       N_loc  = CR(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_N ,iS)
@@ -1995,23 +2100,31 @@ CONTAINS
          iZ_B1(4):iZ_E1(4),1:nAR,1:nSpecies)
 
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iS, iNodeZ, iNodeE, iNodeX
+    INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E
     REAL(DP) :: FF
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$OMP PRIVATE( iNodeZ, FF )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$ACC PRIVATE( iNodeZ, FF ) &
-    !$ACC PRESENT( iZ_B0, iZ_E0, GX, PR, AR )
+    !$ACC PRESENT( GX, PR, AR )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7) PRIVATE( iNodeZ, FF )
 #endif
     DO iS  = 1, nSpecies
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iZ4 = iZ4_B, iZ4_E
+    DO iZ3 = iZ3_B, iZ3_E
+    DO iZ2 = iZ2_B, iZ2_E
+    DO iZ1 = iZ1_B, iZ1_E
     DO iNodeX = 1, nDOFX
     DO iNodeE = 1, nDOFE
 
@@ -2071,6 +2184,8 @@ CONTAINS
          1:nGR,1:nSpecies)
 
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iGR, iS, iNodeZ, iNodeE, iNodeX
+    INTEGER  :: iNodeXS, nNodesXS, iRemNodeXS
+    INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4
     REAL(DP) :: hc3, E_0, E, RMS_Int3, RMS_Int5
     REAL(DP) :: W2(1:nDOFE,iZ_B0(1):iZ_E0(1))
     REAL(DP) :: W3(1:nDOFE,iZ_B0(1):iZ_E0(1))
@@ -2109,37 +2224,60 @@ CONTAINS
     END ASSOCIATE ! dZ1
 
     ! --- Integrate Over Energy ---
+    ! Flatten (iNodeX, iZ2, iZ3, iZ4, iS) into one explicit spatial-node/species loop
+    ! to work around Cray CCE 20 not collapsing COLLAPSE(5) correctly under
+    ! THORNADO_OMP_OL (where it degraded to partitioning only the outer iS loop).
+    iZ1_B    = iZ_B0(1)
+    iZ1_E    = iZ_E0(1)
+    iZ2_B    = iZ_B0(2)
+    iZ3_B    = iZ_B0(3)
+    iZ4_B    = iZ_B0(4)
+    nZ2      = iZ_E0(2) - iZ_B0(2) + 1
+    nZ3      = iZ_E0(3) - iZ_B0(3) + 1
+    nZ4      = iZ_E0(4) - iZ_B0(4) + 1
+    nNodesXS = MAX( 0, nDOFX ) * MAX( 0, nZ2 ) * MAX( 0, nZ3 ) * MAX( 0, nZ4 ) * MAX( 0, nSpecies )
 
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP MAP( to: W2, W3, W3_RMS, W5_RMS ) &
-    !$OMP PRIVATE( iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
+    !$OMP PRIVATE( iNodeX, iZ2, iZ3, iZ4, iS, iRemNodeXS, &
+    !$OMP          iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
     !$OMP          P_d_1, P_d_2, P_d_3, S_uu_11, S_uu_12, S_uu_13, &
-    !$OMP          S_uu_22, S_uu_23, S_uu_33, GR_Loc, W2_Val, W3_Val, PR_D_Val )
+    !$OMP          S_uu_22, S_uu_23, S_uu_33, GR_Loc, W2_Val, W3_Val, PR_D_Val ) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nNodesXS, E_0 )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
+    !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( W2, W3, W3_RMS, W5_RMS ) &
-    !$ACC PRIVATE( iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
+    !$ACC PRIVATE( iNodeX, iZ2, iZ3, iZ4, iS, iRemNodeXS, &
+    !$ACC          iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
     !$ACC          P_d_1, P_d_2, P_d_3, S_uu_11, S_uu_12, S_uu_13, &
     !$ACC          S_uu_22, S_uu_23, S_uu_33, GR_Loc, W2_Val, W3_Val, PR_D_Val ) &
-    !$ACC PRESENT( iZ_B0, iZ_E0, GX, PF, CR, PR, AR, GR )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nNodesXS, E_0 ) &
+    !$ACC PRESENT( GX, PF, CR, PR, AR, GR )
 #elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(5) &
-    !$OMP PRIVATE( iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE( iNodeX, iZ2, iZ3, iZ4, iS, iRemNodeXS, &
+    !$OMP          iZ1, iNodeE, iNodeZ, iGR, E, RMS_Int3, RMS_Int5, &
     !$OMP          P_d_1, P_d_2, P_d_3, S_uu_11, S_uu_12, S_uu_13, &
     !$OMP          S_uu_22, S_uu_23, S_uu_33, GR_Loc, W2_Val, W3_Val, PR_D_Val )
 #endif
-    DO iS  = 1, nSpecies
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iNodeX = 1, nDOFX
+    DO iNodeXS = 1, nNodesXS
+
+      iRemNodeXS = iNodeXS - 1
+      iNodeX     = 1 + MOD( iRemNodeXS, nDOFX )
+      iRemNodeXS = iRemNodeXS / nDOFX
+      iZ2        = iZ2_B + MOD( iRemNodeXS, nZ2 )
+      iRemNodeXS = iRemNodeXS / nZ2
+      iZ3        = iZ3_B + MOD( iRemNodeXS, nZ3 )
+      iRemNodeXS = iRemNodeXS / nZ3
+      iZ4        = iZ4_B + MOD( iRemNodeXS, nZ4 )
+      iS         = 1 + iRemNodeXS / nZ4
 
       GR_Loc   = Zero
       RMS_Int3 = Zero
       RMS_Int5 = Zero
 
-      DO iZ1    = iZ_B0(1), iZ_E0(1)
+      DO iZ1    = iZ1_B, iZ1_E
       DO iNodeE = 1, nDOFE
 
         iNodeZ   = (iNodeX-1) * nDOFE + iNodeE
@@ -2207,10 +2345,6 @@ CONTAINS
         GR(iNodeX,iZ2,iZ3,iZ4,iGR,iS) = GR_Loc(iGR)
       END DO
 
-    END DO
-    END DO
-    END DO
-    END DO
     END DO
 
   END SUBROUTINE ComputeGray_TwoMoment
@@ -3326,22 +3460,27 @@ CONTAINS
     ! --- Velocities ---
 
     REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:) :: V_u_X1, V_d_X1, V_u_K, V_d_K, dV_u_dX1, dV_d_dX1
+    INTEGER :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
 
-    IF(iX_E0(1) .EQ. iX_B0(1))THEN
+    iX1_B = iX_B0(1); iX1_E = iX_E0(1)
+    iX2_B = iX_B0(2); iX2_E = iX_E0(2)
+    iX3_B = iX_B0(3); iX3_E = iX_E0(3)
+
+    IF(iX1_E .EQ. iX1_B)THEN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP MAP( to: iX_B0, iX_E0 )
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC COPYIN( iX_B0, iX_E0 ) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$ACC PRESENT( dV_u_dX1_Out, dV_d_dX1_Out, dGm_dd_dX1_Out )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
-      DO iX3 = iX_B0(3), iX_E0(3)
-      DO iX2 = iX_B0(2), iX_E0(2)
-      DO iX1 = iX_B0(1), iX_E0(1)
+      DO iX3 = iX3_B, iX3_E
+      DO iX2 = iX2_B, iX2_E
+      DO iX1 = iX1_B, iX1_E
       DO i = 1, 3
       DO iNodeX = 1, nDOFX
 
@@ -3847,22 +3986,27 @@ CONTAINS
     ! --- Velocities ---
 
     REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:) :: V_u_X2, V_d_X2, V_u_K, V_d_K, dV_u_dX2, dV_d_dX2
+    INTEGER :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
 
-    IF(iX_E0(2) .EQ. iX_B0(2))THEN
+    iX1_B = iX_B0(1); iX1_E = iX_E0(1)
+    iX2_B = iX_B0(2); iX2_E = iX_E0(2)
+    iX3_B = iX_B0(3); iX3_E = iX_E0(3)
+
+    IF(iX2_E .EQ. iX2_B)THEN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP MAP( to: iX_B0, iX_E0 )
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC COPYIN( iX_B0, iX_E0 ) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$ACC PRESENT( dV_u_dX2_Out, dV_d_dX2_Out, dGm_dd_dX2_Out )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
-      DO iX3 = iX_B0(3), iX_E0(3)
-      DO iX2 = iX_B0(2), iX_E0(2)
-      DO iX1 = iX_B0(1), iX_E0(1)
+      DO iX3 = iX3_B, iX3_E
+      DO iX2 = iX2_B, iX2_E
+      DO iX1 = iX1_B, iX1_E
       DO i = 1, 3
       DO iNodeX = 1, nDOFX
 
@@ -4369,22 +4513,27 @@ CONTAINS
     ! --- Velocities ---
 
     REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:) :: V_u_X3, V_d_X3, V_u_K, V_d_K, dV_u_dX3, dV_d_dX3
+    INTEGER :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
 
-    IF(iX_E0(3) .EQ. iX_B0(3))THEN
+    iX1_B = iX_B0(1); iX1_E = iX_E0(1)
+    iX2_B = iX_B0(2); iX2_E = iX_E0(2)
+    iX3_B = iX_B0(3); iX3_E = iX_E0(3)
+
+    IF(iX3_E .EQ. iX3_B)THEN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP MAP( to: iX_B0, iX_E0 )
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC COPYIN( iX_B0, iX_E0 ) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$ACC PRESENT( dV_u_dX3_Out, dV_d_dX3_Out, dGm_dd_dX3_Out )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
-      DO iX3 = iX_B0(3), iX_E0(3)
-      DO iX2 = iX_B0(2), iX_E0(2)
-      DO iX1 = iX_B0(1), iX_E0(1)
+      DO iX3 = iX3_B, iX3_E
+      DO iX2 = iX2_B, iX2_E
+      DO iX1 = iX1_B, iX1_E
       DO i = 1, 3
       DO iNodeX = 1, nDOFX
 

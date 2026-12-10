@@ -3335,7 +3335,7 @@ CONTAINS
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
     INTEGER(INT64) :: BytesPerPoint, CurTick
     INTEGER, ALLOCATABLE :: ActiveGlobalMask(:), PendingGlobalPoints(:), ChunkGlobal(:)
-    INTEGER  :: nPending, iChunkStart, nChunk, iIter, nStillActive
+    INTEGER  :: nPending, iChunkStart, nChunk, nChunkNodes, iChunkNode, iIter, nStillActive
 #endif
     REAL(DP) :: Loc_dt, Loc_DnuMax, Loc_Rtol, Loc_SrcTol, Loc_TMin, Loc_TMax, Loc_YpMin, Loc_YpMax, Loc_VMax
     LOGICAL  :: Loc_BoundMuon, Loc_CollectChecks, Loc_IncProc(9)
@@ -3615,23 +3615,24 @@ CONTAINS
       nChunk = MIN( nX_P, nPending - iChunkStart + 1 )
       ChunkGlobal(1:nChunk) = PendingGlobalPoints(iChunkStart : iChunkStart + nChunk - 1)
 
-      ! --- Pack chunk 1:nChunk onto device scratch ---
+      ! --- Pack chunk 1:nChunk onto device scratch (point scalars + 1D node moments) ---
+      nChunkNodes = nChunk * nES
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET UPDATE TO( ChunkGlobal(1:nChunk) )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
       !$OMP FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
       !$OMP               Loc_BoundMuon, Loc_dt ) &
-      !$OMP PRIVATE( iN_X, iN_E, iS, iES, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
+      !$OMP PRIVATE( iN_X, iN_E, iS, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
       !$OMP          BoundMuonPt, HasFlux, V_In )
 #elif defined(THORNADO_OACC)
       !$ACC UPDATE DEVICE( ChunkGlobal(1:nChunk) )
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
       !$ACC               Loc_BoundMuon, Loc_dt ) &
-      !$ACC PRIVATE( iN_X, iN_E, iS, iES, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
+      !$ACC PRIVATE( iN_X, iN_E, iS, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
       !$ACC          BoundMuonPt, HasFlux, V_In ) &
       !$ACC PRESENT( ChunkGlobal, Opacity_Mask, MatterSource_Mask, D, T, Ye, Ym, E, &
-      !$ACC          V1, V2, V3, G1, G2, G3, Dnu, I1, I2, I3, Nnu, F1, F2, F3, W2_S, W3_S, &
+      !$ACC          V1, V2, V3, G1, G2, G3, F1, F2, F3, &
       !$ACC          FailInt, FailReal, FailedFlag )
 #endif
       DO iX = 1, nChunk
@@ -3702,17 +3703,35 @@ CONTAINS
         CALL SetBalancedPointInput &
           ( iX, .TRUE., D(iN_X), T(iN_X), Ye(iN_X), Ym(iN_X), E(iN_X), V_In, &
             ActiveMatter, Enabled, EmAbECIso, BoundMuonPt )
+      END DO
 
-        DO iS = 1, Loc_nSpecies
-          DO iN_E = 1, Loc_nE_G
-            iES = ( iS - 1 ) * Loc_nE_G + iN_E
-            CALL SetBalancedNodeMoments &
-              ( iX, iES, &
-                Nnu(iN_E,iS,iN_X), F1(iN_E,iS,iN_X)/Roots(1), F2(iN_E,iS,iN_X)/Roots(2), F3(iN_E,iS,iN_X)/Roots(3), &
-                Zero, Zero, Zero, Zero, &
-                AtomicMassUnit * W2_S(iN_E) / D(iN_X), W3_S(iN_E) / D(iN_X) )
-          END DO
-        END DO
+      ! Explicit 1D loop over (iX, iES) to work around Cray CCE 20 not collapsing
+      ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP FIRSTPRIVATE( nChunkNodes, nES, Loc_nE_G ) &
+      !$OMP PRIVATE( iX, iES, iS, iN_E, iN_X, Roots )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC FIRSTPRIVATE( nChunkNodes, nES, Loc_nE_G ) &
+      !$ACC PRIVATE( iX, iES, iS, iN_E, iN_X, Roots ) &
+      !$ACC PRESENT( ChunkGlobal, FailedFlag, D, G1, G2, G3, Nnu, F1, F2, F3, W2_S, W3_S )
+#endif
+      DO iChunkNode = 1, nChunkNodes
+        iX   = ( iChunkNode - 1 ) / nES + 1
+        iES  = iChunkNode - ( iX - 1 ) * nES
+        iN_X = ChunkGlobal(iX)
+        IF ( FailedFlag(iN_X) /= 0 ) CYCLE
+        iS       = ( iES - 1 ) / Loc_nE_G + 1
+        iN_E     = iES - ( iS - 1 ) * Loc_nE_G
+        Roots(1) = SQRT( G1(iN_X) )
+        Roots(2) = SQRT( G2(iN_X) )
+        Roots(3) = SQRT( G3(iN_X) )
+        CALL SetBalancedNodeMoments &
+          ( iX, iES, &
+            Nnu(iN_E,iS,iN_X), F1(iN_E,iS,iN_X)/Roots(1), F2(iN_E,iS,iN_X)/Roots(2), F3(iN_E,iS,iN_X)/Roots(3), &
+            Zero, Zero, Zero, Zero, &
+            AtomicMassUnit * W2_S(iN_E) / D(iN_X), W3_S(iN_E) / D(iN_X) )
       END DO
 
       ! --- Initialize chunk 1:nChunk and iterate on device with zero array transfers ---
@@ -3739,30 +3758,25 @@ CONTAINS
       CALL BalancedBatch_FinalizeAll( nChunk, .FALSE. )
 
       ! --- Unpack finished chunk 1:nChunk back to global Thornado arrays ---
-      ! Keep accepted unpack lean (~25 private scalars/small vectors) to avoid
-      ! gfx90a VGPR spill; copy failure diagnostics in a separate cold-path loop.
+      ! Keep accepted unpack lean (~20 private scalars/small vectors) to avoid
+      ! gfx90a VGPR spill; unpack node moments in a separate 1D SPMD kernel and
+      ! copy failure diagnostics in a separate cold-path loop.
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_dt ) &
-      !$OMP PRIVATE( iN_X, iN_E, iS, iES, &
-      !$OMP          Roots, EmAbECIso, Accepted, StatusCode, iRow, &
+      !$OMP FIRSTPRIVATE( nChunk, Loc_nSpecies, Loc_dt ) &
+      !$OMP PRIVATE( iN_X, Roots, Accepted, StatusCode, iRow, &
       !$OMP          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, dMatter, &
-      !$OMP          dLim_Moments, FirstResLoc, FinalResLoc, &
-      !$OMP          Dnu_Out, Inu_Out, dDnu_Eq_Out, dNF_Tot, NF_In, ChiVal )
+      !$OMP          dLim_Moments, FirstResLoc, FinalResLoc )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_dt ) &
-      !$ACC PRIVATE( iN_X, iN_E, iS, iES, &
-      !$ACC          Roots, EmAbECIso, Accepted, StatusCode, iRow, &
+      !$ACC FIRSTPRIVATE( nChunk, Loc_nSpecies, Loc_dt ) &
+      !$ACC PRIVATE( iN_X, Roots, Accepted, StatusCode, iRow, &
       !$ACC          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, dMatter, &
-      !$ACC          dLim_Moments, FirstResLoc, FinalResLoc, &
-      !$ACC          Dnu_Out, Inu_Out, dDnu_Eq_Out, dNF_Tot, NF_In, ChiVal ) &
-      !$ACC PRESENT( ChunkGlobal, Opacity_Mask, D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
-      !$ACC          Dnu, I1, I2, I3, Nnu, F1, F2, F3, &
+      !$ACC          dLim_Moments, FirstResLoc, FinalResLoc ) &
+      !$ACC PRESENT( ChunkGlobal, D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$ACC          IterInner, IterOuter, FinalInner, FinalOuter, &
       !$ACC          FirstResidual, FinalResidual, ClipRate, FlavorCheck, &
-      !$ACC          CollisionRadiationIncrement, CollisionFluidIncrement, AcceptedEmAbRate, &
-      !$ACC          FailedFlag )
+      !$ACC          CollisionFluidIncrement, FailedFlag )
 #endif
       DO iX = 1, nChunk
         iN_X = ChunkGlobal(iX)
@@ -3781,10 +3795,6 @@ CONTAINS
         Roots(1)     = SQRT( G1(iN_X) )
         Roots(2)     = SQRT( G2(iN_X) )
         Roots(3)     = SQRT( G3(iN_X) )
-        EmAbECIso(1) = Opacity_Mask(iOp_EmAb_Electron,iN_X)
-        EmAbECIso(2) = Opacity_Mask(iOp_EmAb_Muon,iN_X)
-        EmAbECIso(3) = .FALSE.
-        EmAbECIso(4) = .FALSE.
 
         ClipRate(iQ_Le,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(1) / Loc_dt
         ClipRate(iQ_Lm,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(2) / Loc_dt
@@ -3817,25 +3827,48 @@ CONTAINS
         IterOuter(iN_X)  = 1
         FinalInner(iN_X) = iRow
         FinalOuter(iN_X) = 1
+      END DO
 
-        DO iS = 1, Loc_nSpecies
-          DO iN_E = 1, Loc_nE_G
-            iES = ( iS - 1 ) * Loc_nE_G + iN_E
-            CALL GetBalancedNodeMoments( iX, iES, Dnu_Out, Inu_Out, dDnu_Eq_Out, dNF_Tot, NF_In )
-            ChiVal = GetAcceptedEmAbChi( iX, iN_E, iS, EmAbECIso(1), EmAbECIso(2) )
-            AcceptedEmAbRate(iN_E,iS,iN_X)                = -ChiVal * dDnu_Eq_Out
-            Dnu(iN_E,iS,iN_X)                             = Dnu_Out
-            I1(iN_E,iS,iN_X)                              = Inu_Out(1) / Roots(1)
-            I2(iN_E,iS,iN_X)                              = Inu_Out(2) / Roots(2)
-            I3(iN_E,iS,iN_X)                              = Inu_Out(3) / Roots(3)
-            CollisionRadiationIncrement(iN_E,iS,iN_X,1)   = dNF_Tot(1)
-            CollisionRadiationIncrement(iN_E,iS,iN_X,2:4) = Roots * dNF_Tot(2:4)
-            Nnu(iN_E,iS,iN_X) = NF_In(1) + dNF_Tot(1)
-            F1(iN_E,iS,iN_X)  = Roots(1) * ( NF_In(2) + dNF_Tot(2) )
-            F2(iN_E,iS,iN_X)  = Roots(2) * ( NF_In(3) + dNF_Tot(3) )
-            F3(iN_E,iS,iN_X)  = Roots(3) * ( NF_In(4) + dNF_Tot(4) )
-          END DO
-        END DO
+      ! Explicit 1D loop over (iX, iES) to work around Cray CCE 20 not collapsing
+      ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP FIRSTPRIVATE( nChunkNodes, nES, Loc_nE_G ) &
+      !$OMP PRIVATE( iX, iES, iS, iN_E, iN_X, Roots, EmAbECIso, &
+      !$OMP          Dnu_Out, Inu_Out, dDnu_Eq_Out, dNF_Tot, NF_In, ChiVal )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC FIRSTPRIVATE( nChunkNodes, nES, Loc_nE_G ) &
+      !$ACC PRIVATE( iX, iES, iS, iN_E, iN_X, Roots, EmAbECIso, &
+      !$ACC          Dnu_Out, Inu_Out, dDnu_Eq_Out, dNF_Tot, NF_In, ChiVal ) &
+      !$ACC PRESENT( ChunkGlobal, Opacity_Mask, G1, G2, G3, Dnu, I1, I2, I3, Nnu, F1, F2, F3, &
+      !$ACC          CollisionRadiationIncrement, AcceptedEmAbRate, FailedFlag )
+#endif
+      DO iChunkNode = 1, nChunkNodes
+        iX   = ( iChunkNode - 1 ) / nES + 1
+        iES  = iChunkNode - ( iX - 1 ) * nES
+        iN_X = ChunkGlobal(iX)
+        IF ( FailedFlag(iN_X) /= 0 ) CYCLE
+        iS           = ( iES - 1 ) / Loc_nE_G + 1
+        iN_E         = iES - ( iS - 1 ) * Loc_nE_G
+        Roots(1)     = SQRT( G1(iN_X) )
+        Roots(2)     = SQRT( G2(iN_X) )
+        Roots(3)     = SQRT( G3(iN_X) )
+        EmAbECIso(1) = Opacity_Mask(iOp_EmAb_Electron,iN_X)
+        EmAbECIso(2) = Opacity_Mask(iOp_EmAb_Muon,iN_X)
+        CALL GetBalancedNodeMoments( iX, iES, Dnu_Out, Inu_Out, dDnu_Eq_Out, dNF_Tot, NF_In )
+        ChiVal = GetAcceptedEmAbChi( iX, iN_E, iS, EmAbECIso(1), EmAbECIso(2) )
+        AcceptedEmAbRate(iN_E,iS,iN_X)                = -ChiVal * dDnu_Eq_Out
+        Dnu(iN_E,iS,iN_X)                             = Dnu_Out
+        I1(iN_E,iS,iN_X)                              = Inu_Out(1) / Roots(1)
+        I2(iN_E,iS,iN_X)                              = Inu_Out(2) / Roots(2)
+        I3(iN_E,iS,iN_X)                              = Inu_Out(3) / Roots(3)
+        CollisionRadiationIncrement(iN_E,iS,iN_X,1)   = dNF_Tot(1)
+        CollisionRadiationIncrement(iN_E,iS,iN_X,2:4) = Roots * dNF_Tot(2:4)
+        Nnu(iN_E,iS,iN_X) = NF_In(1) + dNF_Tot(1)
+        F1(iN_E,iS,iN_X)  = Roots(1) * ( NF_In(2) + dNF_Tot(2) )
+        F2(iN_E,iS,iN_X)  = Roots(2) * ( NF_In(3) + dNF_Tot(3) )
+        F3(iN_E,iS,iN_X)  = Roots(3) * ( NF_In(4) + dNF_Tot(4) )
       END DO
 
       ! Cold-path failure-diagnostic copy: only populates FailInt/FailReal for

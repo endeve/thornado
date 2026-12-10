@@ -309,6 +309,8 @@ CONTAINS
     LOGICAL  :: NegativeStates
     LOGICAL  :: DoStep_3
     INTEGER  :: iX1, iX2, iX3, iCF, iP, iNodeX
+    INTEGER  :: iElementX, nElementsX, iRemX
+    INTEGER  :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nX1, nX2, nX3
     INTEGER  :: ITERATION
     REAL(DP) :: Min_D_K, Max_D_K, Min_Ne_K, Min_Nm_K
     REAL(DP) :: Min_Ye_K, Max_Ye_K, Min_Ym_K, Max_Ym_K, Min_E_K
@@ -369,13 +371,19 @@ CONTAINS
 
     CALL TimersStart_Euler( Timer_Euler_PositivityLimiter )
 
-    nX_G = PRODUCT( iX_E0 - iX_B0 + 1 )
+    iX1_B = iX_B0(1); iX1_E = iX_E0(1)
+    iX2_B = iX_B0(2); iX2_E = iX_E0(2)
+    iX3_B = iX_B0(3); iX3_E = iX_E0(3)
+    nX1   = iX1_E - iX1_B + 1
+    nX2   = iX2_E - iX2_B + 1
+    nX3   = iX3_E - iX3_B + 1
+    nX_G  = nX1 * nX2 * nX3
 
     CALL TimersStart_Euler( Timer_Euler_PL_CopyIn )
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to:    iX_B0, iX_E0, G, U ) &
+    !$OMP MAP( to:    G, U ) &
     !$OMP MAP( alloc: G_Q_h_d_1, G_Q_h_d_2, G_Q_h_d_3, G_Q_SqrtGm,  &
     !$OMP             G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33,     &
     !$OMP             U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm, &
@@ -385,7 +393,7 @@ CONTAINS
     !$OMP             Eps_K, Min_Eps_K, Ye_K, Ym_K )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
-    !$ACC COPYIN( iX_B0, iX_E0, G, U ) &
+    !$ACC COPYIN( G, U ) &
     !$ACC CREATE( G_Q_h_d_1, G_Q_h_d_2, G_Q_h_d_3, G_Q_SqrtGm,  &
     !$ACC         G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33,     &
     !$ACC         U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm, &
@@ -402,17 +410,19 @@ CONTAINS
     CALL TimersStart_Euler( Timer_Euler_PL_Permute )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRESENT( iX_B0, iX_E0, G, &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
+    !$ACC PRESENT( G, &
     !$ACC          G_Q_h_d_1, G_Q_h_d_2, G_Q_h_d_3, G_Q_SqrtGm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(4)
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
 
       DO iNodeX = 1, nDOFX
 
@@ -444,17 +454,18 @@ CONTAINS
     CALL TimersStart_Euler( Timer_Euler_PL_Permute )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRESENT( iX_B0, iX_E0, &
-    !$ACC          G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
+    !$ACC PRESENT( G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33 )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(4)
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
 
       DO iP = 1, nPT
 
@@ -478,17 +489,19 @@ CONTAINS
     CALL TimersStart_Euler( Timer_Euler_PL_Permute )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRESENT( iX_B0, iX_E0, U, &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
+    !$ACC PRESENT( U, &
     !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(4)
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
 
       DO iNodeX = 1, nDOFX
 
@@ -542,20 +555,22 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$OMP PRIVATE( Ye, Ym, iNodeX )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$ACC PRIVATE( Ye, Ym, iNodeX ) &
-    !$ACC PRESENT( iX_B0, iX_E0, U_K_D, U_Q_D, U_P_D, &
+    !$ACC PRESENT( U_K_D, U_Q_D, U_P_D, &
     !$ACC          U_K_Ne, U_Q_Ne, U_P_Ne, &
     !$ACC          U_K_Nm, U_Q_Nm, U_P_Nm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(3) &
     !$OMP PRIVATE( Ye, Ym, iNodeX )
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
 
       IF( ( U_K_D(iX1,iX2,iX3) < PL_Min_D .OR. U_K_D(iX1,iX2,iX3) > PL_Max_D ) &
          .AND. QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) )THEN
@@ -621,13 +636,15 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$OMP PRIVATE( iP, iNodeX, Min_D_K, Max_D_K, Min_Ne_K, Min_Nm_K, Min_Np_K, U_P_Np, U_K_Np, &
     !$OMP          Theta_1 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$ACC PRIVATE( iP, iNodeX, Min_D_K, Max_D_K, Min_Ne_K, Min_Nm_K, Min_Np_K, U_P_Np, U_K_Np, &
     !$ACC          Theta_1 ) &
-    !$ACC PRESENT( iX_B0, iX_E0, U_K_D, U_Q_D, U_P_D, &
+    !$ACC PRESENT( U_K_D, U_Q_D, U_P_D, &
     !$ACC          U_K_Ne, U_Q_Ne, U_P_Ne, &
     !$ACC          U_K_Nm, U_Q_Nm, U_P_Nm )
 #elif defined( THORNADO_OMP    )
@@ -635,9 +652,9 @@ CONTAINS
     !$OMP PRIVATE( iP, iNodeX, Min_D_K, Max_D_K, Min_Ne_K, Min_Nm_K, Min_Np_K, U_P_Np, U_K_Np, &
     !$OMP          Theta_1 )
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
 
       Min_D_K  = PL_Max_D
       Max_D_K  = PL_Min_D
@@ -709,17 +726,19 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$OMP PRIVATE( Min_Ye_K, Max_Ye_K, Ye, &
     !$OMP          Min_Ym_K, Max_Ym_K, Ym, &
     !$OMP          Min_Yp_K, Max_Yp_K, Yp, U_P_Np, &
     !$OMP          Alpha, Max_D_K, Theta_2 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$ACC PRIVATE( Min_Ye_K, Max_Ye_K, Ye, &
     !$ACC          Min_Ym_K, Max_Ym_K, Ym, &
     !$ACC          Min_Yp_K, Max_Yp_K, Yp, U_P_Np, &
     !$ACC          Alpha, Max_D_K, Theta_2 ) &
-    !$ACC PRESENT( iX_B0, iX_E0, U_K_D, U_Q_D, U_P_D, &
+    !$ACC PRESENT( U_K_D, U_Q_D, U_P_D, &
     !$ACC          U_K_Ne, U_Q_Ne, U_P_Ne, &
     !$ACC          U_K_Nm, U_Q_Nm, U_P_Nm )
 #elif defined( THORNADO_OMP    )
@@ -729,9 +748,9 @@ CONTAINS
     !$OMP          Min_Yp_K, Max_Yp_K, Yp, U_P_Np, &
     !$OMP          Alpha, Max_D_K, Theta_2 )
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
 
       Min_Ye_K = PL_Max_Y
       Max_Ye_K = PL_Min_Y
@@ -810,26 +829,42 @@ CONTAINS
 
     CALL TimersStart_Euler( Timer_Euler_PL_LimitCells )
 
+    ! Flatten (iX1, iX2, iX3) into one explicit spatial-element loop to work around
+    ! Cray CCE 20 failing to collapse nested loops properly under THORNADO_OMP_OL
+    ! (where COLLAPSE(3) degraded to running only the outermost iX3 loop on 1 thread).
+    iX1_B      = iX_B0(1)
+    iX2_B      = iX_B0(2)
+    iX3_B      = iX_B0(3)
+    nX1        = iX_E0(1) - iX_B0(1) + 1
+    nX2        = iX_E0(2) - iX_B0(2) + 1
+    nX3        = iX_E0(3) - iX_B0(3) + 1
+    nElementsX = MAX( 0, nX1 ) * MAX( 0, nX2 ) * MAX( 0, nX3 )
+
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
-    !$OMP PRIVATE( iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 ) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX2_B, iX3_B, nX1, nX2, nElementsX )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 ) &
-    !$ACC PRESENT( iX_B0, iX_E0, &
-    !$ACC          U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm, &
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 ) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX2_B, iX3_B, nX1, nX2, nElementsX ) &
+    !$ACC PRESENT( U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm, &
     !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm, &
     !$ACC          U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm, &
     !$ACC          G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33, &
     !$ACC          Eps_P, Min_Eps_P, Ye_P, Ym_P, &
     !$ACC          Eps_K, Min_Eps_K, Ye_K, Ym_K )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 )
+    !$OMP PARALLEL DO &
+    !$OMP PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 )
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iElementX = 1, nElementsX
+
+      iRemX = iElementX - 1
+      iX1   = iX1_B + MOD( iRemX, nX1 )
+      iRemX = iRemX / nX1
+      iX2   = iX2_B + MOD( iRemX, nX2 )
+      iX3   = iX3_B + iRemX / nX2
 
       IF ( .NOT. QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) ) CYCLE
 
@@ -982,8 +1017,6 @@ CONTAINS
       END IF
 
     END DO
-    END DO
-    END DO
 
     CALL TimersStop_Euler( Timer_Euler_PL_LimitCells )
 
@@ -992,17 +1025,19 @@ CONTAINS
     CALL TimersStart_Euler( Timer_Euler_PL_Permute )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRESENT( iX_B0, iX_E0, U, &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
+    !$ACC PRESENT( U, &
     !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(4)
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
 
       DO iNodeX = 1, nDOFX
 
@@ -1029,7 +1064,7 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( from: U ) &
-    !$OMP MAP( release: iX_B0, iX_E0, G, &
+    !$OMP MAP( release: G, &
     !$OMP               G_Q_h_d_1, G_Q_h_d_2, G_Q_h_d_3, G_Q_SqrtGm,   &
     !$OMP               G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33,      &
     !$OMP               U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm,  &
@@ -1040,7 +1075,7 @@ CONTAINS
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
     !$ACC COPYOUT( U ) &
-    !$ACC DELETE( iX_B0, iX_E0, G, &
+    !$ACC DELETE( G, &
     !$ACC         G_Q_h_d_1, G_Q_h_d_2, G_Q_h_d_3, G_Q_SqrtGm,   &
     !$ACC         G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33,      &
     !$ACC         U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm,  &
@@ -1126,22 +1161,29 @@ CONTAINS
           iX_B0(3):iX_E0(3))
 
     INTEGER  :: iX1, iX2, iX3, iNodeX
+    INTEGER  :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
     REAL(DP) :: SUM1, SUM2
+
+    iX1_B = iX_B0(1); iX1_E = iX_E0(1)
+    iX2_B = iX_B0(2); iX2_E = iX_E0(2)
+    iX3_B = iX_B0(3); iX3_E = iX_E0(3)
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$OMP PRIVATE( SUM1, SUM2 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
     !$ACC PRIVATE( SUM1, SUM2 ) &
-    !$ACC PRESENT( U_K, WeightsX_Q, SqrtGm_Q, U_Q, iX_B0, iX_E0 )
+    !$ACC PRESENT( U_K, WeightsX_Q, SqrtGm_Q, U_Q )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(3) &
     !$OMP PRIVATE( SUM1, SUM2 )
 #endif
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = iX_B0(1), iX_E0(1)
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
 
       SUM1 = Zero
       SUM2 = Zero
@@ -1260,6 +1302,8 @@ CONTAINS
     ITERATION = 0
     CONVERGED = .FALSE.
     DO WHILE( .NOT. CONVERGED )
+
+      ITERATION = ITERATION + 1
 
       dx = Half * dx
       x_c = x_a + dx
