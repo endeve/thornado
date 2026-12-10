@@ -40,7 +40,7 @@ MODULE EquationOfStateModule_TABLE
     LogInterpolateSingleVariable_3D_Custom_Point, &
     LogInterpolateDifferentiateSingleVariable_3D_Custom_Point
   USE wlLeptonEOSTableModule, ONLY: &
-    HelmTableType, MuonHelmGeneratorConstants
+    HelmTableType, MuonHelmGeneratorConstants, DeallocateHelmholtzTable
   USE wlLeptonPhotonGasEOS, ONLY: &
     LeptonGasType, PhotonGasType, &
     LeptonGasEOS,  PhotonGasEOS , &
@@ -109,8 +109,8 @@ MODULE EquationOfStateModule_TABLE
 #ifdef MICROPHYSICS_WEAKLIB
   LOGICAL :: UsingExternalEOS
   TYPE(EquationOfStateCompOSETableType), POINTER :: EOS
-  TYPE(HelmTableType), POINTER :: EOS_HelmTableElectrons
-  TYPE(HelmTableType), POINTER :: EOS_HelmTableMuons
+  TYPE(HelmTableType) :: EOS_HelmTableElectrons
+  TYPE(HelmTableType) :: EOS_HelmTableMuons
 #endif
   REAL(DP), PUBLIC :: Eos_MinD
   ! Retained for input compatibility.  The full-LTE muon EOS is no longer
@@ -420,8 +420,6 @@ CONTAINS
     IF( .NOT. PRESENT( External_EOS ) ) THEN
 
        ALLOCATE( EOS )
-       ALLOCATE( EOS_HelmTableElectrons)
-       ALLOCATE( EOS_HelmTableMuons )
        UsingExternalEOS = .FALSE.
 
        CALL InitializeHDF( )
@@ -443,8 +441,8 @@ CONTAINS
     ELSE
 
        EOS => External_EOS
-       EOS_HelmTableElectrons => External_Helm
-       EOS_HelmTableMuons => External_Muon
+       EOS_HelmTableElectrons = External_Helm
+       EOS_HelmTableMuons     = External_Muon
        UsingExternalEOS = .TRUE.
 
     END IF
@@ -691,7 +689,6 @@ CONTAINS
     !$OMP   EOS_P_T, EOS_S_T, EOS_E_T, EOS_Mp_T, EOS_Mn_T, Xp_T, Xn_T, Xa_T, &
     !$OMP   Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
     !$OMP   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
-    !$OMP TARGET ENTER DATA MAP( to: EOS_HelmTableElectrons, EOS_HelmTableMuons )
     !$OMP TARGET ENTER DATA MAP( always, to: &
     !$OMP   EOS_HelmTableElectrons % t, EOS_HelmTableElectrons % d, &
     !$OMP   EOS_HelmTableElectrons % f, EOS_HelmTableElectrons % fd, &
@@ -766,7 +763,7 @@ CONTAINS
     !$ACC   EOS_P_T, EOS_S_T, EOS_E_T, EOS_Mp_T, EOS_Mn_T, Xp_T, Xn_T, Xa_T, &
     !$ACC   Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
     !$ACC   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
-    !$ACC ENTER DATA COPYIN( EOS_HelmTableElectrons, EOS_HelmTableMuons )
+    !$ACC UPDATE DEVICE( EOS_HelmTableElectrons, EOS_HelmTableMuons )
     !$ACC ENTER DATA COPYIN( &
     !$ACC   EOS_HelmTableElectrons % t, EOS_HelmTableElectrons % d, &
     !$ACC   EOS_HelmTableElectrons % f, EOS_HelmTableElectrons % fd, &
@@ -875,7 +872,6 @@ CONTAINS
     !$OMP   EOS_HelmTableMuons % PairD2LogA0dT2, &
     !$OMP   EOS_HelmTableMuons % PairDLogA0dT, &
     !$OMP   EOS_HelmTableMuons % FreeEnergyDeparture )
-    !$OMP TARGET EXIT DATA MAP( release: EOS_HelmTableElectrons, EOS_HelmTableMuons )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA DELETE( &
     !$ACC   EOS_HelmTableElectrons % t, EOS_HelmTableElectrons % d, &
@@ -920,7 +916,6 @@ CONTAINS
     !$ACC   EOS_HelmTableMuons % PairD2LogA0dT2, &
     !$ACC   EOS_HelmTableMuons % PairDLogA0dT, &
     !$ACC   EOS_HelmTableMuons % FreeEnergyDeparture )
-    !$ACC EXIT DATA DELETE( EOS_HelmTableElectrons, EOS_HelmTableMuons )
 #endif
 
     DEALLOCATE( EOS_D_T, EOS_T_T, EOS_Yp_T )
@@ -941,9 +936,11 @@ CONTAINS
     DEALLOCATE( Sep_T )
     DEALLOCATE( Sen_T )
 
+    IF ( ALLOCATED( EOS_HelmTableMuons % t ) ) &
+      CALL DeallocateHelmholtzTable( EOS_HelmTableMuons )
+    IF ( ALLOCATED( EOS_HelmTableElectrons % t ) ) &
+      CALL DeallocateHelmholtzTable( EOS_HelmTableElectrons )
     IF ( .NOT. UsingExternalEOS ) THEN
-      IF (ASSOCIATED(EOS_HelmTableMuons))      DEALLOCATE( EOS_HelmTableMuons )
-      IF (ASSOCIATED(EOS_HelmTableElectrons)) DEALLOCATE( EOS_HelmTableElectrons )
       IF (ASSOCIATED(EOS))            DEALLOCATE( EOS )
     END IF
 
