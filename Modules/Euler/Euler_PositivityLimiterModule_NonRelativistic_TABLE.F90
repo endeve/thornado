@@ -82,17 +82,17 @@ MODULE Euler_PositivityLimiterModule_NonRelativistic_TABLE
   INTEGER               :: nX_G
   INTEGER               :: nPP(nPS)
   INTEGER               :: nPT
-  REAL(DP)              :: Min_D, Max_D, Min_T, Max_T, Min_Y, Max_Y, Min_N, Max_N
+  REAL(DP)              :: PL_Min_D, PL_Max_D, PL_Min_T, PL_Max_T, PL_Min_Y, PL_Max_Y, Min_N, Max_N
   REAL(DP), ALLOCATABLE :: InterpMat(:,:)
   REAL(DP), ALLOCATABLE :: U_PP(:,:)
 
 #if   defined( THORNADO_OMP_OL )
-  !$OMP DECLARE TARGET( Min_D, Max_D, Min_T, Max_T, &
-  !$OMP                 Min_Y, Max_Y, Min_N, Max_N, &
+  !$OMP DECLARE TARGET( PL_Min_D, PL_Max_D, PL_Min_T, PL_Max_T, &
+  !$OMP                 PL_Min_Y, PL_Max_Y, Min_N, Max_N, &
   !$OMP                 nPT )
 #elif defined( THORNADO_OACC   )
-  !$ACC DECLARE CREATE( Min_D, Max_D, Min_T, Max_T, &
-  !$ACC                 Min_Y, Max_Y, Min_N, Max_N, &
+  !$ACC DECLARE CREATE( PL_Min_D, PL_Max_D, PL_Min_T, PL_Max_T, &
+  !$ACC                 PL_Min_Y, PL_Max_Y, Min_N, Max_N, &
   !$ACC                 nPT )
 #endif
 
@@ -127,43 +127,43 @@ CONTAINS
     END IF
 
     IF( PRESENT( Min_1_Option ) )THEN
-      Min_D = Min_1_Option
+      PL_Min_D = Min_1_Option
     ELSE
-      Min_D = - HUGE( One )
+      PL_Min_D = - HUGE( One )
     END IF
 
     IF( PRESENT( Max_1_Option ) )THEN
-      Max_D = Max_1_Option
+      PL_Max_D = Max_1_Option
     ELSE
-      Max_D = + HUGE( One )
+      PL_Max_D = + HUGE( One )
     END IF
 
     IF( PRESENT( Min_2_Option ) )THEN
-      Min_T = Min_2_Option
+      PL_Min_T = Min_2_Option
     ELSE
-      Min_T = - HUGE( One )
+      PL_Min_T = - HUGE( One )
     END IF
 
     IF( PRESENT( Max_2_Option ) )THEN
-      Max_T = Max_2_Option
+      PL_Max_T = Max_2_Option
     ELSE
-      Max_T = + HUGE( One )
+      PL_Max_T = + HUGE( One )
     END IF
 
     IF( PRESENT( Min_3_Option ) )THEN
-      Min_Y = Min_3_Option
+      PL_Min_Y = Min_3_Option
     ELSE
-      Min_Y = - HUGE( One )
+      PL_Min_Y = - HUGE( One )
     END IF
 
     IF( PRESENT( Max_3_Option ) )THEN
-      Max_Y = Max_3_Option
+      PL_Max_Y = Max_3_Option
     ELSE
-      Max_Y = + HUGE( One )
+      PL_Max_Y = + HUGE( One )
     END IF
 
-    Min_N = Min_D * Min_Y / BaryonMass
-    Max_N = Max_D * Max_Y / BaryonMass
+    Min_N = PL_Min_D * PL_Min_Y / BaryonMass
+    Max_N = PL_Max_D * PL_Max_Y / BaryonMass
 
     IF( Verbose )THEN
 
@@ -176,19 +176,19 @@ CONTAINS
       WRITE(*,'(A6,A,L1)') &
         '', 'Use Positivity Limiter: ', UsePositivityLimiter
       WRITE(*,*)
-      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Min_D = ', Min_D / Unit_D
-      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Max_D = ', Max_D / Unit_D
-      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Min_T = ', Min_T / Unit_T
-      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Max_T = ', Max_T / Unit_T
-      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Min_Y = ', Min_Y
-      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Max_Y = ', Max_Y
+      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Min_D = ', PL_Min_D / Unit_D
+      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Max_D = ', PL_Max_D / Unit_D
+      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Min_T = ', PL_Min_T / Unit_T
+      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Max_T = ', PL_Max_T / Unit_T
+      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Min_Y = ', PL_Min_Y
+      WRITE(*,'(A6,A12,ES12.4E3)') '', 'Max_Y = ', PL_Max_Y
 
     END IF
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET UPDATE TO( Min_D, Max_D, Min_T, Max_T, Min_Y, Max_Y, Min_N, Max_N )
+    !$OMP TARGET UPDATE TO( PL_Min_D, PL_Max_D, PL_Min_T, PL_Max_T, PL_Min_Y, PL_Max_Y, Min_N, Max_N )
 #elif defined( THORNADO_OACC   )
-    !$ACC UPDATE DEVICE   ( Min_D, Max_D, Min_T, Max_T, Min_Y, Max_Y, Min_N, Max_N )
+    !$ACC UPDATE DEVICE   ( PL_Min_D, PL_Max_D, PL_Min_T, PL_Max_T, PL_Min_Y, PL_Max_Y, Min_N, Max_N )
 #endif
 
     ! --- Compute Number of Positive Points per Set ---
@@ -557,7 +557,7 @@ CONTAINS
     DO iX2 = iX_B0(2), iX_E0(2)
     DO iX1 = iX_B0(1), iX_E0(1)
 
-      IF( ( U_K_D(iX1,iX2,iX3) < Min_D .OR. U_K_D(iX1,iX2,iX3) > Max_D ) &
+      IF( ( U_K_D(iX1,iX2,iX3) < PL_Min_D .OR. U_K_D(iX1,iX2,iX3) > PL_Max_D ) &
          .AND. QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) )THEN
 
         Ye = BaryonMass * U_K_Ne(iX1,iX2,iX3) / U_K_D(iX1,iX2,iX3)
@@ -565,16 +565,16 @@ CONTAINS
 
         ! --- Force Cell Average Inside Table Bounds ---
 
-        IF( U_K_D(iX1,iX2,iX3) < Min_D )THEN
+        IF( U_K_D(iX1,iX2,iX3) < PL_Min_D )THEN
 
-          U_K_D(iX1,iX2,iX3) = ( One + 1.0d-6 ) * Min_D
+          U_K_D(iX1,iX2,iX3) = ( One + 1.0d-6 ) * PL_Min_D
           DO iNodeX = 1, nDOFX
             U_Q_D(iNodeX,iX1,iX2,iX3) = U_K_D(iX1,iX2,iX3)
           END DO
 
         ELSE
 
-          U_K_D(iX1,iX2,iX3) = ( One - 1.0d-6 ) * Max_D
+          U_K_D(iX1,iX2,iX3) = ( One - 1.0d-6 ) * PL_Max_D
           DO iNodeX = 1, nDOFX
             U_Q_D(iNodeX,iX1,iX2,iX3) = U_K_D(iX1,iX2,iX3)
           END DO
@@ -639,8 +639,8 @@ CONTAINS
     DO iX2 = iX_B0(2), iX_E0(2)
     DO iX1 = iX_B0(1), iX_E0(1)
 
-      Min_D_K  = Max_D
-      Max_D_K  = Min_D
+      Min_D_K  = PL_Max_D
+      Max_D_K  = PL_Min_D
       Min_Ne_K = Max_N
       Min_Nm_K = Max_N
       Min_Np_K = Max_N
@@ -653,8 +653,8 @@ CONTAINS
         Min_Np_K = MIN( Min_Np_K, U_P_Np)
       END DO
 
-      IF( ( ( Min_D_K < Min_D ) .OR. ( Max_D < Max_D_K ) .OR. ( Min_Np_K < Min_N ) ) &
-      !IF( ( ( Min_D_K < Min_D ) .OR. ( Max_D < Max_D_K ) .OR. ( Min_Ne_K < Min_N ) .OR. ( Min_Nm_K < Min_N ) ) &
+      IF( ( ( Min_D_K < PL_Min_D ) .OR. ( PL_Max_D < Max_D_K ) .OR. ( Min_Np_K < Min_N ) ) &
+      !IF( ( ( Min_D_K < PL_Min_D ) .OR. ( PL_Max_D < Max_D_K ) .OR. ( Min_Ne_K < Min_N ) .OR. ( Min_Nm_K < Min_N ) ) &
          .AND. QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) ) THEN
 
         ! --- This calculation for Theta_1 has been changed from the original backtracing
@@ -662,9 +662,9 @@ CONTAINS
         U_K_Np = U_K_Ne(iX1,iX2,iX3) + U_K_Nm(iX1,iX2,iX3)
         Theta_1 &
           = MIN( One, &
-                 ABS( ( Min_D    - U_K_D (iX1,iX2,iX3) ) &
+                 ABS( ( PL_Min_D    - U_K_D (iX1,iX2,iX3) ) &
                     / ( Min_D_K  - U_K_D (iX1,iX2,iX3) - SqrtTiny ) ), &
-                 ABS( ( Max_D    - U_K_D (iX1,iX2,iX3) ) &
+                 ABS( ( PL_Max_D    - U_K_D (iX1,iX2,iX3) ) &
                     / ( Max_D_K  - U_K_D (iX1,iX2,iX3) + SqrtTiny ) ), &
                  ABS( ( Min_N    - U_K_Np ) &
                     / ( Min_Np_K - U_K_Np - SqrtTiny ) ) )
@@ -733,12 +733,12 @@ CONTAINS
     DO iX2 = iX_B0(2), iX_E0(2)
     DO iX1 = iX_B0(1), iX_E0(1)
 
-      Min_Ye_K = Max_Y
-      Max_Ye_K = Min_Y
-      Min_Ym_K = Max_Y
-      Max_Ym_K = Min_Y
-      Min_Yp_K = Max_Y
-      Max_Yp_K = Min_Y
+      Min_Ye_K = PL_Max_Y
+      Max_Ye_K = PL_Min_Y
+      Min_Ym_K = PL_Max_Y
+      Max_Ym_K = PL_Min_Y
+      Min_Yp_K = PL_Max_Y
+      Max_Yp_K = PL_Min_Y
       DO iP = 1, nPT
         Min_Ye_K = MIN( Min_Ye_K, BaryonMass * U_P_Ne(iP,iX1,iX2,iX3) &
                                              / U_P_D (iP,iX1,iX2,iX3) )
@@ -755,8 +755,8 @@ CONTAINS
                                              / U_P_D (iP,iX1,iX2,iX3) )
       END DO
 
-      IF( ( Min_Yp_K < Min_Y .OR. Max_Yp_K > Max_Y ) &
-      !IF( ( Min_Ye_K < Min_Y .OR. Max_Ye_K > Max_Y .OR. Min_Ym_K < Min_Y .OR. Max_Ym_K > Max_Y ) &
+      IF( ( Min_Yp_K < PL_Min_Y .OR. Max_Yp_K > PL_Max_Y ) &
+      !IF( ( Min_Ye_K < PL_Min_Y .OR. Max_Ye_K > PL_Max_Y .OR. Min_Ym_K < PL_Min_Y .OR. Max_Ym_K > PL_Max_Y ) &
          .AND. QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) )THEN
 
         Ye = BaryonMass * U_K_Ne(iX1,iX2,iX3) / U_K_D(iX1,iX2,iX3)
@@ -764,14 +764,14 @@ CONTAINS
         Yp = Ye + Ym
 
         Alpha = MIN( One, &
-                    ABS( ( Min_Y - Yp ) / ( Min_Yp_K - Yp - SqrtTiny ) ), &
-                    ABS( ( Max_Y - Yp ) / ( Max_Yp_K - Yp + SqrtTiny ) ) )
-                     !ABS( ( Min_Y - Ye ) / ( Min_Ye_K - Ye - SqrtTiny ) ), &
-                     !ABS( ( Max_Y - Ye ) / ( Max_Ye_K - Ye + SqrtTiny ) ) )
-                     !ABS( ( Min_Y - Ym ) / ( Min_Ym_K - Ym - SqrtTiny ) ), &
-                     !ABS( ( Max_Y - Ym ) / ( Max_Ym_K - Ym + SqrtTiny ) ) )
+                    ABS( ( PL_Min_Y - Yp ) / ( Min_Yp_K - Yp - SqrtTiny ) ), &
+                    ABS( ( PL_Max_Y - Yp ) / ( Max_Yp_K - Yp + SqrtTiny ) ) )
+                     !ABS( ( PL_Min_Y - Ye ) / ( Min_Ye_K - Ye - SqrtTiny ) ), &
+                     !ABS( ( PL_Max_Y - Ye ) / ( Max_Ye_K - Ye + SqrtTiny ) ) )
+                     !ABS( ( PL_Min_Y - Ym ) / ( Min_Ym_K - Ym - SqrtTiny ) ), &
+                     !ABS( ( PL_Max_Y - Ym ) / ( Max_Ym_K - Ym + SqrtTiny ) ) )
 
-        Max_D_K = Min_D
+        Max_D_K = PL_Min_D
         DO iP = 1, nPT
           Max_D_K = MAX( Max_D_K, U_P_D(iP,iX1,iX2,iX3) )
         END DO
@@ -852,7 +852,7 @@ CONTAINS
                  Ym_P        (iP,iX1,iX2,iX3) )
 
         CALL ComputeSpecificInternalEnergy_TABLE &
-                 ( U_P_D(iP,iX1,iX2,iX3), Min_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
+                 ( U_P_D(iP,iX1,iX2,iX3), PL_Min_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
                    Min_Eps_P(iP,iX1,iX2,iX3) )
 
         DoStep_3 = DoStep_3 .OR. ( Eps_P(iP,iX1,iX2,iX3) < Min_Eps_P(iP,iX1,iX2,iX3) )
@@ -881,7 +881,7 @@ CONTAINS
                      Ym_K        (iP,iX1,iX2,iX3) )
 
             CALL ComputeSpecificInternalEnergy_TABLE &
-                   ( U_K_D(iX1,iX2,iX3), Min_T, Ye_K(iP,iX1,iX2,iX3), Ym_K(iP,iX1,iX2,iX3), &
+                   ( U_K_D(iX1,iX2,iX3), PL_Min_T, Ye_K(iP,iX1,iX2,iX3), Ym_K(iP,iX1,iX2,iX3), &
                      Min_Eps_K(iP,iX1,iX2,iX3) )
 
           END DO
@@ -969,7 +969,7 @@ CONTAINS
                      Ym_P        (iP,iX1,iX2,iX3) )
 
             CALL ComputeSpecificInternalEnergy_TABLE &
-                   ( U_P_D(iP,iX1,iX2,iX3), Min_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
+                   ( U_P_D(iP,iX1,iX2,iX3), PL_Min_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
                      Min_Eps_P(iP,iX1,iX2,iX3) )
 
             DoStep_3 = DoStep_3 .OR. ( Eps_P(iP,iX1,iX2,iX3) < Min_Eps_P(iP,iX1,iX2,iX3) )

@@ -95,22 +95,22 @@ MODULE EquationOfStateModule_TABLE
     UnitXp, UnitXn, UnitXa, UnitXh, UnitAh, UnitGm, &
     UnitEmp, UnitEmn, UnitSep, UnitSen
   REAL(DP), PUBLIC :: &
-    OS_P, OS_S, OS_E, OS_Mp, OS_Mn, &
+    EOS_OS_P, EOS_OS_S, EOS_OS_E, EOS_OS_Mp, EOS_OS_Mn, &
     OS_Xp, OS_Xn, OS_Xa, OS_Xh, OS_Ah, OS_Gm, &
     OS_Emp, OS_Emn, OS_Sep, OS_Sen
   REAL(DP), PARAMETER :: &
     BaryonMass = AtomicMassUnit
   REAL(DP), DIMENSION(:), ALLOCATABLE :: &
-    D_T, T_T, Yp_T
+    EOS_D_T, EOS_T_T, EOS_Yp_T
   REAL(DP), DIMENSION(:,:,:), ALLOCATABLE :: &
-    P_T, S_T, E_T, Mp_T, Mn_T, &
+    EOS_P_T, EOS_S_T, EOS_E_T, EOS_Mp_T, EOS_Mn_T, &
     Xp_T, Xn_T, Xa_T, Xh_T, Ah_T, Gm_T, &
     Emp_T, Emn_T, Sep_T, Sen_T
 #ifdef MICROPHYSICS_WEAKLIB
   LOGICAL :: UsingExternalEOS
   TYPE(EquationOfStateCompOSETableType), POINTER :: EOS
-  TYPE(HelmTableType), POINTER :: HelmTableElectrons
-  TYPE(HelmTableType), POINTER :: HelmTableMuons
+  TYPE(HelmTableType), POINTER :: EOS_HelmTableElectrons
+  TYPE(HelmTableType), POINTER :: EOS_HelmTableMuons
 #endif
   REAL(DP), PUBLIC :: Eos_MinD
   ! Retained for input compatibility.  The full-LTE muon EOS is no longer
@@ -327,27 +327,27 @@ MODULE EquationOfStateModule_TABLE
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET &
-    !$OMP ( D_T, T_T, Yp_T, &
+    !$OMP ( EOS_D_T, EOS_T_T, EOS_Yp_T, &
     !$OMP   UnitD, UnitT, UnitY, UnitP, UnitS, UnitE, &
     !$OMP   UnitMl, UnitMp, UnitMn, UnitXp, UnitXn, UnitXa, UnitXh, &
     !$OMP   UnitAh, UnitGm, UnitEmp, UnitEmn, UnitSep, UnitSen, &
-    !$OMP   OS_P, OS_S, OS_E, OS_Mp, OS_Mn, OS_Xp, OS_Xn, &
+    !$OMP   EOS_OS_P, EOS_OS_S, EOS_OS_E, EOS_OS_Mp, EOS_OS_Mn, OS_Xp, OS_Xn, &
     !$OMP   OS_Xa, OS_Xh, OS_Ah, OS_Gm, OS_Emp, OS_Emn, OS_Sep, OS_Sen, &
-    !$OMP   P_T, S_T, E_T, Mp_T, Mn_T, Xp_T, Xn_T, &
+    !$OMP   EOS_P_T, EOS_S_T, EOS_E_T, EOS_Mp_T, EOS_Mn_T, Xp_T, Xn_T, &
     !$OMP   Xa_T, Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
-    !$OMP   HelmTableElectrons, HelmTableMuons, &
+    !$OMP   EOS_HelmTableElectrons, EOS_HelmTableMuons, &
     !$OMP   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
 #elif defined(THORNADO_OACC)
     !$ACC DECLARE CREATE &
-    !$ACC ( D_T, T_T, Yp_T, &
+    !$ACC ( EOS_D_T, EOS_T_T, EOS_Yp_T, &
     !$ACC   UnitD, UnitT, UnitY, UnitP, UnitS, UnitE, &
     !$ACC   UnitMl, UnitMp, UnitMn, UnitXp, UnitXn, UnitXa, UnitXh, &
     !$ACC   UnitAh, UnitGm, UnitEmp, UnitEmn, UnitSep, UnitSen, &
-    !$ACC   OS_P, OS_S, OS_E, OS_Mp, OS_Mn, OS_Xp, OS_Xn, &
+    !$ACC   EOS_OS_P, EOS_OS_S, EOS_OS_E, EOS_OS_Mp, EOS_OS_Mn, OS_Xp, OS_Xn, &
     !$ACC   OS_Xa, OS_Xh, OS_Ah, OS_Gm, OS_Emp, OS_Emn, OS_Sep, OS_Sen, &
-    !$ACC   P_T, S_T, E_T, Mp_T, Mn_T, Xp_T, Xn_T, &
+    !$ACC   EOS_P_T, EOS_S_T, EOS_E_T, EOS_Mp_T, EOS_Mn_T, Xp_T, Xn_T, &
     !$ACC   Xa_T, Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
-    !$ACC   HelmTableElectrons, HelmTableMuons, &
+    !$ACC   EOS_HelmTableElectrons, EOS_HelmTableMuons, &
     !$ACC   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
 #endif
 
@@ -420,18 +420,18 @@ CONTAINS
     IF( .NOT. PRESENT( External_EOS ) ) THEN
 
        ALLOCATE( EOS )
-       ALLOCATE( HelmTableElectrons)
-       ALLOCATE( HelmTableMuons )
+       ALLOCATE( EOS_HelmTableElectrons)
+       ALLOCATE( EOS_HelmTableMuons )
        UsingExternalEOS = .FALSE.
 
        CALL InitializeHDF( )
 
        ! read in helmholtz table for electrons
-       CALL ReadHelmholtzTableHDF( HelmTableElectrons, &
+       CALL ReadHelmholtzTableHDF( EOS_HelmTableElectrons, &
           TRIM( EquationOfStateTableName ), "HelmTableElectrons" )
 
        ! read in helmholtz table for muons
-       CALL ReadHelmholtzTableHDF( HelmTableMuons, &
+       CALL ReadHelmholtzTableHDF( EOS_HelmTableMuons, &
           TRIM( EquationOfStateTableName ), "HelmTableMuons", &
           Constants_Option = MuonHelmGeneratorConstants )
 
@@ -443,8 +443,8 @@ CONTAINS
     ELSE
 
        EOS => External_EOS
-       HelmTableElectrons => External_Helm
-       HelmTableMuons => External_Muon
+       EOS_HelmTableElectrons => External_Helm
+       EOS_HelmTableMuons => External_Muon
        UsingExternalEOS = .TRUE.
 
     END IF
@@ -480,23 +480,23 @@ CONTAINS
 
     ! --- Thermodynamic States ---
 
-    ALLOCATE( D_T(EOS % TS % nPoints(iD_T)) )
-    D_T = EOS % TS % States(iD_T) % Values
+    ALLOCATE( EOS_D_T(EOS % TS % nPoints(iD_T)) )
+    EOS_D_T = EOS % TS % States(iD_T) % Values
 
-    Min_D = MINVAL( D_T ) * Gram / Centimeter**3
-    Max_D = MAXVAL( D_T ) * Gram / Centimeter**3
+    Min_D = MINVAL( EOS_D_T ) * Gram / Centimeter**3
+    Max_D = MAXVAL( EOS_D_T ) * Gram / Centimeter**3
 
-    ALLOCATE( T_T(EOS % TS % nPoints(iT_T)) )
-    T_T = EOS % TS % States(iT_T) % Values
+    ALLOCATE( EOS_T_T(EOS % TS % nPoints(iT_T)) )
+    EOS_T_T = EOS % TS % States(iT_T) % Values
 
-    Min_T = MINVAL( T_T ) * Kelvin
-    Max_T = MAXVAL( T_T ) * Kelvin
+    Min_T = MINVAL( EOS_T_T ) * Kelvin
+    Max_T = MAXVAL( EOS_T_T ) * Kelvin
 
-    ALLOCATE( Yp_T(EOS % TS % nPoints(iYp_T)) )
-    Yp_T = EOS % TS % States(iYp_T) % Values
+    ALLOCATE( EOS_Yp_T(EOS % TS % nPoints(iYp_T)) )
+    EOS_Yp_T = EOS % TS % States(iYp_T) % Values
 
-    Min_Y = MINVAL( Yp_T )
-    Max_Y = MAXVAL( Yp_T )
+    Min_Y = MINVAL( EOS_Yp_T )
+    Max_Y = MAXVAL( EOS_Yp_T )
 
     ! --- Dependent Variables Indices ---
 
@@ -519,11 +519,11 @@ CONTAINS
 
     ! --- Dependent Variables Offsets ---
 
-    OS_P  = EOS % DV % Offsets(iP_T)
-    OS_S  = EOS % DV % Offsets(iS_T)
-    OS_E  = EOS % DV % Offsets(iE_T)
-    OS_Mp = EOS % DV % Offsets(iMp_T)
-    OS_Mn = EOS % DV % Offsets(iMn_T)
+    EOS_OS_P  = EOS % DV % Offsets(iP_T)
+    EOS_OS_S  = EOS % DV % Offsets(iS_T)
+    EOS_OS_E  = EOS % DV % Offsets(iE_T)
+    EOS_OS_Mp = EOS % DV % Offsets(iMp_T)
+    EOS_OS_Mn = EOS % DV % Offsets(iMn_T)
     OS_Xp = EOS % DV % Offsets(iXp_T)
     OS_Xn = EOS % DV % Offsets(iXn_T)
     OS_Xa = EOS % DV % Offsets(iXa_T)
@@ -536,23 +536,23 @@ CONTAINS
     OS_Sen = EOS % DV % Offsets(iSen_T)
 
     ALLOCATE &
-      ( P_T (1:EOS % DV % nPoints(1), &
+      ( EOS_P_T (1:EOS % DV % nPoints(1), &
              1:EOS % DV % nPoints(2), &
              1:EOS % DV % nPoints(3)) )
     ALLOCATE &
-      ( S_T (1:EOS % DV % nPoints(1), &
+      ( EOS_S_T (1:EOS % DV % nPoints(1), &
              1:EOS % DV % nPoints(2), &
              1:EOS % DV % nPoints(3)) )
     ALLOCATE &
-      ( E_T (1:EOS % DV % nPoints(1), &
+      ( EOS_E_T (1:EOS % DV % nPoints(1), &
              1:EOS % DV % nPoints(2), &
              1:EOS % DV % nPoints(3)) )
     ALLOCATE &
-      ( Mp_T(1:EOS % DV % nPoints(1), &
+      ( EOS_Mp_T(1:EOS % DV % nPoints(1), &
              1:EOS % DV % nPoints(2), &
              1:EOS % DV % nPoints(3)) )
     ALLOCATE &
-      ( Mn_T(1:EOS % DV % nPoints(1), &
+      ( EOS_Mn_T(1:EOS % DV % nPoints(1), &
              1:EOS % DV % nPoints(2), &
              1:EOS % DV % nPoints(3)) )
     ALLOCATE &
@@ -601,11 +601,11 @@ CONTAINS
             1:EOS % DV % nPoints(2), &
             1:EOS % DV % nPoints(3)) )
 
-    P_T  = EOS % DV % Variables(iP_T ) % Values
-    S_T  = EOS % DV % Variables(iS_T ) % Values
-    E_T  = EOS % DV % Variables(iE_T ) % Values
-    Mp_T = EOS % DV % Variables(iMp_T) % Values
-    Mn_T = EOS % DV % Variables(iMn_T) % Values
+    EOS_P_T  = EOS % DV % Variables(iP_T ) % Values
+    EOS_S_T  = EOS % DV % Variables(iS_T ) % Values
+    EOS_E_T  = EOS % DV % Variables(iE_T ) % Values
+    EOS_Mp_T = EOS % DV % Variables(iMp_T) % Values
+    EOS_Mn_T = EOS % DV % Variables(iMn_T) % Values
     Xp_T = EOS % DV % Variables(iXp_T) % Values
     Xn_T = EOS % DV % Variables(iXn_T) % Values
     Xa_T = EOS % DV % Variables(iXa_T) % Values
@@ -617,7 +617,7 @@ CONTAINS
     Sep_T = EOS % DV % Variables(iSep_T) % Values
     Sen_T = EOS % DV % Variables(iSen_T) % Values
 
-    IF ( UseChemicalPotentialShift ) CALL ApplyChemicalPotentialShift_TABLE( Mp_T, Mn_T, OS_Mp, OS_Mn )
+    IF ( UseChemicalPotentialShift ) CALL ApplyChemicalPotentialShift_TABLE( EOS_Mp_T, EOS_Mn_T, EOS_OS_Mp, EOS_OS_Mn )
 
     ALLOCATE &
       ( Ps  (1:EOS % DV % nPoints(1), &
@@ -649,22 +649,22 @@ CONTAINS
         DO iYp_T=1,EOS % DV % nPoints(3)
 
           ValidStateMask(iD_T,iT_T,iYp_T) = &
-               Yp_T(iYp_T) * D_T(iD_T) <= HelmTableElectrons % maxdens &
-            .AND. T_T(iT_T) <= HelmTableElectrons % maxtemp
+               EOS_Yp_T(iYp_T) * EOS_D_T(iD_T) <= EOS_HelmTableElectrons % maxdens &
+            .AND. EOS_T_T(iT_T) <= EOS_HelmTableElectrons % maxtemp
 
           IF( ValidStateMask(iD_T,iT_T,iYp_T) )THEN
 
             CALL GetPhotonLeptonGasEOS( &
-              D_T (iD_T), T_T (iT_T), Yp_T(iYp_T), 0.0_dp, &
-              HelmTableElectrons, HelmTableMuons, &
+              EOS_D_T (iD_T), EOS_T_T (iT_T), EOS_Yp_T(iYp_T), 0.0_dp, &
+              EOS_HelmTableElectrons, EOS_HelmTableMuons, &
               P_LeptPhot, E_LeptPhot, S_LeptPhot)
 
             Es(iD_T,iT_T,iYp_T) = &
-              10.0d0**( E_T(iD_T,iT_T,iYp_T) ) + E_LeptPhot - OS_E
+              10.0d0**( EOS_E_T(iD_T,iT_T,iYp_T) ) + E_LeptPhot - EOS_OS_E
             Ps(iD_T,iT_T,iYp_T) = &
-              P_T(iD_T,iT_T,iYp_T) + P_LeptPhot - OS_P
+              EOS_P_T(iD_T,iT_T,iYp_T) + P_LeptPhot - EOS_OS_P
             Ss(iD_T,iT_T,iYp_T) = &
-              10.0d0**( S_T(iD_T,iT_T,iYp_T) ) + S_LeptPhot - OS_S
+              10.0d0**( EOS_S_T(iD_T,iT_T,iYp_T) ) + S_LeptPhot - EOS_OS_S
 
           END IF
 
@@ -673,8 +673,8 @@ CONTAINS
     ENDDO
 
     CALL InitializeEOSComponentsInversion &
-         ( D_T, T_T, Yp_T, Es, Ps, Ss, &
-           HelmTableElectrons, HelmTableMuons, &
+         ( EOS_D_T, EOS_T_T, EOS_Yp_T, Es, Ps, Ss, &
+           EOS_HelmTableElectrons, EOS_HelmTableMuons, &
            ValidStateMask_Option = ValidStateMask, &
            Verbose_Option = Verbose )
 
@@ -682,134 +682,134 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( always, to: D_T, T_T, Yp_T, &
+    !$OMP MAP( always, to: EOS_D_T, EOS_T_T, EOS_Yp_T, &
     !$OMP   UnitD, UnitT, UnitY, UnitP, UnitS, UnitE, &
     !$OMP   UnitMl, UnitMp, UnitMn, UnitXp, UnitXn, UnitXa, UnitXh, &
     !$OMP   UnitAh, UnitGm, UnitEmp, UnitEmn, UnitSep, UnitSen, &
-    !$OMP   OS_P, OS_S, OS_E, OS_Mp, OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
+    !$OMP   EOS_OS_P, EOS_OS_S, EOS_OS_E, EOS_OS_Mp, EOS_OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
     !$OMP   OS_Ah, OS_Gm, OS_Emp, OS_Emn, OS_Sep, OS_Sen, &
-    !$OMP   P_T, S_T, E_T, Mp_T, Mn_T, Xp_T, Xn_T, Xa_T, &
+    !$OMP   EOS_P_T, EOS_S_T, EOS_E_T, EOS_Mp_T, EOS_Mn_T, Xp_T, Xn_T, Xa_T, &
     !$OMP   Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
     !$OMP   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
-    !$OMP TARGET ENTER DATA MAP( to: HelmTableElectrons, HelmTableMuons )
+    !$OMP TARGET ENTER DATA MAP( to: EOS_HelmTableElectrons, EOS_HelmTableMuons )
     !$OMP TARGET ENTER DATA MAP( always, to: &
-    !$OMP   HelmTableElectrons % t, HelmTableElectrons % d, &
-    !$OMP   HelmTableElectrons % f, HelmTableElectrons % fd, &
-    !$OMP   HelmTableElectrons % ft, HelmTableElectrons % fdd, &
-    !$OMP   HelmTableElectrons % ftt, HelmTableElectrons % fdt, &
-    !$OMP   HelmTableElectrons % fddt, HelmTableElectrons % fdtt, &
-    !$OMP   HelmTableElectrons % fddtt, HelmTableElectrons % dpdf, &
-    !$OMP   HelmTableElectrons % dpdfd, HelmTableElectrons % dpdft, &
-    !$OMP   HelmTableElectrons % dpdfdt, HelmTableElectrons % dt, &
-    !$OMP   HelmTableElectrons % dt2, HelmTableElectrons % dti, &
-    !$OMP   HelmTableElectrons % dt2i, HelmTableElectrons % dd, &
-    !$OMP   HelmTableElectrons % dd2, HelmTableElectrons % ddi, &
-    !$OMP   HelmTableElectrons % dd2i, &
-    !$OMP   HelmTableElectrons % PairTemperature, &
-    !$OMP   HelmTableElectrons % PairLogP0, &
-    !$OMP   HelmTableElectrons % PairD2LogP0dT2, &
-    !$OMP   HelmTableElectrons % PairDLogP0dT, &
-    !$OMP   HelmTableElectrons % PairLogA0, &
-    !$OMP   HelmTableElectrons % PairDensitySeries, &
-    !$OMP   HelmTableElectrons % PairD2LogA0dT2, &
-    !$OMP   HelmTableElectrons % PairDLogA0dT, &
-    !$OMP   HelmTableElectrons % FreeEnergyDeparture, &
-    !$OMP   HelmTableMuons % t, HelmTableMuons % d, &
-    !$OMP   HelmTableMuons % f, HelmTableMuons % fd, &
-    !$OMP   HelmTableMuons % ft, HelmTableMuons % fdd, &
-    !$OMP   HelmTableMuons % ftt, HelmTableMuons % fdt, &
-    !$OMP   HelmTableMuons % fddt, HelmTableMuons % fdtt, &
-    !$OMP   HelmTableMuons % fddtt, HelmTableMuons % dpdf, &
-    !$OMP   HelmTableMuons % dpdfd, HelmTableMuons % dpdft, &
-    !$OMP   HelmTableMuons % dpdfdt, HelmTableMuons % dt, &
-    !$OMP   HelmTableMuons % dt2, HelmTableMuons % dti, &
-    !$OMP   HelmTableMuons % dt2i, HelmTableMuons % dd, &
-    !$OMP   HelmTableMuons % dd2, HelmTableMuons % ddi, &
-    !$OMP   HelmTableMuons % dd2i, &
-    !$OMP   HelmTableMuons % PairTemperature, &
-    !$OMP   HelmTableMuons % PairLogP0, &
-    !$OMP   HelmTableMuons % PairD2LogP0dT2, &
-    !$OMP   HelmTableMuons % PairDLogP0dT, &
-    !$OMP   HelmTableMuons % PairLogA0, &
-    !$OMP   HelmTableMuons % PairDensitySeries, &
-    !$OMP   HelmTableMuons % PairD2LogA0dT2, &
-    !$OMP   HelmTableMuons % PairDLogA0dT, &
-    !$OMP   HelmTableMuons % FreeEnergyDeparture )
+    !$OMP   EOS_HelmTableElectrons % t, EOS_HelmTableElectrons % d, &
+    !$OMP   EOS_HelmTableElectrons % f, EOS_HelmTableElectrons % fd, &
+    !$OMP   EOS_HelmTableElectrons % ft, EOS_HelmTableElectrons % fdd, &
+    !$OMP   EOS_HelmTableElectrons % ftt, EOS_HelmTableElectrons % fdt, &
+    !$OMP   EOS_HelmTableElectrons % fddt, EOS_HelmTableElectrons % fdtt, &
+    !$OMP   EOS_HelmTableElectrons % fddtt, EOS_HelmTableElectrons % dpdf, &
+    !$OMP   EOS_HelmTableElectrons % dpdfd, EOS_HelmTableElectrons % dpdft, &
+    !$OMP   EOS_HelmTableElectrons % dpdfdt, EOS_HelmTableElectrons % dt, &
+    !$OMP   EOS_HelmTableElectrons % dt2, EOS_HelmTableElectrons % dti, &
+    !$OMP   EOS_HelmTableElectrons % dt2i, EOS_HelmTableElectrons % dd, &
+    !$OMP   EOS_HelmTableElectrons % dd2, EOS_HelmTableElectrons % ddi, &
+    !$OMP   EOS_HelmTableElectrons % dd2i, &
+    !$OMP   EOS_HelmTableElectrons % PairTemperature, &
+    !$OMP   EOS_HelmTableElectrons % PairLogP0, &
+    !$OMP   EOS_HelmTableElectrons % PairD2LogP0dT2, &
+    !$OMP   EOS_HelmTableElectrons % PairDLogP0dT, &
+    !$OMP   EOS_HelmTableElectrons % PairLogA0, &
+    !$OMP   EOS_HelmTableElectrons % PairDensitySeries, &
+    !$OMP   EOS_HelmTableElectrons % PairD2LogA0dT2, &
+    !$OMP   EOS_HelmTableElectrons % PairDLogA0dT, &
+    !$OMP   EOS_HelmTableElectrons % FreeEnergyDeparture, &
+    !$OMP   EOS_HelmTableMuons % t, EOS_HelmTableMuons % d, &
+    !$OMP   EOS_HelmTableMuons % f, EOS_HelmTableMuons % fd, &
+    !$OMP   EOS_HelmTableMuons % ft, EOS_HelmTableMuons % fdd, &
+    !$OMP   EOS_HelmTableMuons % ftt, EOS_HelmTableMuons % fdt, &
+    !$OMP   EOS_HelmTableMuons % fddt, EOS_HelmTableMuons % fdtt, &
+    !$OMP   EOS_HelmTableMuons % fddtt, EOS_HelmTableMuons % dpdf, &
+    !$OMP   EOS_HelmTableMuons % dpdfd, EOS_HelmTableMuons % dpdft, &
+    !$OMP   EOS_HelmTableMuons % dpdfdt, EOS_HelmTableMuons % dt, &
+    !$OMP   EOS_HelmTableMuons % dt2, EOS_HelmTableMuons % dti, &
+    !$OMP   EOS_HelmTableMuons % dt2i, EOS_HelmTableMuons % dd, &
+    !$OMP   EOS_HelmTableMuons % dd2, EOS_HelmTableMuons % ddi, &
+    !$OMP   EOS_HelmTableMuons % dd2i, &
+    !$OMP   EOS_HelmTableMuons % PairTemperature, &
+    !$OMP   EOS_HelmTableMuons % PairLogP0, &
+    !$OMP   EOS_HelmTableMuons % PairD2LogP0dT2, &
+    !$OMP   EOS_HelmTableMuons % PairDLogP0dT, &
+    !$OMP   EOS_HelmTableMuons % PairLogA0, &
+    !$OMP   EOS_HelmTableMuons % PairDensitySeries, &
+    !$OMP   EOS_HelmTableMuons % PairD2LogA0dT2, &
+    !$OMP   EOS_HelmTableMuons % PairDLogA0dT, &
+    !$OMP   EOS_HelmTableMuons % FreeEnergyDeparture )
     !$OMP TARGET UPDATE TO( &
-    !$OMP   HelmTableElectrons % nPointsDen, &
-    !$OMP   HelmTableElectrons % nPointsTemp, &
-    !$OMP   HelmTableElectrons % mintemp, HelmTableElectrons % maxtemp, &
-    !$OMP   HelmTableElectrons % mindens, HelmTableElectrons % maxdens, &
-    !$OMP   HelmTableElectrons % Log10MinTemp, HelmTableElectrons % Log10TempStep, &
-    !$OMP   HelmTableElectrons % Log10MinDens, HelmTableElectrons % Log10DensStep, &
-    !$OMP   HelmTableElectrons % Log10PairTempMin, HelmTableElectrons % Log10PairTempSpan, &
-    !$OMP   HelmTableElectrons % lepton_mass, &
-    !$OMP   HelmTableElectrons % ThermalConstant, HelmTableElectrons % HbarC, &
-    !$OMP   HelmTableElectrons % NumberPerMass, HelmTableElectrons % DensityScale, &
-    !$OMP   HelmTableMuons % nPointsDen, HelmTableMuons % nPointsTemp, &
-    !$OMP   HelmTableMuons % mintemp, HelmTableMuons % maxtemp, &
-    !$OMP   HelmTableMuons % mindens, HelmTableMuons % maxdens, &
-    !$OMP   HelmTableMuons % Log10MinTemp, HelmTableMuons % Log10TempStep, &
-    !$OMP   HelmTableMuons % Log10MinDens, HelmTableMuons % Log10DensStep, &
-    !$OMP   HelmTableMuons % Log10PairTempMin, HelmTableMuons % Log10PairTempSpan, &
-    !$OMP   HelmTableMuons % ThermalConstant, HelmTableMuons % HbarC, &
-    !$OMP   HelmTableMuons % NumberPerMass, HelmTableMuons % DensityScale, &
-    !$OMP   HelmTableMuons % lepton_mass )
+    !$OMP   EOS_HelmTableElectrons % nPointsDen, &
+    !$OMP   EOS_HelmTableElectrons % nPointsTemp, &
+    !$OMP   EOS_HelmTableElectrons % mintemp, EOS_HelmTableElectrons % maxtemp, &
+    !$OMP   EOS_HelmTableElectrons % mindens, EOS_HelmTableElectrons % maxdens, &
+    !$OMP   EOS_HelmTableElectrons % Log10MinTemp, EOS_HelmTableElectrons % Log10TempStep, &
+    !$OMP   EOS_HelmTableElectrons % Log10MinDens, EOS_HelmTableElectrons % Log10DensStep, &
+    !$OMP   EOS_HelmTableElectrons % Log10PairTempMin, EOS_HelmTableElectrons % Log10PairTempSpan, &
+    !$OMP   EOS_HelmTableElectrons % lepton_mass, &
+    !$OMP   EOS_HelmTableElectrons % ThermalConstant, EOS_HelmTableElectrons % HbarC, &
+    !$OMP   EOS_HelmTableElectrons % NumberPerMass, EOS_HelmTableElectrons % DensityScale, &
+    !$OMP   EOS_HelmTableMuons % nPointsDen, EOS_HelmTableMuons % nPointsTemp, &
+    !$OMP   EOS_HelmTableMuons % mintemp, EOS_HelmTableMuons % maxtemp, &
+    !$OMP   EOS_HelmTableMuons % mindens, EOS_HelmTableMuons % maxdens, &
+    !$OMP   EOS_HelmTableMuons % Log10MinTemp, EOS_HelmTableMuons % Log10TempStep, &
+    !$OMP   EOS_HelmTableMuons % Log10MinDens, EOS_HelmTableMuons % Log10DensStep, &
+    !$OMP   EOS_HelmTableMuons % Log10PairTempMin, EOS_HelmTableMuons % Log10PairTempSpan, &
+    !$OMP   EOS_HelmTableMuons % ThermalConstant, EOS_HelmTableMuons % HbarC, &
+    !$OMP   EOS_HelmTableMuons % NumberPerMass, EOS_HelmTableMuons % DensityScale, &
+    !$OMP   EOS_HelmTableMuons % lepton_mass )
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE &
-    !$ACC ( D_T, T_T, Yp_T, &
+    !$ACC ( EOS_D_T, EOS_T_T, EOS_Yp_T, &
     !$ACC   UnitD, UnitT, UnitY, UnitP, UnitS, UnitE, &
     !$ACC   UnitMl, UnitMp, UnitMn, UnitXp, UnitXn, UnitXa, UnitXh, &
     !$ACC   UnitAh, UnitGm, UnitEmp, UnitEmn, UnitSep, UnitSen, &
-    !$ACC   OS_P, OS_S, OS_E, OS_Mp, OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
+    !$ACC   EOS_OS_P, EOS_OS_S, EOS_OS_E, EOS_OS_Mp, EOS_OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
     !$ACC   OS_Ah, OS_Gm, OS_Emp, OS_Emn, OS_Sep, OS_Sen, &
-    !$ACC   P_T, S_T, E_T, Mp_T, Mn_T, Xp_T, Xn_T, Xa_T, &
+    !$ACC   EOS_P_T, EOS_S_T, EOS_E_T, EOS_Mp_T, EOS_Mn_T, Xp_T, Xn_T, Xa_T, &
     !$ACC   Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
     !$ACC   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
-    !$ACC ENTER DATA COPYIN( HelmTableElectrons, HelmTableMuons )
+    !$ACC ENTER DATA COPYIN( EOS_HelmTableElectrons, EOS_HelmTableMuons )
     !$ACC ENTER DATA COPYIN( &
-    !$ACC   HelmTableElectrons % t, HelmTableElectrons % d, &
-    !$ACC   HelmTableElectrons % f, HelmTableElectrons % fd, &
-    !$ACC   HelmTableElectrons % ft, HelmTableElectrons % fdd, &
-    !$ACC   HelmTableElectrons % ftt, HelmTableElectrons % fdt, &
-    !$ACC   HelmTableElectrons % fddt, HelmTableElectrons % fdtt, &
-    !$ACC   HelmTableElectrons % fddtt, HelmTableElectrons % dpdf, &
-    !$ACC   HelmTableElectrons % dpdfd, HelmTableElectrons % dpdft, &
-    !$ACC   HelmTableElectrons % dpdfdt, HelmTableElectrons % dt, &
-    !$ACC   HelmTableElectrons % dt2, HelmTableElectrons % dti, &
-    !$ACC   HelmTableElectrons % dt2i, HelmTableElectrons % dd, &
-    !$ACC   HelmTableElectrons % dd2, HelmTableElectrons % ddi, &
-    !$ACC   HelmTableElectrons % dd2i, &
-    !$ACC   HelmTableElectrons % PairTemperature, &
-    !$ACC   HelmTableElectrons % PairLogP0, &
-    !$ACC   HelmTableElectrons % PairD2LogP0dT2, &
-    !$ACC   HelmTableElectrons % PairDLogP0dT, &
-    !$ACC   HelmTableElectrons % PairLogA0, &
-    !$ACC   HelmTableElectrons % PairDensitySeries, &
-    !$ACC   HelmTableElectrons % PairD2LogA0dT2, &
-    !$ACC   HelmTableElectrons % PairDLogA0dT, &
-    !$ACC   HelmTableElectrons % FreeEnergyDeparture, &
-    !$ACC   HelmTableMuons % t, HelmTableMuons % d, &
-    !$ACC   HelmTableMuons % f, HelmTableMuons % fd, &
-    !$ACC   HelmTableMuons % ft, HelmTableMuons % fdd, &
-    !$ACC   HelmTableMuons % ftt, HelmTableMuons % fdt, &
-    !$ACC   HelmTableMuons % fddt, HelmTableMuons % fdtt, &
-    !$ACC   HelmTableMuons % fddtt, HelmTableMuons % dpdf, &
-    !$ACC   HelmTableMuons % dpdfd, HelmTableMuons % dpdft, &
-    !$ACC   HelmTableMuons % dpdfdt, HelmTableMuons % dt, &
-    !$ACC   HelmTableMuons % dt2, HelmTableMuons % dti, &
-    !$ACC   HelmTableMuons % dt2i, HelmTableMuons % dd, &
-    !$ACC   HelmTableMuons % dd2, HelmTableMuons % ddi, &
-    !$ACC   HelmTableMuons % dd2i, &
-    !$ACC   HelmTableMuons % PairTemperature, &
-    !$ACC   HelmTableMuons % PairLogP0, &
-    !$ACC   HelmTableMuons % PairD2LogP0dT2, &
-    !$ACC   HelmTableMuons % PairDLogP0dT, &
-    !$ACC   HelmTableMuons % PairLogA0, &
-    !$ACC   HelmTableMuons % PairDensitySeries, &
-    !$ACC   HelmTableMuons % PairD2LogA0dT2, &
-    !$ACC   HelmTableMuons % PairDLogA0dT, &
-    !$ACC   HelmTableMuons % FreeEnergyDeparture )
+    !$ACC   EOS_HelmTableElectrons % t, EOS_HelmTableElectrons % d, &
+    !$ACC   EOS_HelmTableElectrons % f, EOS_HelmTableElectrons % fd, &
+    !$ACC   EOS_HelmTableElectrons % ft, EOS_HelmTableElectrons % fdd, &
+    !$ACC   EOS_HelmTableElectrons % ftt, EOS_HelmTableElectrons % fdt, &
+    !$ACC   EOS_HelmTableElectrons % fddt, EOS_HelmTableElectrons % fdtt, &
+    !$ACC   EOS_HelmTableElectrons % fddtt, EOS_HelmTableElectrons % dpdf, &
+    !$ACC   EOS_HelmTableElectrons % dpdfd, EOS_HelmTableElectrons % dpdft, &
+    !$ACC   EOS_HelmTableElectrons % dpdfdt, EOS_HelmTableElectrons % dt, &
+    !$ACC   EOS_HelmTableElectrons % dt2, EOS_HelmTableElectrons % dti, &
+    !$ACC   EOS_HelmTableElectrons % dt2i, EOS_HelmTableElectrons % dd, &
+    !$ACC   EOS_HelmTableElectrons % dd2, EOS_HelmTableElectrons % ddi, &
+    !$ACC   EOS_HelmTableElectrons % dd2i, &
+    !$ACC   EOS_HelmTableElectrons % PairTemperature, &
+    !$ACC   EOS_HelmTableElectrons % PairLogP0, &
+    !$ACC   EOS_HelmTableElectrons % PairD2LogP0dT2, &
+    !$ACC   EOS_HelmTableElectrons % PairDLogP0dT, &
+    !$ACC   EOS_HelmTableElectrons % PairLogA0, &
+    !$ACC   EOS_HelmTableElectrons % PairDensitySeries, &
+    !$ACC   EOS_HelmTableElectrons % PairD2LogA0dT2, &
+    !$ACC   EOS_HelmTableElectrons % PairDLogA0dT, &
+    !$ACC   EOS_HelmTableElectrons % FreeEnergyDeparture, &
+    !$ACC   EOS_HelmTableMuons % t, EOS_HelmTableMuons % d, &
+    !$ACC   EOS_HelmTableMuons % f, EOS_HelmTableMuons % fd, &
+    !$ACC   EOS_HelmTableMuons % ft, EOS_HelmTableMuons % fdd, &
+    !$ACC   EOS_HelmTableMuons % ftt, EOS_HelmTableMuons % fdt, &
+    !$ACC   EOS_HelmTableMuons % fddt, EOS_HelmTableMuons % fdtt, &
+    !$ACC   EOS_HelmTableMuons % fddtt, EOS_HelmTableMuons % dpdf, &
+    !$ACC   EOS_HelmTableMuons % dpdfd, EOS_HelmTableMuons % dpdft, &
+    !$ACC   EOS_HelmTableMuons % dpdfdt, EOS_HelmTableMuons % dt, &
+    !$ACC   EOS_HelmTableMuons % dt2, EOS_HelmTableMuons % dti, &
+    !$ACC   EOS_HelmTableMuons % dt2i, EOS_HelmTableMuons % dd, &
+    !$ACC   EOS_HelmTableMuons % dd2, EOS_HelmTableMuons % ddi, &
+    !$ACC   EOS_HelmTableMuons % dd2i, &
+    !$ACC   EOS_HelmTableMuons % PairTemperature, &
+    !$ACC   EOS_HelmTableMuons % PairLogP0, &
+    !$ACC   EOS_HelmTableMuons % PairD2LogP0dT2, &
+    !$ACC   EOS_HelmTableMuons % PairDLogP0dT, &
+    !$ACC   EOS_HelmTableMuons % PairLogA0, &
+    !$ACC   EOS_HelmTableMuons % PairDensitySeries, &
+    !$ACC   EOS_HelmTableMuons % PairD2LogA0dT2, &
+    !$ACC   EOS_HelmTableMuons % PairDLogA0dT, &
+    !$ACC   EOS_HelmTableMuons % FreeEnergyDeparture )
 #endif
 
 #endif
@@ -823,113 +823,113 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: D_T, T_T, Yp_T, &
+    !$OMP MAP( release: EOS_D_T, EOS_T_T, EOS_Yp_T, &
     !$OMP   UnitD, UnitT, UnitY, UnitP, UnitS, UnitE, &
     !$OMP   UnitMl, UnitMp, UnitMn, UnitXp, UnitXn, UnitXa, UnitXh, &
     !$OMP   UnitAh, UnitGm, UnitEmp, UnitEmn, UnitSep, UnitSen, &
-    !$OMP   OS_P, OS_S, OS_E, OS_Mp, OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
+    !$OMP   EOS_OS_P, EOS_OS_S, EOS_OS_E, EOS_OS_Mp, EOS_OS_Mn, OS_Xp, OS_Xn, OS_Xa, OS_Xh, &
     !$OMP   OS_Ah, OS_Gm, OS_Emp, OS_Emn, OS_Sep, OS_Sen, &
-    !$OMP   P_T, S_T, E_T, Mp_T, Mn_T, Xp_T, Xn_T, Xa_T, &
+    !$OMP   EOS_P_T, EOS_S_T, EOS_E_T, EOS_Mp_T, EOS_Mn_T, Xp_T, Xn_T, Xa_T, &
     !$OMP   Xh_T, Ah_T, Gm_T, Emp_T, Emn_T, Sep_T, Sen_T, &
     !$OMP   Min_D, Min_T, Min_Y, Max_D, Max_T, Max_Y, Eos_MinD )
     !$OMP TARGET EXIT DATA MAP( release: &
-    !$OMP   HelmTableElectrons % t, HelmTableElectrons % d, &
-    !$OMP   HelmTableElectrons % f, HelmTableElectrons % fd, &
-    !$OMP   HelmTableElectrons % ft, HelmTableElectrons % fdd, &
-    !$OMP   HelmTableElectrons % ftt, HelmTableElectrons % fdt, &
-    !$OMP   HelmTableElectrons % fddt, HelmTableElectrons % fdtt, &
-    !$OMP   HelmTableElectrons % fddtt, HelmTableElectrons % dpdf, &
-    !$OMP   HelmTableElectrons % dpdfd, HelmTableElectrons % dpdft, &
-    !$OMP   HelmTableElectrons % dpdfdt, HelmTableElectrons % dt, &
-    !$OMP   HelmTableElectrons % dt2, HelmTableElectrons % dti, &
-    !$OMP   HelmTableElectrons % dt2i, HelmTableElectrons % dd, &
-    !$OMP   HelmTableElectrons % dd2, HelmTableElectrons % ddi, &
-    !$OMP   HelmTableElectrons % dd2i, &
-    !$OMP   HelmTableElectrons % PairTemperature, &
-    !$OMP   HelmTableElectrons % PairLogP0, &
-    !$OMP   HelmTableElectrons % PairD2LogP0dT2, &
-    !$OMP   HelmTableElectrons % PairDLogP0dT, &
-    !$OMP   HelmTableElectrons % PairLogA0, &
-    !$OMP   HelmTableElectrons % PairDensitySeries, &
-    !$OMP   HelmTableElectrons % PairD2LogA0dT2, &
-    !$OMP   HelmTableElectrons % PairDLogA0dT, &
-    !$OMP   HelmTableElectrons % FreeEnergyDeparture, &
-    !$OMP   HelmTableMuons % t, HelmTableMuons % d, &
-    !$OMP   HelmTableMuons % f, HelmTableMuons % fd, &
-    !$OMP   HelmTableMuons % ft, HelmTableMuons % fdd, &
-    !$OMP   HelmTableMuons % ftt, HelmTableMuons % fdt, &
-    !$OMP   HelmTableMuons % fddt, HelmTableMuons % fdtt, &
-    !$OMP   HelmTableMuons % fddtt, HelmTableMuons % dpdf, &
-    !$OMP   HelmTableMuons % dpdfd, HelmTableMuons % dpdft, &
-    !$OMP   HelmTableMuons % dpdfdt, HelmTableMuons % dt, &
-    !$OMP   HelmTableMuons % dt2, HelmTableMuons % dti, &
-    !$OMP   HelmTableMuons % dt2i, HelmTableMuons % dd, &
-    !$OMP   HelmTableMuons % dd2, HelmTableMuons % ddi, &
-    !$OMP   HelmTableMuons % dd2i, &
-    !$OMP   HelmTableMuons % PairTemperature, &
-    !$OMP   HelmTableMuons % PairLogP0, &
-    !$OMP   HelmTableMuons % PairD2LogP0dT2, &
-    !$OMP   HelmTableMuons % PairDLogP0dT, &
-    !$OMP   HelmTableMuons % PairLogA0, &
-    !$OMP   HelmTableMuons % PairDensitySeries, &
-    !$OMP   HelmTableMuons % PairD2LogA0dT2, &
-    !$OMP   HelmTableMuons % PairDLogA0dT, &
-    !$OMP   HelmTableMuons % FreeEnergyDeparture )
-    !$OMP TARGET EXIT DATA MAP( release: HelmTableElectrons, HelmTableMuons )
+    !$OMP   EOS_HelmTableElectrons % t, EOS_HelmTableElectrons % d, &
+    !$OMP   EOS_HelmTableElectrons % f, EOS_HelmTableElectrons % fd, &
+    !$OMP   EOS_HelmTableElectrons % ft, EOS_HelmTableElectrons % fdd, &
+    !$OMP   EOS_HelmTableElectrons % ftt, EOS_HelmTableElectrons % fdt, &
+    !$OMP   EOS_HelmTableElectrons % fddt, EOS_HelmTableElectrons % fdtt, &
+    !$OMP   EOS_HelmTableElectrons % fddtt, EOS_HelmTableElectrons % dpdf, &
+    !$OMP   EOS_HelmTableElectrons % dpdfd, EOS_HelmTableElectrons % dpdft, &
+    !$OMP   EOS_HelmTableElectrons % dpdfdt, EOS_HelmTableElectrons % dt, &
+    !$OMP   EOS_HelmTableElectrons % dt2, EOS_HelmTableElectrons % dti, &
+    !$OMP   EOS_HelmTableElectrons % dt2i, EOS_HelmTableElectrons % dd, &
+    !$OMP   EOS_HelmTableElectrons % dd2, EOS_HelmTableElectrons % ddi, &
+    !$OMP   EOS_HelmTableElectrons % dd2i, &
+    !$OMP   EOS_HelmTableElectrons % PairTemperature, &
+    !$OMP   EOS_HelmTableElectrons % PairLogP0, &
+    !$OMP   EOS_HelmTableElectrons % PairD2LogP0dT2, &
+    !$OMP   EOS_HelmTableElectrons % PairDLogP0dT, &
+    !$OMP   EOS_HelmTableElectrons % PairLogA0, &
+    !$OMP   EOS_HelmTableElectrons % PairDensitySeries, &
+    !$OMP   EOS_HelmTableElectrons % PairD2LogA0dT2, &
+    !$OMP   EOS_HelmTableElectrons % PairDLogA0dT, &
+    !$OMP   EOS_HelmTableElectrons % FreeEnergyDeparture, &
+    !$OMP   EOS_HelmTableMuons % t, EOS_HelmTableMuons % d, &
+    !$OMP   EOS_HelmTableMuons % f, EOS_HelmTableMuons % fd, &
+    !$OMP   EOS_HelmTableMuons % ft, EOS_HelmTableMuons % fdd, &
+    !$OMP   EOS_HelmTableMuons % ftt, EOS_HelmTableMuons % fdt, &
+    !$OMP   EOS_HelmTableMuons % fddt, EOS_HelmTableMuons % fdtt, &
+    !$OMP   EOS_HelmTableMuons % fddtt, EOS_HelmTableMuons % dpdf, &
+    !$OMP   EOS_HelmTableMuons % dpdfd, EOS_HelmTableMuons % dpdft, &
+    !$OMP   EOS_HelmTableMuons % dpdfdt, EOS_HelmTableMuons % dt, &
+    !$OMP   EOS_HelmTableMuons % dt2, EOS_HelmTableMuons % dti, &
+    !$OMP   EOS_HelmTableMuons % dt2i, EOS_HelmTableMuons % dd, &
+    !$OMP   EOS_HelmTableMuons % dd2, EOS_HelmTableMuons % ddi, &
+    !$OMP   EOS_HelmTableMuons % dd2i, &
+    !$OMP   EOS_HelmTableMuons % PairTemperature, &
+    !$OMP   EOS_HelmTableMuons % PairLogP0, &
+    !$OMP   EOS_HelmTableMuons % PairD2LogP0dT2, &
+    !$OMP   EOS_HelmTableMuons % PairDLogP0dT, &
+    !$OMP   EOS_HelmTableMuons % PairLogA0, &
+    !$OMP   EOS_HelmTableMuons % PairDensitySeries, &
+    !$OMP   EOS_HelmTableMuons % PairD2LogA0dT2, &
+    !$OMP   EOS_HelmTableMuons % PairDLogA0dT, &
+    !$OMP   EOS_HelmTableMuons % FreeEnergyDeparture )
+    !$OMP TARGET EXIT DATA MAP( release: EOS_HelmTableElectrons, EOS_HelmTableMuons )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA DELETE( &
-    !$ACC   HelmTableElectrons % t, HelmTableElectrons % d, &
-    !$ACC   HelmTableElectrons % f, HelmTableElectrons % fd, &
-    !$ACC   HelmTableElectrons % ft, HelmTableElectrons % fdd, &
-    !$ACC   HelmTableElectrons % ftt, HelmTableElectrons % fdt, &
-    !$ACC   HelmTableElectrons % fddt, HelmTableElectrons % fdtt, &
-    !$ACC   HelmTableElectrons % fddtt, HelmTableElectrons % dpdf, &
-    !$ACC   HelmTableElectrons % dpdfd, HelmTableElectrons % dpdft, &
-    !$ACC   HelmTableElectrons % dpdfdt, HelmTableElectrons % dt, &
-    !$ACC   HelmTableElectrons % dt2, HelmTableElectrons % dti, &
-    !$ACC   HelmTableElectrons % dt2i, HelmTableElectrons % dd, &
-    !$ACC   HelmTableElectrons % dd2, HelmTableElectrons % ddi, &
-    !$ACC   HelmTableElectrons % dd2i, &
-    !$ACC   HelmTableElectrons % PairTemperature, &
-    !$ACC   HelmTableElectrons % PairLogP0, &
-    !$ACC   HelmTableElectrons % PairD2LogP0dT2, &
-    !$ACC   HelmTableElectrons % PairDLogP0dT, &
-    !$ACC   HelmTableElectrons % PairLogA0, &
-    !$ACC   HelmTableElectrons % PairDensitySeries, &
-    !$ACC   HelmTableElectrons % PairD2LogA0dT2, &
-    !$ACC   HelmTableElectrons % PairDLogA0dT, &
-    !$ACC   HelmTableElectrons % FreeEnergyDeparture, &
-    !$ACC   HelmTableMuons % t, HelmTableMuons % d, &
-    !$ACC   HelmTableMuons % f, HelmTableMuons % fd, &
-    !$ACC   HelmTableMuons % ft, HelmTableMuons % fdd, &
-    !$ACC   HelmTableMuons % ftt, HelmTableMuons % fdt, &
-    !$ACC   HelmTableMuons % fddt, HelmTableMuons % fdtt, &
-    !$ACC   HelmTableMuons % fddtt, HelmTableMuons % dpdf, &
-    !$ACC   HelmTableMuons % dpdfd, HelmTableMuons % dpdft, &
-    !$ACC   HelmTableMuons % dpdfdt, HelmTableMuons % dt, &
-    !$ACC   HelmTableMuons % dt2, HelmTableMuons % dti, &
-    !$ACC   HelmTableMuons % dt2i, HelmTableMuons % dd, &
-    !$ACC   HelmTableMuons % dd2, HelmTableMuons % ddi, &
-    !$ACC   HelmTableMuons % dd2i, &
-    !$ACC   HelmTableMuons % PairTemperature, &
-    !$ACC   HelmTableMuons % PairLogP0, &
-    !$ACC   HelmTableMuons % PairD2LogP0dT2, &
-    !$ACC   HelmTableMuons % PairDLogP0dT, &
-    !$ACC   HelmTableMuons % PairLogA0, &
-    !$ACC   HelmTableMuons % PairDensitySeries, &
-    !$ACC   HelmTableMuons % PairD2LogA0dT2, &
-    !$ACC   HelmTableMuons % PairDLogA0dT, &
-    !$ACC   HelmTableMuons % FreeEnergyDeparture )
-    !$ACC EXIT DATA DELETE( HelmTableElectrons, HelmTableMuons )
+    !$ACC   EOS_HelmTableElectrons % t, EOS_HelmTableElectrons % d, &
+    !$ACC   EOS_HelmTableElectrons % f, EOS_HelmTableElectrons % fd, &
+    !$ACC   EOS_HelmTableElectrons % ft, EOS_HelmTableElectrons % fdd, &
+    !$ACC   EOS_HelmTableElectrons % ftt, EOS_HelmTableElectrons % fdt, &
+    !$ACC   EOS_HelmTableElectrons % fddt, EOS_HelmTableElectrons % fdtt, &
+    !$ACC   EOS_HelmTableElectrons % fddtt, EOS_HelmTableElectrons % dpdf, &
+    !$ACC   EOS_HelmTableElectrons % dpdfd, EOS_HelmTableElectrons % dpdft, &
+    !$ACC   EOS_HelmTableElectrons % dpdfdt, EOS_HelmTableElectrons % dt, &
+    !$ACC   EOS_HelmTableElectrons % dt2, EOS_HelmTableElectrons % dti, &
+    !$ACC   EOS_HelmTableElectrons % dt2i, EOS_HelmTableElectrons % dd, &
+    !$ACC   EOS_HelmTableElectrons % dd2, EOS_HelmTableElectrons % ddi, &
+    !$ACC   EOS_HelmTableElectrons % dd2i, &
+    !$ACC   EOS_HelmTableElectrons % PairTemperature, &
+    !$ACC   EOS_HelmTableElectrons % PairLogP0, &
+    !$ACC   EOS_HelmTableElectrons % PairD2LogP0dT2, &
+    !$ACC   EOS_HelmTableElectrons % PairDLogP0dT, &
+    !$ACC   EOS_HelmTableElectrons % PairLogA0, &
+    !$ACC   EOS_HelmTableElectrons % PairDensitySeries, &
+    !$ACC   EOS_HelmTableElectrons % PairD2LogA0dT2, &
+    !$ACC   EOS_HelmTableElectrons % PairDLogA0dT, &
+    !$ACC   EOS_HelmTableElectrons % FreeEnergyDeparture, &
+    !$ACC   EOS_HelmTableMuons % t, EOS_HelmTableMuons % d, &
+    !$ACC   EOS_HelmTableMuons % f, EOS_HelmTableMuons % fd, &
+    !$ACC   EOS_HelmTableMuons % ft, EOS_HelmTableMuons % fdd, &
+    !$ACC   EOS_HelmTableMuons % ftt, EOS_HelmTableMuons % fdt, &
+    !$ACC   EOS_HelmTableMuons % fddt, EOS_HelmTableMuons % fdtt, &
+    !$ACC   EOS_HelmTableMuons % fddtt, EOS_HelmTableMuons % dpdf, &
+    !$ACC   EOS_HelmTableMuons % dpdfd, EOS_HelmTableMuons % dpdft, &
+    !$ACC   EOS_HelmTableMuons % dpdfdt, EOS_HelmTableMuons % dt, &
+    !$ACC   EOS_HelmTableMuons % dt2, EOS_HelmTableMuons % dti, &
+    !$ACC   EOS_HelmTableMuons % dt2i, EOS_HelmTableMuons % dd, &
+    !$ACC   EOS_HelmTableMuons % dd2, EOS_HelmTableMuons % ddi, &
+    !$ACC   EOS_HelmTableMuons % dd2i, &
+    !$ACC   EOS_HelmTableMuons % PairTemperature, &
+    !$ACC   EOS_HelmTableMuons % PairLogP0, &
+    !$ACC   EOS_HelmTableMuons % PairD2LogP0dT2, &
+    !$ACC   EOS_HelmTableMuons % PairDLogP0dT, &
+    !$ACC   EOS_HelmTableMuons % PairLogA0, &
+    !$ACC   EOS_HelmTableMuons % PairDensitySeries, &
+    !$ACC   EOS_HelmTableMuons % PairD2LogA0dT2, &
+    !$ACC   EOS_HelmTableMuons % PairDLogA0dT, &
+    !$ACC   EOS_HelmTableMuons % FreeEnergyDeparture )
+    !$ACC EXIT DATA DELETE( EOS_HelmTableElectrons, EOS_HelmTableMuons )
 #endif
 
-    DEALLOCATE( D_T, T_T, Yp_T )
+    DEALLOCATE( EOS_D_T, EOS_T_T, EOS_Yp_T )
 
-    DEALLOCATE( P_T  )
-    DEALLOCATE( S_T  )
-    DEALLOCATE( E_T  )
-    DEALLOCATE( Mp_T )
-    DEALLOCATE( Mn_T )
+    DEALLOCATE( EOS_P_T  )
+    DEALLOCATE( EOS_S_T  )
+    DEALLOCATE( EOS_E_T  )
+    DEALLOCATE( EOS_Mp_T )
+    DEALLOCATE( EOS_Mn_T )
     DEALLOCATE( Xp_T )
     DEALLOCATE( Xn_T )
     DEALLOCATE( Xa_T )
@@ -942,8 +942,8 @@ CONTAINS
     DEALLOCATE( Sen_T )
 
     IF ( .NOT. UsingExternalEOS ) THEN
-      IF (ASSOCIATED(HelmTableMuons))      DEALLOCATE( HelmTableMuons )
-      IF (ASSOCIATED(HelmTableElectrons)) DEALLOCATE( HelmTableElectrons )
+      IF (ASSOCIATED(EOS_HelmTableMuons))      DEALLOCATE( EOS_HelmTableMuons )
+      IF (ASSOCIATED(EOS_HelmTableElectrons)) DEALLOCATE( EOS_HelmTableElectrons )
       IF (ASSOCIATED(EOS))            DEALLOCATE( EOS )
     END IF
 
@@ -1033,12 +1033,12 @@ CONTAINS
     ElectronGasState % t   = T_P
     ElectronGasState % rho = D_P
     ElectronGasState % yL  = Ye_P
-    CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
+    CALL LeptonGasEOS(EOS_HelmTableElectrons, ElectronGasState)
 
     MuonGasState % t   = T_P
     MuonGasState % rho = D_P
     MuonGasState % yL  = Ym_P
-    CALL LeptonGasEOS(HelmTableMuons, MuonGasState)
+    CALL LeptonGasEOS(EOS_HelmTableMuons, MuonGasState)
 
     E_LeptPhot = ElectronGasState % e + MuonGasState % e + PhotonGasState % e
     P_LeptPhot = ElectronGasState % p + MuonGasState % p + PhotonGasState % p
@@ -1054,12 +1054,12 @@ CONTAINS
     ! --- Interpolate Entropy Per Baryon ------------------------------
 
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-           ( D, T, Ye, Ym, S, S_T, OS_S, One )
+           ( D, T, Ye, Ym, S, EOS_S_T, EOS_OS_S, One )
 
     ! --- Interpolate Specific Internal Energy ------------------------
 
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-           ( D, T, Ye, Ym, E, E_T, OS_E, One )
+           ( D, T, Ye, Ym, E, EOS_E_T, EOS_OS_E, One )
 
     ! E_LeptPhot/P_LeptPhot/S_LeptPhot already include MuonGasState.
     ! Add their cgs values once, then convert to the native EOS output units.
@@ -1067,8 +1067,8 @@ CONTAINS
     P = ( P + P_LeptPhot ) * UnitP
     S = ( S + S_LeptPhot ) * UnitS
     CALL CalculateSoundSpeed_Separate( D_P, T_P, Ye_P, Ym_P, &
-        D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-        HelmTableElectrons, HelmTableMuons, Gm, Cs_P )
+        EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_P_T, EOS_OS_P, EOS_E_T, EOS_OS_E, EOS_S_T, EOS_OS_S, &
+        EOS_HelmTableElectrons, EOS_HelmTableMuons, Gm, Cs_P )
     Gm = Gm * UnitGm
 
 #else
@@ -1079,12 +1079,12 @@ CONTAINS
     ElectronGasState % t   = T_P
     ElectronGasState % rho = D_P
     ElectronGasState % yL  = Ye_P
-    CALL LeptonGasEOS(HelmTableElectrons, ElectronGasState)
+    CALL LeptonGasEOS(EOS_HelmTableElectrons, ElectronGasState)
 
     MuonGasState % t   = T_P
     MuonGasState % rho = D_P
     MuonGasState % yL  = Ym_P
-    CALL LeptonGasEOS(HelmTableMuons, MuonGasState)
+    CALL LeptonGasEOS(EOS_HelmTableMuons, MuonGasState)
 
     Mue        = ElectronGasState % mu * UnitMl
     Mum        = MuonGasState     % mu * UnitMl
@@ -1094,12 +1094,12 @@ CONTAINS
     ! --- Interpolate Proton Chemical Potential -----------------------
 
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-           ( D, T, Ye, Ym, Mup, Mp_T, OS_Mp, UnitMp )
+           ( D, T, Ye, Ym, Mup, EOS_Mp_T, EOS_OS_Mp, UnitMp )
 
     ! --- Interpolate Neutron Chemical Potential ----------------------
 
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-           ( D, T, Ye, Ym, Mun, Mn_T, OS_Mn, UnitMn )
+           ( D, T, Ye, Ym, Mun, EOS_Mn_T, EOS_OS_Mn, UnitMn )
 
     ! --- Interpolate Proton Mass Fraction ----------------------------
 
@@ -1173,8 +1173,8 @@ CONTAINS
 
     IF ( D_P >= Eos_MinD ) THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_Guess_Error &
-            ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-                T_Lookup, T_Guess, Error, HelmTableElectrons, HelmTableMuons )
+            ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+                T_Lookup, T_Guess, Error, EOS_HelmTableElectrons, EOS_HelmTableMuons )
     ELSE
       T_Lookup = T_Guess
       Error = 0
@@ -1212,8 +1212,8 @@ CONTAINS
 
     IF ( D_P >= Eos_MinD ) THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_Guess_NoError &
-            ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-            T_Lookup, T_Guess, HelmTableElectrons, HelmTableMuons )
+            ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+            T_Lookup, T_Guess, EOS_HelmTableElectrons, EOS_HelmTableMuons )
     ELSE
       T_Lookup = T_Guess
     END IF
@@ -1249,8 +1249,8 @@ CONTAINS
 
     IF ( D_P >= Eos_MinD ) THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_Error &
-            ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-            T_Lookup, Error, HelmTableElectrons, HelmTableMuons )
+            ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+            T_Lookup, Error, EOS_HelmTableElectrons, EOS_HelmTableMuons )
     ELSE
       T_Lookup = Zero
       Error = 0
@@ -1286,8 +1286,8 @@ CONTAINS
 
     IF ( D_P >= Eos_MinD ) THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
-            ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-            T_Lookup, HelmTableElectrons, HelmTableMuons )
+            ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+            T_Lookup, EOS_HelmTableElectrons, EOS_HelmTableMuons )
     ELSE
       T_Lookup = Zero
     END IF
@@ -1349,8 +1349,8 @@ CONTAINS
 
         IF ( D_P >= Eos_MinD ) THEN
           CALL ComputeTemperatureWith_DEYpYl_Single_Guess_Error &
-                ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-                T_Lookup, T_Guess, Error(iP), HelmTableElectrons, HelmTableMuons )
+                ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+                T_Lookup, T_Guess, Error(iP), EOS_HelmTableElectrons, EOS_HelmTableMuons )
         ELSE
           T_Lookup = T_Guess
           Error(iP) = 0
@@ -1385,8 +1385,8 @@ CONTAINS
 
         IF ( D_P >= Eos_MinD ) THEN
           CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_Error &
-                ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, T_Lookup, &
-                  Error(iP), HelmTableElectrons, HelmTableMuons )
+                ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, T_Lookup, &
+                  Error(iP), EOS_HelmTableElectrons, EOS_HelmTableMuons )
         ELSE
           T_Lookup = Zero
           Error(iP) = 0
@@ -1469,11 +1469,11 @@ CONTAINS
 
     IF( D_P >= Eos_MinD )THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
-             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons )
+             ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+               T_P, EOS_HelmTableElectrons, EOS_HelmTableMuons )
       T = T_P * UnitT
       CALL ComputeDependentVariableTotal_TABLE_Scalar &
-             ( D, T, Ye, Ym, P, P_T, OS_P, UnitP, 1, 0, 0 )
+             ( D, T, Ye, Ym, P, EOS_P_T, EOS_OS_P, UnitP, 1, 0, 0 )
     ELSE
       P = Zero
     END IF
@@ -1529,8 +1529,8 @@ CONTAINS
     IF( D_P >= Eos_MinD )THEN
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
-             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons )
+             ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+               T_P, EOS_HelmTableElectrons, EOS_HelmTableMuons )
 
       T = T_P * UnitT
 
@@ -1539,17 +1539,17 @@ CONTAINS
 
       CALL GetPhotonLeptonGasEOS( &
         D_P, T_P, Ye_P, Ym_P, &
-        HelmTableElectrons, HelmTableMuons, &
+        EOS_HelmTableElectrons, EOS_HelmTableMuons, &
         P_LeptPhot, E_LeptPhot, S_LeptPhot)
 
       P = ( P + P_LeptPhot ) * UnitP
 #else
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
-             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons )
+             ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+               T_P, EOS_HelmTableElectrons, EOS_HelmTableMuons )
       T = T_P * UnitT
       CALL ComputeDependentVariableTotal_TABLE_Scalar &
-             ( D, T, Ye, Ym, P, P_T, OS_P, UnitP, 1, 0, 0 )
+             ( D, T, Ye, Ym, P, EOS_P_T, EOS_OS_P, UnitP, 1, 0, 0 )
 #endif
     ELSE
       P = Zero
@@ -1611,8 +1611,8 @@ CONTAINS
     CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
            ( D, Em, Ye, Ym, T )
 
-    CALL CalculateSoundSpeed_Separate( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
-        P_T, OS_P, E_T, OS_E, S_T, OS_S, HelmTableElectrons, HelmTableMuons, Gm, Cs )
+    CALL CalculateSoundSpeed_Separate( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, EOS_D_T, EOS_T_T, EOS_Yp_T, &
+        EOS_P_T, EOS_OS_P, EOS_E_T, EOS_OS_E, EOS_S_T, EOS_OS_S, EOS_HelmTableElectrons, EOS_HelmTableMuons, Gm, Cs )
 
     Gm = Gm * UnitGm
     Cs = Cs * Centimeter / Second
@@ -1624,12 +1624,12 @@ CONTAINS
 
     IF( D_P >= Eos_MinD )THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
-             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons )
+             ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+               T_P, EOS_HelmTableElectrons, EOS_HelmTableMuons )
       CALL CalculateSoundSpeed_Combined &
-             ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
-               P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-               HelmTableElectrons, HelmTableMuons, Gm, Cs_P )
+             ( D_P, T_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, &
+               EOS_P_T, EOS_OS_P, EOS_E_T, EOS_OS_E, EOS_S_T, EOS_OS_S, &
+               EOS_HelmTableElectrons, EOS_HelmTableMuons, Gm, Cs_P )
       Cs = Cs_P * Centimeter / Second
     ELSE
       Cs = Zero
@@ -1692,9 +1692,9 @@ CONTAINS
            ( D, T, Ye, Ym, P )
 
     CALL CalculateSoundSpeed_Separate &
-           ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, D_T, T_T, Yp_T, &
-             P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-             HelmTableElectrons, HelmTableMuons, Gm, Cs_P )
+           ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, EOS_D_T, EOS_T_T, EOS_Yp_T, &
+             EOS_P_T, EOS_OS_P, EOS_E_T, EOS_OS_E, EOS_S_T, EOS_OS_S, &
+             EOS_HelmTableElectrons, EOS_HelmTableMuons, Gm, Cs_P )
 
     Cs = Cs_P * Centimeter / Second
 #elif defined(MICROPHYSICS_WEAKLIB)
@@ -1705,12 +1705,12 @@ CONTAINS
 
     IF( D_P >= Eos_MinD )THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
-             ( D_P, E_P, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons )
+             ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+               T_P, EOS_HelmTableElectrons, EOS_HelmTableMuons )
       CALL CalculateSoundSpeed_Combined &
-             ( D_P, T_P, Ye_P, Ym_P, D_T, T_T, Yp_T, &
-               P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-               HelmTableElectrons, HelmTableMuons, Gm, Cs_P, &
+             ( D_P, T_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, &
+               EOS_P_T, EOS_OS_P, EOS_E_T, EOS_OS_E, EOS_S_T, EOS_OS_S, &
+               EOS_HelmTableElectrons, EOS_HelmTableMuons, Gm, Cs_P, &
                Pressure_Option = P_P )
       P  = P_P  * UnitP
       Cs = Cs_P * Centimeter / Second
@@ -1768,8 +1768,8 @@ CONTAINS
 
     IF ( D_P >= Eos_MinD ) THEN
       CALL ComputeTemperatureWith_DPYpYl_Single_NoGuess_Error &
-            ( D_P, P_P, Ye_P, Ym_P, D_T, T_T, Yp_T, P_T, OS_P, T_P, &
-              Error, HelmTableElectrons, HelmTableMuons )
+            ( D_P, P_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_P_T, EOS_OS_P, T_P, &
+              Error, EOS_HelmTableElectrons, EOS_HelmTableMuons )
     ELSE
       T_P = Zero
       Error = 0
@@ -1825,18 +1825,18 @@ CONTAINS
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
 
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-           ( D, T, Ye, Ym, Em, E_T, OS_E, One )
+           ( D, T, Ye, Ym, Em, EOS_E_T, EOS_OS_E, One )
 
     CALL GetPhotonLeptonGasEOS( &
       D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
-      HelmTableElectrons, HelmTableMuons, &
+      EOS_HelmTableElectrons, EOS_HelmTableMuons, &
       P_LeptPhot, E_LeptPhot, S_LeptPhot)
 
     Em = ( Em + E_LeptPhot ) * UnitE
 #else
 
   CALL ComputeDependentVariableTotal_TABLE_Scalar &
-          ( D, T, Ye, Ym, Em, E_T, OS_E, &
+          ( D, T, Ye, Ym, Em, EOS_E_T, EOS_OS_E, &
           UnitE, 0, 1, 0 )
 
 #endif
@@ -1989,15 +1989,15 @@ CONTAINS
 
     CALL ComputePressure_TABLE_Scalar( D, T, Ye, Ym, P )
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-           ( D, T, Ye, Ym, S, S_T, OS_S, One )
+           ( D, T, Ye, Ym, S, EOS_S_T, EOS_OS_S, One )
     CALL GetPhotonLeptonGasEOS &
            ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
-             HelmTableElectrons, HelmTableMuons, &
+             EOS_HelmTableElectrons, EOS_HelmTableMuons, &
              P_LeptPhot, E_LeptPhot, S_LeptPhot )
     S = ( S + S_LeptPhot ) * UnitS
     CALL CalculateSoundSpeed_Separate( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
-        D_T, T_T, Yp_T, P_T, OS_P, E_T, OS_E, S_T, OS_S, &
-        HelmTableElectrons, HelmTableMuons, Gm, Cs )
+        EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_P_T, EOS_OS_P, EOS_E_T, EOS_OS_E, EOS_S_T, EOS_OS_S, &
+        EOS_HelmTableElectrons, EOS_HelmTableMuons, Gm, Cs )
     Gm = Gm * UnitGm
     Cs = Cs * Centimeter / Second
 #elif defined(MICROPHYSICS_WEAKLIB)
@@ -2007,8 +2007,8 @@ CONTAINS
     Ym_P = Ym / UnitY
     IF( D_P >= Eos_MinD )THEN
       CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError &
-             ( D_P, E_In, Ye_P, Ym_P, D_T, T_T, Yp_T, E_T, OS_E, &
-               T_P, HelmTableElectrons, HelmTableMuons )
+             ( D_P, E_In, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+               T_P, EOS_HelmTableElectrons, EOS_HelmTableMuons )
       T = T_P * Kelvin
       CALL ComputeTotalPES_TABLE_Scalar &
              ( D, T, Ye, Ym, P, E_P, S, Gm, Cs )
@@ -2097,7 +2097,7 @@ CONTAINS
 #else
 
       CALL ComputeDependentVariableAndDerivativesTotal_TABLE_Scalar &
-             ( D, T, Ye, Ym, P, dPdD, dPdT, dPdYe, dPdYm, P_T, OS_P, &
+             ( D, T, Ye, Ym, P, dPdD, dPdT, dPdYe, dPdYm, EOS_P_T, EOS_OS_P, &
                UnitP, 1, 0, 0 )
 
 #endif
@@ -2116,14 +2116,14 @@ CONTAINS
 
       CALL GetPhotonLeptonGasEOS( &
         D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
-        HelmTableElectrons, HelmTableMuons, &
+        EOS_HelmTableElectrons, EOS_HelmTableMuons, &
         P_LeptPhot, E_LeptPhot, S_LeptPhot)
 
       P = ( P + P_LeptPhot ) * UnitP
 #else
 
   CALL ComputeDependentVariableTotal_TABLE_Scalar &
-      ( D, T, Ye, Ym, P, P_T, OS_P, &
+      ( D, T, Ye, Ym, P, EOS_P_T, EOS_OS_P, &
       UnitP, 1, 0, 0 )
 
 #endif
@@ -2160,7 +2160,7 @@ CONTAINS
 
       CALL ComputeDependentVariableAndDerivativesTotal_TABLE_Vector &
              ( D, T, Ye, Ym, P, dPdD_Local, dPdT_Local, dPdYe_Local, dPdYm_Local, &
-               P_T, OS_P, UnitP, 1, 0, 0 )
+               EOS_P_T, EOS_OS_P, UnitP, 1, 0, 0 )
 
       IF( PRESENT( dPdD_Option  ) ) dPdD_Option (1:nP) = dPdD_Local (1:nP)
       IF( PRESENT( dPdT_Option  ) ) dPdT_Option (1:nP) = dPdT_Local (1:nP)
@@ -2172,7 +2172,7 @@ CONTAINS
     ELSE
 
       CALL ComputeDependentVariableTotal_TABLE_Vector &
-             ( D, T, Ye, Ym, P, P_T, OS_P, &
+             ( D, T, Ye, Ym, P, EOS_P_T, EOS_OS_P, &
              UnitP, 1, 0, 0 )
 
     END IF
@@ -2240,11 +2240,11 @@ CONTAINS
 #ifdef INTERPOLATION_SPLIT_TABLE_SEPARATE
 
     CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-           ( D, T, Ye, Ym, E, E_T, OS_E, One )
+           ( D, T, Ye, Ym, E, EOS_E_T, EOS_OS_E, One )
 
     CALL GetPhotonLeptonGasEOS( &
       D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
-      HelmTableElectrons, HelmTableMuons, &
+      EOS_HelmTableElectrons, EOS_HelmTableMuons, &
       P_LeptPhot, E_LeptPhot, S_LeptPhot)
 
     E = ( E + E_LeptPhot ) * UnitE
@@ -2252,7 +2252,7 @@ CONTAINS
 #else
 
   CALL ComputeDependentVariableTotal_TABLE_Scalar &
-      ( D, T, Ye, Ym, E, E_T, OS_E, &
+      ( D, T, Ye, Ym, E, EOS_E_T, EOS_OS_E, &
       UnitE, 0, 1, 0, Error_Option=Error_Option )
 
 #endif
@@ -2289,7 +2289,7 @@ CONTAINS
 
       CALL ComputeDependentVariableAndDerivativesTotal_TABLE_Vector &
              ( D, T, Ye, Ym, E, dEdD_Local, dEdT_Local, dEdYe_Local, dEdYm_Local, &
-               E_T, OS_E, UnitE, 0, 1, 0 )
+               EOS_E_T, EOS_OS_E, UnitE, 0, 1, 0 )
 
       IF( PRESENT( dEdD_Option  ) ) dEdD_Option (1:nP) = dEdD_Local (1:nP)
       IF( PRESENT( dEdT_Option  ) ) dEdT_Option (1:nP) = dEdT_Local (1:nP)
@@ -2309,7 +2309,7 @@ CONTAINS
 #else
 
       CALL ComputeDependentVariableTotal_TABLE_Vector &
-          ( D, T, Ye, Ym, E, E_T, OS_E, &
+          ( D, T, Ye, Ym, E, EOS_E_T, EOS_OS_E, &
           UnitE, 0, 1, 0 )
 
 #endif
@@ -2356,7 +2356,7 @@ CONTAINS
       ElectronGasState % t   = T  / UnitT
       ElectronGasState % rho = D  / UnitD
       ElectronGasState % yL  = Ye / UnitY
-      CALL LeptonGasEOS(HelmTableElectrons,ElectronGasState,MuDerivatives,ResponseError)
+      CALL LeptonGasEOS(EOS_HelmTableElectrons,ElectronGasState,MuDerivatives,ResponseError)
       IF( PRESENT(Error_Option) ) Error_Option = ResponseError
       IF( ResponseError /= 0 )THEN
         M = Zero
@@ -2384,7 +2384,7 @@ CONTAINS
     ELSE
 
       CALL EvaluateLeptonChemicalPotential &
-             ( HelmTableElectrons, T / UnitT, D / UnitD, Ye / UnitY, M )
+             ( EOS_HelmTableElectrons, T / UnitT, D / UnitD, Ye / UnitY, M )
 
     ENDIF
 
@@ -2499,7 +2499,7 @@ CONTAINS
       MuonGasState % t   = T  / UnitT
       MuonGasState % rho = D  / UnitD
       MuonGasState % yL  = Ym / UnitY
-      CALL LeptonGasEOS(HelmTableMuons,MuonGasState,MuDerivatives,ResponseError)
+      CALL LeptonGasEOS(EOS_HelmTableMuons,MuonGasState,MuDerivatives,ResponseError)
       IF( PRESENT(Error_Option) ) Error_Option = ResponseError
       IF( ResponseError /= 0 )THEN
         M = Zero
@@ -2524,7 +2524,7 @@ CONTAINS
       M = MuonGasState % mu
     ELSE
       CALL EvaluateLeptonChemicalPotential &
-             ( HelmTableMuons, T / UnitT, D / UnitD, Ym / UnitY, M )
+             ( EOS_HelmTableMuons, T / UnitT, D / UnitD, Ym / UnitY, M )
     END IF
 
     M = M * UnitMl
@@ -2532,10 +2532,10 @@ CONTAINS
     IF( PRESENT(PairCapacity_Option) )THEN
       IF( Ym == Zero .OR. M == Zero )THEN
         CALL ComputePairDegeneracy &
-          ( HelmTableMuons, T/UnitT, D/UnitD, Ym/UnitY, PairDegeneracy, PairFraction )
+          ( EOS_HelmTableMuons, T/UnitT, D/UnitD, Ym/UnitY, PairDegeneracy, PairFraction )
         ! Match the existing degeneracy-to-fraction conversion: WeakLib's
         ! tabulated thermal constant and Thornado's BoltzmannConstant differ.
-        EtaConversion = BoltzmannConstant*UnitT/(MeV*HelmTableMuons%ThermalConstant)
+        EtaConversion = BoltzmannConstant*UnitT/(MeV*EOS_HelmTableMuons%ThermalConstant)
         PairCapacity_Option = PairFraction*UnitY*EtaConversion
       END IF
     END IF
@@ -2665,10 +2665,10 @@ CONTAINS
     ! weaklib's historic kmev differs slightly from Thornado's physical
     ! constant. Convert the dimensionless coordinate as well as its
     ! susceptibility so the shortcut inverts the actual EOS mu exactly.
-    EtaConversion = BoltzmannConstant*UnitT/(MeV*HelmTableMuons%ThermalConstant)
+    EtaConversion = BoltzmannConstant*UnitT/(MeV*EOS_HelmTableMuons%ThermalConstant)
     EtaWeaklib = Eta*EtaConversion
-    YBound = MIN(One,(One-128*EPSILON(One))*HelmTableMuons%maxdens &
-                   /((D/UnitD)*HelmTableMuons%DensityScale))
+    YBound = MIN(One,(One-128*EPSILON(One))*EOS_HelmTableMuons%maxdens &
+                   /((D/UnitD)*EOS_HelmTableMuons%DensityScale))
     IF( Eta >= Zero )THEN
       CompositionBound = MAX(Zero,Max_Y-Ye)
     ELSE
@@ -2683,11 +2683,11 @@ CONTAINS
     ChiPair = Zero
     IF( ABS(EtaWeaklib) < 600.0_DP )THEN
       CALL ComputePairLeptonFraction &
-        (HelmTableMuons,T/UnitT,D/UnitD,EtaWeaklib,YPair,ChiPair)
+        (EOS_HelmTableMuons,T/UnitT,D/UnitD,EtaWeaklib,YPair,ChiPair)
       YPair = YPair*UnitY
       ChiPair = ChiPair*UnitY*EtaConversion
       IF( ABS(EtaWeaklib) <= PairSymmetricEtaMin .OR. &
-          ABS(YPair)*(D/UnitD)*HelmTableMuons%DensityScale <= HelmTableMuons%mindens )THEN
+          ABS(YPair)*(D/UnitD)*EOS_HelmTableMuons%DensityScale <= EOS_HelmTableMuons%mindens )THEN
         IF( ABS(YPair) > MIN(YBound,CompositionBound) ) RETURN
         IF( Ye+YPair < Min_Y .OR. Ye+YPair > Max_Y ) RETURN
         Ym = YPair
@@ -2858,7 +2858,7 @@ CONTAINS
     IF( ComputeDerivatives )THEN
 
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
-             ( D, T, Ye, Ym, M, dMdD, dMdT, dMdYe, dMdYm, Mp_T, OS_Mp, UnitMp )
+             ( D, T, Ye, Ym, M, dMdD, dMdT, dMdYe, dMdYm, EOS_Mp_T, EOS_OS_Mp, UnitMp )
 
       IF( PRESENT( dMdD_Option  ) ) dMdD_Option  = dMdD
       IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = dMdT
@@ -2868,7 +2868,7 @@ CONTAINS
     ELSE
 
       CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-             ( D, T, Ye, Ym, M, Mp_T, OS_Mp, UnitMp )
+             ( D, T, Ye, Ym, M, EOS_Mp_T, EOS_OS_Mp, UnitMp )
 
     END IF
 
@@ -2903,7 +2903,7 @@ CONTAINS
       ALLOCATE( dMdD_Local(nP), dMdT_Local(nP), dMdYe_Local(nP), dMdYm_Local(nP) )
 
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, Mp_T, OS_Mp, UnitMp )
+             ( D, T, Ye, Ym, M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, EOS_Mp_T, EOS_OS_Mp, UnitMp )
 
       IF( PRESENT( dMdD_Option  ) ) dMdD_Option (1:nP) = dMdD_Local (1:nP)
       IF( PRESENT( dMdT_Option  ) ) dMdT_Option (1:nP) = dMdT_Local (1:nP)
@@ -2915,7 +2915,7 @@ CONTAINS
     ELSE
 
       CALL ComputeDependentVariableBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, M, Mp_T, OS_Mp, UnitMp )
+             ( D, T, Ye, Ym, M, EOS_Mp_T, EOS_OS_Mp, UnitMp )
 
     END IF
 
@@ -2950,7 +2950,7 @@ CONTAINS
     IF( ComputeDerivatives )THEN
 
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Scalar &
-             ( D, T, Ye, Ym, M, dMdD, dMdT, dMdYe, dMdYm, Mn_T, OS_Mn, UnitMn )
+             ( D, T, Ye, Ym, M, dMdD, dMdT, dMdYe, dMdYm, EOS_Mn_T, EOS_OS_Mn, UnitMn )
 
       IF( PRESENT( dMdD_Option  ) ) dMdD_Option  = dMdD
       IF( PRESENT( dMdT_Option  ) ) dMdT_Option  = dMdT
@@ -2960,7 +2960,7 @@ CONTAINS
     ELSE
 
       CALL ComputeDependentVariableBaryons_TABLE_Scalar &
-             ( D, T, Ye, Ym, M, Mn_T, OS_Mn, UnitMn )
+             ( D, T, Ye, Ym, M, EOS_Mn_T, EOS_OS_Mn, UnitMn )
 
     END IF
 
@@ -2994,7 +2994,7 @@ CONTAINS
       ALLOCATE( dMdD_Local(nP), dMdT_Local(nP), dMdYe_Local(nP), dMdYm_Local(nP) )
 
       CALL ComputeDependentVariableAndDerivativesBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, Mn_T, OS_Mn, UnitMn )
+             ( D, T, Ye, Ym, M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, EOS_Mn_T, EOS_OS_Mn, UnitMn )
 
       IF( PRESENT( dMdD_Option  ) ) dMdD_Option (1:nP) = dMdD_Local (1:nP)
       IF( PRESENT( dMdT_Option  ) ) dMdT_Option (1:nP) = dMdT_Local (1:nP)
@@ -3006,7 +3006,7 @@ CONTAINS
     ELSE
 
       CALL ComputeDependentVariableBaryons_TABLE_Vector &
-             ( D, T, Ye, Ym, M, Mn_T, OS_Mn, UnitMn )
+             ( D, T, Ye, Ym, M, EOS_Mn_T, EOS_OS_Mn, UnitMn )
 
     END IF
 
@@ -3456,13 +3456,13 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( D_P, T_P, Ye_P, Ym_P, Mue, Mup, Mun ) &
     !$OMP MAP( to: D, T, Ye, Ym, ChargedCurrentMask, &
-    !$OMP          D_T, T_T, Yp_T, OS_Mp, OS_Mn, Mp_T, Mn_T ) &
+    !$OMP          EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_OS_Mp, EOS_OS_Mn, EOS_Mp_T, EOS_Mn_T ) &
     !$OMP MAP( from: Munue )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, T_P, Ye_P, Ym_P, Mue, Mup, Mun ) &
     !$ACC COPYIN( D, T, Ye, Ym, ChargedCurrentMask, &
-    !$ACC         D_T, T_T, Yp_T, OS_Mp, OS_Mn, Mp_T, Mn_T ) &
+    !$ACC         EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_OS_Mp, EOS_OS_Mn, EOS_Mp_T, EOS_Mn_T ) &
     !$ACC COPYOUT( Munue )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
@@ -3582,13 +3582,13 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( D_P, T_P, Ye_P, Ym_P, Mum, Mup, Mun ) &
     !$OMP MAP( to: D, T, Ye, Ym, ChargedCurrentMask, &
-    !$OMP          D_T, T_T, Yp_T, OS_Mp, OS_Mn, Mp_T, Mn_T ) &
+    !$OMP          EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_OS_Mp, EOS_OS_Mn, EOS_Mp_T, EOS_Mn_T ) &
     !$OMP MAP( from: Munum )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, T_P, Ye_P, Ym_P, Mum, Mup, Mun ) &
     !$ACC COPYIN( D, T, Ye, Ym, ChargedCurrentMask, &
-    !$ACC         D_T, T_T, Yp_T, OS_Mp, OS_Mn, Mp_T, Mn_T ) &
+    !$ACC         EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_OS_Mp, EOS_OS_Mn, EOS_Mp_T, EOS_Mn_T ) &
     !$ACC COPYOUT( Munum )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
@@ -4020,7 +4020,7 @@ CONTAINS
 
     IF ( D_P >= Eos_MinD ) THEN
       CALL LogInterpolateSingleVariable_3D_Custom_Point &
-            ( D_P, T_P, Yp_P, D_T, T_T, Yp_T, OS_V, V_T, V_P )
+            ( D_P, T_P, Yp_P, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T, V_P )
     ELSE
       V_P = Zero
     END IF
@@ -4053,12 +4053,12 @@ CONTAINS
 #if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P ) &
-    !$OMP MAP( to: D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
+    !$OMP MAP( to: D, T, Ye, Ym, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T ) &
     !$OMP MAP( from: V )
 #elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P ) &
-    !$ACC COPYIN( D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
+    !$ACC COPYIN( D, T, Ye, Ym, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T ) &
     !$ACC COPYOUT( V )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
@@ -4074,7 +4074,7 @@ CONTAINS
 
       IF ( D_P >= Eos_MinD ) THEN
         CALL LogInterpolateSingleVariable_3D_Custom_Point &
-              ( D_P, T_P, Yp_P, D_T, T_T, Yp_T, OS_V, V_T, V_P )
+              ( D_P, T_P, Yp_P, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T, V_P )
 
       V(iP) = V_P * Units_V
       ELSE
@@ -4129,22 +4129,22 @@ CONTAINS
     Yp_P = Ye_P + Ym_P
 
     ! Bracekt points and find the cube in the table
-    SizeDs = SIZE( D_T )
-    SizeTs = SIZE( T_T )
-    SizeYps = SIZE( Yp_T )
+    SizeDs = SIZE( EOS_D_T )
+    SizeTs = SIZE( EOS_T_T )
+    SizeYps = SIZE( EOS_Yp_T )
 
-    iD  = Index1D_Log( D_P , D_T  )
-    iT  = Index1D_Log( T_P , T_T  )
-    iYp = Index1D_Lin( Yp_P, Yp_T )
+    iD  = Index1D_Log( D_P , EOS_D_T  )
+    iT  = Index1D_Log( T_P , EOS_T_T  )
+    iYp = Index1D_Lin( Yp_P, EOS_Yp_T )
 
     iD  = MIN( MAX( 1, iD ) , SizeDs - 1  )
     iT  = MIN( MAX( 1, iT ) , SizeTs - 1  )
     iYp = MIN( MAX( 1, iYp ), SizeYps - 1 )
 
-    P_cube  = P_T (iD:iD+1,iT:iT+1,iYp:iYp+1)
-    D_cube  = D_T (iD:iD+1)
-    T_cube  = T_T (iT:iT+1)
-    Yp_cube = Yp_T(iYp:iYp+1)
+    P_cube  = EOS_P_T (iD:iD+1,iT:iT+1,iYp:iYp+1)
+    D_cube  = EOS_D_T (iD:iD+1)
+    T_cube  = EOS_T_T (iT:iT+1)
+    Yp_cube = EOS_Yp_T(iYp:iYp+1)
 
     LocalOffset = MINVAL(P_cube)
     IF (LocalOffset .lt. 0.0_dp) THEN
@@ -4212,13 +4212,13 @@ CONTAINS
     Ym_over_Yp = Ym_P / Yp_P
 
     ! Now bracket the points
-    SizeDs  = SIZE( D_T  )
-    SizeTs  = SIZE( T_T  )
-    SizeYps = SIZE( Yp_T )
+    SizeDs  = SIZE( EOS_D_T  )
+    SizeTs  = SIZE( EOS_T_T  )
+    SizeYps = SIZE( EOS_Yp_T )
 
-    iD  = Index1D_Log( D_P , D_T  )
-    iT  = Index1D_Log( T_P , T_T  )
-    iYp = Index1D_Lin( Yp_P, Yp_T )
+    iD  = Index1D_Log( D_P , EOS_D_T  )
+    iT  = Index1D_Log( T_P , EOS_T_T  )
+    iYp = Index1D_Lin( Yp_P, EOS_Yp_T )
 
     iD  = MIN( MAX( 1, iD ) , SizeDs - 1  )
     iT  = MIN( MAX( 1, iT ) , SizeTs - 1  )
@@ -4228,14 +4228,14 @@ CONTAINS
       DO iL_D = 1, 2
         DO iL_Y = 1, 2
 
-          T_Cube  = T_T (iT +iL_T-1)
-          D_Cube  = D_T (iD +iL_D-1)
-          Ye_Cube = Yp_T(iYp+iL_Y-1) * Ye_over_Yp
-          Ym_Cube = Yp_T(iYp+iL_Y-1) * Ym_over_Yp
+          T_Cube  = EOS_T_T (iT +iL_T-1)
+          D_Cube  = EOS_D_T (iD +iL_D-1)
+          Ye_Cube = EOS_Yp_T(iYp+iL_Y-1) * Ye_over_Yp
+          Ym_Cube = EOS_Yp_T(iYp+iL_Y-1) * Ym_over_Yp
 
           CALL GetPhotonLeptonGasEOS( &
             D_Cube, T_Cube, Ye_Cube, Ym_Cube, &
-            HelmTableElectrons, HelmTableMuons, &
+            EOS_HelmTableElectrons, EOS_HelmTableMuons, &
             P_lp, E_lp, S_lp )
 
           IF ( ReturnP == 1 ) THEN
@@ -4251,7 +4251,7 @@ CONTAINS
     END DO
 
     CALL LogInterpolateSingleVariable_3D_Custom_Point &
-           ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
+           ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
            OS_V, LOG10(Vtot), V_P )
 
     V = V_P * Units_V
@@ -4311,13 +4311,13 @@ CONTAINS
     Ye_over_Yp = Ye_P / Yp_P
     Ym_over_Yp = Ym_P / Yp_P
 
-    SizeDs  = SIZE( D_T  )
-    SizeTs  = SIZE( T_T  )
-    SizeYps = SIZE( Yp_T )
+    SizeDs  = SIZE( EOS_D_T  )
+    SizeTs  = SIZE( EOS_T_T  )
+    SizeYps = SIZE( EOS_Yp_T )
 
-    iD  = Index1D_Log( D_P , D_T  )
-    iT  = Index1D_Log( T_P , T_T  )
-    iYp = Index1D_Lin( Yp_P, Yp_T )
+    iD  = Index1D_Log( D_P , EOS_D_T  )
+    iT  = Index1D_Log( T_P , EOS_T_T  )
+    iYp = Index1D_Lin( Yp_P, EOS_Yp_T )
 
     iD  = MIN( MAX( 1, iD ) , SizeDs - 1  )
     iT  = MIN( MAX( 1, iT ) , SizeTs - 1  )
@@ -4327,22 +4327,22 @@ CONTAINS
       DO iL_D = 1, 2
         DO iL_Y = 1, 2
 
-          T_Cube  = T_T (iT +iL_T-1)
-          D_Cube  = D_T (iD +iL_D-1)
-          Ye_Cube = Yp_T(iYp+iL_Y-1) * Ye_over_Yp
-          Ym_Cube = Yp_T(iYp+iL_Y-1) * Ym_over_Yp
+          T_Cube  = EOS_T_T (iT +iL_T-1)
+          D_Cube  = EOS_D_T (iD +iL_D-1)
+          Ye_Cube = EOS_Yp_T(iYp+iL_Y-1) * Ye_over_Yp
+          Ym_Cube = EOS_Yp_T(iYp+iL_Y-1) * Ym_over_Yp
 
           CALL GetPhotonLeptonGasEOS( &
-            D_Cube, T_Cube, Ye_Cube, Ym_Cube, HelmTableElectrons, HelmTableMuons, &
+            D_Cube, T_Cube, Ye_Cube, Ym_Cube, EOS_HelmTableElectrons, EOS_HelmTableMuons, &
             P_lp, E_lp, S_lp, EnergyResponse, ResponseError )
           IF( ResponseError /= 0 )THEN
             E = Zero
             IF( PRESENT(Error_Option) ) Error_Option = ResponseError
             RETURN
           END IF
-          Vtot(iL_D,iL_T,iL_Y) = 10.0**E_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + E_lp
+          Vtot(iL_D,iL_T,iL_Y) = 10.0**EOS_E_T(iD+iL_D-1,iT+iL_T-1,iYp+iL_Y-1) + E_lp
           ! At fixed Yp corner, differentiate the composition ratios.
-          RatioResponse = ( Yp_T(iYp+iL_Y-1) / Yp_P ) * ( EnergyResponse(1) - EnergyResponse(2) )
+          RatioResponse = ( EOS_Yp_T(iYp+iL_Y-1) / Yp_P ) * ( EnergyResponse(1) - EnergyResponse(2) )
           CornerEnergyResponse(iL_D,iL_T,iL_Y,1) =  Ym_over_Yp * RatioResponse
           CornerEnergyResponse(iL_D,iL_T,iL_Y,2) = -Ye_over_Yp * RatioResponse
 
@@ -4351,19 +4351,19 @@ CONTAINS
     END DO
 
     CALL LogInterpolateSingleVariable_3D_Custom_Point &
-           ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
-           OS_E, LOG10(Vtot), V_P )
+           ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
+           EOS_OS_E, LOG10(Vtot), V_P )
 
     E = V_P * UnitE
 
     ! Reuse the existing WeakLib log-interpolant derivative and linear
     ! interpolator. Never feed unlogged corner energies to a log routine.
     CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-      ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
-        OS_E, LOG10(Vtot), DerivativeValue, LocalDerivative )
-    CALL GetIndexAndDelta_Log( D_P,  D_T (iD :iD +1), LocalIndex, CellFraction(1) )
-    CALL GetIndexAndDelta_Log( T_P,  T_T (iT :iT +1), LocalIndex, CellFraction(2) )
-    CALL GetIndexAndDelta_Lin( Yp_P, Yp_T(iYp:iYp+1), LocalIndex, CellFraction(3) )
+      ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
+        EOS_OS_E, LOG10(Vtot), DerivativeValue, LocalDerivative )
+    CALL GetIndexAndDelta_Log( D_P,  EOS_D_T (iD :iD +1), LocalIndex, CellFraction(1) )
+    CALL GetIndexAndDelta_Log( T_P,  EOS_T_T (iT :iT +1), LocalIndex, CellFraction(2) )
+    CALL GetIndexAndDelta_Lin( Yp_P, EOS_Yp_T(iYp:iYp+1), LocalIndex, CellFraction(3) )
     Derivatives(1) = LocalDerivative(1) * UnitE / UnitD
     Derivatives(2) = LocalDerivative(2) * UnitE / UnitT
     DO iComposition = 1, 2
@@ -4371,7 +4371,7 @@ CONTAINS
       RatioResponse = TriLinear( RelativeResponse(1,1,1), RelativeResponse(2,1,1), &
         RelativeResponse(1,2,1), RelativeResponse(2,2,1), RelativeResponse(1,1,2), RelativeResponse(2,1,2), &
         RelativeResponse(1,2,2), RelativeResponse(2,2,2), CellFraction(1), CellFraction(2), CellFraction(3) )
-      Derivatives(iComposition+2) = ( LocalDerivative(3) + ( V_P + OS_E ) * RatioResponse ) * UnitE / UnitY
+      Derivatives(iComposition+2) = ( LocalDerivative(3) + ( V_P + EOS_OS_E ) * RatioResponse ) * UnitE / UnitY
     END DO
 
 #else
@@ -4406,23 +4406,23 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-    SizeDs  = SIZE( D_T )
-    SizeTs  = SIZE( T_T )
-    SizeYps = SIZE( Yp_T )
+    SizeDs  = SIZE( EOS_D_T )
+    SizeTs  = SIZE( EOS_T_T )
+    SizeYps = SIZE( EOS_Yp_T )
 
 #if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
     !$OMP Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
     !$OMP P_LP, E_LP, S_LP, Vtot ) &
-    !$OMP MAP( to: D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
+    !$OMP MAP( to: D, T, Ye, Ym, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T ) &
     !$OMP MAP( from: V )
 #elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
     !$ACC Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
     !$ACC P_LP, E_LP, S_LP, Vtot ) &
-    !$ACC COPYIN( D, T, Ye, Ym, D_T, T_T, Yp_T, OS_V, V_T ) &
+    !$ACC COPYIN( D, T, Ye, Ym, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T ) &
     !$ACC COPYOUT( V )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
@@ -4446,9 +4446,9 @@ CONTAINS
       Ym_over_Yp = Ym_P / Yp_P
 
       ! Now bracket the points
-      iD  = Index1D_Log( D_P,  D_T  )
-      iT  = Index1D_Log( T_P,  T_T  )
-      iYp = Index1D_Lin( Yp_P, Yp_T )
+      iD  = Index1D_Log( D_P,  EOS_D_T  )
+      iT  = Index1D_Log( T_P,  EOS_T_T  )
+      iYp = Index1D_Lin( Yp_P, EOS_Yp_T )
 
       iD  = MIN( MAX( 1, iD  ), SizeDs  - 1 )
       iT  = MIN( MAX( 1, iT  ), SizeTs  - 1 )
@@ -4459,14 +4459,14 @@ CONTAINS
         DO iL_D=1,2
           DO iL_Y=1,2
 
-            T_Cube  = T_T (iT +iL_T-1)
-            D_Cube  = D_T (iD +iL_D-1)
-            Ye_Cube = Yp_T(iYp+iL_Y-1) * Ye_over_Yp
-            Ym_Cube = Yp_T(iYp+iL_Y-1) * Ym_over_Yp
+            T_Cube  = EOS_T_T (iT +iL_T-1)
+            D_Cube  = EOS_D_T (iD +iL_D-1)
+            Ye_Cube = EOS_Yp_T(iYp+iL_Y-1) * Ye_over_Yp
+            Ym_Cube = EOS_Yp_T(iYp+iL_Y-1) * Ym_over_Yp
 
             CALL GetPhotonLeptonGasEOS( &
               D_Cube, T_Cube, Ye_Cube, Ym_Cube, &
-              HelmTableElectrons, HelmTableMuons, &
+              EOS_HelmTableElectrons, EOS_HelmTableMuons, &
               P_LP, E_LP, S_LP )
 
             IF ( ReturnP == 1 ) THEN
@@ -4482,7 +4482,7 @@ CONTAINS
       END DO
 
       CALL LogInterpolateSingleVariable_3D_Custom_Point &
-             ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
+             ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
              OS_V, LOG10(Vtot), V_P )
 
       V(iP) = V_P * Units_V
@@ -4536,8 +4536,8 @@ CONTAINS
 
     CALL ComputeTotalEPS_CS &
            ( D / UnitD, T / UnitT, Ye / UnitY, Ym / UnitY, &
-             D_T, T_T, Yp_T, E_T, P_T, S_T, OS_E, OS_P, OS_S, &
-             HelmTableElectrons, HelmTableMuons, E_P, P_P, S_P, &
+             EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_P_T, EOS_S_T, EOS_OS_E, EOS_OS_P, EOS_OS_S, &
+             EOS_HelmTableElectrons, EOS_HelmTableMuons, E_P, P_P, S_P, &
              Gamma_Option = Gm_P, Cs_Option = Cs_P )
     IF( PRESENT(Gm_Option) ) Gm_Option = Gm_P * UnitGm
     IF( PRESENT(Cs_Option) ) Cs_Option = Cs_P * Centimeter / Second
@@ -4647,13 +4647,13 @@ CONTAINS
     Ym_over_Yp = Ym_P/(Ye_P + Ym_P)
 
     ! Now bracket the points
-    SizeDs = SIZE( D_T )
-    SizeTs = SIZE( T_T )
-    SizeYps = SIZE( Yp_T )
+    SizeDs = SIZE( EOS_D_T )
+    SizeTs = SIZE( EOS_T_T )
+    SizeYps = SIZE( EOS_Yp_T )
 
-    iD = Index1D_Log( D_P, D_T )
-    iT = Index1D_Log( T_P, T_T )
-    iYp = Index1D_Lin( Yp_P, Yp_T )
+    iD = Index1D_Log( D_P, EOS_D_T )
+    iT = Index1D_Log( T_P, EOS_T_T )
+    iYp = Index1D_Lin( Yp_P, EOS_Yp_T )
 
     iD = MIN( MAX( 1, iD ), SizeDs - 1 )
     iT = MIN( MAX( 1, iT ), SizeTs - 1 )
@@ -4664,14 +4664,14 @@ CONTAINS
       DO iL_D=1,2
         DO iL_Y=1,2
 
-          T_Cube  = T_T (iT +iL_T-1)
-          D_Cube  = D_T (iD +iL_D-1)
-          Ye_Cube = Yp_T(iYp+iL_Y-1) * Ye_over_Yp
-          Ym_Cube = Yp_T(iYp+iL_Y-1) * Ym_over_Yp
+          T_Cube  = EOS_T_T (iT +iL_T-1)
+          D_Cube  = EOS_D_T (iD +iL_D-1)
+          Ye_Cube = EOS_Yp_T(iYp+iL_Y-1) * Ye_over_Yp
+          Ym_Cube = EOS_Yp_T(iYp+iL_Y-1) * Ym_over_Yp
 
           CALL GetPhotonLeptonGasEOS( &
             D_Cube, T_Cube, Ye_Cube, Ym_Cube, &
-            HelmTableElectrons, HelmTableMuons, &
+            EOS_HelmTableElectrons, EOS_HelmTableMuons, &
             P_lp, E_lp, S_lp )
 
           IF ( ReturnP .EQ. 1 ) THEN
@@ -4689,12 +4689,12 @@ CONTAINS
     ElectronGasState % t   = T_P
     ElectronGasState % rho = D_P
     ElectronGasState % yL  = Ye_P
-    CALL LeptonGasEOS( HelmTableElectrons, ElectronGasState )
+    CALL LeptonGasEOS( EOS_HelmTableElectrons, ElectronGasState )
 
     MuonGasState % t   = T_P
     MuonGasState % rho = D_P
     MuonGasState % yL  = Ym_P
-    CALL LeptonGasEOS( HelmTableMuons, MuonGasState )
+    CALL LeptonGasEOS( EOS_HelmTableMuons, MuonGasState )
 
     ! Now you have to calculate dVbarydYp, and if you have pressure, you
     ! have to handle the offset accordingly
@@ -4708,13 +4708,13 @@ CONTAINS
 
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-             ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
+             ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
              LocalOffset, LOG10(V_T(iD:iD+1,iT:iT+1,iYp:iYp+1) + LocalOffset), V_P, dVbary_P )
 
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-             ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
-             OS_P, LOG10(Vtot), V_P, dV_P )
+             ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
+             EOS_OS_P, LOG10(Vtot), V_P, dV_P )
 
       ! dVdYe = d(Vbary + Vele + Vphot + Vmu)/dYe = dVbary/dYp + dVele/dYe
       dVdYe = dVbary_P(3) + D_P/Ye_P * ElectronGasState % dpdr  ! make sure the derivative is wr2 ye, not rhoye
@@ -4724,12 +4724,12 @@ CONTAINS
 
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-             ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
+             ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
              OS_V, V_T(iD:iD+1,iT:iT+1,iYp:iYp+1), V_P, dVbary_P )
 
       ! V_P is a dummy variable below
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-             ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
+             ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
              OS_V, LOG10(Vtot), V_P, dV_P )
 
       dVdYe = dVbary_P(3) + D_P/Ye_P * ElectronGasState % dsdr
@@ -4738,7 +4738,7 @@ CONTAINS
     END IF
 
     CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-       ( D_P, T_P, Yp_P, D_T(iD:iD+1), T_T(iT:iT+1), Yp_T(iYp:iYp+1), &
+       ( D_P, T_P, Yp_P, EOS_D_T(iD:iD+1), EOS_T_T(iT:iT+1), EOS_Yp_T(iYp:iYp+1), &
        OS_V, Vtot, V_P, dV_P )
 
     V = V_P * Units_V
@@ -4846,7 +4846,7 @@ CONTAINS
     IF ( D_P >= Eos_MinD ) THEN
 
       CALL LogInterpolateDifferentiateSingleVariable_3D_Custom_Point &
-            ( D_P, T_P, Yp_P, D_T, T_T, Yp_T, OS_V, V_T, V_P, dV_P )
+            ( D_P, T_P, Yp_P, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T, V_P, dV_P )
 
       V = V_P * Units_V
 
