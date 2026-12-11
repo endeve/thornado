@@ -683,11 +683,28 @@ CONTAINS
     REAL(DP), INTENT(inout) :: Dnu_0_Coeff(3,nES), CoeffCorr(3,nES)
     REAL(DP), INTENT(inout) :: FamilySource(3), SourceCorrections(3)
 
+    ! Use explicit literal family indices (1, 2, 3) rather than dynamic
+    ! FamilySource(iFamily) indexing to avoid CCE 21.0.4 AMDGPU PromoteAlloca
+    ! unsigned-shift offset miscompilation on small local arrays.
     IF ( InSterbenzInterval( Dnu_Val, Dnu_0_Val ) ) THEN
-      CALL AccumulateFamilySource( ( -Weight * Chi ) * dDnu_Eq_Val, FamilySource(iFamily), SourceCorrections(iFamily) )
+      IF ( iFamily == 1 ) THEN
+        CALL AccumulateFamilySource( ( -Weight * Chi ) * dDnu_Eq_Val, FamilySource(1), SourceCorrections(1) )
+      ELSE IF ( iFamily == 2 ) THEN
+        CALL AccumulateFamilySource( ( -Weight * Chi ) * dDnu_Eq_Val, FamilySource(2), SourceCorrections(2) )
+      ELSE
+        CALL AccumulateFamilySource( ( -Weight * Chi ) * dDnu_Eq_Val, FamilySource(3), SourceCorrections(3) )
+      END IF
     ELSE
-      CALL AccumulateFamilySource( Weight * Chi, Dnu_0_Coeff(iFamily,iES), CoeffCorr(iFamily,iES) )
-      CALL AccumulateFamilySource( ( -Weight * Chi ) * Dnu_Val, FamilySource(iFamily), SourceCorrections(iFamily) )
+      IF ( iFamily == 1 ) THEN
+        CALL AccumulateFamilySource( Weight * Chi, Dnu_0_Coeff(1,iES), CoeffCorr(1,iES) )
+        CALL AccumulateFamilySource( ( -Weight * Chi ) * Dnu_Val, FamilySource(1), SourceCorrections(1) )
+      ELSE IF ( iFamily == 2 ) THEN
+        CALL AccumulateFamilySource( Weight * Chi, Dnu_0_Coeff(2,iES), CoeffCorr(2,iES) )
+        CALL AccumulateFamilySource( ( -Weight * Chi ) * Dnu_Val, FamilySource(2), SourceCorrections(2) )
+      ELSE
+        CALL AccumulateFamilySource( Weight * Chi, Dnu_0_Coeff(3,iES), CoeffCorr(3,iES) )
+        CALL AccumulateFamilySource( ( -Weight * Chi ) * Dnu_Val, FamilySource(3), SourceCorrections(3) )
+      END IF
     END IF
   END SUBROUTINE AccumulateEmissionFamilySource
 
@@ -1503,23 +1520,64 @@ CONTAINS
       MuonDest1_Loc = W2_Node(iES) * Prod_Loc * OneMinusDnu_My
     END IF
     IntegratedValue = -ChargeSign * W2_Node(iES) * Chi_Val * dDnu_Eq_My
+    ! Use explicit literal family indices (1, 2, 3) on small local arrays
+    ! FamSrc_Loc, FamCorr_Loc, FamInv_Loc, Dnu_0_Coeff_Node, and CoeffCorr_Node
+    ! to avoid CCE 21.0.4 AMDGPU PromoteAlloca unsigned-shift miscompilation.
     IF ( GroupFamilyValues ) THEN
       IF ( InSterbenz_My ) THEN
-        CALL AccumulateFamilySource &
-          ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * dDnu_Eq_My, &
-            FamSrc_Loc(iFamily), FamCorr_Loc(iFamily) )
+        IF ( iFamily == 1 ) THEN
+          CALL AccumulateFamilySource &
+            ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * dDnu_Eq_My, &
+              FamSrc_Loc(1), FamCorr_Loc(1) )
+        ELSE IF ( iFamily == 2 ) THEN
+          CALL AccumulateFamilySource &
+            ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * dDnu_Eq_My, &
+              FamSrc_Loc(2), FamCorr_Loc(2) )
+        ELSE
+          CALL AccumulateFamilySource &
+            ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * dDnu_Eq_My, &
+              FamSrc_Loc(3), FamCorr_Loc(3) )
+        END IF
       ELSE
-        CALL AccumulateFamilySource &
-          ( ChargeSign * W2_Node(iES) * Chi_Val, &
-            Dnu_0_Coeff_Node(iFamily), CoeffCorr_Node(iFamily) )
-        CALL AccumulateFamilySource &
-          ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * Dnu_My, &
-            FamSrc_Loc(iFamily), FamCorr_Loc(iFamily) )
+        IF ( iFamily == 1 ) THEN
+          CALL AccumulateFamilySource &
+            ( ChargeSign * W2_Node(iES) * Chi_Val, &
+              Dnu_0_Coeff_Node(1), CoeffCorr_Node(1) )
+          CALL AccumulateFamilySource &
+            ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * Dnu_My, &
+              FamSrc_Loc(1), FamCorr_Loc(1) )
+        ELSE IF ( iFamily == 2 ) THEN
+          CALL AccumulateFamilySource &
+            ( ChargeSign * W2_Node(iES) * Chi_Val, &
+              Dnu_0_Coeff_Node(2), CoeffCorr_Node(2) )
+          CALL AccumulateFamilySource &
+            ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * Dnu_My, &
+              FamSrc_Loc(2), FamCorr_Loc(2) )
+        ELSE
+          CALL AccumulateFamilySource &
+            ( ChargeSign * W2_Node(iES) * Chi_Val, &
+              Dnu_0_Coeff_Node(3), CoeffCorr_Node(3) )
+          CALL AccumulateFamilySource &
+            ( ( -ChargeSign * W2_Node(iES) * Chi_Val ) * Dnu_My, &
+              FamSrc_Loc(3), FamCorr_Loc(3) )
+        END IF
       END IF
     ELSE
-      FamSrc_Loc(iFamily) = IntegratedValue
+      IF ( iFamily == 1 ) THEN
+        FamSrc_Loc(1) = IntegratedValue
+      ELSE IF ( iFamily == 2 ) THEN
+        FamSrc_Loc(2) = IntegratedValue
+      ELSE
+        FamSrc_Loc(3) = IntegratedValue
+      END IF
     END IF
-    FamInv_Loc(iFamily) = ABS( IntegratedValue )
+    IF ( iFamily == 1 ) THEN
+      FamInv_Loc(1) = ABS( IntegratedValue )
+    ELSE IF ( iFamily == 2 ) THEN
+      FamInv_Loc(2) = ABS( IntegratedValue )
+    ELSE
+      FamInv_Loc(3) = ABS( IntegratedValue )
+    END IF
     NatE_Loc            = W3_Node(iES) * SrcNum_Loc
     InvE_Loc            = W3_Node(iES) * Chi_Val * ABS( dDnu_Eq_My )
 

@@ -2834,7 +2834,13 @@ CONTAINS
             S_Family(1) = -ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
             Defect(1)   = ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Map(1,iES,iX) - dt * S_Family(1)
             IF ( Defect(1) == Zero ) THEN
-              FamilyChargeChange(iFamily) = FamilyChargeChange(iFamily) + dt * S_Family(1)
+              IF ( iFamily == 1 ) THEN
+                FamilyChargeChange(1) = FamilyChargeChange(1) + dt * S_Family(1)
+              ELSE IF ( iFamily == 2 ) THEN
+                FamilyChargeChange(2) = FamilyChargeChange(2) + dt * S_Family(1)
+              ELSE
+                FamilyChargeChange(3) = FamilyChargeChange(3) + dt * S_Family(1)
+              END IF
               CYCLE
             END IF
             GroupResNorm       = MAX( W2_Node(iES,iX) * ABS( RadRes(1,iES,iX) ), ABS( Defect(1) ) )
@@ -2867,8 +2873,16 @@ CONTAINS
             SingleDeparture = dDnu_Eq_Map(iES,iX) + dDnu_Corr(iES,iX)
             IF ( Dnu_New >= DnuMax ) SingleDeparture = DnuMax - Dnu_0_Node(iES,iX)
             IF ( Dnu_New == Zero )   SingleDeparture = -Dnu_0_Node(iES,iX)
-            FamilyChargeChange(iFamily) = FamilyChargeChange(iFamily) &
-              - dt * ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
+            IF ( iFamily == 1 ) THEN
+              FamilyChargeChange(1) = FamilyChargeChange(1) &
+                - dt * ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
+            ELSE IF ( iFamily == 2 ) THEN
+              FamilyChargeChange(2) = FamilyChargeChange(2) &
+                - dt * ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
+            ELSE
+              FamilyChargeChange(3) = FamilyChargeChange(3) &
+                - dt * ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
+            END IF
           END DO
           IF ( Error /= 0 ) EXIT
         END DO

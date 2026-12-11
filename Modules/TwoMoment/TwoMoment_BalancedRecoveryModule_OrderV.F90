@@ -63,8 +63,8 @@ CONTAINS
     LOGICAL,  INTENT(in) :: InteractionsEnabled, CollectProcessSources
 
     INTEGER :: iX, nES, iES, iS, iS2, iFamily, iFP, RecIters, Error
-    INTEGER :: gA, gB, gKeep, gDrop, iGroup, GroupMap(nMaxSpecies)
-    LOGICAL :: SpeciesActive(nMaxSpecies)
+    INTEGER :: gA, gB, gKeep, gDrop, iGroup
+    LOGICAL :: IsSpeciesActive
     LOGICAL :: HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor
     REAL(DP) :: LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, EnergyDef
     INTEGER :: nRangePoints, nPointNodes, iPointNode, nActiveInit, NodeErrLoc, NodeIterLoc
@@ -77,15 +77,15 @@ CONTAINS
     ! --- GPU Kernel 0A: Per-point metadata, reaction-group topology, and bypass check ---
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, GroupMap, &
-    !$OMP          SpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
+    !$OMP PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, &
+    !$OMP          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$OMP               CollectProcessSources, MaxUpdates ) &
     !$OMP REDUCTION( +: nActiveInit )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, GroupMap, &
-    !$ACC          SpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
+    !$ACC PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, &
+    !$ACC          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$ACC               CollectProcessSources, MaxUpdates ) &
     !$ACC REDUCTION( +: nActiveInit )
@@ -147,11 +147,9 @@ CONTAINS
       HasIMD     = Enabled(iProc_IMD,iX)
       HasFlavor  = HasLFE_LFC .OR. HasIMD
 
-      SpeciesActive      = .FALSE.
       SpeciesGroup(:,iX) = 0
       DO iS = 1, nSpecies
         SpeciesGroup(iS,iX) = iS
-        IF ( HasScat .OR. HasPair ) SpeciesActive(iS) = .TRUE.
       END DO
 
       IF ( HasPair ) THEN
@@ -169,7 +167,6 @@ CONTAINS
       END IF
 
       IF ( HasLFE_LFC .AND. nSpecies >= 4 ) THEN
-        SpeciesActive(1:4) = .TRUE.
         DO iS = 1, 2
           gA = SpeciesGroup(iS, iX)
           gB = SpeciesGroup(iS + 2, iX)
@@ -184,7 +181,6 @@ CONTAINS
       END IF
 
       IF ( HasIMD .AND. nSpecies >= 4 ) THEN
-        SpeciesActive(1:4) = .TRUE.
         DO iS = 1, 2
           gA = SpeciesGroup(iS, iX)
           gB = SpeciesGroup(5 - iS, iX)
@@ -198,23 +194,27 @@ CONTAINS
         END DO
       END IF
 
-      GroupMap                = 0
+      ! Compress connected-component roots (always gA <= iS with gA == iS at
+      ! each component's first active species) into contiguous group IDs without
+      ! local dynamic-indexed arrays (avoids CCE 21.0.4 PromoteAlloca offset bug).
       nGroups(iX)             = 0
       GroupSpeciesCount(:,iX) = 0
       GroupSpecies(:,:,iX)    = 0
       GroupHasPair(:,iX)      = .FALSE.
       GroupHasFlavor(:,iX)    = .FALSE.
       DO iS = 1, nSpecies
-        IF ( .NOT. SpeciesActive(iS) ) THEN
+        IsSpeciesActive = HasScat .OR. HasPair .OR. ( HasFlavor .AND. nSpecies >= 4 .AND. iS <= 4 )
+        IF ( .NOT. IsSpeciesActive ) THEN
           SpeciesGroup(iS,iX) = 0
           CYCLE
         END IF
         gA = SpeciesGroup(iS,iX)
-        IF ( GroupMap(gA) == 0 ) THEN
-          nGroups(iX)  = nGroups(iX) + 1
-          GroupMap(gA) = nGroups(iX)
+        IF ( gA == iS ) THEN
+          nGroups(iX) = nGroups(iX) + 1
+          iGroup      = nGroups(iX)
+        ELSE
+          iGroup      = SpeciesGroup(gA,iX)
         END IF
-        iGroup                                                 = GroupMap(gA)
         SpeciesGroup(iS,iX)                                    = iGroup
         GroupSpeciesCount(iGroup,iX)                           = GroupSpeciesCount(iGroup,iX) + 1
         GroupSpecies(GroupSpeciesCount(iGroup,iX), iGroup, iX) = iS
