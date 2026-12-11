@@ -73,7 +73,7 @@ MODULE NeutrinoOpacitiesComputationModule
     EC_kfmin, EC_kfmax, &
     EC_a, EC_b, EC_ak, EC_bk, &
 #endif
-    LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+    LogEs_T, LogEs_EmAb_T, LogEs_Iso_T, LogDs_T, LogTs_T, Ys_T, &
     LogEtas_T, MuBs_T, &
     C1, C2, C1_NuPair, C2_NuPair, &
     QueryOpacity, &
@@ -1242,7 +1242,7 @@ CONTAINS
 
         CALL LogInterpolateSingleVariable_4D_Custom_Point &
                 ( LogE_P , LogD_P , LogT_P , Ye_P, &
-                  LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+                  LogEs_EmAb_T, LogDs_T, LogTs_T, Ys_T, &
                   OS_EmAb(iS), EmAb_T(:,:,:,:,iS), opEC(iE,iS,iX) )
 
         opEC(iE,iS,iX) = opEC(iE,iS,iX) * UnitEC
@@ -2198,7 +2198,7 @@ CONTAINS
     DO iS = iS_B, iS_E
 
       CALL LogInterpolateSingleVariable_4D_Custom &
-             ( LogE_P, LogD_P, LogT_P, Y_P, LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+             ( LogE_P, LogD_P, LogT_P, Y_P, LogEs_EmAb_T, LogDs_T, LogTs_T, Ys_T, &
                OS_EmAb(iS), EmAb_T(:,:,:,:,iS), opEC(:,iS) )
 
     END DO
@@ -2291,7 +2291,7 @@ CONTAINS
     !$OMP PRIVATE( LogE_P, LogD_P, LogT_P, Yp_P )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRESENT( LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+    !$ACC PRESENT( LogEs_Iso_T, LogDs_T, LogTs_T, Ys_T, &
     !$ACC          OS_Iso, Iso_T, OS_IsoTransport, IsoTransport_T, Opacity_Mask ) &
     !$ACC PRIVATE( LogE_P, LogD_P, LogT_P, Yp_P )
 #elif defined(THORNADO_OMP)
@@ -2313,13 +2313,13 @@ CONTAINS
         IF ( iMoment == iM_Transport ) THEN
           CALL LogInterpolateSingleVariable_4D_Custom_Point &
                  ( LogE_P , LogD_P , LogT_P , Yp_P, &
-                   LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+                   LogEs_Iso_T, LogDs_T, LogTs_T, Ys_T, &
                    OS_IsoTransport(iC), IsoTransport_T(:,:,:,:,iC), opES(iE,iC,iX) )
           opES(iE,iC,iX) = MAX( opES(iE,iC,iX) * UnitES, Zero )
         ELSE
           CALL LogInterpolateSingleVariable_4D_Custom_Point &
                  ( LogE_P , LogD_P , LogT_P , Yp_P, &
-                   LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+                   LogEs_Iso_T, LogDs_T, LogTs_T, Ys_T, &
                    OS_Iso(iC,iMoment), Iso_T(:,:,:,:,iMoment,iC), opES(iE,iC,iX) )
           opES(iE,iC,iX) = opES(iE,iC,iX) * UnitES
         END IF
@@ -2420,11 +2420,11 @@ CONTAINS
 
     IF ( iMoment == iM_Transport ) THEN
       CALL LogInterpolateSingleVariable_4D_Custom &
-             ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+             ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_Iso_T, LogDs_T, LogTs_T, Ys_T, &
                OS_IsoTransport(1), IsoTransport_T(:,:,:,:,1), opES )
     ELSE
       CALL LogInterpolateSingleVariable_4D_Custom &
-             ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+             ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_Iso_T, LogDs_T, LogTs_T, Ys_T, &
                OS_Iso(1,iMoment), Iso_T(:,:,:,:,iMoment,1), opES )
     END IF
 

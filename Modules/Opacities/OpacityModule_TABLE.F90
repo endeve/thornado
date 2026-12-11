@@ -108,8 +108,10 @@ MODULE OpacityModule_TABLE
   REAL(DP) :: &
     dE1, dE2
   REAL(DP), DIMENSION(:), ALLOCATABLE, PUBLIC :: &
-    Es_T, Ds_T, Ts_T, Ys_T, Etas_T, MuBs_T, &
-    LogEs_T, LogDs_T, LogTs_T, LogEtas_T, &
+    Es_T, Es_EmAb_T, Es_Iso_T, Es_NNS_T, Es_NES_T, Es_Pair_T, Es_Brem_T, &
+    Ds_T, Ts_T, Ys_T, Etas_T, MuBs_T, &
+    LogEs_T, LogEs_EmAb_T, LogEs_Iso_T, LogEs_NNS_T, LogEs_NES_T, LogEs_Pair_T, LogEs_Brem_T, &
+    LogDs_T, LogTs_T, LogEtas_T, &
     Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T
   REAL(DP), PUBLIC :: EC_dE
   INTEGER, PUBLIC :: EC_nE, EC_iE_max, EC_iNodeE_max
@@ -224,7 +226,8 @@ MODULE OpacityModule_TABLE
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET &
-    !$OMP ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
+    !$OMP ( LogEs_T, LogEs_EmAb_T, LogEs_Iso_T, LogEs_NNS_T, LogEs_NES_T, LogEs_Pair_T, LogEs_Brem_T, &
+    !$OMP   LogDs_T, LogTs_T, Ys_T,                &
     !$OMP   LogEtas_T, MuBs_T, UseGeneralNES, &
     !$OMP   IsoTableLoaded, IsoIncludesNucleonScattering, &
     !$OMP   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
@@ -256,7 +259,8 @@ MODULE OpacityModule_TABLE
     !$OMP   NNS_Xi_NuBar_N, NNS_Xi_NuBar_P )
 #elif defined(THORNADO_OACC)
     !$ACC DECLARE CREATE &
-    !$ACC ( LogEs_T, LogDs_T, LogTs_T, Ys_T,                &
+    !$ACC ( LogEs_T, LogEs_EmAb_T, LogEs_Iso_T, LogEs_NNS_T, LogEs_NES_T, LogEs_Pair_T, LogEs_Brem_T, &
+    !$ACC   LogDs_T, LogTs_T, Ys_T,                &
     !$ACC   LogEtas_T, MuBs_T, UseGeneralNES, &
     !$ACC   IsoTableLoaded, IsoIncludesNucleonScattering, &
     !$ACC   Ds_EC_T, Ts_EC_T, Ys_EC_T, Es_EC_T, LogDs_EC_T, LogTs_EC_T, &
@@ -736,6 +740,8 @@ CONTAINS
       Ym, &
       EnergyCell, &
       EnergyFraction, &
+      IsoEnergyCell, &
+      IsoEnergyFraction, &
       IncludeElectron, &
       IncludeIso, &
       ChiElectron, &
@@ -750,14 +756,13 @@ CONTAINS
 
     ! Design v2/processmap: existing electron EmAb relaxation and both Iso
     ! moments, using the SAME initialized log tables and WeakLib interpolants.
-    ! Physical inputs/actions use Thornado units. Energy cells/fractions are
-    ! immutable stage data prepared once on LogEs_T. Output Chi is 1/length;
+    ! Physical inputs/actions use Thornado units. EnergyCell/EnergyFraction are
+    ! prepared once on LogEs_EmAb_T and IsoEnergyCell/IsoEnergyFraction are
+    ! prepared once on LogEs_Iso_T so EmAb and Iso may use distinct energy grids
+    ! (e.g. logarithmic EmAb and geometric Iso). Output ChiElectron is 1/length;
     ! PhiIso is 1/(length*energy^2), chiral then angular-moment indexing.
-    ! Values use the ordinary primary cells; actions use incident cells.
-    ! Returned branch indices identify local one-sided cells, not complete
-    ! reverse-branch contributions for the constrained search.
-    REAL(DP),INTENT(in)::D,T,Ye,Ym,EnergyFraction(:)
-    INTEGER,INTENT(in)::EnergyCell(:)
+    REAL(DP),INTENT(in)::D,T,Ye,Ym,EnergyFraction(:),IsoEnergyFraction(:)
+    INTEGER,INTENT(in)::EnergyCell(:),IsoEnergyCell(:)
     LOGICAL,INTENT(in)::IncludeElectron,IncludeIso
     REAL(DP),INTENT(out)::ChiElectron(:,:)
     REAL(DP),INTENT(out)::PhiIso(:,:,:)
@@ -782,21 +787,23 @@ CONTAINS
     IF(PRESENT(TransportOnly_Option))TransportOnly=TransportOnly_Option
     nEnergy=SIZE(EnergyCell)
     IF((SIZE(EnergyFraction)/=nEnergy).OR.(ANY(SHAPE(ChiElectron)/=[nEnergy,2])))RETURN
+    IF((SIZE(IsoEnergyCell)/=nEnergy).OR.(SIZE(IsoEnergyFraction)/=nEnergy))RETURN
     IF(ANY(SHAPE(PhiIso)/=[nEnergy,2,2]))RETURN
     Wanted=[IncludeElectron,IncludeIso]
     IF(.NOT.(ANY(Wanted)))THEN
       Error=0
       RETURN
     END IF
-    IF ( .NOT. ALLOCATED( LogEs_T ) .OR. .NOT. ALLOCATED( LogDs_T ) &
-         .OR. .NOT. ALLOCATED( LogTs_T ) .OR. .NOT. ALLOCATED( Ys_T ) ) RETURN
+    IF ( .NOT. ALLOCATED( LogDs_T ) .OR. .NOT. ALLOCATED( LogTs_T ) .OR. .NOT. ALLOCATED( Ys_T ) ) RETURN
     IF((D<=0.0_DP).OR.(T<=0.0_DP))RETURN
-    IF((ANY(EnergyCell<1)).OR.(ANY(EnergyCell>=SIZE(LogEs_T))))RETURN
-    IF((ANY(EnergyFraction<0.0_DP)).OR.(ANY(EnergyFraction>1.0_DP)))RETURN
     IF(IncludeElectron)THEN
+      IF ( .NOT. ALLOCATED( LogEs_EmAb_T ) ) RETURN
+      IF ( ANY(EnergyCell < 1) .OR. ANY(EnergyCell >= SIZE(LogEs_EmAb_T)) ) RETURN
       IF((.NOT.(ALLOCATED(EmAb_T))).OR.(.NOT.(ALLOCATED(OS_EmAb))))RETURN
     END IF
     IF(IncludeIso)THEN
+      IF ( .NOT. ALLOCATED( LogEs_Iso_T ) ) RETURN
+      IF ( ANY(IsoEnergyCell < 1) .OR. ANY(IsoEnergyCell >= SIZE(LogEs_Iso_T)) ) RETURN
       IF(TransportOnly)THEN
         IF((.NOT.(ALLOCATED(IsoTransport_T))).OR.(.NOT.(ALLOCATED(OS_IsoTransport))))RETURN
       ELSE
@@ -884,8 +891,8 @@ CONTAINS
         IF(TransportOnly)THEN
           DO iChiral = 1, 2
             DO iE = 1, nEnergy
-              iE0   = EnergyCell(iE)
-              dE    = EnergyFraction(iE)
+              iE0   = IsoEnergyCell(iE)
+              dE    = IsoEnergyFraction(iE)
               OmE   = 1.0_DP - dE
               LoVal = q000 * IsoTransport_T(iE0,  iD,  iT,  iYp,  iChiral) &
                     + q100 * IsoTransport_T(iE0,  iD+1,iT,  iYp,  iChiral) &
@@ -911,8 +918,8 @@ CONTAINS
           DO iMoment = 1, 2
             DO iChiral = 1, 2
               DO iE = 1, nEnergy
-                iE0   = EnergyCell(iE)
-                dE    = EnergyFraction(iE)
+                iE0   = IsoEnergyCell(iE)
+                dE    = IsoEnergyFraction(iE)
                 OmE   = 1.0_DP - dE
                 LoVal = q000 * Iso_T(iE0,  iD,  iT,  iYp,  iMoment,iChiral) &
                       + q100 * Iso_T(iE0,  iD+1,iT,  iYp,  iMoment,iChiral) &
@@ -1789,13 +1796,72 @@ CONTAINS
     ALLOCATE( Ys_T(OPACITIES % TS % nPoints(iY_T)) )
     Ys_T = OPACITIES % TS % States(iY_T) % Values
 
-    ! --- Energy Grid ---
+    ! --- Energy Grids (per-table, with Es_T/LogEs_T preserved for compatibility) ---
 
     ALLOCATE( Es_T(OPACITIES % EnergyGrid % nPoints) )
-    Es_T = OPACITIES % EnergyGrid  % Values
-
+    Es_T = OPACITIES % EnergyGrid % Values
     ALLOCATE( LogEs_T(SIZE( Es_T )) )
     LogEs_T = LOG10( Es_T )
+
+    IF ( OPACITIES % EnergyGrid_EmAb % nPoints > 0 .AND. OPACITIES % EnergyGrid_EmAb % maxValue > Zero ) THEN
+      ALLOCATE( Es_EmAb_T(OPACITIES % EnergyGrid_EmAb % nPoints) )
+      Es_EmAb_T = OPACITIES % EnergyGrid_EmAb % Values
+    ELSE
+      ALLOCATE( Es_EmAb_T(SIZE( Es_T )) )
+      Es_EmAb_T = Es_T
+    END IF
+    ALLOCATE( LogEs_EmAb_T(SIZE( Es_EmAb_T )) )
+    LogEs_EmAb_T = LOG10( Es_EmAb_T )
+
+    IF ( OPACITIES % EnergyGrid_Iso % nPoints > 0 .AND. OPACITIES % EnergyGrid_Iso % maxValue > Zero ) THEN
+      ALLOCATE( Es_Iso_T(OPACITIES % EnergyGrid_Iso % nPoints) )
+      Es_Iso_T = OPACITIES % EnergyGrid_Iso % Values
+    ELSE
+      ALLOCATE( Es_Iso_T(SIZE( Es_T )) )
+      Es_Iso_T = Es_T
+    END IF
+    ALLOCATE( LogEs_Iso_T(SIZE( Es_Iso_T )) )
+    LogEs_Iso_T = LOG10( Es_Iso_T )
+
+    IF ( OPACITIES % EnergyGrid_NNS % nPoints > 0 .AND. OPACITIES % EnergyGrid_NNS % maxValue > Zero ) THEN
+      ALLOCATE( Es_NNS_T(OPACITIES % EnergyGrid_NNS % nPoints) )
+      Es_NNS_T = OPACITIES % EnergyGrid_NNS % Values
+    ELSE
+      ALLOCATE( Es_NNS_T(SIZE( Es_T )) )
+      Es_NNS_T = Es_T
+    END IF
+    ALLOCATE( LogEs_NNS_T(SIZE( Es_NNS_T )) )
+    LogEs_NNS_T = LOG10( Es_NNS_T )
+
+    IF ( OPACITIES % EnergyGrid_NES % nPoints > 0 .AND. OPACITIES % EnergyGrid_NES % maxValue > Zero ) THEN
+      ALLOCATE( Es_NES_T(OPACITIES % EnergyGrid_NES % nPoints) )
+      Es_NES_T = OPACITIES % EnergyGrid_NES % Values
+    ELSE
+      ALLOCATE( Es_NES_T(SIZE( Es_T )) )
+      Es_NES_T = Es_T
+    END IF
+    ALLOCATE( LogEs_NES_T(SIZE( Es_NES_T )) )
+    LogEs_NES_T = LOG10( Es_NES_T )
+
+    IF ( OPACITIES % EnergyGrid_Pair % nPoints > 0 .AND. OPACITIES % EnergyGrid_Pair % maxValue > Zero ) THEN
+      ALLOCATE( Es_Pair_T(OPACITIES % EnergyGrid_Pair % nPoints) )
+      Es_Pair_T = OPACITIES % EnergyGrid_Pair % Values
+    ELSE
+      ALLOCATE( Es_Pair_T(SIZE( Es_T )) )
+      Es_Pair_T = Es_T
+    END IF
+    ALLOCATE( LogEs_Pair_T(SIZE( Es_Pair_T )) )
+    LogEs_Pair_T = LOG10( Es_Pair_T )
+
+    IF ( OPACITIES % EnergyGrid_Brem % nPoints > 0 .AND. OPACITIES % EnergyGrid_Brem % maxValue > Zero ) THEN
+      ALLOCATE( Es_Brem_T(OPACITIES % EnergyGrid_Brem % nPoints) )
+      Es_Brem_T = OPACITIES % EnergyGrid_Brem % Values
+    ELSE
+      ALLOCATE( Es_Brem_T(SIZE( Es_T )) )
+      Es_Brem_T = Es_T
+    END IF
+    ALLOCATE( LogEs_Brem_T(SIZE( Es_Brem_T )) )
+    LogEs_Brem_T = LOG10( Es_Brem_T )
 
     ! --- Eta Grid ---
 
@@ -2038,7 +2104,8 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( always, to: LogEs_T, LogDs_T, LogTs_T, Ys_T, &
+    !$OMP MAP( always, to: LogEs_T, LogEs_EmAb_T, LogEs_Iso_T, LogEs_NNS_T, LogEs_NES_T, LogEs_Pair_T, LogEs_Brem_T, &
+    !$OMP                  LogDs_T, LogTs_T, Ys_T, &
     !$OMP                  LogEtas_T, MuBs_T, &
     !$OMP                  OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
     !$OMP                  EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T, &
@@ -2063,7 +2130,8 @@ CONTAINS
     !$OMP TARGET UPDATE TO( use_EC_table, IsoTableLoaded, IsoIncludesNucleonScattering )
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE &
-    !$ACC ( LogEs_T, LogDs_T, LogTs_T, Ys_T,            &
+    !$ACC ( LogEs_T, LogEs_EmAb_T, LogEs_Iso_T, LogEs_NNS_T, LogEs_NES_T, LogEs_Pair_T, LogEs_Brem_T, &
+    !$ACC   LogDs_T, LogTs_T, Ys_T,            &
     !$ACC   LogEtas_T, MuBs_T,                       &
     !$ACC   OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem,  &
     !$ACC   EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T,       &
@@ -2247,7 +2315,7 @@ CONTAINS
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC COPYIN( CenterE, WidthE, NodesE ) &
     !$ACC PRIVATE( LogE1, LogE2, iE1, iE2, iNodeE1, iNodeE2 ) &
-    !$ACC PRESENT( LogEs_T, OS_NNS, NNS_T, NNS_AT )
+    !$ACC PRESENT( LogEs_NNS_T, OS_NNS, NNS_T, NNS_AT )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( LogE1, LogE2, iE1, iE2, iNodeE1, iNodeE2 )
@@ -2269,7 +2337,7 @@ CONTAINS
                 LogE2 = LOG10( NodeCoordinate( CenterE(iE2), WidthE(iE2), NodesE(iNodeE2) ) / MeV )
 
                 CALL LogInterpolateSingleVariable_2D_Custom_Point &
-                       ( LogE1, LogE2, LogEs_T, LogEs_T, OS_NNS(iS,iM), NNS_T(:,:,iT,iMuB,iM,iS), &
+                       ( LogE1, LogE2, LogEs_NNS_T, LogEs_NNS_T, OS_NNS(iS,iM), NNS_T(:,:,iT,iMuB,iM,iS), &
                          NNS_AT(iN_E1,iN_E2,iT,iMuB,iM,iS) )
 
                 NNS_AT(iN_E1,iN_E2,iT,iMuB,iM,iS) &
@@ -2290,7 +2358,7 @@ CONTAINS
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC COPYIN( CenterE, WidthE, NodesE ) &
     !$ACC PRIVATE( LogE1, LogE2, iE1, iE2, iNodeE1, iNodeE2 ) &
-    !$ACC PRESENT( LogEs_T, OS_NES, NES_T, NES_AT )
+    !$ACC PRESENT( LogEs_NES_T, OS_NES, NES_T, NES_AT )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( LogE1, LogE2, iE1, iE2, iNodeE1, iNodeE2 )
@@ -2312,7 +2380,7 @@ CONTAINS
                 LogE2 = LOG10( NodeCoordinate( CenterE(iE2), WidthE(iE2), NodesE(iNodeE2) ) / MeV )
 
                 CALL LogInterpolateSingleVariable_2D_Custom_Point &
-                       ( LogE1, LogE2, LogEs_T, LogEs_T, OS_NES(iS,iM), NES_T(:,:,iT,iEta,iM,iS), &
+                       ( LogE1, LogE2, LogEs_NES_T, LogEs_NES_T, OS_NES(iS,iM), NES_T(:,:,iT,iEta,iM,iS), &
                          NES_AT(iN_E1,iN_E2,iT,iEta,iM,iS) )
 
                 NES_AT(iN_E1,iN_E2,iT,iEta,iM,iS) &
@@ -2333,7 +2401,7 @@ CONTAINS
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC COPYIN( CenterE, WidthE, NodesE ) &
     !$ACC PRIVATE( LogE1, LogE2, iE1, iE2, iNodeE1, iNodeE2 ) &
-    !$ACC PRESENT( LogEs_T, OS_Pair, Pair_T, Pair_AT )
+    !$ACC PRESENT( LogEs_Pair_T, OS_Pair, Pair_T, Pair_AT )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( LogE1, LogE2, iE1, iE2, iNodeE1, iNodeE2 )
@@ -2355,7 +2423,7 @@ CONTAINS
                 LogE2 = LOG10( NodeCoordinate( CenterE(iE2), WidthE(iE2), NodesE(iNodeE2) ) / MeV )
 
                 CALL LogInterpolateSingleVariable_2D_Custom_Point &
-                       ( LogE1, LogE2, LogEs_T, LogEs_T, OS_Pair(iS,iM), Pair_T(:,:,iT,iEta,iM,iS), &
+                       ( LogE1, LogE2, LogEs_Pair_T, LogEs_Pair_T, OS_Pair(iS,iM), Pair_T(:,:,iT,iEta,iM,iS), &
                          Pair_AT(iN_E1,iN_E2,iT,iEta,iM,iS) )
 
                 Pair_AT(iN_E1,iN_E2,iT,iEta,iM,iS) &
@@ -2376,7 +2444,7 @@ CONTAINS
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC COPYIN( CenterE, WidthE, NodesE ) &
     !$ACC PRIVATE( LogE1, LogE2, iE1, iE2, iNodeE1, iNodeE2 ) &
-    !$ACC PRESENT( LogEs_T, OS_Brem, Brem_T, Brem_AT )
+    !$ACC PRESENT( LogEs_Brem_T, OS_Brem, Brem_T, Brem_AT )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( LogE1, LogE2, iE1, iE2, iNodeE1, iNodeE2 )
@@ -2398,7 +2466,7 @@ CONTAINS
                 LogE2 = LOG10( NodeCoordinate( CenterE(iE2), WidthE(iE2), NodesE(iNodeE2) ) / MeV )
 
                 CALL LogInterpolateSingleVariable_2D_Custom_Point &
-                       ( LogE1, LogE2, LogEs_T, LogEs_T, OS_Brem(iS,iM), Brem_T(:,:,iD,iT,iM,iS), &
+                       ( LogE1, LogE2, LogEs_Brem_T, LogEs_Brem_T, OS_Brem(iS,iM), Brem_T(:,:,iD,iT,iM,iS), &
                          Brem_AT(iN_E1,iN_E2,iD,iT,iM,iS) )
 
                 Brem_AT(iN_E1,iN_E2,iD,iT,iM,iS) &
@@ -2487,7 +2555,8 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: LogEs_T, LogDs_T, LogTs_T, Ys_T, LogEtas_T, MuBs_T, &
+    !$OMP MAP( release: LogEs_T, LogEs_EmAb_T, LogEs_Iso_T, LogEs_NNS_T, LogEs_NES_T, LogEs_Pair_T, LogEs_Brem_T, &
+    !$OMP               LogDs_T, LogTs_T, Ys_T, LogEtas_T, MuBs_T, &
     !$OMP               OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem, &
     !$OMP               EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T, &
     !$OMP               NNS_AT, NES_AT, Pair_AT, Brem_AT, C1, C2, &
@@ -2520,8 +2589,10 @@ CONTAINS
     END IF
 #endif
 
-    DEALLOCATE( Es_T, Ds_T, Ts_T, Ys_T, Etas_T, MuBs_T )
-    DEALLOCATE( LogEs_T, LogDs_T, LogTs_T, LogEtas_T )
+    DEALLOCATE( Es_T, Es_EmAb_T, Es_Iso_T, Es_NNS_T, Es_NES_T, Es_Pair_T, Es_Brem_T )
+    DEALLOCATE( Ds_T, Ts_T, Ys_T, Etas_T, MuBs_T )
+    DEALLOCATE( LogEs_T, LogEs_EmAb_T, LogEs_Iso_T, LogEs_NNS_T, LogEs_NES_T, LogEs_Pair_T, LogEs_Brem_T )
+    DEALLOCATE( LogDs_T, LogTs_T, LogEtas_T )
 
     DEALLOCATE( OS_EmAb, OS_Iso, OS_IsoTransport, OS_NNS, OS_NES, OS_Pair, OS_Brem )
     DEALLOCATE( EmAb_T, Iso_T, IsoTransport_T, NNS_T, NES_T, Pair_T, Brem_T )

@@ -97,8 +97,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   LOGICAL :: NNSWeakMagnetism_Mod = .FALSE.
   LOGICAL :: NNSManyBody_Mod = .FALSE.
 
-  INTEGER,  ALLOCATABLE :: EnergyCell_Mod(:), UpperPairE1(:), UpperPairE3(:)
-  REAL(DP), ALLOCATABLE :: Energy_G(:), EnergyMeV_G(:), EnergyFrac_G(:)
+  INTEGER,  ALLOCATABLE :: EnergyCell_Mod(:), IsoEnergyCell_Mod(:), UpperPairE1(:), UpperPairE3(:)
+  REAL(DP), ALLOCATABLE :: Energy_G(:), EnergyMeV_G(:), EnergyFrac_G(:), IsoEnergyFrac_G(:)
   REAL(DP), ALLOCATABLE :: EnergyDG_Mod(:,:), QuadWeights_Mod(:), Reconstruct_Mod(:,:)
   REAL(DP), ALLOCATABLE :: ElementWidthsMeV_Mod(:), OpacityWeights_Mod(:)
   REAL(DP), ALLOCATABLE :: Couplings_Mod(:,:), NuPairCouplings_Mod(:,:)
@@ -130,7 +130,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   !$OMP   nMuonPts_Mod, nLeptonScatPts_Mod, nChargedTablePts_Mod, &
   !$OMP   UseGeneralNES_Mod, UseLeptonTables_Mod, &
   !$OMP   NNSWeakMagnetism_Mod, NNSManyBody_Mod, &
-  !$OMP   EnergyCell_Mod, UpperPairE1, UpperPairE3, Energy_G, EnergyMeV_G, EnergyFrac_G, &
+  !$OMP   EnergyCell_Mod, IsoEnergyCell_Mod, UpperPairE1, UpperPairE3, &
+  !$OMP   Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
   !$OMP   EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
   !$OMP   ElementWidthsMeV_Mod, OpacityWeights_Mod, &
   !$OMP   Couplings_Mod, NuPairCouplings_Mod, &
@@ -151,7 +152,8 @@ MODULE TwoMoment_CollisionCoefficientsModule
   !$ACC   nMuonPts_Mod, nLeptonScatPts_Mod, nChargedTablePts_Mod, &
   !$ACC   UseGeneralNES_Mod, UseLeptonTables_Mod, &
   !$ACC   NNSWeakMagnetism_Mod, NNSManyBody_Mod, &
-  !$ACC   EnergyCell_Mod, UpperPairE1, UpperPairE3, Energy_G, EnergyMeV_G, EnergyFrac_G, &
+  !$ACC   EnergyCell_Mod, IsoEnergyCell_Mod, UpperPairE1, UpperPairE3, &
+  !$ACC   Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
   !$ACC   EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
   !$ACC   ElementWidthsMeV_Mod, OpacityWeights_Mod, &
   !$ACC   Couplings_Mod, NuPairCouplings_Mod, &
@@ -229,10 +231,13 @@ CONTAINS
       EnergyDG, QuadWeights, Reconstruction, OpacityWeights, &
       Couplings, NuPairCouplings, GeneralNES, UseLeptonTables, &
       NNSWeakMagnetism, NNSManyBody, EnergyCell, EnergyFraction, &
-      ElementWidthsMeV, Error )
+      ElementWidthsMeV, Error, IsoEnergyCell_Option, IsoEnergyFraction_Option )
     ! Allocate and GPU-map stage-shared energy/coupling arrays and per-point
     ! opacity scratch once. Subsequent calls with matching dimensions refresh
     ! stage-shared inputs in-place without reallocating.
+    ! EnergyCell/EnergyFraction index LogEs_EmAb_T; optional
+    ! IsoEnergyCell_Option/IsoEnergyFraction_Option index LogEs_Iso_T and
+    ! default to EnergyCell/EnergyFraction when omitted.
     INTEGER,  INTENT(in)  :: nE_G, nSpecies, nDOFE, nE, nFaces, nX_P
     INTEGER,  INTENT(in)  :: EnergyCell(nE_G)
     REAL(DP), INTENT(in)  :: EnergyDG(nDOFE,nE), QuadWeights(nDOFE), Reconstruction(nFaces,nDOFE)
@@ -240,6 +245,8 @@ CONTAINS
     REAL(DP), INTENT(in)  :: EnergyFraction(nE_G), ElementWidthsMeV(nE)
     LOGICAL,  INTENT(in)  :: GeneralNES, UseLeptonTables(5), NNSWeakMagnetism, NNSManyBody
     INTEGER,  INTENT(out) :: Error
+    INTEGER,  INTENT(in), OPTIONAL :: IsoEnergyCell_Option(nE_G)
+    REAL(DP), INTENT(in), OPTIONAL :: IsoEnergyFraction_Option(nE_G)
 
     INTEGER :: nECFine, nUpperPairs, nMuonPoints, nLeptonScatPoints, nChargedTablePoints
     INTEGER :: iStat, iE, iNodeE, iN_E, iE1, iE3, iPair
@@ -268,8 +275,9 @@ CONTAINS
     IF ( NeedAlloc ) THEN
       CALL FinalizeCollisionCoefficients()
       Error = 5
-      ALLOCATE( EnergyCell_Mod(nE_G), UpperPairE1(nUpperPairs), UpperPairE3(nUpperPairs), &
-                Energy_G(nE_G), EnergyMeV_G(nE_G), EnergyFrac_G(nE_G), &
+      ALLOCATE( EnergyCell_Mod(nE_G), IsoEnergyCell_Mod(nE_G), &
+                UpperPairE1(nUpperPairs), UpperPairE3(nUpperPairs), &
+                Energy_G(nE_G), EnergyMeV_G(nE_G), EnergyFrac_G(nE_G), IsoEnergyFrac_G(nE_G), &
                 EnergyDG_Mod(nDOFE,nE), QuadWeights_Mod(nDOFE), Reconstruct_Mod(nFaces,nDOFE), &
                 ElementWidthsMeV_Mod(nE), OpacityWeights_Mod(nE_G), &
                 Couplings_Mod(2,nSpecies), NuPairCouplings_Mod(2,nSpecies), &
@@ -328,6 +336,16 @@ CONTAINS
     NNSManyBody_Mod      = NNSManyBody
     EnergyCell_Mod       = EnergyCell
     EnergyFrac_G         = EnergyFraction
+    IF ( PRESENT( IsoEnergyCell_Option ) ) THEN
+      IsoEnergyCell_Mod  = IsoEnergyCell_Option
+    ELSE
+      IsoEnergyCell_Mod  = EnergyCell
+    END IF
+    IF ( PRESENT( IsoEnergyFraction_Option ) ) THEN
+      IsoEnergyFrac_G    = IsoEnergyFraction_Option
+    ELSE
+      IsoEnergyFrac_G    = EnergyFraction
+    END IF
     EnergyDG_Mod         = EnergyDG
     QuadWeights_Mod      = QuadWeights
     Reconstruct_Mod      = Reconstruction
@@ -360,7 +378,8 @@ CONTAINS
       !$OMP   UseGeneralNES_Mod, UseLeptonTables_Mod, &
       !$OMP   NNSWeakMagnetism_Mod, NNSManyBody_Mod )
       !$OMP TARGET ENTER DATA &
-      !$OMP MAP( to: EnergyCell_Mod, UpperPairE1, UpperPairE3, Energy_G, EnergyMeV_G, EnergyFrac_G, &
+      !$OMP MAP( to: EnergyCell_Mod, IsoEnergyCell_Mod, UpperPairE1, UpperPairE3, &
+      !$OMP          Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$OMP          EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
       !$OMP          ElementWidthsMeV_Mod, OpacityWeights_Mod, &
       !$OMP          Couplings_Mod, NuPairCouplings_Mod ) &
@@ -380,7 +399,8 @@ CONTAINS
       !$ACC                nMuonPts_Mod, nLeptonScatPts_Mod, nChargedTablePts_Mod, &
       !$ACC                UseGeneralNES_Mod, UseLeptonTables_Mod, &
       !$ACC                NNSWeakMagnetism_Mod, NNSManyBody_Mod )
-      !$ACC ENTER DATA COPYIN( EnergyCell_Mod, UpperPairE1, UpperPairE3, Energy_G, EnergyMeV_G, EnergyFrac_G, &
+      !$ACC ENTER DATA COPYIN( EnergyCell_Mod, IsoEnergyCell_Mod, UpperPairE1, UpperPairE3, &
+      !$ACC                    Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$ACC                    EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
       !$ACC                    ElementWidthsMeV_Mod, OpacityWeights_Mod, &
       !$ACC                    Couplings_Mod, NuPairCouplings_Mod ) &
@@ -399,14 +419,16 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET UPDATE TO( UseGeneralNES_Mod, UseLeptonTables_Mod, &
       !$OMP                   NNSWeakMagnetism_Mod, NNSManyBody_Mod, &
-      !$OMP                   EnergyCell_Mod, Energy_G, EnergyMeV_G, EnergyFrac_G, &
+      !$OMP                   EnergyCell_Mod, IsoEnergyCell_Mod, &
+      !$OMP                   Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$OMP                   EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
       !$OMP                   ElementWidthsMeV_Mod, OpacityWeights_Mod, &
       !$OMP                   Couplings_Mod, NuPairCouplings_Mod )
 #elif defined(THORNADO_OACC)
       !$ACC UPDATE DEVICE( UseGeneralNES_Mod, UseLeptonTables_Mod, &
       !$ACC                NNSWeakMagnetism_Mod, NNSManyBody_Mod, &
-      !$ACC                EnergyCell_Mod, Energy_G, EnergyMeV_G, EnergyFrac_G, &
+      !$ACC                EnergyCell_Mod, IsoEnergyCell_Mod, &
+      !$ACC                Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$ACC                EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
       !$ACC                ElementWidthsMeV_Mod, OpacityWeights_Mod, &
       !$ACC                Couplings_Mod, NuPairCouplings_Mod )
@@ -422,7 +444,8 @@ CONTAINS
     IF ( CoeffInitialized ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET EXIT DATA &
-      !$OMP MAP( release: EnergyCell_Mod, UpperPairE1, UpperPairE3, Energy_G, EnergyMeV_G, EnergyFrac_G, &
+      !$OMP MAP( release: EnergyCell_Mod, IsoEnergyCell_Mod, UpperPairE1, UpperPairE3, &
+      !$OMP               Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$OMP               EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
       !$OMP               ElementWidthsMeV_Mod, OpacityWeights_Mod, &
       !$OMP               Couplings_Mod, NuPairCouplings_Mod, &
@@ -437,7 +460,8 @@ CONTAINS
       !$OMP               AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
       !$OMP               ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
 #elif defined(THORNADO_OACC)
-      !$ACC EXIT DATA DELETE( EnergyCell_Mod, UpperPairE1, UpperPairE3, Energy_G, EnergyMeV_G, EnergyFrac_G, &
+      !$ACC EXIT DATA DELETE( EnergyCell_Mod, IsoEnergyCell_Mod, UpperPairE1, UpperPairE3, &
+      !$ACC                   Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$ACC                   EnergyDG_Mod, QuadWeights_Mod, Reconstruct_Mod, &
       !$ACC                   ElementWidthsMeV_Mod, OpacityWeights_Mod, &
       !$ACC                   Couplings_Mod, NuPairCouplings_Mod, &
@@ -454,11 +478,13 @@ CONTAINS
 #endif
     END IF
     IF ( ALLOCATED(EnergyCell_Mod) )       DEALLOCATE( EnergyCell_Mod )
+    IF ( ALLOCATED(IsoEnergyCell_Mod) )    DEALLOCATE( IsoEnergyCell_Mod )
     IF ( ALLOCATED(UpperPairE1) )          DEALLOCATE( UpperPairE1 )
     IF ( ALLOCATED(UpperPairE3) )          DEALLOCATE( UpperPairE3 )
     IF ( ALLOCATED(Energy_G) )             DEALLOCATE( Energy_G )
     IF ( ALLOCATED(EnergyMeV_G) )          DEALLOCATE( EnergyMeV_G )
     IF ( ALLOCATED(EnergyFrac_G) )         DEALLOCATE( EnergyFrac_G )
+    IF ( ALLOCATED(IsoEnergyFrac_G) )      DEALLOCATE( IsoEnergyFrac_G )
     IF ( ALLOCATED(EnergyDG_Mod) )         DEALLOCATE( EnergyDG_Mod )
     IF ( ALLOCATED(QuadWeights_Mod) )      DEALLOCATE( QuadWeights_Mod )
     IF ( ALLOCATED(Reconstruct_Mod) )      DEALLOCATE( Reconstruct_Mod )
@@ -938,6 +964,7 @@ CONTAINS
       IF ( .NOT. ReuseNonMuon ) THEN
         CALL ComputeEmAbIsoTables &
           ( D=D, T=T, Ye=Ye, Ym=Ym, EnergyCell=EnergyCell_Mod, EnergyFraction=EnergyFrac_G, &
+            IsoEnergyCell=IsoEnergyCell_Mod, IsoEnergyFraction=IsoEnergyFrac_G, &
             IncludeElectron=EmAbECIsoEnabled(1), IncludeIso=EmAbECIsoEnabled(4), &
             ChiElectron=Chi_Electron(:,:,iX), PhiIso=Phi_Iso(:,:,:,iX), Error=Error, &
             TransportOnly_Option=.TRUE. )

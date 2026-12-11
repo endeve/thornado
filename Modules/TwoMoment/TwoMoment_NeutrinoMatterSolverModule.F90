@@ -3259,7 +3259,8 @@ CONTAINS
     USE UnitsModule, ONLY: Second
     USE FluidFieldsModule, ONLY: nCF, iCF_S1, iCF_S2, iCF_S3, iCF_E, iCF_Ne, iCF_Nm
     USE EquationOfStateModule_TABLE, ONLY: Min_T, Max_T, Min_Y, Max_Y, EquationOfStateTableName
-    USE OpacityModule_TABLE, ONLY: C1, C2, C1_NuPair, C2_NuPair, LogEs_T, use_EC_table, EmAb_Muon_Method, &
+    USE OpacityModule_TABLE, ONLY: C1, C2, C1_NuPair, C2_NuPair, LogEs_EmAb_T, LogEs_Iso_T, &
+                                   use_EC_table, EmAb_Muon_Method, &
                                    OpacityTableName_EmAb, OpacityTableName_Iso, OpacityTableName_NNS, &
                                    OpacityTableName_NES, OpacityTableName_Pair, OpacityTableName_Brem, &
                                    LeptonicTableFiles, nE_Muon_2D, MuonCCCorrections, &
@@ -3295,8 +3296,9 @@ CONTAINS
     LOGICAL,  INTENT(in) :: ComputeCollisionChecks
 
     REAL(DP) :: StageEnergy(nDOFE,nE_G/nDOFE), Couplings(2,nSpecies), NuPairCouplings(2,nSpecies)
-    REAL(DP) :: EnergyFraction(nE_G), Widths(nE_G/nDOFE), LogEVal
-    INTEGER  :: EnergyElement(nE_G), TableEnergyCount, nE, nFaces, nES, nX_P, M_History
+    REAL(DP) :: EnergyFraction(nE_G), IsoEnergyFraction(nE_G), Widths(nE_G/nDOFE), LogEVal
+    INTEGER  :: EnergyElement(nE_G), IsoEnergyElement(nE_G), nLogEs_EmAb, nLogEs_Iso
+    INTEGER  :: TableEnergyCount, nE, nFaces, nES, nX_P, M_History
     INTEGER  :: MaxUpdates, MaxCoeffEvals, MaxCorrections, MaxRecoveryIters
     REAL(DP) :: MaxWallTime, VMaxLim
     LOGICAL  :: UseTables(5), HaveCouplingMask
@@ -3445,11 +3447,16 @@ CONTAINS
     Couplings(2,:)       = C2(1:nSpecies)
     NuPairCouplings(1,:) = C1_NuPair(1:nSpecies)
     NuPairCouplings(2,:) = C2_NuPair(1:nSpecies)
+    nLogEs_EmAb = SIZE( LogEs_EmAb_T )
+    nLogEs_Iso  = SIZE( LogEs_Iso_T )
     DO iN_E = 1, nE_G
-      LogEVal             = LOG10( E_N(iN_E) / MeV )
-      EnergyElement(iN_E)     = Index1D( LogEVal, LogEs_T, SIZE( LogEs_T ) )
-      EnergyFraction(iN_E) = ( LogEVal - LogEs_T(EnergyElement(iN_E)) ) &
-                            / ( LogEs_T(EnergyElement(iN_E)+1) - LogEs_T(EnergyElement(iN_E)) )
+      LogEVal                = LOG10( E_N(iN_E) / MeV )
+      EnergyElement(iN_E)    = MAX( 1, MIN( nLogEs_EmAb - 1, Index1D( LogEVal, LogEs_EmAb_T, nLogEs_EmAb ) ) )
+      EnergyFraction(iN_E)   = ( LogEVal - LogEs_EmAb_T(EnergyElement(iN_E)) ) &
+                             / ( LogEs_EmAb_T(EnergyElement(iN_E)+1) - LogEs_EmAb_T(EnergyElement(iN_E)) )
+      IsoEnergyElement(iN_E) = MAX( 1, MIN( nLogEs_Iso - 1, Index1D( LogEVal, LogEs_Iso_T, nLogEs_Iso ) ) )
+      IsoEnergyFraction(iN_E) = ( LogEVal - LogEs_Iso_T(IsoEnergyElement(iN_E)) ) &
+                              / ( LogEs_Iso_T(IsoEnergyElement(iN_E)+1) - LogEs_Iso_T(IsoEnergyElement(iN_E)) )
     END DO
     nE  = nE_G / nDOFE
     nFaces = SIZE( InterpMat_E, 1 )
@@ -3485,7 +3492,8 @@ CONTAINS
       ( nE_G, nSpecies, nDOFE, nE, nFaces, nX_P, &
         StageEnergy, WeightsE, InterpMat_E, W2_N, Couplings, NuPairCouplings, &
         UseGeneralNES, UseTables, NNS_ApplyWeakMagnetism, NNS_ApplyManyBodyCorrection, &
-        EnergyElement, EnergyFraction, Widths / MeV, Error )
+        EnergyElement, EnergyFraction, Widths / MeV, Error, &
+        IsoEnergyCell_Option = IsoEnergyElement, IsoEnergyFraction_Option = IsoEnergyFraction )
     IF ( Error /= 0 ) THEN
       FailedStatusCode = Error
       FailedStageCode     = iStage_Init
