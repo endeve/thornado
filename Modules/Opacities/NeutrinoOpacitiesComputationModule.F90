@@ -107,7 +107,7 @@ MODULE NeutrinoOpacitiesComputationModule
     LinearInterp1D_1DArray_Point, &
     LinearInterp3D_3DArray_Point
 
-  USE wlCalculateAbEmOpacityModule, ONLY: &
+  USE wlCalculateEmAbOpacityModule, ONLY: &
     ElasticAbsorptionOpacityNue, &
     ElasticAbsorptionOpacityNum, &
     CalculateHorowitzWeakMagRecoil
@@ -1002,7 +1002,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeNeutrinoOpacities_EC_NuE_Nucleons &
-    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, D, T, Ye, Ym, opEC )
+    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, D, T, Ye, Ym, f0, opEC )
 
     ! --- Electron Capture Opacities (Multiple D,T,Y) ---
 
@@ -1732,11 +1732,11 @@ CONTAINS
         CALL Opacity_CC_2D &
             ( corr_num, 1, E_P, opEC(iE,iNuM,iX), &
               T_P, Mumu_P, Mun_P, Mup_P,  &
-              mmu, Mn_eff(iX), Mp_eff(iX), Un(iX), Up(iX), nE_Muon_2D )
+              mmu, Mn_eff(iX), Mp_eff(iX), Un(iX), Up(iX) )
         CALL Opacity_CC_2D &
             ( corr_num, 2, E_P, opEC(iE,iNuM_Bar,iX), &
               T_P, Mumu_P, Mun_P, Mup_P,  &
-              mmu, Mn_eff(iX), Mp_eff(iX), Un(iX), Up(iX), nE_Muon_2D )
+              mmu, Mn_eff(iX), Mp_eff(iX), Un(iX), Up(iX) )
 
         opEC(iE,iNuM    ,iX) = opEC(iE,iNuM    ,iX) * UnitEC
         opEC(iE,iNuM_Bar,iX) = opEC(iE,iNuM_Bar,iX) * UnitEC
@@ -1847,7 +1847,7 @@ CONTAINS
         CALL Opacity_CC_2D &
             ( corr_num, 3, E_P, opIND(iE,iNuE_Bar,iX), &
               T_P, Mue_P, Mun_P, Mup_P,  &
-              me, Mn_eff(iX), Mp_eff(iX), Un(iX), Up(iX), nE_Muon_2D )
+              me, Mn_eff(iX), Mp_eff(iX), Un(iX), Up(iX) )
 
         opIND(iE,iNuE_Bar,iX) = opIND(iE,iNuE_Bar,iX) * UnitEC
 
