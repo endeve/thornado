@@ -177,7 +177,7 @@ PROGRAM ApplicationDriver
   TimeIt_MHD = .TRUE.
   CALL InitializeTimers_MHD
   CALL TimersStart_MHD( Timer_MHD_Initialize )
-  ProgramName = 'Advection1D'
+  ProgramName = 'ShearingDisk'
   AdvectionProfile = 'HydroSineWaveX1'
   RiemannProblemName = 'HydroIsolatedContact'
 
