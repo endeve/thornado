@@ -125,6 +125,8 @@ MODULE NeutrinoOpacitiesComputationModule
 
 #endif
 
+  USE ftorch
+
   IMPLICIT NONE
   PRIVATE
 
@@ -922,7 +924,11 @@ CONTAINS
       ! do EmAb on nucleons first
       CALL ComputeNeutrinoOpacities_EC_NuE_Nucleons &
              ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, &
-               E, D, T, Ye, Ym, opEC )
+               E, D, T, Ye, Ym, f0, opEC )
+
+      CALL ComputeNeutrinoOpacities_EC_NuE_Nucleons_NN &
+             ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, &
+               E, D, T, Ye, Ym, f0, opEC )
 
       ! now add contribution from EC on heavy nuclei
       IF ( use_EC_table > 0 ) THEN
@@ -1008,6 +1014,7 @@ CONTAINS
     REAL(DP), INTENT(in)    :: T(iX_B:iX_E)
     REAL(DP), INTENT(in)    :: Ye(iX_B:iX_E)
     REAL(DP), INTENT(in)    :: Ym(iX_B:iX_E)
+    REAL(DP), INTENT(in)    :: f0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
     REAL(DP), INTENT(inout) :: opEC(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     REAL(DP) :: LogE_P
@@ -1043,6 +1050,7 @@ CONTAINS
                   OS_EmAb(iS), EmAb_T(:,:,:,:,iS), opEC(iE,iS,iX) )
 
         opEC(iE,iS,iX) = opEC(iE,iS,iX) * UnitEC
+        opEC(iE,iS,iX) = opEC(iE,iS,iX)/(1.d0-f0(iE,iS,iX))
 
       ELSE
 
@@ -1056,6 +1064,77 @@ CONTAINS
 
   END SUBROUTINE ComputeNeutrinoOpacities_EC_NuE_Nucleons
 
+    SUBROUTINE ComputeNeutrinoOpacities_EC_NuE_Nucleons_NN &
+    ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, D, T, Ye, Ym, f0, opEC)
+
+    INTEGER,  INTENT(in)  :: iE_B, iE_E
+    INTEGER,  INTENT(in)  :: iS_B, iS_E
+    INTEGER,  INTENT(in)  :: iX_B, iX_E
+    REAL(DP), INTENT(in)  :: E(iE_B:iE_E)
+    REAL(DP), INTENT(in)  :: D(iX_B:iX_E)
+    REAL(DP), INTENT(in)  :: T(iX_B:iX_E)
+    REAL(DP), INTENT(in)  :: Ye(iX_B:iX_E)
+    REAL(DP), INTENT(in)  :: Ym(iX_B:iX_E)
+    REAL(DP), INTENT(in)  :: f0(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
+    REAL(DP), INTENT(inout) :: opEC(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
+
+    INTEGER :: nE, nX, nPts, p, iE, iS, iX
+    REAL(dp), ALLOCATABLE :: E_flat(:), D_flat(:), T_flat(:), Ye_flat(:), opEC_flat(:)
+    REAL(dp), ALLOCATABLE, TARGET :: in_data(:,:), out_data(:,:)
+    TYPE(torch_model) :: model
+    TYPE(torch_tensor) :: in_t(1), out_t(1)
+
+    REAL(dp), PARAMETER :: enu_min     = -0.9999999999985965_dp,  enu_max     = 2.476395989481837_dp     ! log10(E_nu / MeV)                                                    
+    REAL(dp), PARAMETER :: dens_min    =  3.220249080306974_dp,   dens_max    = 15.500249076212768_dp    ! log10(rho / g cm^-3)                                                 
+    REAL(dp), PARAMETER :: temp_min    =  9.064627275461664_dp,   temp_max    = 12.264627277527481_dp    ! log10(T / K)                                                         
+    REAL(dp), PARAMETER :: ye_min      =  0.01_dp,                ye_max      = 0.6_dp
+    REAL(dp), PARAMETER :: opacity_min = -100.0_dp,               opacity_max = 1.9204253856767297_dp    ! log10(chi + 1e-100)   
+
+    nE = iE_E - iE_B + 1
+    nX = iX_E - iX_B + 1
+    nPts = nE * nX
+    
+    ALLOCATE( E_flat(nPts), D_flat(nPts), T_flat(nPts), Ye_flat(nPts), opEC_flat(nPts) )
+    ALLOCATE( in_data(nPts,4), out_data(nPts,1) )
+
+    p=0
+    DO iX = iX_B, iX_E
+    DO iE = iE_B, iE_E
+        p = p+1
+        E_flat(p)  = E(iE) / UnitE
+	      D_flat(p)  = D(iX) / UnitD
+	      T_flat(p)  = T(iX) / UnitT
+	      Ye_flat(p) = Ye(iX) / UnitY
+    END DO
+    END DO
+
+    ! --- min-max scale inputs (column order enu, dens, temp, ye) ---                                                                                                         
+    in_data(:,1) = ( LOG10(E_flat)  - enu_min  ) / ( enu_max  - enu_min  )
+    in_data(:,2) = ( LOG10(D_flat)  - dens_min ) / ( dens_max - dens_min )
+    in_data(:,3) = ( LOG10(T_flat)  - temp_min ) / ( temp_max - temp_min )
+    in_data(:,4) = ( Ye_flat        - ye_min   ) / ( ye_max   - ye_min   )
+
+    CALL torch_model_load( model, 'model_trace.pt', torch_kCPU )
+    
+    CALL torch_tensor_from_array( in_t(1),  in_data,  torch_kCPU )
+    CALL torch_tensor_from_array( out_t(1), out_data, torch_kCPU )
+
+    CALL torch_model_forward( model, in_t, out_t )
+
+    ! --- undo min-max, then log10 ---                                                                                                                                        
+    opEC_flat = 10.0_dp ** ( out_data(:,1) * ( opacity_max - opacity_min ) + opacity_min )
+
+    CALL torch_tensor_delete( in_t(1) )
+    CALL torch_tensor_delete( out_t(1) )
+    CALL torch_delete( model )
+
+    opEC(iE_B:iE_E,iNuE,iX_B:iX_E) = RESHAPE( opEC_flat, [ nE, nX ] ) * UnitEC
+    opEC(iE_B:iE_E,iNuE,iX_B:iX_E) = opEC(iE_B:iE_E,iNuE,iX_B:iX_E)/(1.d0-f0(iE_B:iE_E,iNuE,iX_B:iX_E))
+
+    DEALLOCATE( E_flat, D_flat, T_flat, Ye_flat, opEC_flat )
+    DEALLOCATE( in_data, out_data )
+
+  END SUBROUTINE ComputeNeutrinoOpacities_EC_NuE_Nucleons_NN
 
   SUBROUTINE ComputeNeutrinoOpacities_EC_NuE_Nuclei &
     ( iE_B, iE_E, iS_B, iS_E, iX_B, iX_E, E, D, T, Ye, Ym, f0, opEC, &
