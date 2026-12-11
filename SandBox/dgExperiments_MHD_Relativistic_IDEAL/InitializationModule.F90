@@ -19,7 +19,8 @@ MODULE InitializationModule
     iX_B0,       &
     iX_B1,       &
     iX_E0,       &
-    iX_E1
+    iX_E1,       &
+    swX
   USE ReferenceElementModuleX, ONLY: &
     NodeNumberTableX, &
     WeightsX_q
@@ -55,6 +56,7 @@ MODULE InitializationModule
     iPM_B2,  &
     iPM_B3,  &
     iPM_Chi, &
+    nCM,     &
     uCM,     &
     iCM_D,   &
     iCM_S1,  &
@@ -105,6 +107,7 @@ MODULE InitializationModule
     ComputeDiagnostic_MHD_Relativistic
   USE UnitsModule, ONLY: &
     Centimeter, &
+    Kilometer, &
     Gram, &
     Second, &
     Erg, &
@@ -116,6 +119,8 @@ MODULE InitializationModule
   USE UtilitiesModule, ONLY: &
     Locate, &
     Interpolate1D_Linear
+  USE MHD_BoundaryConditionsModule, ONLY: &
+    iBC, oBC
 
   USE HDF5
 
@@ -1991,6 +1996,14 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: PressureArr(:), DensityArr(:), V3Arr(:), &
                              AlphaArr(:), PsiArr(:), X1Arr(:)
 
+    ! --- Allocate and initialize special BC arrays. ---
+
+    ALLOCATE( iBC(1:nDOFX,1:swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCM) )
+    ALLOCATE( oBC(1:nDOFX,1:swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCM) )
+
+    iBC = Zero
+    oBC = Zero
+
     ! --- Populate arrays ---
 
     CALL H5OPEN_F( HDFERR )
@@ -2054,6 +2067,14 @@ CONTAINS
       CALL ComputeGeometryX_FromScaleFactors( uGF(:,iX1,iX2,iX3,:) )
 
       DO iNodeX = 1, nDOFX
+
+        iNodeX1 = NodeNumberTableX(1,iNodeX)
+        iNodeX2 = NodeNumberTableX(2,iNodeX)
+        iNodeX3 = NodeNumberTableX(3,iNodeX)
+
+        X1 = NodeCoordinate( MeshX(1), iX1, iNodeX1 )
+        X2 = NodeCoordinate( MeshX(2), iX2, iNodeX2 )
+        X3 = NodeCoordinate( MeshX(3), iX3, iNodeX3 )
 
         ! --- Fluid Fields ---
 
@@ -2151,9 +2172,58 @@ CONTAINS
     END DO
     END DO
 
+    DO iX3 = iX_B1(3), iX_E1(3)
+    DO iX2 = iX_B1(2), iX_E1(2)
+    DO iX1 = 1, swX(1)
+
+      DO iNodeX = 1, nDOFX
+
+        oBC(iNodeX,iX1,iX2,iX3,iCM_D ) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
+                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
+        iBC(iNodeX,iX1,iX2,iX3,iCM_D ) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
+                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
+
+        oBC(iNodeX,iX1,iX2,iX3,iCM_S1) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
+                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
+        iBC(iNodeX,iX1,iX2,iX3,iCM_S1) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
+                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
+
+        oBC(iNodeX,iX1,iX2,iX3,iCM_S2) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
+                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
+        iBC(iNodeX,iX1,iX2,iX3,iCM_S2) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
+                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
+
+        oBC(iNodeX,iX1,iX2,iX3,iCM_S3) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
+                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
+        iBC(iNodeX,iX1,iX2,iX3,iCM_S3) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
+                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
+
+        oBC(iNodeX,iX1,iX2,iX3,iCM_E ) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
+                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
+        iBC(iNodeX,iX1,iX2,iX3,iCM_E ) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
+                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
+
+        oBC(iNodeX,iX1,iX2,iX3,iCM_B1) = uGF(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
+                                         * uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
+        iBC(iNodeX,iX1,iX2,iX3,iCM_B1) = uGF(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
+                                         * uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
+
+        oBC(iNodeX,iX1,iX2,iX3,iCM_B2) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
+        iBC(iNodeX,iX1,iX2,iX3,iCM_B2) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
+
+        oBC(iNodeX,iX1,iX2,iX3,iCM_B3) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
+        iBC(iNodeX,iX1,iX2,iX3,iCM_B3) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
+
+      END DO
+
+    END DO
+    END DO
+    END DO
+
     DEALLOCATE( X1Arr, PsiArr, AlphaArr, DensityArr, V3Arr, PressureArr )
 
   END SUBROUTINE InitializeFields_ShearingDisk
+
 
   SUBROUTINE InitializeFields_MagneticRotor2D( EvolveOnlyMagnetic )
 

@@ -13,7 +13,8 @@ MODULE MHD_DiscretizationModule_Relativistic
   USE ProgramHeaderModule, ONLY: &
     nNodesX, &
     nDOFX, &
-    nDimsX
+    nDimsX, &
+    swX
   USE LinearAlgebraModule, ONLY: &
     MatrixMatrixMultiply
   USE ReferenceElementModuleX, ONLY: &
@@ -86,9 +87,24 @@ MODULE MHD_DiscretizationModule_Relativistic
     iDM_Sh_X2, &
     iDM_Sh_X3, &
     iDM_Div, &
-    nDM
+    iDM_IC_D , &
+    iDM_IC_S1, &
+    iDM_IC_S2, &
+    iDM_IC_S3, &
+    iDM_IC_E,  &
+    iDM_IC_HS1, &
+    iDM_IC_HS2, &
+    iDM_IC_HS3, &
+    iDM_IC_HE,  &
+    iDM_HS1, &
+    iDM_HS2, &
+    iDM_HS3, &
+    iDM_HE, &
+    nDM, &
+    nAM
   USE MHD_BoundaryConditionsModule, ONLY: &
-    ApplyBoundaryConditions_MHD
+    ApplyBoundaryConditions_MHD, &
+    iBC, oBC
   USE MHD_UtilitiesModule, ONLY: &
     ComputePrimitive_MHD, &
     Eigenvalues_MHD, &
@@ -99,7 +115,8 @@ MODULE MHD_DiscretizationModule_Relativistic
     NumericalFlux_MHD_X2, &
     NumericalFlux_MHD_X3
   USE MHD_UtilitiesModule_Relativistic, ONLY: &
-   ComputeMagneticDivergence_MHD_Relativistic
+   ComputeMagneticDivergence_MHD_Relativistic, &
+   ComputeFromConserved_MHD_Relativistic
   USE EquationOfStateModule, ONLY: &
     ComputePressureFromPrimitive, &
     ComputeSoundSpeedFromPrimitive
@@ -227,6 +244,9 @@ CONTAINS
                           iX_B1(2):iX_E1(2), &
                           iX_B1(3):iX_E1(3))
 
+    REAL(DP) :: P(1:nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nPM)
+    REAL(DP) :: A(1:nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nAM)
+
     ASSOCIATE( dX1 => MeshX(1) % Width, &
                dX2 => MeshX(2) % Width, &
                dX3 => MeshX(3) % Width )
@@ -264,6 +284,57 @@ CONTAINS
       UseFluxDecoupling = UseFluxDecoupling_Option
 
     IF( .NOT. SuppressBC )THEN
+
+      CALL ComputeFromConserved_MHD_Relativistic &
+             ( iX_B0, iX_E0, iX_B1, iX_E1, G, U, P, A, D, EvolveOnlyMagnetic )
+
+    DO iX3 = iX_B1(3), iX_E1(3)
+    DO iX2 = iX_B1(2), iX_E1(2)
+    DO iX1 = 1, swX(1)
+
+      DO iNX = 1, nDOFX
+
+        oBC(iNX,iX1,iX2,iX3,iCM_D ) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
+                                         - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
+        iBC(iNX,iX1,iX2,iX3,iCM_D ) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
+                                         - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
+
+        oBC(iNX,iX1,iX2,iX3,iCM_S1) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
+                                         - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
+        iBC(iNX,iX1,iX2,iX3,iCM_S1) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
+                                         - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
+
+        oBC(iNX,iX1,iX2,iX3,iCM_S2) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
+                                         - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
+        iBC(iNX,iX1,iX2,iX3,iCM_S2) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
+                                         - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
+
+        oBC(iNX,iX1,iX2,iX3,iCM_S3) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
+                                         - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
+        iBC(iNX,iX1,iX2,iX3,iCM_S3) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
+                                         - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
+
+        oBC(iNX,iX1,iX2,iX3,iCM_E ) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
+                                         - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
+        iBC(iNX,iX1,iX2,iX3,iCM_E ) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
+                                         - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
+
+        oBC(iNX,iX1,iX2,iX3,iCM_B1) = G(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
+                                         * U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
+        iBC(iNX,iX1,iX2,iX3,iCM_B1) = G(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
+                                         * U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
+
+        oBC(iNX,iX1,iX2,iX3,iCM_B2) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
+        iBC(iNX,iX1,iX2,iX3,iCM_B2) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
+
+        oBC(iNX,iX1,iX2,iX3,iCM_B3) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
+        iBC(iNX,iX1,iX2,iX3,iCM_B3) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
+
+      END DO
+
+    END DO
+    END DO
+    END DO
 
       CALL ApplyBoundaryConditions_MHD &
              ( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D )
