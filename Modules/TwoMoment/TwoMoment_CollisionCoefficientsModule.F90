@@ -1309,7 +1309,7 @@ CONTAINS
 #endif
     INTEGER, INTENT(in) :: iX, iPair
 
-    REAL(DP) :: KernelUnitScale, PhiPair(4)
+    REAL(DP) :: KernelUnitScale, PhiPair(4), PhiVal, OpW_J
     INTEGER  :: I, J, nSpecies, iChannel, iS, iChiral
     LOGICAL  :: ChargedChannel
 
@@ -1319,6 +1319,7 @@ CONTAINS
     J               = UpperPairE1(iPair)
     nSpecies        = nSpecies_Coeff
     KernelUnitScale = 1.0_DP / (Centimeter * MeV**3)
+    OpW_J           = OpacityWeights_Mod(J)
 
     DO iChannel = 1, 2
       IF ( .NOT. ChargedCellActive(iChannel,iX) ) CYCLE
@@ -1338,9 +1339,18 @@ CONTAINS
         ELSE
           iChiral = MERGE( 1, 3, ChargedChannel ) + MERGE( 0, 1, MOD(iS, 2) == 1 )
         END IF
-        LeptonScat_Tmp(I,J,iS,iChannel,iX) = PhiPair(iChiral)
+        IF ( iChiral == 1 ) THEN
+          PhiVal = PhiPair(1)
+        ELSE IF ( iChiral == 2 ) THEN
+          PhiVal = PhiPair(2)
+        ELSE IF ( iChiral == 3 ) THEN
+          PhiVal = PhiPair(3)
+        ELSE
+          PhiVal = PhiPair(4)
+        END IF
+        LeptonScat_Tmp(I,J,iS,iChannel,iX) = PhiVal
         IF ( I == J ) THEN
-          LeptonDiag_Tmp(J,iS,iChannel,iX) = PhiPair(iChiral) * OpacityWeights_Mod(J)
+          LeptonDiag_Tmp(J,iS,iChannel,iX) = PhiVal * OpW_J
         END IF
       END DO
     END DO

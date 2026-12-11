@@ -355,64 +355,75 @@ CONTAINS
     INTEGER,  INTENT(out)          :: Iterations, Error
     REAL(DP), INTENT(in), OPTIONAL :: Estimate_Option(4)
 
-    INTEGER  :: iComp, nIterations, AndersonError
-    REAL(DP) :: NF_Scale, InvNF_Scale, NF_Scaled(4), DI_Scaled(4), Est_Scaled(4), BetaNorm
+    INTEGER  :: nIterations, AndersonError
+    REAL(DP) :: NF_Scale, InvNF_Scale, NF_S1, NF_S2, NF_S3, NF_S4
+    REAL(DP) :: DI_S1, DI_S2, DI_S3, DI_S4, Est_Scaled(4), BetaNorm
     LOGICAL  :: UseEstimate
 
     Error      = 1
     Iterations = 0
     DI         = Zero
 
-    DO iComp = 1, 4
-      IF ( .NOT. IsFiniteDP( NF(iComp) ) ) RETURN
-    END DO
-    DO iComp = 1, 3
-      IF ( .NOT. IsFiniteDP( Beta(iComp) ) ) RETURN
-    END DO
+    IF ( .NOT. ( IsFiniteDP( NF(1) ) .AND. IsFiniteDP( NF(2) ) &
+                 .AND. IsFiniteDP( NF(3) ) .AND. IsFiniteDP( NF(4) ) ) ) RETURN
+    IF ( .NOT. ( IsFiniteDP( Beta(1) ) .AND. IsFiniteDP( Beta(2) ) &
+                 .AND. IsFiniteDP( Beta(3) ) ) ) RETURN
     IF ( .NOT. IsFiniteDP( DnuMax ) ) RETURN
     IF ( DnuMax <= Zero .OR. DnuMax > One .OR. MaxIterations < 1 ) RETURN
 
     BetaNorm = ComputeFluxNorm_Scalar( Beta )
     IF ( BetaNorm >= One ) RETURN
-    IF ( ANY( NF /= Zero ) .AND. NF(1) <= Zero ) THEN
+    IF ( ( NF(1) /= Zero .OR. NF(2) /= Zero .OR. NF(3) /= Zero .OR. NF(4) /= Zero ) &
+         .AND. NF(1) <= Zero ) THEN
       Error = 6
       RETURN
     END IF
-    IF ( ALL( NF == Zero ) .OR. ALL( Beta == Zero ) ) THEN
-      DI    = NF
+    IF ( ( NF(1) == Zero .AND. NF(2) == Zero .AND. NF(3) == Zero .AND. NF(4) == Zero ) &
+         .OR. ( Beta(1) == Zero .AND. Beta(2) == Zero .AND. Beta(3) == Zero ) ) THEN
+      DI(1) = NF(1)
+      DI(2) = NF(2)
+      DI(3) = NF(3)
+      DI(4) = NF(4)
       Error = 0
       RETURN
     END IF
 
-    NF_Scale    = MAXVAL( ABS( NF ) )
+    NF_Scale    = MAX( ABS( NF(1) ), ABS( NF(2) ), ABS( NF(3) ), ABS( NF(4) ) )
     InvNF_Scale = One / NF_Scale
-    NF_Scaled   = NF * InvNF_Scale
+    NF_S1       = NF(1) * InvNF_Scale
+    NF_S2       = NF(2) * InvNF_Scale
+    NF_S3       = NF(3) * InvNF_Scale
+    NF_S4       = NF(4) * InvNF_Scale
     UseEstimate = .FALSE.
     IF ( PRESENT( Estimate_Option ) ) THEN
       IF ( Estimate_Option(1) > Zero ) THEN
-        Est_Scaled  = Estimate_Option * InvNF_Scale
-        UseEstimate = IsFiniteDP( Est_Scaled(1) ) .AND. IsFiniteDP( Est_Scaled(2) ) &
-                      .AND. IsFiniteDP( Est_Scaled(3) ) .AND. IsFiniteDP( Est_Scaled(4) )
+        Est_Scaled(1) = Estimate_Option(1) * InvNF_Scale
+        Est_Scaled(2) = Estimate_Option(2) * InvNF_Scale
+        Est_Scaled(3) = Estimate_Option(3) * InvNF_Scale
+        Est_Scaled(4) = Estimate_Option(4) * InvNF_Scale
+        UseEstimate   = IsFiniteDP( Est_Scaled(1) ) .AND. IsFiniteDP( Est_Scaled(2) ) &
+                        .AND. IsFiniteDP( Est_Scaled(3) ) .AND. IsFiniteDP( Est_Scaled(4) )
       END IF
     END IF
     IF ( UseEstimate ) THEN
       CALL ComputePrimitive_TwoMoment_Scalar &
-        ( NF_Scaled(1), NF_Scaled(2), NF_Scaled(3), NF_Scaled(4), &
-          DI_Scaled(1), DI_Scaled(2), DI_Scaled(3), DI_Scaled(4), &
+        ( NF_S1, NF_S2, NF_S3, NF_S4, DI_S1, DI_S2, DI_S3, DI_S4, &
           Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
           Estimate_Option = Est_Scaled, &
           MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
     ELSE
       CALL ComputePrimitive_TwoMoment_Scalar &
-        ( NF_Scaled(1), NF_Scaled(2), NF_Scaled(3), NF_Scaled(4), &
-          DI_Scaled(1), DI_Scaled(2), DI_Scaled(3), DI_Scaled(4), &
+        ( NF_S1, NF_S2, NF_S3, NF_S4, DI_S1, DI_S2, DI_S3, DI_S4, &
           Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
           MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
     END IF
     Error      = AndersonError
     Iterations = nIterations
     IF ( AndersonError /= 0 ) RETURN
-    DI = DI_Scaled * NF_Scale
+    DI(1) = DI_S1 * NF_Scale
+    DI(2) = DI_S2 * NF_Scale
+    DI(3) = DI_S3 * NF_Scale
+    DI(4) = DI_S4 * NF_Scale
   END SUBROUTINE RecoverIncoming_TwoMoment
 
 
@@ -1289,54 +1300,62 @@ CONTAINS
 
     INTEGER,  PARAMETER :: M = 2
     REAL(DP), PARAMETER :: AndersonRangeBound = SQRT( HUGE( One ) ) / 4.0_DP
-    REAL(DP),INTENT(in),OPTIONAL::Estimate_Option(4),RelativeTolerance_Option
-    INTEGER,INTENT(in),OPTIONAL::MaxIterations_Option
-    INTEGER,INTENT(out),OPTIONAL::Error_Option
-    INTEGER::MaxIterations
-    REAL(DP)::Rtol,InvMetricRoot(3),InvGm11,InvGm22,InvGm33
+    REAL(DP), INTENT(in),  OPTIONAL :: Estimate_Option(4), RelativeTolerance_Option
+    INTEGER,  INTENT(in),  OPTIONAL :: MaxIterations_Option
+    INTEGER,  INTENT(out), OPTIONAL :: Error_Option
+    INTEGER  :: MaxIterations
+    REAL(DP) :: Rtol, InvMetricRoot1, InvMetricRoot2, InvMetricRoot3
+    REAL(DP) :: InvGm11, InvGm22, InvGm33
     ! Lightcone boundary rounding allowance (8*EPSILON(1)) for converged
     ! physical inputs (N >= |G|) whose recovered |I| exceeds D by 1-few ULPs.
     REAL(DP), PARAMETER :: LightconeRoundoffTolerance = 8.0_DP * EPSILON( One )
-    REAL(DP)::ResidualNorm,NativeNorm,PrimitiveFluxNorm,N_minus_vDotG,D_Cand,ConeScale
+    REAL(DP) :: ResidualNorm, NativeNorm, PrimitiveFluxNorm, N_minus_vDotG, D_Cand, ConeScale
 
-    ! --- Local Variables ---
+    ! --- Local Variables (pure scalar registers; no private-stack local arrays) ---
+    ! Keeping M=2 Anderson history, Eddington tensor components, and 2-norms in
+    ! scalars avoids GPU register spills and Cray CCE 21 private-stack codegen
+    ! bugs under -h ipa1 while executing the exact original Anderson M=2 algorithm.
 
     LOGICAL  :: CONVERGED
-    INTEGER  :: i, k, mk
-    REAL(DP) :: I_d_1, I_d_2, I_d_3, A_d_1, A_d_2, A_d_3, k_dd(3,3)
-    REAL(DP) :: UVEC(4), CVEC(4)
-    REAL(DP) :: GVEC(4,M), GVECm(4)
-    REAL(DP) :: FVEC(4,M), FVECm(4)
-    REAL(DP) :: DET, Alpha(M)
+    INTEGER  :: k
+    REAL(DP) :: I_d_1, I_d_2, I_d_3, A_d_1, A_d_2, A_d_3
+    REAL(DP) :: FF, EF, a_Edd, b_Edd, h_d_1, h_d_2, h_d_3
+    REAL(DP) :: k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
+    REAL(DP) :: G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3
+    REAL(DP) :: G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3
+    REAL(DP) :: Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3
+    REAL(DP) :: Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2
+    REAL(DP) :: DET, NormScale, FMax, Pf1, Pf2, Pf3
 
     ! Same existing Anderson iteration, with explicit status/requests and
-    ! the common Minerbo law for this experimental configuration.
-    IF(PRESENT(Error_Option))Error_Option=1
-    IF(PRESENT( nIterations_Option ))nIterations_Option=0
-    D=Zero
-    I_u_1=Zero
-    I_u_2=Zero
-    I_u_3=Zero
-    Rtol=1.0d-08
-    MaxIterations=100
-    IF(PRESENT(RelativeTolerance_Option))Rtol=RelativeTolerance_Option
-    IF(PRESENT(MaxIterations_Option))MaxIterations=MaxIterations_Option
-    IF(.NOT.( IsFiniteDP(N) .AND. IsFiniteDP(G_d_1) .AND. IsFiniteDP(G_d_2) .AND. IsFiniteDP(G_d_3) &
-              .AND. IsFiniteDP(V_u_1) .AND. IsFiniteDP(V_u_2) .AND. IsFiniteDP(V_u_3) &
-              .AND. IsFiniteDP(Gm_dd_11) .AND. IsFiniteDP(Gm_dd_22) .AND. IsFiniteDP(Gm_dd_33) &
-              .AND. IsFiniteDP(Rtol) ))RETURN
-    IF((Rtol<=Zero).OR.((MaxIterations<1).OR.(MIN(Gm_dd_11,Gm_dd_22,Gm_dd_33)<=Zero)))RETURN
+    ! the common closure law for this configuration.
+    IF ( PRESENT( Error_Option ) ) Error_Option = 1
+    IF ( PRESENT( nIterations_Option ) ) nIterations_Option = 0
+    D     = Zero
+    I_u_1 = Zero
+    I_u_2 = Zero
+    I_u_3 = Zero
+    Rtol          = 1.0d-08
+    MaxIterations = 100
+    IF ( PRESENT( RelativeTolerance_Option ) ) Rtol = RelativeTolerance_Option
+    IF ( PRESENT( MaxIterations_Option ) ) MaxIterations = MaxIterations_Option
+    IF ( .NOT. ( IsFiniteDP( N ) .AND. IsFiniteDP( G_d_1 ) .AND. IsFiniteDP( G_d_2 ) .AND. IsFiniteDP( G_d_3 ) &
+                 .AND. IsFiniteDP( V_u_1 ) .AND. IsFiniteDP( V_u_2 ) .AND. IsFiniteDP( V_u_3 ) &
+                 .AND. IsFiniteDP( Gm_dd_11 ) .AND. IsFiniteDP( Gm_dd_22 ) .AND. IsFiniteDP( Gm_dd_33 ) &
+                 .AND. IsFiniteDP( Rtol ) ) ) RETURN
+    IF ( ( Rtol <= Zero ) .OR. ( MaxIterations < 1 ) .OR. ( MIN( Gm_dd_11, Gm_dd_22, Gm_dd_33 ) <= Zero ) ) RETURN
     InvGm11 = One / Gm_dd_11
     InvGm22 = One / Gm_dd_22
     InvGm33 = One / Gm_dd_33
     IF ( Gm_dd_11 == One .AND. Gm_dd_22 == One .AND. Gm_dd_33 == One ) THEN
-      InvMetricRoot = One
+      InvMetricRoot1 = One
+      InvMetricRoot2 = One
+      InvMetricRoot3 = One
     ELSE
-      InvMetricRoot(1) = SQRT( InvGm11 )
-      InvMetricRoot(2) = SQRT( InvGm22 )
-      InvMetricRoot(3) = SQRT( InvGm33 )
+      InvMetricRoot1 = SQRT( InvGm11 )
+      InvMetricRoot2 = SQRT( InvGm22 )
+      InvMetricRoot3 = SQRT( InvGm33 )
     END IF
-    CVEC = [ N, G_d_1, G_d_2, G_d_3 ]
     N_minus_vDotG = N - ( V_u_1 * G_d_1 + V_u_2 * G_d_2 + V_u_3 * G_d_3 )
 
     ! --- Initial Guess ---
@@ -1346,126 +1365,200 @@ CONTAINS
     I_u_2 = G_d_2 * InvGm22
     I_u_3 = G_d_3 * InvGm33
 
-    IF(PRESENT(Estimate_Option))THEN
-      IF(.NOT.( IsFiniteDP(Estimate_Option(1)) .AND. IsFiniteDP(Estimate_Option(2)) &
-                .AND. IsFiniteDP(Estimate_Option(3)) .AND. IsFiniteDP(Estimate_Option(4)) ))RETURN
-      D=Estimate_Option(1)
-      I_u_1=Estimate_Option(2)
-      I_u_2=Estimate_Option(3)
-      I_u_3=Estimate_Option(4)
+    IF ( PRESENT( Estimate_Option ) ) THEN
+      IF ( .NOT. ( IsFiniteDP( Estimate_Option(1) ) .AND. IsFiniteDP( Estimate_Option(2) ) &
+                   .AND. IsFiniteDP( Estimate_Option(3) ) .AND. IsFiniteDP( Estimate_Option(4) ) ) ) RETURN
+      D     = Estimate_Option(1)
+      I_u_1 = Estimate_Option(2)
+      I_u_2 = Estimate_Option(3)
+      I_u_3 = Estimate_Option(4)
     END IF
     I_d_1 = Gm_dd_11 * I_u_1
     I_d_2 = Gm_dd_22 * I_u_2
     I_d_3 = Gm_dd_33 * I_u_3
 
+    NormScale = MAX( ABS( N ), ABS( G_d_1 ), ABS( G_d_2 ), ABS( G_d_3 ) )
+    IF ( NormScale > Zero ) THEN
+      NativeNorm = NormScale * SQRT( ( N / NormScale )**2 + ( G_d_1 / NormScale )**2 &
+                                     + ( G_d_2 / NormScale )**2 + ( G_d_3 / NormScale )**2 )
+    ELSE
+      NativeNorm = Zero
+    END IF
+
+    G1_0 = Zero; G1_1 = Zero; G1_2 = Zero; G1_3 = Zero
+    F1_0 = Zero; F1_1 = Zero; F1_2 = Zero; F1_3 = Zero
+
     k = 0
     CONVERGED = .FALSE.
-    CALL VectorNorm2_Kernel(4,CVEC,1,NativeNorm)
-    DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
+    DO WHILE ( .NOT. CONVERGED .AND. k < MaxIterations )
 
-      k  = k + 1
-      mk = MIN( M, k )
-
-      UVEC = [ D, I_d_1, I_d_2, I_d_3 ]
+      k = k + 1
 
       ! Keep Thornado's existing closure extension INSIDE its Anderson
       ! recovery. Internal fixed-point iterates need not satisfy the final
       ! primitive cone; rejecting them prevents valid native inputs from
       ! reaching their physical inverse. Final convergence remains admissible.
-      k_dd = EddingtonTensorComponents_dd &
-               ( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+      FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+      IF ( FF <= SqrtTiny ) THEN
+        a_Edd = Third
+        b_Edd = Zero
+        h_d_1 = Zero
+        h_d_2 = Zero
+        h_d_3 = Zero
+      ELSE
+        EF    = EddingtonFactor( D, FF )
+        a_Edd = Half * ( One - EF )
+        b_Edd = Half * ( Three * EF - One )
+        h_d_1 = Gm_dd_11 * I_u_1 / ( FF * D )
+        h_d_2 = Gm_dd_22 * I_u_2 / ( FF * D )
+        h_d_3 = Gm_dd_33 * I_u_3 / ( FF * D )
+      END IF
 
-      A_d_1 = V_u_1 * k_dd(1,1) + V_u_2 * k_dd(1,2) + V_u_3 * k_dd(1,3)
-      A_d_2 = V_u_1 * k_dd(1,2) + V_u_2 * k_dd(2,2) + V_u_3 * k_dd(2,3)
-      A_d_3 = V_u_1 * k_dd(1,3) + V_u_2 * k_dd(2,3) + V_u_3 * k_dd(3,3)
+      k_dd_11 = a_Edd * Gm_dd_11 + b_Edd * h_d_1 * h_d_1
+      k_dd_12 = b_Edd * h_d_1 * h_d_2
+      k_dd_13 = b_Edd * h_d_1 * h_d_3
+      k_dd_22 = a_Edd * Gm_dd_22 + b_Edd * h_d_2 * h_d_2
+      k_dd_23 = b_Edd * h_d_2 * h_d_3
+      k_dd_33 = a_Edd * Gm_dd_33 + b_Edd * h_d_3 * h_d_3
+
+      A_d_1 = V_u_1 * k_dd_11 + V_u_2 * k_dd_12 + V_u_3 * k_dd_13
+      A_d_2 = V_u_1 * k_dd_12 + V_u_2 * k_dd_22 + V_u_3 * k_dd_23
+      A_d_3 = V_u_1 * k_dd_13 + V_u_2 * k_dd_23 + V_u_3 * k_dd_33
 
       ! Exact Schur-complement inversion of [1, v^T; A, I_3] * [D; I_d] = [N; G_d]:
       !   DET = 1 - v . A, D_Cand = (N - v . G_d) / DET, I_d = G_d - A * D_Cand.
       DET    = One - ( V_u_1 * A_d_1 + V_u_2 * A_d_2 + V_u_3 * A_d_3 )
       D_Cand = N_minus_vDotG / DET
 
-      GVEC(1,mk) = D_Cand
-      GVEC(2,mk) = G_d_1 - A_d_1 * D_Cand
-      GVEC(3,mk) = G_d_2 - A_d_2 * D_Cand
-      GVEC(4,mk) = G_d_3 - A_d_3 * D_Cand
+      G2_0 = D_Cand
+      G2_1 = G_d_1 - A_d_1 * D_Cand
+      G2_2 = G_d_2 - A_d_2 * D_Cand
+      G2_3 = G_d_3 - A_d_3 * D_Cand
 
-      FVEC(:,mk) = GVEC(:,mk) - UVEC
+      F2_0 = G2_0 - D
+      F2_1 = G2_1 - I_d_1
+      F2_2 = G2_2 - I_d_2
+      F2_3 = G2_3 - I_d_3
+
       ! The existing M=2 least-squares normal products have at most four
-      ! squared differences bounded by 16*max(abs(FVEC))**2. Return an
-      ! explicit range limit before those existing operations can overflow.
-      IF(MAXVAL(ABS(FVEC(:,1:mk))) > AndersonRangeBound)THEN
-        IF(PRESENT(Error_Option))Error_Option=4
-        IF(PRESENT( nIterations_Option ))nIterations_Option=k
+      ! squared differences bounded by 16*max(abs(F))**2. Return an explicit
+      ! range limit before those existing operations can overflow.
+      FMax = MAX( ABS( F2_0 ), ABS( F2_1 ), ABS( F2_2 ), ABS( F2_3 ) )
+      IF ( k >= M ) THEN
+        FMax = MAX( FMax, ABS( F1_0 ), ABS( F1_1 ), ABS( F1_2 ), ABS( F1_3 ) )
+      END IF
+      IF ( FMax > AndersonRangeBound ) THEN
+        IF ( PRESENT( Error_Option ) ) Error_Option = 4
+        IF ( PRESENT( nIterations_Option ) ) nIterations_Option = k
         RETURN
       END IF
-      IF(mk == 1)THEN
+
+      IF ( k == 1 ) THEN
 
         ! --- Picard Iteration ---
 
-        GVECm = GVEC(:,mk)
+        Gm_0 = G2_0
+        Gm_1 = G2_1
+        Gm_2 = G2_2
+        Gm_3 = G2_3
 
       ELSE
 
-        ! --- Anderson Accelerated Fixed-Point ---
+        ! --- Anderson Accelerated Fixed-Point (M = 2) ---
 
-        Alpha = Alpha_LS( M, mk, FVEC )
+        Am_0 = F1_0 - F2_0
+        Am_1 = F1_1 - F2_1
+        Am_2 = F1_2 - F2_2
+        Am_3 = F1_3 - F2_3
 
-        GVECm = Zero
-        DO i = 1, mk
+        AA11 = Am_0 * Am_0 + Am_1 * Am_1 + Am_2 * Am_2 + Am_3 * Am_3
+        AB1  = -( Am_0 * F2_0 + Am_1 * F2_1 + Am_2 * F2_2 + Am_3 * F2_3 )
 
-          GVECm = GVECm + Alpha(i) * GVEC(:,i)
+        IF ( AA11 < SqrtTiny ) THEN
+          Alpha1 = Zero
+        ELSE
+          Alpha1 = AB1 / AA11
+        END IF
+        Alpha2 = One - Alpha1
 
-        END DO
+        Gm_0 = Alpha1 * G1_0 + Alpha2 * G2_0
+        Gm_1 = Alpha1 * G1_1 + Alpha2 * G2_1
+        Gm_2 = Alpha1 * G1_2 + Alpha2 * G2_2
+        Gm_3 = Alpha1 * G1_3 + Alpha2 * G2_3
 
       END IF
 
-      FVECm = GVECm - UVEC
+      Fm_0 = Gm_0 - D
+      Fm_1 = Gm_1 - I_d_1
+      Fm_2 = Gm_2 - I_d_2
+      Fm_3 = Gm_3 - I_d_3
 
-      CALL VectorNorm2_Kernel(4,FVECm,1,ResidualNorm)
+      NormScale = MAX( ABS( Fm_0 ), ABS( Fm_1 ), ABS( Fm_2 ), ABS( Fm_3 ) )
+      IF ( NormScale > Zero ) THEN
+        ResidualNorm = NormScale * SQRT( ( Fm_0 / NormScale )**2 + ( Fm_1 / NormScale )**2 &
+                                         + ( Fm_2 / NormScale )**2 + ( Fm_3 / NormScale )**2 )
+      ELSE
+        ResidualNorm = Zero
+      END IF
+
       ! Finish the existing recovery at an admissible primitive state. An
       ! internal closure extension is not permission to return an invalid
       ! distribution. This adds no accuracy budget or occupation cap.
-      IF(ResidualNorm <= Rtol*NativeNorm)THEN
-        CALL VectorNorm2_Kernel(3,GVECm(2:4)*InvMetricRoot,1,PrimitiveFluxNorm)
-        IF(GVECm(1) >= PrimitiveFluxNorm)THEN
+      IF ( ResidualNorm <= Rtol * NativeNorm ) THEN
+        Pf1       = Gm_1 * InvMetricRoot1
+        Pf2       = Gm_2 * InvMetricRoot2
+        Pf3       = Gm_3 * InvMetricRoot3
+        NormScale = MAX( ABS( Pf1 ), ABS( Pf2 ), ABS( Pf3 ) )
+        IF ( NormScale > Zero ) THEN
+          PrimitiveFluxNorm = NormScale * SQRT( ( Pf1 / NormScale )**2 + ( Pf2 / NormScale )**2 &
+                                                + ( Pf3 / NormScale )**2 )
+        ELSE
+          PrimitiveFluxNorm = Zero
+        END IF
+        IF ( Gm_0 >= PrimitiveFluxNorm ) THEN
           CONVERGED = .TRUE.
-        ELSE IF(GVECm(1) > Zero .AND. PrimitiveFluxNorm <= GVECm(1) * (One + LightconeRoundoffTolerance))THEN
-          ConeScale = NEAREST( GVECm(1) / PrimitiveFluxNorm, -One )
-          GVECm(2:4) = ConeScale * GVECm(2:4)
-          CALL VectorNorm2_Kernel(3,GVECm(2:4)*InvMetricRoot,1,PrimitiveFluxNorm)
-          IF(GVECm(1) >= PrimitiveFluxNorm)THEN
+        ELSE IF ( Gm_0 > Zero .AND. PrimitiveFluxNorm <= Gm_0 * ( One + LightconeRoundoffTolerance ) ) THEN
+          ConeScale = NEAREST( Gm_0 / PrimitiveFluxNorm, -One )
+          Gm_1      = ConeScale * Gm_1
+          Gm_2      = ConeScale * Gm_2
+          Gm_3      = ConeScale * Gm_3
+          Pf1       = Gm_1 * InvMetricRoot1
+          Pf2       = Gm_2 * InvMetricRoot2
+          Pf3       = Gm_3 * InvMetricRoot3
+          NormScale = MAX( ABS( Pf1 ), ABS( Pf2 ), ABS( Pf3 ) )
+          IF ( NormScale > Zero ) THEN
+            PrimitiveFluxNorm = NormScale * SQRT( ( Pf1 / NormScale )**2 + ( Pf2 / NormScale )**2 &
+                                                  + ( Pf3 / NormScale )**2 )
+          ELSE
+            PrimitiveFluxNorm = Zero
+          END IF
+          IF ( Gm_0 >= PrimitiveFluxNorm ) THEN
             CONVERGED = .TRUE.
           END IF
         END IF
       END IF
 
-      UVEC = GVECm
-
-      IF((mk == M).AND.(.NOT.(CONVERGED)))THEN
-
-        FVEC(:,1) = FVEC(:,2)
-        GVEC(:,1) = GVEC(:,2)
-
+      IF ( .NOT. CONVERGED ) THEN
+        F1_0 = F2_0; F1_1 = F2_1; F1_2 = F2_2; F1_3 = F2_3
+        G1_0 = G2_0; G1_1 = G2_1; G1_2 = G2_2; G1_3 = G2_3
       END IF
 
-      D     = UVEC(1)
-      I_d_1 = UVEC(2)
+      D     = Gm_0
+      I_d_1 = Gm_1
       I_u_1 = I_d_1 * InvGm11
-      I_d_2 = UVEC(3)
+      I_d_2 = Gm_2
       I_u_2 = I_d_2 * InvGm22
-      I_d_3 = UVEC(4)
+      I_d_3 = Gm_3
       I_u_3 = I_d_3 * InvGm33
 
     END DO
 
-    IF(PRESENT(Error_Option))THEN
-      Error_Option=7
-      IF(CONVERGED)Error_Option=0
+    IF ( PRESENT( Error_Option ) ) THEN
+      Error_Option = 7
+      IF ( CONVERGED ) Error_Option = 0
     END IF
-    IF(PRESENT( nIterations_Option ))THEN
-
+    IF ( PRESENT( nIterations_Option ) ) THEN
       nIterations_Option = k
-
     END IF
 
 !    IF( k == MaxIterations )THEN

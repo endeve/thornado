@@ -328,5 +328,9 @@ TwoMoment_PositivityLimiterModule.o: private FLAGS += -h ipa1
 TwoMoment_NeutrinoMatterSolverModule.o: private FLAGS += -h ipa1
 TwoMoment_BalancedCollisionModule_OrderV.o: private FLAGS += -h ipa1
 TwoMoment_CollisionCoefficientsModule.o: private FLAGS += -h ipa1
+TwoMoment_BalancedStorageModule_OrderV.o: private FLAGS += -h ipa1
+TwoMoment_BalancedRecoveryModule_OrderV.o: private FLAGS += -h ipa1
+TwoMoment_BalancedLeptonMapModule_OrderV.o: private FLAGS += -h ipa1
+TwoMoment_BalancedAndersonModule_OrderV.o: private FLAGS += -h ipa1
 TwoMoment_BalancedSolverModule_OrderV.o: private FLAGS += -h ipa1
 endif

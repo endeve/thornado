@@ -1100,19 +1100,23 @@ CONTAINS
     REAL(DP), INTENT(in)  :: FluxRatio(3), FluxRatioNorm
     REAL(DP), INTENT(out) :: Knu_Ortho(3,3)
 
-    INTEGER  :: iDim, jDim
-    REAL(DP) :: FluxRatioSquared, ClosureCoefficient, TensorComponent
+    REAL(DP) :: FluxRatioSquared, ClosureCoefficient, DiagBase, R1, R2, R3
 
+    R1                 = FluxRatio(1)
+    R2                 = FluxRatio(2)
+    R3                 = FluxRatio(3)
     FluxRatioSquared   = FluxRatioNorm * FluxRatioNorm
     ClosureCoefficient = ( Three - FluxRatioNorm + Three * FluxRatioSquared ) / Five
-    DO jDim = 1, 3
-      DO iDim = 1, 3
-        TensorComponent = FluxRatio(iDim) * FluxRatio(jDim)
-        IF ( iDim == jDim ) TensorComponent = TensorComponent - FluxRatioSquared / Three
-        Knu_Ortho(iDim,jDim) = ClosureCoefficient * TensorComponent
-        IF ( iDim == jDim ) Knu_Ortho(iDim,jDim) = Knu_Ortho(iDim,jDim) + One / Three
-      END DO
-    END DO
+    DiagBase           = One / Three - ClosureCoefficient * ( FluxRatioSquared / Three )
+    Knu_Ortho(1,1)     = DiagBase + ClosureCoefficient * ( R1 * R1 )
+    Knu_Ortho(2,1)     = ClosureCoefficient * ( R2 * R1 )
+    Knu_Ortho(3,1)     = ClosureCoefficient * ( R3 * R1 )
+    Knu_Ortho(1,2)     = Knu_Ortho(2,1)
+    Knu_Ortho(2,2)     = DiagBase + ClosureCoefficient * ( R2 * R2 )
+    Knu_Ortho(3,2)     = ClosureCoefficient * ( R3 * R2 )
+    Knu_Ortho(1,3)     = Knu_Ortho(3,1)
+    Knu_Ortho(2,3)     = Knu_Ortho(3,2)
+    Knu_Ortho(3,3)     = DiagBase + ClosureCoefficient * ( R3 * R3 )
 
   END SUBROUTINE ComputeMinerboTensorFromRatio_Scalar
 
@@ -1131,15 +1135,17 @@ CONTAINS
     REAL(DP), INTENT(out) :: Knu_Ortho(3,3)
     INTEGER,  INTENT(out) :: Error
 
-    INTEGER :: iDim, jDim
-
     CALL ComputeMinerboTensor_Scalar( Dnu, Inu_Ortho, Knu_Ortho, Error )
     IF ( Error /= 0 ) RETURN
-    DO jDim = 1, 3
-      DO iDim = 1, 3
-        Knu_Ortho(iDim,jDim) = Dnu * Knu_Ortho(iDim,jDim)
-      END DO
-    END DO
+    Knu_Ortho(1,1) = Dnu * Knu_Ortho(1,1)
+    Knu_Ortho(2,1) = Dnu * Knu_Ortho(2,1)
+    Knu_Ortho(3,1) = Dnu * Knu_Ortho(3,1)
+    Knu_Ortho(1,2) = Dnu * Knu_Ortho(1,2)
+    Knu_Ortho(2,2) = Dnu * Knu_Ortho(2,2)
+    Knu_Ortho(3,2) = Dnu * Knu_Ortho(3,2)
+    Knu_Ortho(1,3) = Dnu * Knu_Ortho(1,3)
+    Knu_Ortho(2,3) = Dnu * Knu_Ortho(2,3)
+    Knu_Ortho(3,3) = Dnu * Knu_Ortho(3,3)
 
   END SUBROUTINE ComputeMinerboPressure_Scalar
 
