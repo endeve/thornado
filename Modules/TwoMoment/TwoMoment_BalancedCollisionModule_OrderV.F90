@@ -111,7 +111,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   PUBLIC :: AccumulateIMDFamilySource, FinalizeFamilySource
   PUBLIC :: ComputeCollisionSources, ComputeCollisionSources_Node, ComputeCollisionSources_ProcessDiag
   PUBLIC :: ComputeMovingIncrement, ComputeMovingMoments
-  PUBLIC :: CheckConservation, ComputeAcceptanceNorm, CompareAcceptance
+  PUBLIC :: CheckConservation, ComputeAcceptanceNorm, CompareAcceptance, InitialNormScaleFraction
   PUBLIC :: ComputeInitialRadiationNorm, CheckAcceptance_TwoMoment_OrderV
 
 CONTAINS
