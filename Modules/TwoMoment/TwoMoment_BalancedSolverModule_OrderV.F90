@@ -453,22 +453,19 @@ CONTAINS
         END DO
       END IF
 
-      ! --- GPU Stage 1I: Team-parallel pre-assembly error reduction, CombineMuonEmAb2D, and reset ---
+      ! --- GPU Stage 1I: Flat per-point pre-assembly error check, CombineMuonEmAb2D, and reset ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PRIVATE( StageErr, ErrReduce ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( StageErr, ErrReduce, iPairFlat, iE1, iE3, iES, iN_E, iReaction ) &
       !$OMP FIRSTPRIVATE( nActive, nE_G, nPairsFull, nES, RunMuonEmAb2D )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG PRIVATE( StageErr, ErrReduce ) &
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( StageErr, ErrReduce, iPairFlat, iE1, iE3, iES, iN_E, iReaction ) &
       !$ACC FIRSTPRIVATE( nActive, nE_G, nPairsFull, nES, RunMuonEmAb2D )
 #endif
       DO iX = 1, nActive
         IF ( NeedEval(iX) /= 1 ) CYCLE
         ErrReduce = 0
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iPairFlat, iE1, iE3 ) REDUCTION( MAX: ErrReduce )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iPairFlat, iE1, iE3 ) REDUCTION( MAX: ErrReduce )
-#endif
         DO iPairFlat = 1, nPairsFull
           iE1 = MOD( iPairFlat - 1, nE_G ) + 1
           iE3 = ( iPairFlat - 1 ) / nE_G + 1
@@ -478,11 +475,6 @@ CONTAINS
         IF ( StageError(iX) == 0 .AND. ErrReduce /= 0 ) StageError(iX) = ErrReduce
 
         ErrReduce = 0
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iES ) REDUCTION( MAX: ErrReduce )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iES ) REDUCTION( MAX: ErrReduce )
-#endif
         DO iES = 1, nES
           IF ( NodeError(iES,iX) /= 0 ) ErrReduce = MAX( ErrReduce, NodeError(iES,iX) )
           NodeError(iES,iX) = 0
@@ -491,11 +483,6 @@ CONTAINS
 
         IF ( RunMuonEmAb2D .AND. StageError(iX) == 0 ) THEN
           ErrReduce = 0
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iN_E, iReaction ) REDUCTION( MAX: ErrReduce )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iN_E, iReaction ) REDUCTION( MAX: ErrReduce )
-#endif
           DO iN_E = 1, nE_G
             DO iReaction = 1, 3
               IF ( EnergyNodeError(iReaction,iN_E,iX) /= 0 ) &
@@ -569,18 +556,20 @@ CONTAINS
         END DO
 
         ! Precompute per-(iChiral, iFlavor, iX) flavor exchange upper bound once per
-        ! coefficient evaluation using team-parallel reduction over (iE1, iE2).
+        ! coefficient evaluation using a flat deterministic loop over (iE1, iE2).
         ! Explicit 1D outer loop over (iX, iFlavor, iChiral) works around Cray CCE 20
         ! not collapsing multi-dimensional OpenMP offload loops under THORNADO_OMP_OL.
         nPointFlavors = nActive * nFlavorChannels * 2
         BndScale      = MERGE( HUGE( One ) / dt, HUGE( One ), dt > One )
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE &
-        !$OMP PRIVATE( iX, iFlavor, iChiral, iMuonPoint, FlavorBoundLoc, nOverflow, RowOverflow ) &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( iX, iFlavor, iChiral, iMuonPoint, iPairFlat, iE1, iE2, BndTerm, &
+        !$OMP          FlavorBoundLoc, nOverflow, RowOverflow ) &
         !$OMP FIRSTPRIVATE( nPointFlavors, nE_G, nPairsFull, dt, BndScale )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG &
-        !$ACC PRIVATE( iX, iFlavor, iChiral, iMuonPoint, FlavorBoundLoc, nOverflow, RowOverflow ) &
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iX, iFlavor, iChiral, iMuonPoint, iPairFlat, iE1, iE2, BndTerm, &
+        !$ACC          FlavorBoundLoc, nOverflow, RowOverflow ) &
         !$ACC FIRSTPRIVATE( nPointFlavors, nE_G, nPairsFull, dt, BndScale )
 #endif
         DO iPointFlavor = 1, nPointFlavors
@@ -592,13 +581,6 @@ CONTAINS
           FlavorBoundLoc = Zero
           nOverflow      = 0
           IF ( Enabled(FlavorProcessIDOf(iFlavor),iX) ) THEN
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iPairFlat, iE1, iE2, BndTerm ) &
-            !$OMP REDUCTION( +: FlavorBoundLoc, nOverflow )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iPairFlat, iE1, iE2, BndTerm ) &
-            !$ACC REDUCTION( +: FlavorBoundLoc, nOverflow )
-#endif
             DO iPairFlat = 1, nPairsFull
               iE1 = MOD( iPairFlat - 1, nE_G ) + 1
               iE2 = ( iPairFlat - 1 ) / nE_G + 1
@@ -641,22 +623,19 @@ CONTAINS
         END DO
       END DO
 
-      ! --- GPU Stage 1M: Team-parallel finalize of rate-assembly status and metadata per point ---
+      ! --- GPU Stage 1M: Flat per-point finalize of rate-assembly status and metadata ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PRIVATE( ErrReduce ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( ErrReduce, iPairFlat, iE1, iE3, iES ) &
       !$OMP FIRSTPRIVATE( nActive, nE_G, nPairsFull, nES, nS )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG PRIVATE( ErrReduce ) &
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( ErrReduce, iPairFlat, iE1, iE3, iES ) &
       !$ACC FIRSTPRIVATE( nActive, nE_G, nPairsFull, nES, nS )
 #endif
       DO iX = 1, nActive
         IF ( NeedEval(iX) /= 1 ) CYCLE
         ErrReduce = 0
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iPairFlat, iE1, iE3 ) REDUCTION( MAX: ErrReduce )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iPairFlat, iE1, iE3 ) REDUCTION( MAX: ErrReduce )
-#endif
         DO iPairFlat = 1, nPairsFull
           iE1 = MOD( iPairFlat - 1, nE_G ) + 1
           iE3 = ( iPairFlat - 1 ) / nE_G + 1
@@ -665,11 +644,6 @@ CONTAINS
         IF ( StageError(iX) == 0 .AND. ErrReduce /= 0 ) StageError(iX) = ErrReduce
 
         ErrReduce = 0
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iES ) REDUCTION( MAX: ErrReduce )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iES ) REDUCTION( MAX: ErrReduce )
-#endif
         DO iES = 1, nES
           IF ( NodeError(iES,iX) /= 0 ) ErrReduce = MAX( ErrReduce, NodeError(iES,iX) )
         END DO

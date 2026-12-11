@@ -126,19 +126,19 @@ CONTAINS
           IF ( HistoryIndex == 1 ) U_FP(iFP,iX) = G_FP(iFP,iX)
         END DO
 
-        ! --- GPU Kernel A2-b: Team-parallel Scale_FP & row-scaled Anderson LS solve (Alpha_FP only) ---
+        ! --- GPU Kernel A2-b: Flat per-point Scale_FP & row-scaled Anderson LS solve (Alpha_FP only) ---
         nNeedRay = 0
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE &
-        !$OMP PRIVATE( HistoryIndex, nCol, iS, iFirst, iLast, iField, iCol, iM, jM, kM, &
-        !$OMP          RowMax, RowSumSq, ProdNorm, SpScale, MomScale, MomNorm, &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( HistoryIndex, nCol, iS, iFirst, iLast, iES, iFP, iField, iCol, iM, jM, kM, &
+        !$OMP          RowMax, RowTerm, RowSumSq, ProdNorm, SpScale, MomScale, MomNorm, FmVal, &
         !$OMP          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
         !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt ) &
         !$OMP REDUCTION( +: nNeedRay )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG &
-        !$ACC PRIVATE( HistoryIndex, nCol, iS, iFirst, iLast, iField, iCol, iM, jM, kM, &
-        !$ACC          RowMax, RowSumSq, ProdNorm, SpScale, MomScale, MomNorm, &
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( HistoryIndex, nCol, iS, iFirst, iLast, iES, iFP, iField, iCol, iM, jM, kM, &
+        !$ACC          RowMax, RowTerm, RowSumSq, ProdNorm, SpScale, MomScale, MomNorm, FmVal, &
         !$ACC          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
         !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt ) &
         !$ACC REDUCTION( +: nNeedRay )
@@ -154,11 +154,6 @@ CONTAINS
             CYCLE
           END IF
 
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iFP )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iFP )
-#endif
           DO iFP = 1, nVar_FP
             Scale_FP(iFP,iX) = Zero
           END DO
@@ -166,11 +161,6 @@ CONTAINS
             iFirst = ( iS - 1 ) * nE_G + 1
             iLast  = iS * nE_G
             RowMax = Zero
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iES, RowTerm ) REDUCTION( MAX: RowMax )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iES, RowTerm ) REDUCTION( MAX: RowMax )
-#endif
             DO iES = iFirst, iLast
               RowTerm = SQRT( W2_Node(iES,iX) )
               Scale_FP((iES-1)*nConservedMoments + 1, iX) = RowTerm
@@ -182,11 +172,6 @@ CONTAINS
               ProdNorm = Zero
             ELSE
               RowSumSq = Zero
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iES, RowTerm ) REDUCTION( +: RowSumSq )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iES, RowTerm ) REDUCTION( +: RowSumSq )
-#endif
               DO iES = iFirst, iLast
                 RowTerm  = Scale_FP((iES-1)*nConservedMoments + 2, iX) / RowMax
                 RowSumSq = RowSumSq + RowTerm * RowTerm
@@ -194,11 +179,6 @@ CONTAINS
               ProdNorm = RowMax * SQRT( RowSumSq )
             END IF
             SpScale = MAX( SpeciesScale(iS,iX), ProdNorm )
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iES, RowTerm )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iES, RowTerm )
-#endif
             DO iES = iFirst, iLast
               RowTerm = SpScale / Scale_FP((iES-1)*nConservedMoments + 1, iX)
               Scale_FP((iES-1)*nConservedMoments+1:iES*nConservedMoments, iX) = RowTerm
@@ -219,11 +199,6 @@ CONTAINS
           END DO
           Scale_FP(MomentumOffset+1:nVar_FP,iX) = MomScale
 
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iFP, iCol, RowMax )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iFP, iCol, RowMax )
-#endif
           DO iFP = 1, nVar_FP
             IF ( Scale_FP(iFP,iX) == Zero ) THEN
               RowMax = Zero
@@ -234,14 +209,9 @@ CONTAINS
             END IF
           END DO
 
-          ! Team-parallel equivalent of SolveLS_FP_Scaled_Point computing Alpha_FP(:,iX)
+          ! Row-scaled equivalent of SolveLS_FP_Scaled_Point computing Alpha_FP(:,iX)
           ! directly (Kernel A2-c builds the Anderson ray dU_Try from Alpha_FP).
           nCol = HistoryIndex - 1
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iFP, iM, FmVal )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iFP, iM, FmVal )
-#endif
           DO iFP = 1, nVar_FP
             IF ( Scale_FP(iFP,iX) == Zero ) THEN
               LS_B(iFP,iX) = Zero
@@ -260,11 +230,6 @@ CONTAINS
           IF ( HistoryIndex == 2 ) THEN
             AA11 = Zero
             AB1  = Zero
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iFP ) REDUCTION( +: AA11, AB1 )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iFP ) REDUCTION( +: AA11, AB1 )
-#endif
             DO iFP = 1, nVar_FP
               AA11 = AA11 + LS_A(iFP,1,iX) * LS_A(iFP,1,iX)
               AB1  = AB1  + LS_A(iFP,1,iX) * LS_B(iFP,iX)
@@ -277,11 +242,6 @@ CONTAINS
           ELSE IF ( HistoryIndex == 3 ) THEN
             AA11 = Zero; AA12 = Zero; AA22 = Zero
             AB1  = Zero; AB2  = Zero
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iFP ) REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iFP ) REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
-#endif
             DO iFP = 1, nVar_FP
               AA11 = AA11 + LS_A(iFP,1,iX) * LS_A(iFP,1,iX)
               AA12 = AA12 + LS_A(iFP,1,iX) * LS_A(iFP,2,iX)
@@ -300,11 +260,6 @@ CONTAINS
           ELSE
             DO kM = 1, nCol
               NormSq = Zero
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iFP ) REDUCTION( +: NormSq )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iFP ) REDUCTION( +: NormSq )
-#endif
               DO iFP = kM, nVar_FP
                 NormSq = NormSq + LS_A(iFP,kM,iX) * LS_A(iFP,kM,iX)
               END DO
@@ -318,39 +273,19 @@ CONTAINS
               BetaVal         = -One / ( DiagVal * LS_A(kM,kM,iX) )
               DO jM = kM + 1, nCol
                 DotVal = Zero
-#if defined(THORNADO_OMP_OL)
-                !$OMP PARALLEL DO PRIVATE( iFP ) REDUCTION( +: DotVal )
-#elif defined(THORNADO_OACC)
-                !$ACC LOOP VECTOR PRIVATE( iFP ) REDUCTION( +: DotVal )
-#endif
                 DO iFP = kM, nVar_FP
                   DotVal = DotVal + LS_A(iFP,kM,iX) * LS_A(iFP,jM,iX)
                 END DO
                 DotVal = BetaVal * DotVal
-#if defined(THORNADO_OMP_OL)
-                !$OMP PARALLEL DO PRIVATE( iFP )
-#elif defined(THORNADO_OACC)
-                !$ACC LOOP VECTOR PRIVATE( iFP )
-#endif
                 DO iFP = kM, nVar_FP
                   LS_A(iFP,jM,iX) = LS_A(iFP,jM,iX) - DotVal * LS_A(iFP,kM,iX)
                 END DO
               END DO
               DotVal = Zero
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iFP ) REDUCTION( +: DotVal )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iFP ) REDUCTION( +: DotVal )
-#endif
               DO iFP = kM, nVar_FP
                 DotVal = DotVal + LS_A(iFP,kM,iX) * LS_B(iFP,iX)
               END DO
               DotVal = BetaVal * DotVal
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iFP )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iFP )
-#endif
               DO iFP = kM, nVar_FP
                 LS_B(iFP,iX) = LS_B(iFP,iX) - DotVal * LS_A(iFP,kM,iX)
               END DO
@@ -464,18 +399,18 @@ CONTAINS
             NodeError(iES,iX)     = ConeErr
           END DO
 
-          ! --- GPU Kernel A2-e: Team-parallel common flux-cone ray bound & lepton reference ---
+          ! --- GPU Kernel A2-e: Flat per-point common flux-cone ray bound & lepton reference ---
 #if defined(THORNADO_OMP_OL)
-          !$OMP TARGET TEAMS DISTRIBUTE &
-          !$OMP PRIVATE( iFamily, ConeErr, Error, nChanged, CoefficientFraction, AnyChanged, &
-          !$OMP          IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3, &
+          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+          !$OMP PRIVATE( iES, iFP, iS, iFamily, ConeErr, Error, nChanged, CoefficientFraction, AnyChanged, &
+          !$OMP          dN_Loc, IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3, &
           !$OMP          RefLeptonResidual, RefLeptonInventory, RefLeptonTest ) &
           !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES ) &
           !$OMP REDUCTION( +: nPhaseActive )
 #elif defined(THORNADO_OACC)
-          !$ACC PARALLEL LOOP GANG &
-          !$ACC PRIVATE( iFamily, ConeErr, Error, nChanged, CoefficientFraction, AnyChanged, &
-          !$ACC          IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3, &
+          !$ACC PARALLEL LOOP GANG VECTOR &
+          !$ACC PRIVATE( iES, iFP, iS, iFamily, ConeErr, Error, nChanged, CoefficientFraction, AnyChanged, &
+          !$ACC          dN_Loc, IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3, &
           !$ACC          RefLeptonResidual, RefLeptonInventory, RefLeptonTest ) &
           !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES ) &
           !$ACC REDUCTION( +: nPhaseActive )
@@ -484,11 +419,6 @@ CONTAINS
             IF ( StepPhaseActive(iX) /= 1 ) CYCLE
             CoefficientFraction = One
             ConeErr             = 0
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iES ) REDUCTION( MAX: ConeErr ) REDUCTION( MIN: CoefficientFraction )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iES ) REDUCTION( MAX: ConeErr ) REDUCTION( MIN: CoefficientFraction )
-#endif
             DO iES = 1, nES
               IF ( NodeError(iES,iX) /= 0 ) THEN
                 ConeErr = MAX( ConeErr, NodeError(iES,iX) )
@@ -505,11 +435,6 @@ CONTAINS
               CoefficientFraction = NEAREST( CoefficientFraction, -One )
 
             IF ( CoefficientFraction == Zero ) THEN
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iFP )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iFP )
-#endif
               DO iFP = 1, nVar_FP
                 U_FP(iFP,iX) = G_FP(iFP,iX)
               END DO
@@ -519,22 +444,12 @@ CONTAINS
             END IF
 
             nChanged = 0
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iFP ) REDUCTION( +: nChanged )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iFP ) REDUCTION( +: nChanged )
-#endif
             DO iFP = 1, nVar_FP
               dU_Try(iFP,iX) = CoefficientFraction * dU_Try(iFP,iX)
               IF ( U_Base(iFP,iX) + dU_Try(iFP,iX) /= U_Base(iFP,iX) ) nChanged = nChanged + 1
             END DO
             AnyChanged = ( nChanged > 0 )
             IF ( .NOT. AnyChanged ) THEN
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iFP )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iFP )
-#endif
               DO iFP = 1, nVar_FP
                 U_FP(iFP,iX)   = G_FP(iFP,iX)
                 dU_Try(iFP,iX) = Zero
@@ -550,13 +465,6 @@ CONTAINS
             Error             = 0
             IntChg1 = Zero; IntChg2 = Zero; LepRes3 = Zero
             LepInv1 = Zero; LepInv2 = Zero; LepInv3 = Zero
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iES, iS, iFamily, dN_Loc ) &
-            !$OMP REDUCTION( +: IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3 )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iES, iS, iFamily, dN_Loc ) &
-            !$ACC REDUCTION( +: IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3 )
-#endif
             DO iES = 1, nES
               iS      = ( iES - 1 ) / nE_G + 1
               iFamily = ( iS + 1 ) / 2
@@ -619,20 +527,20 @@ CONTAINS
           END IF
         END DO
 
-        ! --- GPU Kernel A-Pre: Team-parallel lepton conservation & matter admissibility check ---
+        ! --- GPU Kernel A-Pre: Flat per-point lepton conservation & matter admissibility check ---
         nNeedNodeC2P = 0
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE &
-        !$OMP PRIVATE( Error, iFamily, TestStatus, CheckErr, ConsPass, LeptonRes, LeptonInv, &
-        !$OMP          IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3, &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( Error, iES, iS, iFamily, TestStatus, CheckErr, ConsPass, LeptonRes, LeptonInv, &
+        !$OMP          dN_Loc, IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3, &
         !$OMP          dY_Matter, dBeta_Matter, Beta_Loc, CompSum, BetaNorm ) &
         !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, AllowZeroStep, &
         !$OMP               Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max ) &
         !$OMP REDUCTION( +: nNeedNodeC2P )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG &
-        !$ACC PRIVATE( Error, iFamily, TestStatus, CheckErr, ConsPass, LeptonRes, LeptonInv, &
-        !$ACC          IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3, &
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( Error, iES, iS, iFamily, TestStatus, CheckErr, ConsPass, LeptonRes, LeptonInv, &
+        !$ACC          dN_Loc, IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3, &
         !$ACC          dY_Matter, dBeta_Matter, Beta_Loc, CompSum, BetaNorm ) &
         !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, AllowZeroStep, &
         !$ACC               Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max ) &
@@ -646,13 +554,6 @@ CONTAINS
           IF ( AllowZeroStep ) THEN
             IntChg1 = Zero; IntChg2 = Zero; LepRes3 = Zero
             LepInv1 = Zero; LepInv2 = Zero; LepInv3 = Zero
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iES, iS, iFamily, dN_Loc ) &
-            !$OMP REDUCTION( +: IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3 )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iES, iS, iFamily, dN_Loc ) &
-            !$ACC REDUCTION( +: IntChg1, IntChg2, LepRes3, LepInv1, LepInv2, LepInv3 )
-#endif
             DO iES = 1, nES
               iS      = ( iES - 1 ) / nE_G + 1
               iFamily = ( iS + 1 ) / 2
@@ -753,18 +654,20 @@ CONTAINS
           END DO
         END IF
 
-        ! --- GPU Kernel A-Post: Team-parallel energy/limiting reduction, EOS T(E), midpoint halving ---
+        ! --- GPU Kernel A-Post: Flat per-point energy/limiting sum, EOS T(E), midpoint halving ---
         nPhaseActive = 0
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE &
-        !$OMP PRIVATE( Error, NodeErr, RecIters, nChanged, nStepNonZero, EnergyTransfer, &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( Error, NodeErr, RecIters, iES, iS, iFamily, iFP, NodeLimFam, &
+        !$OMP          nChanged, nStepNonZero, EnergyTransfer, &
         !$OMP          LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, &
         !$OMP          dBeta_Matter, TempGuess, RecT, AnyChanged, AnyStepNonZero, StepFrac, NextFrac ) &
         !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, AllowZeroStep ) &
         !$OMP REDUCTION( +: nPhaseActive )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG &
-        !$ACC PRIVATE( Error, NodeErr, RecIters, nChanged, nStepNonZero, EnergyTransfer, &
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( Error, NodeErr, RecIters, iES, iS, iFamily, iFP, NodeLimFam, &
+        !$ACC          nChanged, nStepNonZero, EnergyTransfer, &
         !$ACC          LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, &
         !$ACC          dBeta_Matter, TempGuess, RecT, AnyChanged, AnyStepNonZero, StepFrac, NextFrac ) &
         !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, AllowZeroStep ) &
@@ -780,15 +683,6 @@ CONTAINS
             LimM4 = Zero; LimM5 = Zero; LimM6 = Zero; LimM7 = Zero
             RecIters = 0
             NodeErr  = 0
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iES, iS, iFamily, NodeLimFam ) &
-            !$OMP REDUCTION( MAX: NodeErr ) &
-            !$OMP REDUCTION( +: RecIters, EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7 )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iES, iS, iFamily, NodeLimFam ) &
-            !$ACC REDUCTION( MAX: NodeErr ) &
-            !$ACC REDUCTION( +: RecIters, EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7 )
-#endif
             DO iES = 1, nES
               RecIters = RecIters + NodeIterCount(iES,iX)
               IF ( NodeError(iES,iX) /= 0 ) THEN
@@ -839,11 +733,6 @@ CONTAINS
 
           nChanged     = 0
           nStepNonZero = 0
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iFP ) REDUCTION( +: nChanged, nStepNonZero )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iFP ) REDUCTION( +: nChanged, nStepNonZero )
-#endif
           DO iFP = 1, nVar_FP
             IF ( U_FP(iFP,iX) /= U_Base(iFP,iX) ) nChanged     = nChanged + 1
             IF ( dU_Try(iFP,iX) /= Zero )         nStepNonZero = nStepNonZero + 1
@@ -856,11 +745,6 @@ CONTAINS
               StepPointError(iX)  = 2
               StepPhaseActive(iX) = -1
             ELSE
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iFP )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iFP )
-#endif
               DO iFP = 1, nVar_FP
                 IF ( AnyChanged ) THEN
                   dU_Try(iFP,iX) = U_FP(iFP,iX) - U_Base(iFP,iX)

@@ -843,18 +843,18 @@ CONTAINS
 
     ! --- 1. Coupled species groups (O(nE^2) flavor kernels parallelized across all CUs) ---
     DO iGroup = 1, MaxGroups
-      ! --- GPU Kernel L1-a: Team-parallel group node list & Pass-1 EmAb family source ---
+      ! --- GPU Kernel L1-a: Flat per-point group node list & Pass-1 EmAb family source ---
       nGroupFlavorActive = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE &
-      !$OMP PRIVATE( iLocal, iS, iFamily, iMuonPoint, nFamNodes, FamilyCount, S_Family, SourceCorrection, &
-      !$OMP          GroupTarget, SFam1, SFam2, SFam3 ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iLocal, iE1, iES, iS, iFamily, iMuonPoint, nFamNodes, FamilyCount, &
+      !$OMP          S_Family, SourceCorrection, GroupTarget, Val, SFam1, SFam2, SFam3 ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, DnuMax ) &
       !$OMP REDUCTION( +: nGroupFlavorActive )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG &
-      !$ACC PRIVATE( iLocal, iS, iFamily, iMuonPoint, nFamNodes, FamilyCount, S_Family, SourceCorrection, &
-      !$ACC          GroupTarget, SFam1, SFam2, SFam3 ) &
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iLocal, iE1, iES, iS, iFamily, iMuonPoint, nFamNodes, FamilyCount, &
+      !$ACC          S_Family, SourceCorrection, GroupTarget, Val, SFam1, SFam2, SFam3 ) &
       !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, DnuMax ) &
       !$ACC REDUCTION( +: nGroupFlavorActive )
 #endif
@@ -870,11 +870,6 @@ CONTAINS
           iFamily = ( iS + 1 ) / 2
           nFamNodes = FamilyCount(iFamily)
           FamilyCount(iFamily) = nFamNodes + nE_G
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iE1, iES )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iE1, iES )
-#endif
           DO iE1 = 1, nE_G
             iES = ( iS - 1 ) * nE_G + iE1
             FamilyNode(nFamNodes + iE1, iFamily, iX) = iES
@@ -899,11 +894,6 @@ CONTAINS
         SourceCorrection = Zero
         GroupTarget      = Enabled(iProc_IMD,iX) .AND. ( nSpecies_Mod >= 4 )
         IF ( GroupTarget ) THEN
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iES )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iES )
-#endif
           DO iES = 1, nES
             Dnu_0_Coeff(:,iES,iMuonPoint) = Zero
             CoeffCorr(:,iES,iMuonPoint)   = Zero
@@ -922,11 +912,6 @@ CONTAINS
           END DO
         ELSE
           SFam1 = Zero; SFam2 = Zero; SFam3 = Zero
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iES, iS, iFamily, Val ) REDUCTION( +: SFam1, SFam2, SFam3 )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iES, iS, iFamily, Val ) REDUCTION( +: SFam1, SFam2, SFam3 )
-#endif
           DO iES = 1, nES
             iS = ( iES - 1 ) / nE_G + 1
             IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
@@ -1121,27 +1106,29 @@ CONTAINS
         END DO
       END IF
 
-      ! --- GPU Kernel L1-c: Team-parallel Pass-1 finalize, Batcher-sorted charge paths & probe init ---
+      ! --- GPU Kernel L1-c: Flat per-point Pass-1 finalize, sorted charge paths & probe init ---
       nProbing = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE &
-      !$OMP PRIVATE( iMuonPoint, iChiral, iE2, iFamily, iFlavor, nFamNodes, nBreakpoints, Error, nBad, &
-      !$OMP          SortP, SortK, jStart, iBreak, RefBreak, &
-      !$OMP          GroupTarget, HasFlav, UseMatResp, FlavorOverflow, ChargeSign, dS_e, dS_m, &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iMuonPoint, iChiral, iE2, iES, iS, iLocal, iFamily, iFlavor, nFamNodes, nBreakpoints, Error, nBad, &
+      !$OMP          SortP, SortK, jStart, Idx0, Idx1, iBreak, RefBreak, NodeA, NodeB, CapA, CapB, SwapPair, &
+      !$OMP          GroupTarget, HasFlav, UseMatResp, FlavorOverflow, ChargeSign, dS_e, dS_m, Val, DnuFraction, &
       !$OMP          S_Family, SourceCorrection, Defect, Def1, Def2, Def3, GroupResNorm, GroupDnuSum, &
       !$OMP          FamilyCount, MuonDestrStep, MuonChange, MuonChargeWeight, MuonMatterWeight, &
-      !$OMP          ChargeWeight_Loc, MatterWeight_Loc, SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef, &
+      !$OMP          ChargeWeight_Loc, MatterWeight_Loc, DnuDirLocal, ValA, ValB, SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef, &
+      !$OMP          DnuChange, DnuBefore, DnuAfter, DnuDeparture, ChargeTerm, &
       !$OMP          FlavorBound, FlavorBoundLoc, E_Min, E_Max, E_Lo, RawExch, MappedExch ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, dt, DnuMax ) &
       !$OMP REDUCTION( +: nProbing )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG &
-      !$ACC PRIVATE( iMuonPoint, iChiral, iE2, iFamily, iFlavor, nFamNodes, nBreakpoints, Error, nBad, &
-      !$ACC          SortP, SortK, jStart, iBreak, RefBreak, &
-      !$ACC          GroupTarget, HasFlav, UseMatResp, FlavorOverflow, ChargeSign, dS_e, dS_m, &
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iMuonPoint, iChiral, iE2, iES, iS, iLocal, iFamily, iFlavor, nFamNodes, nBreakpoints, Error, nBad, &
+      !$ACC          SortP, SortK, jStart, Idx0, Idx1, iBreak, RefBreak, NodeA, NodeB, CapA, CapB, SwapPair, &
+      !$ACC          GroupTarget, HasFlav, UseMatResp, FlavorOverflow, ChargeSign, dS_e, dS_m, Val, DnuFraction, &
       !$ACC          S_Family, SourceCorrection, Defect, Def1, Def2, Def3, GroupResNorm, GroupDnuSum, &
       !$ACC          FamilyCount, MuonDestrStep, MuonChange, MuonChargeWeight, MuonMatterWeight, &
-      !$ACC          ChargeWeight_Loc, MatterWeight_Loc, SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef, &
+      !$ACC          ChargeWeight_Loc, MatterWeight_Loc, DnuDirLocal, ValA, ValB, SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef, &
+      !$ACC          DnuChange, DnuBefore, DnuAfter, DnuDeparture, ChargeTerm, &
       !$ACC          FlavorBound, FlavorBoundLoc, E_Min, E_Max, E_Lo, RawExch, MappedExch ) &
       !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, dt, DnuMax ) &
       !$ACC REDUCTION( +: nProbing )
@@ -1209,13 +1196,6 @@ CONTAINS
         Def3         = -dt * S_Family(3)
         GroupResNorm = Zero
         GroupDnuSum  = Zero
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iES, iS, iFamily, Val ) &
-        !$OMP REDUCTION( +: Def1, Def2, Def3, GroupResNorm, GroupDnuSum )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iES, iS, iFamily, Val ) &
-        !$ACC REDUCTION( +: Def1, Def2, Def3, GroupResNorm, GroupDnuSum )
-#endif
         DO iES = 1, nES
           iS = ( iES - 1 ) / nE_G + 1
           IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
@@ -1242,11 +1222,6 @@ CONTAINS
         END IF
 
         GroupResNorm = MAX( GroupResNorm, MAXVAL( ABS( Defect ) ) )
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iES, iS, DnuFraction )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iES, iS, DnuFraction )
-#endif
         DO iES = 1, nES
           iS = ( iES - 1 ) / nE_G + 1
           IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
@@ -1260,7 +1235,7 @@ CONTAINS
             * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
         END DO
 
-        ! Team-parallel BuildLeptonChargePath using Batcher's Odd-Even Mergesort (Knuth 5.2.2M).
+        ! BuildLeptonChargePath using Batcher's Odd-Even Mergesort (Knuth 5.2.2M).
         Error = 0
         DO iFamily = 1, nTotalFamilies
           nFamNodes = FamilyCount(iFamily)
@@ -1273,11 +1248,6 @@ CONTAINS
           END IF
 
           nBad = 0
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iLocal, iES ) REDUCTION( +: nBad )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iLocal, iES ) REDUCTION( +: nBad )
-#endif
           DO iLocal = 1, nFamNodes
             iES = FamilyNode(iLocal,iFamily,iX)
             IF ( ABS( ChargeSign_ES(iES) ) /= One .OR. W2_Node(iES,iX) <= Zero &
@@ -1304,11 +1274,6 @@ CONTAINS
           END IF
 
           nBad = 0
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iLocal, iES, DnuDirLocal ) REDUCTION( +: nBad )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iLocal, iES, DnuDirLocal ) REDUCTION( +: nBad )
-#endif
           DO iLocal = 1, nFamNodes
             iES = FamilyNode(iLocal,iFamily,iX)
             IF ( NodeWeight(iES,iX) == Zero ) THEN
@@ -1337,11 +1302,6 @@ CONTAINS
           BreakNode(nBreakpoints,iFamily,iX)  = 0
           BreakAtCap(nBreakpoints,iFamily,iX) = .FALSE.
           IF ( nBad == 0 ) THEN
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iBreak ) REDUCTION( +: nBad )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iBreak ) REDUCTION( +: nBad )
-#endif
             DO iBreak = 1, nBreakpoints
               IF ( .NOT. IsFiniteDP( BreakPt(iBreak,iFamily,iX) ) ) nBad = nBad + 1
             END DO
@@ -1351,18 +1311,12 @@ CONTAINS
             EXIT
           END IF
 
-          ! Batcher's Odd-Even Mergesort (Knuth 5.2.2M): works for any nBreakpoints
-          ! with zero padding and strictly disjoint parallel compare-exchange pairs.
+          ! Batcher's Odd-Even Mergesort (Knuth 5.2.2M) with deterministic tie-breaking.
           SortP = 1
           DO WHILE ( SortP < nBreakpoints )
             SortK = SortP
             DO WHILE ( SortK >= 1 )
               jStart = MOD( SortK, SortP )
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( Idx0, Idx1, ValA, ValB, NodeA, NodeB, CapA, CapB, SwapPair )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( Idx0, Idx1, ValA, ValB, NodeA, NodeB, CapA, CapB, SwapPair )
-#endif
               DO Idx0 = jStart, nBreakpoints - 1 - SortK
                 IF ( MOD( Idx0 - jStart, 2 * SortK ) < SortK &
                      .AND. ( Idx0 / ( 2 * SortP ) ) == ( ( Idx0 + SortK ) / ( 2 * SortP ) ) ) THEN
@@ -1391,11 +1345,6 @@ CONTAINS
           END DO
 
           SlopeSum = Zero
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iLocal, iES ) REDUCTION( +: SlopeSum )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iLocal, iES ) REDUCTION( +: SlopeSum )
-#endif
           DO iLocal = 1, nFamNodes
             iES = FamilyNode(iLocal,iFamily,iX)
             IF ( ChargeSign_ES(iES) < Zero ) THEN
@@ -1435,13 +1384,6 @@ CONTAINS
           END DO
 
           ChargeRef = Zero
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iLocal, iES, DnuDirLocal, DnuChange, DnuBefore, DnuAfter, &
-          !$OMP                      DnuDeparture, ChargeTerm ) REDUCTION( +: ChargeRef )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iLocal, iES, DnuDirLocal, DnuChange, DnuBefore, DnuAfter, &
-          !$ACC                      DnuDeparture, ChargeTerm ) REDUCTION( +: ChargeRef )
-#endif
           DO iLocal = 1, nFamNodes
             iES = FamilyNode(iLocal,iFamily,iX)
             IF ( NodeWeight(iES,iX) == Zero ) THEN
@@ -1477,11 +1419,6 @@ CONTAINS
           END DO
 
           nBad = 0
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iBreak ) REDUCTION( +: nBad )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iBreak ) REDUCTION( +: nBad )
-#endif
           DO iBreak = 1, nBreakpoints
             IF ( .NOT. IsFiniteDP( ChargeVal(iBreak,iFamily,iX) ) ) nBad = nBad + 1
             IF ( .NOT. IsFiniteDP( ChargeSlope(iBreak,iFamily,iX) ) &
@@ -1608,22 +1545,22 @@ CONTAINS
         nProbing              = nProbing + 1
       END DO
 
-      ! --- GPU Probe State Machine (stages 0..6): Team-parallel probe prep + parallel I_Flav_Try ---
+      ! --- GPU Probe State Machine (stages 0..6): Flat per-point probe prep + parallel I_Flav_Try ---
       DO WHILE ( nProbing > 0 )
         nNeedFlavEval = 0
         nFlavNodes    = MIN( 4 * nE_G, nES )
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE &
-        !$OMP PRIVATE( iMuonPoint, iFamily, nFamNodes, Error, FamilyCount, &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( iMuonPoint, iFamily, iLocal, iES, nFamNodes, Error, FamilyCount, &
         !$OMP          MuonChargeWeight, MuonDestrStep, E_Try, ProbeRightLimit, WriteToRef, SkipDnuCur, &
-        !$OMP          Lambda_Try, LambdaSlope, S_Mu_Try ) &
+        !$OMP          Lambda_Try, LambdaSlope, S_Mu_Try, Dnu_Raw_Node, LocalDeparture, Dnu_Raw ) &
         !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nFlavNodes, dt, DnuMax ) &
         !$OMP REDUCTION( +: nNeedFlavEval )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG &
-        !$ACC PRIVATE( iMuonPoint, iFamily, nFamNodes, Error, FamilyCount, &
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iMuonPoint, iFamily, iLocal, iES, nFamNodes, Error, FamilyCount, &
         !$ACC          MuonChargeWeight, MuonDestrStep, E_Try, ProbeRightLimit, WriteToRef, SkipDnuCur, &
-        !$ACC          Lambda_Try, LambdaSlope, S_Mu_Try ) &
+        !$ACC          Lambda_Try, LambdaSlope, S_Mu_Try, Dnu_Raw_Node, LocalDeparture, Dnu_Raw ) &
         !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nFlavNodes, dt, DnuMax ) &
         !$ACC REDUCTION( +: nNeedFlavEval )
 #endif
@@ -1652,23 +1589,11 @@ CONTAINS
 
           IF ( .NOT. SkipDnuCur ) THEN
             S_Mu_Try = Zero
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iES )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iES )
-#endif
             DO iES = 1, nES
               Dnu_Hi(iES,iMuonPoint) = Zero
             END DO
             DO iFamily = 1, 2
               nFamNodes = FamilyCount(iFamily)
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iLocal, iES, Dnu_Raw_Node, LocalDeparture ) &
-              !$OMP REDUCTION( +: S_Mu_Try )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iLocal, iES, Dnu_Raw_Node, LocalDeparture ) &
-              !$ACC REDUCTION( +: S_Mu_Try )
-#endif
               DO iLocal = 1, nFamNodes
                 iES                    = FamilyNode(iLocal, iFamily, iX)
                 Dnu_Raw_Node           = Dnu_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Try(iFamily)
@@ -1684,21 +1609,11 @@ CONTAINS
             IF ( MuonDestrStep(2) > Zero ) S_Mu_Try = dt * S_Mu_Try
             LepSMuTry(iX) = S_Mu_Try
             IF ( WriteToRef ) THEN
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iES )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iES )
-#endif
               DO iES = 1, nES
                 Dnu_Lo(iES,iMuonPoint) = Dnu_Hi(iES,iMuonPoint)
               END DO
             END IF
 
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO PRIVATE( iES, iFamily, Dnu_Raw )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR PRIVATE( iES, iFamily, Dnu_Raw )
-#endif
             DO iES = 1, nFlavNodes
               iFamily = ( (iES - 1) / nE_G + 2 ) / 2
               Dnu_Raw = Dnu_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Try(iFamily)
@@ -2260,16 +2175,18 @@ CONTAINS
         END DO
       END DO
 
-      ! --- GPU Kernel L3-a: Team-parallel segment dDnu_Seg for flavor quadratic ---
+      ! --- GPU Kernel L3-a: Flat per-point segment dDnu_Seg for flavor quadratic ---
       nNeedSegment = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE &
-      !$OMP PRIVATE( iMuonPoint, iFamily, nFamNodes, FamilyCount, Lambda_Lo, Lambda_Hi ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iMuonPoint, iFamily, iLocal, iES, nFamNodes, FamilyCount, Lambda_Lo, Lambda_Hi, &
+      !$OMP          Dnu_Raw_Lo, Dnu_Raw_Hi ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nES, DnuMax ) &
       !$OMP REDUCTION( +: nNeedSegment )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG &
-      !$ACC PRIVATE( iMuonPoint, iFamily, nFamNodes, FamilyCount, Lambda_Lo, Lambda_Hi ) &
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iMuonPoint, iFamily, iLocal, iES, nFamNodes, FamilyCount, Lambda_Lo, Lambda_Hi, &
+      !$ACC          Dnu_Raw_Lo, Dnu_Raw_Hi ) &
       !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nES, DnuMax ) &
       !$ACC REDUCTION( +: nNeedSegment )
 #endif
@@ -2281,21 +2198,11 @@ CONTAINS
         FamilyCount = LepFamilyCount(:,iX)
         Lambda_Lo   = LepLambda(:,1,iX)
         Lambda_Hi   = LepLambda(:,2,iX)
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iES )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iES )
-#endif
         DO iES = 1, nES
           dDnu_Seg(iES,iMuonPoint) = Zero
         END DO
         DO iFamily = 1, 2
           nFamNodes = FamilyCount(iFamily)
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi )
-#endif
           DO iLocal = 1, nFamNodes
             iES        = FamilyNode(iLocal,iFamily,iX)
             Dnu_Raw_Lo = Dnu_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Lo(iFamily)
@@ -2382,28 +2289,30 @@ CONTAINS
         END DO
       END IF
 
-      ! --- GPU Kernel L3-c: Team-parallel quadratic solve, lepton update & Pass-2 EmAb ---
+      ! --- GPU Kernel L3-c: Flat per-point quadratic solve, lepton update & Pass-2 EmAb ---
       nGroupFlavorActive = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE &
-      !$OMP PRIVATE( iMuonPoint, iChiral, iE2, iFamily, nFamNodes, nBreakpoints, Piece, Error, &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iMuonPoint, iChiral, iE2, iFamily, iLocal, iES, iS, nFamNodes, nBreakpoints, Piece, Error, &
       !$OMP          HasFlav, FoundRoot, GroupTarget, FamilyCount, ChargeParameter, &
       !$OMP          MuonDestrStep, MuonChange, MuonChargeWeight, FlavorSourceWeight, MuonSourceWeight, &
       !$OMP          E_Lo, E_Hi, Dir_E, Poly_C0, Poly_C1, Poly_C2, Q_Hi, dE_Seg, RootFrac, E_Root, &
       !$OMP          I_Flav_Lo, I_Flav_Hi, S_Mu_Lo, S_Mu_Hi, dI_Flav_Lin, dI_Flav_Quad, &
       !$OMP          ChargeSign, LocalLin, LocalQuad, ConsSlope2, SrcSlope2, DenomSlope, ConsFrac, &
+      !$OMP          Dnu_Raw_Lo, Dnu_Raw_Hi, Dnu_New, Val, &
       !$OMP          EndPoly, EndScale, Lambda_Lo, Lambda_Hi, LambdaSlope, &
       !$OMP          InvSlope, S_Family, SourceCorrection, SFam1, SFam2, SFam3 ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, dt, DnuMax ) &
       !$OMP REDUCTION( +: nGroupFlavorActive )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG &
-      !$ACC PRIVATE( iMuonPoint, iChiral, iE2, iFamily, nFamNodes, nBreakpoints, Piece, Error, &
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iMuonPoint, iChiral, iE2, iFamily, iLocal, iES, iS, nFamNodes, nBreakpoints, Piece, Error, &
       !$ACC          HasFlav, FoundRoot, GroupTarget, FamilyCount, ChargeParameter, &
       !$ACC          MuonDestrStep, MuonChange, MuonChargeWeight, FlavorSourceWeight, MuonSourceWeight, &
       !$ACC          E_Lo, E_Hi, Dir_E, Poly_C0, Poly_C1, Poly_C2, Q_Hi, dE_Seg, RootFrac, E_Root, &
       !$ACC          I_Flav_Lo, I_Flav_Hi, S_Mu_Lo, S_Mu_Hi, dI_Flav_Lin, dI_Flav_Quad, &
       !$ACC          ChargeSign, LocalLin, LocalQuad, ConsSlope2, SrcSlope2, DenomSlope, ConsFrac, &
+      !$ACC          Dnu_Raw_Lo, Dnu_Raw_Hi, Dnu_New, Val, &
       !$ACC          EndPoly, EndScale, Lambda_Lo, Lambda_Hi, LambdaSlope, &
       !$ACC          InvSlope, S_Family, SourceCorrection, SFam1, SFam2, SFam3 ) &
       !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, dt, DnuMax ) &
@@ -2472,13 +2381,6 @@ CONTAINS
               ConsSlope2 = Zero
               SrcSlope2  = Zero
               nFamNodes  = FamilyCount(2)
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO PRIVATE( iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi ) &
-              !$OMP REDUCTION( +: ConsSlope2, SrcSlope2 )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR PRIVATE( iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi ) &
-              !$ACC REDUCTION( +: ConsSlope2, SrcSlope2 )
-#endif
               DO iLocal = 1, nFamNodes
                 iES        = FamilyNode(iLocal,2,iX)
                 Dnu_Raw_Lo = Dnu_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Lo(2)
@@ -2569,11 +2471,6 @@ CONTAINS
             END IF
           END IF
           nFamNodes = FamilyCount(iFamily)
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iLocal, iES, Dnu_New )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iLocal, iES, Dnu_New )
-#endif
           DO iLocal = 1, nFamNodes
             iES               = FamilyNode(iLocal,iFamily,iX)
             dDnu_Corr(iES,iX) = NodeDir(iES,iX) * ChargeParameter(iFamily)
@@ -2595,11 +2492,6 @@ CONTAINS
         SourceCorrection = Zero
         GroupTarget      = Enabled(iProc_IMD,iX) .AND. ( nSpecies_Mod >= 4 )
         IF ( GroupTarget ) THEN
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iES, iS )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iES, iS )
-#endif
           DO iES = 1, nES
             Dnu_0_Coeff(:,iES,iMuonPoint) = Zero
             CoeffCorr(:,iES,iMuonPoint)   = Zero
@@ -2618,11 +2510,6 @@ CONTAINS
           END DO
         ELSE
           SFam1 = Zero; SFam2 = Zero; SFam3 = Zero
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iES, iS, iFamily, Val ) REDUCTION( +: SFam1, SFam2, SFam3 )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iES, iS, iFamily, Val ) REDUCTION( +: SFam1, SFam2, SFam3 )
-#endif
           DO iES = 1, nES
             iS = ( iES - 1 ) / nE_G + 1
             IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
@@ -2900,23 +2787,23 @@ CONTAINS
       END DO
     END DO ! iGroup = 1, MaxGroups
 
-    ! --- GPU Kernel L5: Team-parallel reaction-free EmAb, momentum balance, G_FP/F_FP/dU_Try ---
+    ! --- GPU Kernel L5: Flat per-point reaction-free EmAb, momentum balance, G_FP/F_FP/dU_Try ---
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP PRIVATE( iS, iFamily, iES, iComponent, Piece, Error, EvalReason, nNonZero, AnyNonZero, &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iS, iFamily, iES, iFP, iFP0, iComponent, Piece, Error, EvalReason, nNonZero, AnyNonZero, &
     !$OMP          SingleBreakpointNode, SingleFamilyNode, SingleBreakCap, &
     !$OMP          SingleBreak, SingleVal, SingleSlope, SingleActiveSlope, SingleDeparture, &
     !$OMP          MuonDestrStep, FamilyChargeChange, Beta, S_Family, Defect, GroupResNorm, DnuFraction, &
-    !$OMP          ChargeParameter, InvSlope, Dnu_New, ConservedMoment, &
+    !$OMP          ChargeParameter, InvSlope, Dnu_New, ConservedMoment, ConservedCorrection, &
     !$OMP          DensChg, DensAfter, Mom1, Mom2, Mom3 ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG &
-    !$ACC PRIVATE( iS, iFamily, iES, iComponent, Piece, Error, EvalReason, nNonZero, AnyNonZero, &
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iS, iFamily, iES, iFP, iFP0, iComponent, Piece, Error, EvalReason, nNonZero, AnyNonZero, &
     !$ACC          SingleBreakpointNode, SingleFamilyNode, SingleBreakCap, &
     !$ACC          SingleBreak, SingleVal, SingleSlope, SingleActiveSlope, SingleDeparture, &
     !$ACC          MuonDestrStep, FamilyChargeChange, Beta, S_Family, Defect, GroupResNorm, DnuFraction, &
-    !$ACC          ChargeParameter, InvSlope, Dnu_New, ConservedMoment, &
+    !$ACC          ChargeParameter, InvSlope, Dnu_New, ConservedMoment, ConservedCorrection, &
     !$ACC          DensChg, DensAfter, Mom1, Mom2, Mom3 ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax )
 #endif
@@ -2993,13 +2880,6 @@ CONTAINS
         Mom3      = Zero
         DensChg   = Zero
         DensAfter = Zero
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iES, iFP0, ConservedCorrection ) &
-        !$OMP REDUCTION( +: DensChg, DensAfter, Mom1, Mom2, Mom3 )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iES, iFP0, ConservedCorrection ) &
-        !$ACC REDUCTION( +: DensChg, DensAfter, Mom1, Mom2, Mom3 )
-#endif
         DO iES = 1, nES
           ConservedCorrection = dNF_dDnu(:,iES,iX) * dDnu_Corr(iES,iX)
           dNF_Map(:,iES,iX)   = dNF_Map(:,iES,iX) + ConservedCorrection
@@ -3033,11 +2913,6 @@ CONTAINS
             G_FP(MomentumOffset + iComponent, iX) = Zero
         END DO
         nNonZero = 0
-#if defined(THORNADO_OMP_OL)
-        !$OMP PARALLEL DO PRIVATE( iFP ) REDUCTION( +: nNonZero )
-#elif defined(THORNADO_OACC)
-        !$ACC LOOP VECTOR PRIVATE( iFP ) REDUCTION( +: nNonZero )
-#endif
         DO iFP = 1, nVar_FP
           F_FP(iFP,iX)   = G_FP(iFP,iX) - U_FP(iFP,iX)
           dU_Try(iFP,iX) = F_FP(iFP,iX)

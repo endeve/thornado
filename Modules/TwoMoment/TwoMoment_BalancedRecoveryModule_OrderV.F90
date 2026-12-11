@@ -17,8 +17,6 @@ MODULE TwoMoment_BalancedRecoveryModule_OrderV
 
   USE KindModule, ONLY: &
     DP, Zero, Half, One, Two
-  USE LinearAlgebraModule, ONLY: &
-    VectorNorm2_Kernel
   USE EquationOfStateModule_TABLE, ONLY: &
     ComputeTemperatureFromSpecificInternalEnergy_TABLE
   USE TwoMoment_ClosureModule, ONLY: &
@@ -571,7 +569,7 @@ CONTAINS
 
     INTEGER  :: iX, iES, iS, iComponent, nES, iMuonPoint, iFirst, iLast, Error, ErrReduce
     LOGICAL  :: ResidualAccepted, HasBetaChg, C2PPass, AnyEnabled, BadNode
-    REAL(DP) :: Y_Cur(2), Y_Old(2), Beta(3), dBeta(3)
+    REAL(DP) :: Beta(3), dBeta(3)
     REAL(DP) :: BetaDotdI, dExch_Node(4), dFrame_Node(4), dExch_Sum(6), dFrame_Sum(4)
     REAL(DP) :: MovingSrc(6), NumFrameInv, EnergyInv, MomInv(3), FrameInv(4)
     REAL(DP) :: LeptonRes(3), LeptonInv(3)
@@ -579,17 +577,19 @@ CONTAINS
     REAL(DP) :: dNF_Fwd(4), C2P_Diff(4), MaxDiff(4), SumSq(4), ScaleRatio, NormVal, Term
     REAL(DP) :: PressureChangeLoc(3,3), PressureRefLoc(3,3)
     REAL(DP) :: Dnu_0_Coeff_Loc(3), CoeffCorr_Loc(3), FamCorr_Loc(3)
-    INTEGER  :: nRangePoints, nPointNodes, iPointNode, nNeedC2P
-    INTEGER  :: iFamily, iField, iRow, nFamilies, nMoments, nAcceptBad, RowIndex(7)
-    REAL(DP) :: dN_Loc, CompSum
+    INTEGER  :: nRangePoints, nPointNodes, iPointNode, nPointComps, iPointComp, nNeedC2P
+    INTEGER  :: iFamily, iField, iRow, nFamilies, nAcceptBad
+    REAL(DP) :: dN_Loc, CompSum, Y_Cur_Row, Y_Old_Row
     REAL(DP) :: MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4
-    REAL(DP) :: SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, SqrtW, DnuNorm, MomentumScale, VecNormTmp
+    REAL(DP) :: SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, SqrtW, DnuNorm, MomentumScale
+    INTEGER, PARAMETER :: nPartialComponents = 41
 
     nStillActive = 0
     nNeedC2P     = 0
     nES          = nE_G * nSpecies
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
     nPointNodes  = nRangePoints * nES
+    nPointComps  = nRangePoints * nPartialComponents
 
     ! --- GPU Kernel 2A: Prepare per-node Dnu, Inu, dDnu_Eq, InvW2, NodeEnergy, InSterbenz ---
     ! Explicit 1D loop over (iX, iES) to work around Cray CCE 20 not collapsing
@@ -760,25 +760,51 @@ CONTAINS
       END IF
     END DO
 
-    ! --- Kernel 2C: Deterministic zero-reduction component sums + acceptance check ---
+    ! --- Kernel 2C-a: Flat deterministic ascending sums over iES = 1..nES for all (iX, iComponent) ---
+    ! Explicit 1D loop over (iX, iComponent) to work around Cray CCE 20 not collapsing
+    ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP PRIVATE( iS, iFirst, iLast, iComponent, iField, iRow, iMuonPoint, nFamilies, nMoments, &
-    !$OMP          RowIndex, Error, ErrReduce, nAcceptBad, ResidualAccepted, &
-    !$OMP          Y_Cur, Y_Old, Beta, dExch_Sum, dFrame_Sum, MovingSrc, &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iX, iComponent, iES, CompSum ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nPointComps, nES )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iX, iComponent, iES, CompSum ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nPointComps, nES )
+#endif
+    DO iPointComp = 1, nPointComps
+      iX         = iX_Start + ( iPointComp - 1 ) / nPartialComponents
+      iComponent = iPointComp - ( iX - iX_Start ) * nPartialComponents
+      IF ( PointStatus(iX) /= 1 ) CYCLE
+      IF ( iComponent >= 11 .AND. iComponent <= 13 ) CYCLE
+      CompSum = Zero
+      DO iES = 1, nES
+        CompSum = CompSum + NodePartial(iComponent,iES,iX)
+      END DO
+      NodePartialSum(iComponent,iX) = CompSum
+    END DO
+
+    ! --- Kernel 2C-b: Flat per-point matter/source algebra and acceptance check (zero LDS/barriers) ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iS, iFirst, iLast, iES, iComponent, iField, iRow, iMuonPoint, nFamilies, &
+    !$OMP          Error, ErrReduce, nAcceptBad, ResidualAccepted, &
+    !$OMP          Beta, dExch_Sum, dFrame_Sum, MovingSrc, &
     !$OMP          LeptonRes, LeptonInv, H_In, TauCons_In, G_In, H_Inv, G_Inv, FamCorr_Loc, &
+    !$OMP          Y_Cur_Row, Y_Old_Row, SqrtW, Term, &
     !$OMP          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
-    !$OMP          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, MomentumScale, VecNormTmp ) &
+    !$OMP          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, MomentumScale ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax, Rtol, SourceTolerance, MaxUpdates ) &
     !$OMP REDUCTION( +: nStillActive, nNeedC2P )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG &
-    !$ACC PRIVATE( iS, iFirst, iLast, iComponent, iField, iRow, iMuonPoint, nFamilies, nMoments, &
-    !$ACC          RowIndex, Error, ErrReduce, nAcceptBad, ResidualAccepted, &
-    !$ACC          Y_Cur, Y_Old, Beta, dExch_Sum, dFrame_Sum, MovingSrc, &
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iS, iFirst, iLast, iES, iComponent, iField, iRow, iMuonPoint, nFamilies, &
+    !$ACC          Error, ErrReduce, nAcceptBad, ResidualAccepted, &
+    !$ACC          Beta, dExch_Sum, dFrame_Sum, MovingSrc, &
     !$ACC          LeptonRes, LeptonInv, H_In, TauCons_In, G_In, H_Inv, G_Inv, FamCorr_Loc, &
+    !$ACC          Y_Cur_Row, Y_Old_Row, SqrtW, Term, &
     !$ACC          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
-    !$ACC          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, MomentumScale, VecNormTmp ) &
+    !$ACC          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, MomentumScale ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax, Rtol, SourceTolerance, MaxUpdates ) &
     !$ACC REDUCTION( +: nStillActive, nNeedC2P )
 #endif
@@ -793,11 +819,6 @@ CONTAINS
            .AND. nSpecies < 4 ) ErrReduce = 1
 
       nAcceptBad = 0
-#if defined(THORNADO_OMP_OL)
-      !$OMP PARALLEL DO PRIVATE( iES ) REDUCTION( MAX: ErrReduce ) REDUCTION( +: nAcceptBad )
-#elif defined(THORNADO_OACC)
-      !$ACC LOOP VECTOR PRIVATE( iES ) REDUCTION( MAX: ErrReduce ) REDUCTION( +: nAcceptBad )
-#endif
       DO iES = 1, nES
         IF ( NodeError(iES,iX) /= 0 ) ErrReduce = MAX( ErrReduce, NodeError(iES,iX) )
         IF ( W2_Node(iES,iX) <= Zero &
@@ -817,21 +838,6 @@ CONTAINS
         PointStatus(iX) = -1
         CYCLE
       END IF
-
-      ! Zero-reduction component-parallel deterministic ascending sums over iES = 1..nES.
-#if defined(THORNADO_OMP_OL)
-      !$OMP PARALLEL DO PRIVATE( iComponent, iES, CompSum )
-#elif defined(THORNADO_OACC)
-      !$ACC LOOP VECTOR PRIVATE( iComponent, iES, CompSum )
-#endif
-      DO iComponent = 1, 41
-        IF ( iComponent >= 11 .AND. iComponent <= 13 ) CYCLE
-        CompSum = Zero
-        DO iES = 1, nES
-          CompSum = CompSum + NodePartial(iComponent,iES,iX)
-        END DO
-        NodePartialSum(iComponent,iX) = CompSum
-      END DO
 
       Beta = V(:,iX)
       IF ( Enabled(iProc_IMD,iX) ) THEN
@@ -907,12 +913,7 @@ CONTAINS
         AcceptReady(iX) = .TRUE.
       END IF
 
-      Y_Cur(1) = Ye(iX)
-      Y_Cur(2) = Ym(iX)
-      Y_Old(1) = Ye_old(iX)
-      Y_Old(2) = Ym_old(iX)
-
-      ! Team-parallel CheckAcceptance_TwoMoment_OrderV (sec:acceptanceexact).
+      ! CheckAcceptance_TwoMoment_OrderV (sec:acceptanceexact).
       ResidualAccepted       = .FALSE.
       RadiationTest(:,:,iX)  = 0
       ConservationTest(:,iX) = 0
@@ -924,7 +925,6 @@ CONTAINS
       G_Res(:,iX)            = Zero
       G_Scale(:,iX)          = Zero
       nFamilies              = nSpecies / 2
-      nMoments               = nFamilies + 4
       Error                  = 0
       IF ( nE_G < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 &
            .OR. Rtol <= Zero .OR. SourceTolerance <= Zero &
@@ -944,26 +944,11 @@ CONTAINS
         G_Res(3,iX)   = Zero
         G_Res(4:7,iX) = G_In(3:6)
 
-        DO iRow = 1, nFamilies
-          RowIndex(iRow) = iRow
-        END DO
-        RowIndex(nFamilies+1) = 4
-        RowIndex(nFamilies+2) = 5
-        RowIndex(nFamilies+3) = 6
-        RowIndex(nFamilies+4) = 7
-
         DO iS = 1, nSpecies
           iFirst  = ( iS - 1 ) * nE_G + 1
           iLast   = iS * nE_G
           MaxDnu  = Zero
           MaxRes1 = Zero; MaxRes2 = Zero; MaxRes3 = Zero; MaxRes4 = Zero
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iES, SqrtW, Term ) &
-          !$OMP REDUCTION( MAX: MaxDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4 )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iES, SqrtW, Term ) &
-          !$ACC REDUCTION( MAX: MaxDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4 )
-#endif
           DO iES = iFirst, iLast
             SqrtW   = SQRT( W2_Node(iES,iX) )
             Term    = ABS( SqrtW * Dnu(iES,iX) )
@@ -980,13 +965,6 @@ CONTAINS
 
           SumSqDnu  = Zero
           SumSqRes1 = Zero; SumSqRes2 = Zero; SumSqRes3 = Zero; SumSqRes4 = Zero
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO PRIVATE( iES, SqrtW, Term ) &
-          !$OMP REDUCTION( +: SumSqDnu, SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4 )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR PRIVATE( iES, SqrtW, Term ) &
-          !$ACC REDUCTION( +: SumSqDnu, SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4 )
-#endif
           DO iES = iFirst, iLast
             SqrtW = SQRT( W2_Node(iES,iX) )
             IF ( MaxDnu > Zero ) THEN
@@ -1011,7 +989,7 @@ CONTAINS
             END IF
           END DO
 
-          DnuNorm            = MaxDnu * SQRT( SumSqDnu )
+          DnuNorm             = MaxDnu * SQRT( SumSqDnu )
           SpeciesScale(iS,iX) = MAX( DnuNorm, InitialNormScaleFraction * InitRadNorm(iS,iX) )
           RadResNorm(1,iS,iX) = MaxRes1 * SQRT( SumSqRes1 )
           RadResNorm(2,iS,iX) = MaxRes2 * SQRT( SumSqRes2 )
@@ -1027,8 +1005,8 @@ CONTAINS
       END IF
 
       IF ( Error == 0 ) THEN
-        DO iRow = 1, nMoments
-          iField = RowIndex(iRow)
+        DO iField = 1, 7
+          IF ( iField <= 3 .AND. iField > nFamilies ) CYCLE
           CALL CheckConservation( H_Res(iField,iX), H_Scale(iField,iX), ConservationTest(iField,iX), Error )
           IF ( Error /= 0 ) EXIT
         END DO
@@ -1037,14 +1015,17 @@ CONTAINS
       IF ( Error == 0 ) THEN
         G_Scale(:,iX) = G_Inv
         DO iRow = 1, MIN( 2, nFamilies )
-          G_Scale(iRow,iX) = ABS( Y_Cur(iRow) ) + ABS( Y_Cur(iRow) + G_Res(iRow,iX) ) &
-                           + ABS( Y_Old(iRow) )
+          IF ( iRow == 1 ) THEN
+            Y_Cur_Row = Ye(iX)
+            Y_Old_Row = Ye_old(iX)
+          ELSE
+            Y_Cur_Row = Ym(iX)
+            Y_Old_Row = Ym_old(iX)
+          END IF
+          G_Scale(iRow,iX) = ABS( Y_Cur_Row ) + ABS( Y_Cur_Row + G_Res(iRow,iX) ) &
+                           + ABS( Y_Old_Row )
         END DO
-        MomentumScale = MAXVAL( G_Scale(5:7,iX) )
-        IF ( MomentumScale > Zero ) THEN
-          CALL VectorNorm2_Kernel( 3, G_Scale(5:7,iX) / MomentumScale, 1, VecNormTmp )
-          MomentumScale = MomentumScale * VecNormTmp
-        END IF
+        MomentumScale   = ComputeFluxNorm_Scalar( G_Scale(5:7,iX) )
         G_Scale(5:7,iX) = MomentumScale
         DO iRow = 1, 7
           IF ( iRow == 3 ) CYCLE
