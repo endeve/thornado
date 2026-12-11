@@ -721,9 +721,9 @@ CONTAINS
     INTEGER  :: iX, iES, iComponent, iFP, iFP0, nES, Error, EvalReason
     INTEGER  :: iGroup, iLocal, iS, iFamily, iFlavor, iChiral, iE1, iE2, nBreakpoints, Piece
     INTEGER  :: iS1, iS2, iES_1, iES_2, iOff1
-    INTEGER  :: FamilyCount(nTotalFamilies), SingleBreakpointNode(3), SingleFamilyNode(1)
+    INTEGER  :: FamilyCount(nTotalFamilies), FamCnt1, FamCnt2, FamCnt3, SN1, SN2, SN3
     INTEGER  :: nBreak_e, nBreak_m, iBreak_e, iBreak_m, Step_e, Step_m, nBreakAll, nBreakFin, iE_Lo, iE_Hi, iMid, ProbeStage
-    LOGICAL  :: HasFlav, FoundRoot, FlavorOverflow, SingleBreakCap(3), HasBreak_e, HasBreak_m, PickElec, UseMatResp
+    LOGICAL  :: HasFlav, FoundRoot, FlavorOverflow, SC1, SC2, SC3, HasBreak_e, HasBreak_m, PickElec, UseMatResp
     LOGICAL  :: ProbeRightLimit, WriteToRef, SkipDnuCur, GroupTarget, InSterbenz_2, UseSterbenz, FactorProd, AnyNonZero
     REAL(DP) :: Beta(3), FamilyChargeChange(3), ConservedMoment(3), DensChg, DensAfter, Mom1, Mom2, Mom3
     REAL(DP) :: ConservedCorrection(4), MuonDestrStep(2), MuonCap, MuonDeg, TanhDeg, MuonChange
@@ -737,7 +737,8 @@ CONTAINS
     REAL(DP) :: E_Lo, I_Flav_Lo, I_Flav_Hi, Dir_E, BreakpointExchange, dI_Flav_Lin, dI_Flav_Quad, Q_Hi, E_End
     REAL(DP) :: E_Break_e, E_Break_m, Q_Mid, E_Try, I_Flav_Try, S_Mu_Try, Q_Try, E_Last, RayStep
     REAL(DP) :: Dnu_Raw_Lo, Dnu_Raw_Hi, RootFrac, E_Hi, dE_Seg, Poly_C0, Poly_C1, Poly_C2, E_Root, Dnu_New
-    REAL(DP) :: SingleBreak(3), SingleVal(3), SingleSlope(4), SingleActiveSlope(1), SingleDeparture
+    REAL(DP) :: SingleDeparture, SB1, SB2, SB3, SV1, SV2, SV3, SSl1, SSl2, SSl3, SSl4
+    REAL(DP) :: SB_Ref, SV_Ref, SSl_Piece, SChargeParam, SActiveSl
     REAL(DP) :: Val, ChargeSign, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_A, dDnu_Eq_B
     REAL(DP) :: Gain, Loss, dS_e, dS_m, RowSum, RowCorr, SourceCorrection(3), ProdCoeff, AbsCurr
     REAL(DP) :: Dnu_Raw_Node, LocalDeparture, Dnu_Raw, LocalSum, dDnu_Eq_1
@@ -847,13 +848,13 @@ CONTAINS
       nGroupFlavorActive = 0
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iLocal, iE1, iES, iS, iFamily, iMuonPoint, nFamNodes, FamilyCount, &
+      !$OMP PRIVATE( iLocal, iE1, iES, iS, iFamily, iMuonPoint, nFamNodes, FamCnt1, FamCnt2, FamCnt3, &
       !$OMP          S_Family, SourceCorrection, GroupTarget, Val, SFam1, SFam2, SFam3 ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, DnuMax ) &
       !$OMP REDUCTION( +: nGroupFlavorActive )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iLocal, iE1, iES, iS, iFamily, iMuonPoint, nFamNodes, FamilyCount, &
+      !$ACC PRIVATE( iLocal, iE1, iES, iS, iFamily, iMuonPoint, nFamNodes, FamCnt1, FamCnt2, FamCnt3, &
       !$ACC          S_Family, SourceCorrection, GroupTarget, Val, SFam1, SFam2, SFam3 ) &
       !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, DnuMax ) &
       !$ACC REDUCTION( +: nGroupFlavorActive )
@@ -864,12 +865,22 @@ CONTAINS
         IF ( PointStatus(iX) /= 1 .OR. LepErr(iX) /= 0 ) CYCLE
         IF ( iGroup > nGroups(iX) ) CYCLE
 
-        FamilyCount = 0
+        FamCnt1 = 0
+        FamCnt2 = 0
+        FamCnt3 = 0
         DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
           iS      = GroupSpecies(iLocal, iGroup, iX)
           iFamily = ( iS + 1 ) / 2
-          nFamNodes = FamilyCount(iFamily)
-          FamilyCount(iFamily) = nFamNodes + nE_G
+          IF ( iFamily == 1 ) THEN
+            nFamNodes = FamCnt1
+            FamCnt1   = nFamNodes + nE_G
+          ELSE IF ( iFamily == 2 ) THEN
+            nFamNodes = FamCnt2
+            FamCnt2   = nFamNodes + nE_G
+          ELSE
+            nFamNodes = FamCnt3
+            FamCnt3   = nFamNodes + nE_G
+          END IF
           DO iE1 = 1, nE_G
             iES = ( iS - 1 ) * nE_G + iE1
             FamilyNode(nFamNodes + iE1, iFamily, iX) = iES
@@ -879,10 +890,12 @@ CONTAINS
             IF ( Dnu_Map(iES,iX) == Zero )   dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
           END DO
         END DO
-        LepFamilyCount(:,iX) = FamilyCount
+        LepFamilyCount(1,iX) = FamCnt1
+        LepFamilyCount(2,iX) = FamCnt2
+        LepFamilyCount(3,iX) = FamCnt3
 
-        IF ( ( LepMuonWeights(2,iX) > Zero .OR. LepMuonWeights(3,iX) > Zero ) .AND. FamilyCount(2) > 0 ) THEN
-          IF ( FamilyCount(2) /= 2 * nE_G ) THEN
+        IF ( ( LepMuonWeights(2,iX) > Zero .OR. LepMuonWeights(3,iX) > Zero ) .AND. FamCnt2 > 0 ) THEN
+          IF ( FamCnt2 /= 2 * nE_G ) THEN
             LepErr(iX)    = 2
             LepReason(iX) = iReason_LeptonInvert
             CYCLE
@@ -2790,20 +2803,24 @@ CONTAINS
     ! --- GPU Kernel L5: Flat per-point reaction-free EmAb, momentum balance, G_FP/F_FP/dU_Try ---
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iS, iFamily, iES, iFP, iFP0, iComponent, Piece, Error, EvalReason, nNonZero, AnyNonZero, &
-    !$OMP          SingleBreakpointNode, SingleFamilyNode, SingleBreakCap, &
-    !$OMP          SingleBreak, SingleVal, SingleSlope, SingleActiveSlope, SingleDeparture, &
+    !$OMP PRIVATE( iS, iFamily, iES, iFP, iFP0, iComponent, Piece, RefBreak, Error, EvalReason, nNonZero, AnyNonZero, &
+    !$OMP          SN1, SN2, SN3, NodeA, SC1, SC2, SC3, CapA, &
+    !$OMP          SB1, SB2, SB3, SV1, SV2, SV3, SSl1, SSl2, SSl3, SSl4, SB_Ref, SV_Ref, SSl_Piece, &
+    !$OMP          SChargeParam, SActiveSl, SingleDeparture, &
+    !$OMP          DnuDirLocal, ValA, LossSlope, MinAbs, ChargeRef, DnuChange, DnuBefore, DnuAfter, DnuDeparture, &
     !$OMP          MuonDestrStep, FamilyChargeChange, Beta, S_Family, Defect, GroupResNorm, DnuFraction, &
-    !$OMP          ChargeParameter, InvSlope, Dnu_New, ConservedMoment, ConservedCorrection, &
+    !$OMP          InvSlope, Dnu_New, ConservedMoment, ConservedCorrection, &
     !$OMP          DensChg, DensAfter, Mom1, Mom2, Mom3 ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iS, iFamily, iES, iFP, iFP0, iComponent, Piece, Error, EvalReason, nNonZero, AnyNonZero, &
-    !$ACC          SingleBreakpointNode, SingleFamilyNode, SingleBreakCap, &
-    !$ACC          SingleBreak, SingleVal, SingleSlope, SingleActiveSlope, SingleDeparture, &
+    !$ACC PRIVATE( iS, iFamily, iES, iFP, iFP0, iComponent, Piece, RefBreak, Error, EvalReason, nNonZero, AnyNonZero, &
+    !$ACC          SN1, SN2, SN3, NodeA, SC1, SC2, SC3, CapA, &
+    !$ACC          SB1, SB2, SB3, SV1, SV2, SV3, SSl1, SSl2, SSl3, SSl4, SB_Ref, SV_Ref, SSl_Piece, &
+    !$ACC          SChargeParam, SActiveSl, SingleDeparture, &
+    !$ACC          DnuDirLocal, ValA, LossSlope, MinAbs, ChargeRef, DnuChange, DnuBefore, DnuAfter, DnuDeparture, &
     !$ACC          MuonDestrStep, FamilyChargeChange, Beta, S_Family, Defect, GroupResNorm, DnuFraction, &
-    !$ACC          ChargeParameter, InvSlope, Dnu_New, ConservedMoment, ConservedCorrection, &
+    !$ACC          InvSlope, Dnu_New, ConservedMoment, ConservedCorrection, &
     !$ACC          DensChg, DensAfter, Mom1, Mom2, Mom3 ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax )
 #endif
@@ -2850,21 +2867,203 @@ CONTAINS
             NodeDir(iES,iX)    = ChargeSign_ES(iES) &
               * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
 
-            SingleFamilyNode(1) = iES
-            CALL BuildLeptonChargePath &
-              ( iX, 1, SingleFamilyNode, dt, DnuMax, .FALSE., One, Zero, Zero, SingleActiveSlope, &
-                SingleBreak, SingleVal, SingleSlope, SingleBreakpointNode, SingleBreakCap, Error )
-            IF ( Error /= 0 ) THEN
+            ! Direct scalar 3-breakpoint path & inversion for a single uncoupled node iES
+            ! (algebraically identical to BuildLeptonChargePath(nFamilyNodes=1) + InvertLeptonChargePath).
+            IF ( .NOT. ( dt >= Zero .AND. DnuMax > Zero .AND. DnuMax <= One ) &
+                 .OR. ABS( ChargeSign_ES(iES) ) /= One .OR. W2_Node(iES,iX) <= Zero &
+                 .OR. dN_dDnu(iES,iX) <= Zero .OR. NodeWeight(iES,iX) < Zero &
+                 .OR. Dnu_Map(iES,iX) < Zero .OR. Chi(iES,iX) < Zero ) THEN
+              Error      = 1
               EvalReason = iReason_LeptonInvert
               EXIT
             END IF
-            CALL InvertLeptonChargePath( 3, SingleBreak, SingleVal, SingleSlope, Zero, .TRUE., &
-                                         ChargeParameter(1), InvSlope, Piece, Error )
-            IF ( Error /= 0 ) THEN
+
+            IF ( NodeWeight(iES,iX) == Zero ) THEN
+              DnuDirLocal = Zero
+              SB1 = Zero
+              SN1 = 0
+              SC1 = .FALSE.
+              SB2 = Zero
+              SN2 = 0
+              SC2 = .FALSE.
+            ELSE
+              DnuDirLocal = ChargeSign_ES(iES) * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) &
+                            / dN_dDnu(iES,iX)
+              IF ( .NOT. IsFiniteDP( DnuDirLocal ) .OR. DnuDirLocal == Zero ) THEN
+                Error      = 3
+                EvalReason = iReason_LeptonInvert
+                EXIT
+              END IF
+              SB1 = -Dnu_Map(iES,iX) / DnuDirLocal
+              SB2 = ( DnuMax - Dnu_Map(iES,iX) ) / DnuDirLocal
+              SN1 = 1
+              SC1 = .FALSE.
+              SN2 = 1
+              SC2 = .TRUE.
+              IF ( .NOT. IsFiniteDP( SB1 ) .OR. .NOT. IsFiniteDP( SB2 ) ) THEN
+                Error      = 3
+                EvalReason = iReason_LeptonInvert
+                EXIT
+              END IF
+            END IF
+            SB3 = Zero
+            SN3 = 0
+            SC3 = .FALSE.
+
+            ! 3-element sorting network for (SB1,SN1,SC1), (SB2,SN2,SC2), (SB3,SN3,SC3).
+            IF ( SB1 > SB2 .OR. ( SB1 == SB2 .AND. ( SN1 > SN2 .OR. ( SN1 == SN2 .AND. SC1 .AND. .NOT. SC2 ) ) ) ) THEN
+              ValA  = SB1
+              SB1   = SB2
+              SB2   = ValA
+              NodeA = SN1
+              SN1   = SN2
+              SN2   = NodeA
+              CapA  = SC1
+              SC1   = SC2
+              SC2   = CapA
+            END IF
+            IF ( SB2 > SB3 .OR. ( SB2 == SB3 .AND. ( SN2 > SN3 .OR. ( SN2 == SN3 .AND. SC2 .AND. .NOT. SC3 ) ) ) ) THEN
+              ValA  = SB2
+              SB2   = SB3
+              SB3   = ValA
+              NodeA = SN2
+              SN2   = SN3
+              SN3   = NodeA
+              CapA  = SC2
+              SC2   = SC3
+              SC3   = CapA
+            END IF
+            IF ( SB1 > SB2 .OR. ( SB1 == SB2 .AND. ( SN1 > SN2 .OR. ( SN1 == SN2 .AND. SC1 .AND. .NOT. SC2 ) ) ) ) THEN
+              ValA  = SB1
+              SB1   = SB2
+              SB2   = ValA
+              NodeA = SN1
+              SN1   = SN2
+              SN2   = NodeA
+              CapA  = SC1
+              SC1   = SC2
+              SC2   = CapA
+            END IF
+
+            SActiveSl = MERGE( NodeWeight(iES,iX), Zero, ChargeSign_ES(iES) < Zero )
+            SSl1      = SActiveSl
+            LossSlope = dt * Chi(iES,iX) * ( NodeWeight(iES,iX) / dN_dDnu(iES,iX) )
+            IF ( SN1 /= 0 ) THEN
+              IF ( SC1 ) THEN
+                SActiveSl = NodeWeight(iES,iX) + MERGE( LossSlope, Zero, ChargeSign_ES(iES) < Zero )
+              ELSE
+                SActiveSl = MERGE( NodeWeight(iES,iX) + LossSlope, Zero, ChargeSign_ES(iES) > Zero )
+              END IF
+            END IF
+            SSl2 = SActiveSl
+            IF ( SN2 /= 0 ) THEN
+              IF ( SC2 ) THEN
+                SActiveSl = NodeWeight(iES,iX) + MERGE( LossSlope, Zero, ChargeSign_ES(iES) < Zero )
+              ELSE
+                SActiveSl = MERGE( NodeWeight(iES,iX) + LossSlope, Zero, ChargeSign_ES(iES) > Zero )
+              END IF
+            END IF
+            SSl3 = SActiveSl
+            IF ( SN3 /= 0 ) THEN
+              IF ( SC3 ) THEN
+                SActiveSl = NodeWeight(iES,iX) + MERGE( LossSlope, Zero, ChargeSign_ES(iES) < Zero )
+              ELSE
+                SActiveSl = MERGE( NodeWeight(iES,iX) + LossSlope, Zero, ChargeSign_ES(iES) > Zero )
+              END IF
+            END IF
+            SSl4 = SActiveSl
+
+            RefBreak = 1
+            MinAbs   = ABS( SB1 )
+            SB_Ref   = SB1
+            IF ( ABS( SB2 ) < MinAbs ) THEN
+              MinAbs   = ABS( SB2 )
+              RefBreak = 2
+              SB_Ref   = SB2
+            END IF
+            IF ( ABS( SB3 ) < MinAbs ) THEN
+              RefBreak = 3
+              SB_Ref   = SB3
+            END IF
+
+            DnuChange    = MAX( -Dnu_Map(iES,iX), DnuDirLocal * SB_Ref )
+            DnuBefore    = Dnu_Map(iES,iX) + DnuChange
+            DnuAfter     = MIN( DnuMax, DnuBefore )
+            DnuDeparture = DnuAfter - Dnu_0_Node(iES,iX)
+            IF ( DnuBefore > Zero .AND. DnuBefore < DnuMax ) DnuDeparture = dDnu_Eq_Map(iES,iX) + DnuChange
+            ChargeRef = ChargeSign_ES(iES) * W2_Node(iES,iX) &
+                        * ( dNF_Map(1,iES,iX) + dN_dDnu(iES,iX) * DnuChange + dt * Chi(iES,iX) * DnuDeparture )
+
+            IF ( RefBreak == 1 ) THEN
+              SV1 = ChargeRef
+              SV2 = SV1 + SSl2 * ( SB2 - SB1 )
+              SV3 = SV2 + SSl3 * ( SB3 - SB2 )
+            ELSE IF ( RefBreak == 2 ) THEN
+              SV2 = ChargeRef
+              SV3 = SV2 + SSl3 * ( SB3 - SB2 )
+              SV1 = SV2 - SSl2 * ( SB2 - SB1 )
+            ELSE
+              SV3 = ChargeRef
+              SV2 = SV3 - SSl3 * ( SB3 - SB2 )
+              SV1 = SV2 - SSl2 * ( SB2 - SB1 )
+            END IF
+
+            IF ( .NOT. IsFiniteDP( SV1 ) .OR. .NOT. IsFiniteDP( SV2 ) .OR. .NOT. IsFiniteDP( SV3 ) &
+                 .OR. .NOT. IsFiniteDP( SSl1 ) .OR. SSl1 < Zero &
+                 .OR. .NOT. IsFiniteDP( SSl2 ) .OR. SSl2 < Zero &
+                 .OR. .NOT. IsFiniteDP( SSl3 ) .OR. SSl3 < Zero &
+                 .OR. .NOT. IsFiniteDP( SSl4 ) .OR. SSl4 < Zero ) THEN
+              Error      = 3
               EvalReason = iReason_LeptonInvert
               EXIT
             END IF
-            dDnu_Corr(iES,iX) = NodeDir(iES,iX) * ChargeParameter(1)
+
+            IF ( SV3 <= Zero ) THEN
+              Piece     = 3
+              SSl_Piece = SSl4
+            ELSE IF ( SV2 <= Zero ) THEN
+              Piece     = 2
+              SSl_Piece = SSl3
+            ELSE IF ( SV1 <= Zero ) THEN
+              Piece     = 1
+              SSl_Piece = SSl2
+            ELSE
+              Piece     = 0
+              SSl_Piece = SSl1
+            END IF
+            RefBreak = MAX( 1, Piece )
+            IF ( Piece == 1 .AND. ABS( SB2 ) < ABS( SB1 ) ) RefBreak = 2
+            IF ( Piece == 2 .AND. ABS( SB3 ) < ABS( SB2 ) ) RefBreak = 3
+            IF ( RefBreak == 1 ) THEN
+              SB_Ref = SB1
+              SV_Ref = SV1
+            ELSE IF ( RefBreak == 2 ) THEN
+              SB_Ref = SB2
+              SV_Ref = SV2
+            ELSE
+              SB_Ref = SB3
+              SV_Ref = SV3
+            END IF
+
+            InvSlope = Zero
+            IF ( SSl_Piece == Zero ) THEN
+              IF ( SV_Ref /= Zero ) THEN
+                Error      = 2
+                EvalReason = iReason_LeptonInvert
+                EXIT
+              END IF
+              SChargeParam = SB_Ref
+            ELSE
+              InvSlope     = One / SSl_Piece
+              SChargeParam = SB_Ref + ( Zero - SV_Ref ) * InvSlope
+            END IF
+            IF ( .NOT. IsFiniteDP( SChargeParam ) .OR. .NOT. IsFiniteDP( InvSlope ) ) THEN
+              Error      = 3
+              EvalReason = iReason_LeptonInvert
+              EXIT
+            END IF
+
+            dDnu_Corr(iES,iX) = NodeDir(iES,iX) * SChargeParam
             Dnu_New           = Dnu_Map(iES,iX) + dDnu_Corr(iES,iX)
             IF ( Dnu_New < Zero ) THEN
               dDnu_Corr(iES,iX) = -Dnu_Map(iES,iX)
@@ -3164,213 +3363,6 @@ CONTAINS
     IF ( .NOT. ( RootFraction >= Zero .AND. RootFraction <= One ) ) RETURN
     Error = 0
   END SUBROUTINE SolveMonotoneChargeQuadratic
-
-
-  SUBROUTINE BuildLeptonChargePath &
-    ( iX, nFamilyNodes, FamilyNodes, TimeStep, DnuMax, &
-      UseMaterialResponse, ChargeWeightIn, MatterWeightIn, MaterialChange, ActiveSlope, &
-      Breakpoint, ChargeValue, ChargeSlope_Out, BreakpointNode, BreakpointAtCap, Error )
-    ! Build sorted piecewise-affine lepton-charge constraint Q(lambda) for one family
-    ! indexed by FamilyNodes(1:nFamilyNodes) using direct module-array indexing (zero
-    ! stride-4 temporaries, zero local stack arrays, inlined heapsort).
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    INTEGER,  INTENT(in)    :: iX, nFamilyNodes, FamilyNodes(nFamilyNodes)
-    REAL(DP), INTENT(in)    :: TimeStep, DnuMax
-    LOGICAL,  INTENT(in)    :: UseMaterialResponse
-    REAL(DP), INTENT(in)    :: ChargeWeightIn, MatterWeightIn, MaterialChange
-    REAL(DP), INTENT(inout) :: ActiveSlope(nFamilyNodes)
-    REAL(DP), INTENT(out)   :: Breakpoint(2*nFamilyNodes+1), ChargeValue(2*nFamilyNodes+1), ChargeSlope_Out(2*nFamilyNodes+2)
-    INTEGER,  INTENT(out)   :: BreakpointNode(2*nFamilyNodes+1)
-    LOGICAL,  INTENT(out)   :: BreakpointAtCap(2*nFamilyNodes+1)
-    INTEGER,  INTENT(out)   :: Error
-
-    INTEGER  :: nBreakpoints, iLocal, iES, iBreak, RefBreak
-    INTEGER  :: iStart, iEnd, Parent, Child, SwapNode, PNode
-    REAL(DP) :: DnuDirLocal, DnuBefore, DnuAfter, DnuChange, DnuDeparture
-    REAL(DP) :: ChargeTerm, LossSlope, MinAbs, ChargeWeight, MatterWeight, SlopeSum, NewSlope
-    REAL(DP) :: SwapVal, PVal
-    LOGICAL  :: SwapCap, PCap
-
-    Error        = 1
-    nBreakpoints = 2 * nFamilyNodes + 1
-    IF ( nFamilyNodes < 1 .OR. .NOT. ( TimeStep >= Zero .AND. DnuMax > Zero .AND. DnuMax <= One ) ) RETURN
-    DO iLocal = 1, nFamilyNodes
-      iES = FamilyNodes(iLocal)
-      IF ( ABS( ChargeSign_ES(iES) ) /= One .OR. W2_Node(iES,iX) <= Zero &
-           .OR. dN_dDnu(iES,iX) <= Zero ) RETURN
-      IF ( NodeWeight(iES,iX) < Zero .OR. Dnu_Map(iES,iX) < Zero &
-           .OR. Chi(iES,iX) < Zero ) RETURN
-    END DO
-
-    ChargeWeight = One
-    MatterWeight = Zero
-    IF ( UseMaterialResponse ) THEN
-      IF ( ChargeWeightIn < Zero .OR. ChargeWeightIn > One &
-           .OR. MatterWeightIn < Zero .OR. MatterWeightIn > One ) RETURN
-      ChargeWeight = ChargeWeightIn
-      MatterWeight = MatterWeightIn
-    END IF
-
-    Error = 3
-    DO iLocal = 1, nFamilyNodes
-      iES = FamilyNodes(iLocal)
-      IF ( NodeWeight(iES,iX) == Zero ) THEN
-        Breakpoint(2*iLocal-1:2*iLocal)      = Zero
-        BreakpointNode(2*iLocal-1:2*iLocal)  = 0
-        BreakpointAtCap(2*iLocal-1:2*iLocal) = .FALSE.
-        CYCLE
-      END IF
-      DnuDirLocal = ChargeSign_ES(iES) * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) &
-                    / dN_dDnu(iES,iX)
-      IF ( .NOT. IsFiniteDP( DnuDirLocal ) .OR. DnuDirLocal == Zero ) RETURN
-      Breakpoint(2*iLocal-1)              = -Dnu_Map(iES,iX) / DnuDirLocal
-      Breakpoint(2*iLocal)                = ( DnuMax - Dnu_Map(iES,iX) ) / DnuDirLocal
-      BreakpointNode(2*iLocal-1:2*iLocal) = iLocal
-      BreakpointAtCap(2*iLocal-1)         = .FALSE.
-      BreakpointAtCap(2*iLocal)           = .TRUE.
-    END DO
-    Breakpoint(nBreakpoints)      = Zero
-    BreakpointNode(nBreakpoints)  = 0
-    BreakpointAtCap(nBreakpoints) = .FALSE.
-    DO iBreak = 1, nBreakpoints
-      IF ( .NOT. IsFiniteDP( Breakpoint(iBreak) ) ) RETURN
-    END DO
-
-    ! In-place device-safe heapsort of Breakpoint(1:nBreakpoints) with parallel tags.
-    DO iStart = nBreakpoints / 2, 1, -1
-      Parent = iStart
-      PVal   = Breakpoint(Parent)
-      PNode  = BreakpointNode(Parent)
-      PCap   = BreakpointAtCap(Parent)
-      DO WHILE ( 2 * Parent <= nBreakpoints )
-        Child = 2 * Parent
-        IF ( Child < nBreakpoints ) THEN
-          IF ( Breakpoint(Child) < Breakpoint(Child+1) ) Child = Child + 1
-        END IF
-        IF ( PVal >= Breakpoint(Child) ) EXIT
-        Breakpoint(Parent)      = Breakpoint(Child)
-        BreakpointNode(Parent)  = BreakpointNode(Child)
-        BreakpointAtCap(Parent) = BreakpointAtCap(Child)
-        Parent = Child
-      END DO
-      Breakpoint(Parent)      = PVal
-      BreakpointNode(Parent)  = PNode
-      BreakpointAtCap(Parent) = PCap
-    END DO
-
-    DO iEnd = nBreakpoints, 2, -1
-      SwapVal                 = Breakpoint(1)
-      SwapNode                = BreakpointNode(1)
-      SwapCap                 = BreakpointAtCap(1)
-      Breakpoint(1)           = Breakpoint(iEnd)
-      BreakpointNode(1)       = BreakpointNode(iEnd)
-      BreakpointAtCap(1)      = BreakpointAtCap(iEnd)
-      Breakpoint(iEnd)        = SwapVal
-      BreakpointNode(iEnd)    = SwapNode
-      BreakpointAtCap(iEnd)   = SwapCap
-      Parent = 1
-      PVal   = Breakpoint(1)
-      PNode  = BreakpointNode(1)
-      PCap   = BreakpointAtCap(1)
-      DO WHILE ( 2 * Parent <= iEnd - 1 )
-        Child = 2 * Parent
-        IF ( Child < iEnd - 1 ) THEN
-          IF ( Breakpoint(Child) < Breakpoint(Child+1) ) Child = Child + 1
-        END IF
-        IF ( PVal >= Breakpoint(Child) ) EXIT
-        Breakpoint(Parent)      = Breakpoint(Child)
-        BreakpointNode(Parent)  = BreakpointNode(Child)
-        BreakpointAtCap(Parent) = BreakpointAtCap(Child)
-        Parent = Child
-      END DO
-      Breakpoint(Parent)      = PVal
-      BreakpointNode(Parent)  = PNode
-      BreakpointAtCap(Parent) = PCap
-    END DO
-
-    SlopeSum = Zero
-    DO iLocal = 1, nFamilyNodes
-      iES = FamilyNodes(iLocal)
-      IF ( ChargeSign_ES(iES) < Zero ) THEN
-        ActiveSlope(iLocal) = NodeWeight(iES,iX)
-        SlopeSum            = SlopeSum + NodeWeight(iES,iX)
-      ELSE
-        ActiveSlope(iLocal) = Zero
-      END IF
-    END DO
-    ChargeSlope_Out(1) = SlopeSum
-    DO iBreak = 1, nBreakpoints
-      iLocal = BreakpointNode(iBreak)
-      IF ( iLocal == 0 ) THEN
-        ChargeSlope_Out(iBreak+1) = SlopeSum
-        CYCLE
-      END IF
-      iES       = FamilyNodes(iLocal)
-      LossSlope = TimeStep * Chi(iES,iX) * ( NodeWeight(iES,iX) / dN_dDnu(iES,iX) )
-      IF ( UseMaterialResponse ) LossSlope = ChargeWeight * LossSlope
-      IF ( BreakpointAtCap(iBreak) ) THEN
-        NewSlope = NodeWeight(iES,iX) + MERGE( LossSlope, Zero, ChargeSign_ES(iES) < Zero )
-      ELSE
-        NewSlope = MERGE( NodeWeight(iES,iX) + LossSlope, Zero, ChargeSign_ES(iES) > Zero )
-      END IF
-      SlopeSum              = SlopeSum + ( NewSlope - ActiveSlope(iLocal) )
-      ActiveSlope(iLocal)   = NewSlope
-      ChargeSlope_Out(iBreak+1) = SlopeSum
-    END DO
-
-    RefBreak = 1
-    MinAbs   = ABS( Breakpoint(1) )
-    DO iBreak = 2, nBreakpoints
-      IF ( ABS( Breakpoint(iBreak) ) < MinAbs ) THEN
-        MinAbs   = ABS( Breakpoint(iBreak) )
-        RefBreak = iBreak
-      END IF
-    END DO
-
-    ChargeValue(RefBreak) = Zero
-    DO iLocal = 1, nFamilyNodes
-      iES = FamilyNodes(iLocal)
-      IF ( NodeWeight(iES,iX) == Zero ) THEN
-        DnuDirLocal = Zero
-      ELSE
-        DnuDirLocal = ChargeSign_ES(iES) * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) &
-                      / dN_dDnu(iES,iX)
-      END IF
-      DnuChange    = MAX( -Dnu_Map(iES,iX), DnuDirLocal * Breakpoint(RefBreak) )
-      DnuBefore    = Dnu_Map(iES,iX) + DnuChange
-      DnuAfter     = MIN( DnuMax, DnuBefore )
-      DnuDeparture = DnuAfter - Dnu_0_Node(iES,iX)
-      IF ( DnuBefore > Zero .AND. DnuBefore < DnuMax ) DnuDeparture = dDnu_Eq_Map(iES,iX) + DnuChange
-      IF ( UseMaterialResponse ) THEN
-        ChargeTerm = dNF_Map(1,iES,iX) + dN_dDnu(iES,iX) * DnuChange &
-                     + ChargeWeight * ( TimeStep * Chi(iES,iX) * DnuDeparture )
-      ELSE
-        ChargeTerm = dNF_Map(1,iES,iX) + dN_dDnu(iES,iX) * DnuChange &
-                     + TimeStep * Chi(iES,iX) * DnuDeparture
-      END IF
-      ChargeValue(RefBreak) = ChargeValue(RefBreak) + ChargeSign_ES(iES) * W2_Node(iES,iX) * ChargeTerm
-    END DO
-    IF ( UseMaterialResponse ) ChargeValue(RefBreak) = ChargeValue(RefBreak) - MatterWeight * MaterialChange
-
-    DO iBreak = RefBreak + 1, nBreakpoints
-      ChargeValue(iBreak) = ChargeValue(iBreak-1) + ChargeSlope_Out(iBreak) * ( Breakpoint(iBreak) - Breakpoint(iBreak-1) )
-    END DO
-    DO iBreak = RefBreak - 1, 1, -1
-      ChargeValue(iBreak) = ChargeValue(iBreak+1) - ChargeSlope_Out(iBreak+1) * ( Breakpoint(iBreak+1) - Breakpoint(iBreak) )
-    END DO
-
-    DO iBreak = 1, nBreakpoints
-      IF ( .NOT. IsFiniteDP( ChargeValue(iBreak) ) ) RETURN
-    END DO
-    DO iBreak = 1, nBreakpoints + 1
-      IF ( .NOT. IsFiniteDP( ChargeSlope_Out(iBreak) ) .OR. ChargeSlope_Out(iBreak) < Zero ) RETURN
-    END DO
-    Error = 0
-  END SUBROUTINE BuildLeptonChargePath
 
 
   SUBROUTINE InvertLeptonChargePath &
