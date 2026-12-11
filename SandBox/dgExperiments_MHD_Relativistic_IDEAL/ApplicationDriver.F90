@@ -57,9 +57,9 @@ PROGRAM ApplicationDriver
   USE GeometryFieldsModule, ONLY: &
     uGF
   USE MHD_BoundaryConditionsModule, ONLY: &
-    ApplyBoundaryConditions_MHD, &
-    oBC, &
-    iBC
+    InitializeBoundaryConditions_MHD, &
+    FillBoundaryConditions_MHD, &
+    ApplyBoundaryConditions_MHD
   USE MHD_DiscretizationModule_Relativistic, ONLY: &
     ComputeIncrement_MHD_DG_Explicit
   USE UnitsModule, ONLY: &
@@ -926,53 +926,7 @@ PROGRAM ApplicationDriver
 
   IF( RestartFileNumber .LT. 0 )THEN
 
-    DO iX3 = iX_B0(3), iX_E0(3)
-    DO iX2 = iX_B0(2), iX_E0(2)
-    DO iX1 = 1, swX(1)
-
-      DO iNX = 1, nDOFX
-
-        oBC(iNX,iX1,iX2,iX3,iCM_D ) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
-        iBC(iNX,iX1,iX2,iX3,iCM_D ) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S1) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
-        iBC(iNX,iX1,iX2,iX3,iCM_S1) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S2) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
-        iBC(iNX,iX1,iX2,iX3,iCM_S2) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S3) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
-        iBC(iNX,iX1,iX2,iX3,iCM_S3) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_E ) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
-        iBC(iNX,iX1,iX2,iX3,iCM_E ) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B1) = uGF(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
-        iBC(iNX,iX1,iX2,iX3,iCM_B1) = uGF(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B2) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
-        iBC(iNX,iX1,iX2,iX3,iCM_B2) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B3) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
-        iBC(iNX,iX1,iX2,iX3,iCM_B3) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
-
-      END DO
-
-    END DO
-    END DO
-    END DO
+    CALL FillBoundaryConditions_MHD( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
     CALL ApplyBoundaryConditions_MHD( t, iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
@@ -1002,53 +956,7 @@ PROGRAM ApplicationDriver
 
   IF( ApplyRandomPerturbations )THEN
 
-    DO iX3 = iX_B1(3), iX_E1(3)
-    DO iX2 = iX_B1(2), iX_E1(2)
-    DO iX1 = 1, swX(1)
-
-      DO iNX = 1, nDOFX
-
-        oBC(iNX,iX1,iX2,iX3,iCM_D ) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
-        iBC(iNX,iX1,iX2,iX3,iCM_D ) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S1) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
-        iBC(iNX,iX1,iX2,iX3,iCM_S1) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S2) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
-        iBC(iNX,iX1,iX2,iX3,iCM_S2) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S3) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
-        iBC(iNX,iX1,iX2,iX3,iCM_S3) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_E ) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
-        iBC(iNX,iX1,iX2,iX3,iCM_E ) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B1) = uGF(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
-        iBC(iNX,iX1,iX2,iX3,iCM_B1) = uGF(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B2) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
-        iBC(iNX,iX1,iX2,iX3,iCM_B2) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B3) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
-        iBC(iNX,iX1,iX2,iX3,iCM_B3) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
-
-      END DO
-
-    END DO
-    END DO
-    END DO
+    CALL FillBoundaryConditions_MHD( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
     CALL ApplyBoundaryConditions_MHD( t, iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
@@ -1140,53 +1048,7 @@ PROGRAM ApplicationDriver
       CALL ComputeFromConserved_MHD_Relativistic &
              ( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uPM, uAM, uDM, EvolveOnlyMagnetic )
 
-    DO iX3 = iX_B1(3), iX_E1(3)
-    DO iX2 = iX_B1(2), iX_E1(2)
-    DO iX1 = 1, swX(1)
-
-      DO iNX = 1, nDOFX
-
-        oBC(iNX,iX1,iX2,iX3,iCM_D ) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
-        iBC(iNX,iX1,iX2,iX3,iCM_D ) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S1) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
-        iBC(iNX,iX1,iX2,iX3,iCM_S1) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S2) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
-        iBC(iNX,iX1,iX2,iX3,iCM_S2) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S3) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
-        iBC(iNX,iX1,iX2,iX3,iCM_S3) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_E ) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
-        iBC(iNX,iX1,iX2,iX3,iCM_E ) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B1) = uGF(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
-        iBC(iNX,iX1,iX2,iX3,iCM_B1) = uGF(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B2) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
-        iBC(iNX,iX1,iX2,iX3,iCM_B2) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B3) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
-        iBC(iNX,iX1,iX2,iX3,iCM_B3) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
-
-      END DO
-
-    END DO
-    END DO
-    END DO
+      CALL FillBoundaryConditions_MHD( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
       CALL ApplyBoundaryConditions_MHD( t, iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
@@ -1222,53 +1084,7 @@ PROGRAM ApplicationDriver
   CALL ComputeFromConserved_MHD_Relativistic &
          ( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uPM, uAM, uDM, EvolveOnlyMagnetic )
 
-    DO iX3 = iX_B1(3), iX_E1(3)
-    DO iX2 = iX_B1(2), iX_E1(2)
-    DO iX1 = 1, swX(1)
-
-      DO iNX = 1, nDOFX
-
-        oBC(iNX,iX1,iX2,iX3,iCM_D ) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
-        iBC(iNX,iX1,iX2,iX3,iCM_D ) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S1) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
-        iBC(iNX,iX1,iX2,iX3,iCM_S1) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S2) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
-        iBC(iNX,iX1,iX2,iX3,iCM_S2) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_S3) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
-        iBC(iNX,iX1,iX2,iX3,iCM_S3) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_E ) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
-        iBC(iNX,iX1,iX2,iX3,iCM_E ) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B1) = uGF(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
-        iBC(iNX,iX1,iX2,iX3,iCM_B1) = uGF(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B2) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
-        iBC(iNX,iX1,iX2,iX3,iCM_B2) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
-
-        oBC(iNX,iX1,iX2,iX3,iCM_B3) = uCM(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
-        iBC(iNX,iX1,iX2,iX3,iCM_B3) = uCM(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
-
-      END DO
-
-    END DO
-    END DO
-    END DO
+  CALL FillBoundaryConditions_MHD( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
   CALL ApplyBoundaryConditions_MHD( t, iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 

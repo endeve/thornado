@@ -199,6 +199,7 @@ CONTAINS
                G(iNX,iX1,iX2,iX3,iGF_Beta_2  ), &
                G(iNX,iX1,iX2,iX3,iGF_Beta_3  ), &
                Caz )
+
       kz = Four * Pi / ( Half * Kilometer )
 
       DeltaX1 = X1 - 1.525d+01 * Kilometer

@@ -12,7 +12,11 @@ MODULE MHD_BoundaryConditionsModule
     bcX, &
     swX, &
     nDOFX, &
-    nNodesX
+    nNodesX, &
+    iX_B0, &
+    iX_B1, &
+    iX_E0, &
+    iX_E1
   USE ReferenceElementModuleX, ONLY: &
     NodeNumberTableX
   USE InputOutputUtilitiesModule, ONLY: &
@@ -116,6 +120,8 @@ MODULE MHD_BoundaryConditionsModule
   IMPLICIT NONE
   PRIVATE
 
+  PUBLIC :: InitializeBoundaryConditions_MHD
+  PUBLIC :: FillBoundaryConditions_MHD
   PUBLIC :: ApplyBoundaryConditions_MHD
   PUBLIC :: ApplyInnerBC_MHD
   PUBLIC :: ApplyOuterBC_MHD
@@ -164,6 +170,88 @@ CONTAINS
     ApplyOuterBC_MHD = .TRUE.
 
   END FUNCTION ApplyOuterBC_MHD
+
+
+  SUBROUTINE InitializeBoundaryConditions_MHD
+
+    ! --- Allocate and initialize special BC arrays. ---
+
+    ALLOCATE( iBC(1:nDOFX,1:swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCM) )
+    ALLOCATE( oBC(1:nDOFX,1:swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCM) )
+
+    iBC = Zero
+    oBC = Zero
+
+  END SUBROUTINE InitializeBoundaryConditions_MHD
+
+
+  SUBROUTINE FillBoundaryConditions_MHD &
+    ( iX_B0, iX_E0, iX_B1, iX_E1, G, U, D )
+
+    INTEGER,  INTENT(in)           :: &
+      iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
+    REAL(DP), INTENT(in)           :: &
+      G(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
+    REAL(DP), INTENT(in)           :: &
+      D(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
+    REAL(DP), INTENT(inout)        :: &
+      U(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
+
+    INTEGER :: iX1, iX2, iX3, iNX
+
+    IF ( ( bcX(1) .EQ. 453 ) .AND. ( bcX(2) .EQ. 1 ) .AND. ( bcX(3) .EQ. 1 ) ) THEN
+
+      DO iX3 = iX_B0(3), iX_E0(3)
+      DO iX2 = iX_B0(2), iX_E0(2)
+      DO iX1 = 1, swX(1)
+
+        DO iNX = 1, nDOFX
+
+          oBC(iNX,iX1,iX2,iX3,iCM_D ) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
+                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
+          iBC(iNX,iX1,iX2,iX3,iCM_D ) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
+                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
+
+          oBC(iNX,iX1,iX2,iX3,iCM_S1) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
+                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
+          iBC(iNX,iX1,iX2,iX3,iCM_S1) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
+                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
+
+          oBC(iNX,iX1,iX2,iX3,iCM_S2) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
+                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
+          iBC(iNX,iX1,iX2,iX3,iCM_S2) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
+                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
+
+          oBC(iNX,iX1,iX2,iX3,iCM_S3) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
+                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
+          iBC(iNX,iX1,iX2,iX3,iCM_S3) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
+                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
+
+          oBC(iNX,iX1,iX2,iX3,iCM_E ) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
+                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
+          iBC(iNX,iX1,iX2,iX3,iCM_E ) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
+                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
+
+          oBC(iNX,iX1,iX2,iX3,iCM_B1) = G(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
+                                        * U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
+          iBC(iNX,iX1,iX2,iX3,iCM_B1) = G(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
+                                        * U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
+
+          oBC(iNX,iX1,iX2,iX3,iCM_B2) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
+          iBC(iNX,iX1,iX2,iX3,iCM_B2) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
+
+          oBC(iNX,iX1,iX2,iX3,iCM_B3) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
+          iBC(iNX,iX1,iX2,iX3,iCM_B3) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
+
+        END DO
+
+      END DO
+      END DO
+      END DO
+
+    END IF
+
+  END SUBROUTINE FillBoundaryConditions_MHD
 
 
   SUBROUTINE ApplyBoundaryConditions_MHD &
@@ -1901,6 +1989,15 @@ CONTAINS
     END SELECT
 
   END SUBROUTINE ApplyBC_MHD_X3
+
+
+  SUBROUTINE FinalizeBoundaryConditions_MHD
+
+    ! --- Allocate and initialize special BC arrays. ---
+
+    DEALLOCATE( iBC, oBC )
+
+  END SUBROUTINE FinalizeBoundaryConditions_MHD
 
 
 END MODULE MHD_BoundaryConditionsModule

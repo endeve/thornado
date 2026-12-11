@@ -120,7 +120,8 @@ MODULE InitializationModule
     Locate, &
     Interpolate1D_Linear
   USE MHD_BoundaryConditionsModule, ONLY: &
-    iBC, oBC
+    InitializeBoundaryConditions_MHD, &
+    FillBoundaryConditions_MHD
 
   USE HDF5
 
@@ -1998,11 +1999,7 @@ CONTAINS
 
     ! --- Allocate and initialize special BC arrays. ---
 
-    ALLOCATE( iBC(1:nDOFX,1:swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCM) )
-    ALLOCATE( oBC(1:nDOFX,1:swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCM) )
-
-    iBC = Zero
-    oBC = Zero
+    CALL InitializeBoundaryConditions_MHD
 
     ! --- Populate arrays ---
 
@@ -2172,53 +2169,8 @@ CONTAINS
     END DO
     END DO
 
-    DO iX3 = iX_B1(3), iX_E1(3)
-    DO iX2 = iX_B1(2), iX_E1(2)
-    DO iX1 = 1, swX(1)
-
-      DO iNodeX = 1, nDOFX
-
-        oBC(iNodeX,iX1,iX2,iX3,iCM_D ) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
-        iBC(iNodeX,iX1,iX2,iX3,iCM_D ) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
-                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
-
-        oBC(iNodeX,iX1,iX2,iX3,iCM_S1) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
-        iBC(iNodeX,iX1,iX2,iX3,iCM_S1) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
-                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
-
-        oBC(iNodeX,iX1,iX2,iX3,iCM_S2) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
-        iBC(iNodeX,iX1,iX2,iX3,iCM_S2) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
-                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
-
-        oBC(iNodeX,iX1,iX2,iX3,iCM_S3) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
-        iBC(iNodeX,iX1,iX2,iX3,iCM_S3) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
-                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
-
-        oBC(iNodeX,iX1,iX2,iX3,iCM_E ) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
-        iBC(iNodeX,iX1,iX2,iX3,iCM_E ) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
-                                         - uDM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
-
-        oBC(iNodeX,iX1,iX2,iX3,iCM_B1) = uGF(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
-        iBC(iNodeX,iX1,iX2,iX3,iCM_B1) = uGF(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                         * uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
-
-        oBC(iNodeX,iX1,iX2,iX3,iCM_B2) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
-        iBC(iNodeX,iX1,iX2,iX3,iCM_B2) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
-
-        oBC(iNodeX,iX1,iX2,iX3,iCM_B3) = uCM(iNodeX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
-        iBC(iNodeX,iX1,iX2,iX3,iCM_B3) = uCM(iNodeX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
-
-      END DO
-
-    END DO
-    END DO
-    END DO
+    CALL FillBoundaryConditions_MHD &
+           ( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
     DEALLOCATE( X1Arr, PsiArr, AlphaArr, DensityArr, V3Arr, PressureArr )
 
