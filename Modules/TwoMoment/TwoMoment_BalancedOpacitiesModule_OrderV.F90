@@ -682,7 +682,7 @@ CONTAINS
     LOGICAL  :: PrevHaveRates, NeedEq, NeedRates
     LOGICAL  :: ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP
 #if defined(THORNADO_OMP_OL)
-    INTEGER  :: nTeamsPt
+    INTEGER  :: nTeamsPt, nTeamsEq
 #endif
 
     nNeedEval    = 0
@@ -861,7 +861,8 @@ CONTAINS
     IF ( nNeedEq > 0 ) THEN
       nEqErr = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+      nTeamsEq = ComputeBatchTeamCount( nRangePoints * nS )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) NUM_TEAMS(nTeamsEq) &
       !$OMP PRIVATE( iFamily, ElecTargetActive, MuonTargetActive, TargetMu_e, TargetMu_mu, &
       !$OMP          MuNu, Chirality, iFirst, iE, iNodeE, iES, Arg, Occupied, OneMinusF0, ErrLoc ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, nS, nE_G, nElems, nNodes, f0_Max ) &
@@ -1104,7 +1105,7 @@ CONTAINS
     INTEGER  :: iHi, iLo, iE_Lo, iE_Hi, iTab1, iTab2
     LOGICAL  :: SwapPair, FlavEnabled
 #if defined(THORNADO_OMP_OL)
-    INTEGER  :: nTeamsPt
+    INTEGER  :: nTeamsPt, nTeamsMuon2D
 #endif
 
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
@@ -1673,7 +1674,8 @@ CONTAINS
     ! =========================================================================
     IF ( RunMuonEmAb2D ) THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
+      nTeamsMuon2D = ComputeBatchTeamCount( nRangePoints * nE_G * 3 )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) NUM_TEAMS(nTeamsMuon2D) &
       !$OMP PRIVATE( InvT_MeV, Absorption, StageErr ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
 #elif defined(THORNADO_OACC)
@@ -2415,12 +2417,12 @@ CONTAINS
         BndScale = HUGE( One )
       END IF
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP TARGET TEAMS DISTRIBUTE NUM_TEAMS(nPointFlavors) &
       !$OMP PRIVATE( iX, iFlavor, iChiral, iMuonPoint, FlavEnabled, iE1, iE2, &
       !$OMP          BndTerm, FlavorBoundLoc, nOverflow, RowOverflow ) &
       !$OMP FIRSTPRIVATE( iX_Start, nPointFlavors, nE_G, dt, BndScale )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PARALLEL LOOP GANG &
       !$ACC PRIVATE( iX, iFlavor, iChiral, iMuonPoint, FlavEnabled, iE1, iE2, &
       !$ACC          BndTerm, FlavorBoundLoc, nOverflow, RowOverflow ) &
       !$ACC FIRSTPRIVATE( iX_Start, nPointFlavors, nE_G, dt, BndScale )
@@ -2441,6 +2443,13 @@ CONTAINS
           FlavEnabled = Enabled(iProc_IMD,iX)
         END IF
         IF ( FlavEnabled ) THEN
+#if defined(THORNADO_OMP_OL)
+          !$OMP PARALLEL DO COLLAPSE(2) PRIVATE( BndTerm ) &
+          !$OMP REDUCTION( +: FlavorBoundLoc, nOverflow )
+#elif defined(THORNADO_OACC)
+          !$ACC LOOP VECTOR COLLAPSE(2) PRIVATE( BndTerm ) &
+          !$ACC REDUCTION( +: FlavorBoundLoc, nOverflow )
+#endif
           DO iE2 = 1, nE_G
             DO iE1 = 1, nE_G
               BndTerm = MAX( FlavorGain(iE1,iE2,iChiral,iFlavor,iMuonPoint), &

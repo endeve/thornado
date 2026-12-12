@@ -69,16 +69,25 @@ CONTAINS
     INTEGER,  INTENT(in) :: iX_Start, iX_End, nE_G, nSpecies, MaxRecoveryIterations
     REAL(DP), INTENT(in) :: dt, DnuMax, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
 
-    INTEGER  :: iX, iES, iS, iE, iFP, iFP0, iField, iCol, iFamily, iComponent
-    INTEGER  :: iM, jM, kM, nCol, HistoryIndex, iStepPhase
+    INTEGER  :: iX, iES, iS, iE, iE1, iFP, iFP0, iField, iCol, iFamily, iComponent
+    INTEGER  :: iM, jM, kM, nCol, HistoryIndex, iStepPhase, iGroup, iLocal
     INTEGER  :: nES, nRangePoints, nPointCoords, iPointCoord, nPointNodes, iPointNode
+    INTEGER  :: nPointSpecies, iPointSpecies, nFamNodes, FamCnt1, FamCnt2, FamCnt3, nBreakpoints
+    INTEGER  :: MaxGroups, nNeedFlavor, nNeedGroupFinish, nNeedSingleEmAb, nNonZero, Piece
     INTEGER  :: nPhaseActive, nNeedNodeC2P, nNeedRay, nChanged
-    INTEGER  :: Error, EvalReason, NodeErrLoc, ConeErr, CheckErr, TestStatus, NodeIters, RecIters
+    INTEGER  :: Error, NodeErrLoc, ConeErr, CheckErr, TestStatus, NodeIters, RecIters
     INTEGER  :: RefTest1, RefTest2, RefTest3
     LOGICAL  :: MovingFrame, UseRawMap, AllowZeroStep, ConsPass, AnyChanged, AnyStepNonZero
+    LOGICAL  :: HasFlav, HasSingleEmAb
     REAL(DP) :: B1, B2, B3, PB1, PB2, PB3, UB1, UB2, UB3, dPB1, dPB2, dPB3
     REAL(DP) :: DnuMapLoc, IMap1, IMap2, IMap3, dDnuMapLoc, dIMap1, dIMap2, dIMap3
     REAL(DP) :: FR1, FR2, FR3, dNFStep1, dNFStep2, dNFStep3, dNFStep4
+    REAL(DP) :: MuonCap, MuonDestr1, MuonDestr2, MuonDeg, TanhDeg, MaxMuonScale
+    REAL(DP) :: CapNorm, DestrNorm1, DestrNorm2, Denom1, DenomAll
+    REAL(DP) :: SFam1, SFam2, SFam3, Def1, Def2, Def3, GroupResNorm, GroupDnuSum, DnuFraction, Val
+    REAL(DP) :: Lam1, Lam2, LamLoc, InvSlope, Dnu_New, MuonSrcDiff, MuonCorr, dYm_Map
+    REAL(DP) :: SingleDeparture, SingleSrc, SingleDef, SChargeParam
+    REAL(DP) :: CorrLoc, DensChg, DensAfter, Mom1, Mom2, Mom3
     REAL(DP) :: dY1, dY2, dB1, dB2, dB3, Beta1, Beta2, Beta3, CompSum, BetaNorm
     REAL(DP) :: dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, LepInv1, LepInv2, LepInv3
     REAL(DP) :: NodeEnergyChg, NodeLimFam, NodeLimExch1, NodeLimExch2, NodeLimExch3, NodeLimExch4
@@ -92,16 +101,18 @@ CONTAINS
     REAL(DP) :: LocalCoeffFrac, CoefficientFraction
     INTEGER  :: iFirst, iLast
 #if defined(THORNADO_OMP_OL)
-    INTEGER  :: nTeamsPt
+    INTEGER  :: nTeamsPt, nTeamsSp
 #endif
 
-    nES          = nE_G * nSpecies
-    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
+    nES           = nE_G * nSpecies
+    nRangePoints  = MAX( 0, iX_End - iX_Start + 1 )
     IF ( nRangePoints == 0 ) RETURN
-    nPointCoords = nRangePoints * nVar_FP
-    nPointNodes  = nRangePoints * nES
+    nPointCoords  = nRangePoints * nVar_FP
+    nPointNodes   = nRangePoints * nES
+    nPointSpecies = nRangePoints * nSpecies
 #if defined(THORNADO_OMP_OL)
     nTeamsPt = ComputePerPointTeamCount( nRangePoints )
+    nTeamsSp = ComputeBatchTeamCount( nPointSpecies )
 #endif
 
     ! --- Kernel 1: Parallel per-(iX,iES) radiation U_Base copy, capped loss & Minerbo pressure ---
@@ -224,18 +235,26 @@ CONTAINS
       NodeError(iES,iX) = 0
     END DO
 
-    ! --- Kernel 2: Per-point stiff-pair correction, lepton/momentum map & Phase-1 init ---
-    nPhaseActive = 0
+    ! --- Kernel 2a: Per-point stiff-pair correction & muon-weight setup (calls=0) ---
+    nPhaseActive    = 0
+    MaxGroups       = 0
+    nNeedSingleEmAb = 0
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-    !$OMP PRIVATE( iES, iFP, Error, EvalReason ) &
+    !$OMP PRIVATE( iES, iS, iFP, Error, HasSingleEmAb, MuonCap, MuonDestr1, MuonDestr2, &
+    !$OMP          MuonDeg, TanhDeg, MaxMuonScale, CapNorm, DestrNorm1, DestrNorm2, &
+    !$OMP          Denom1, DenomAll ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax ) &
-    !$OMP REDUCTION( +: nPhaseActive )
+    !$OMP REDUCTION( +: nPhaseActive, nNeedSingleEmAb ) &
+    !$OMP REDUCTION( MAX: MaxGroups )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iES, iFP, Error, EvalReason ) &
+    !$ACC PRIVATE( iES, iS, iFP, Error, HasSingleEmAb, MuonCap, MuonDestr1, MuonDestr2, &
+    !$ACC          MuonDeg, TanhDeg, MaxMuonScale, CapNorm, DestrNorm1, DestrNorm2, &
+    !$ACC          Denom1, DenomAll ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax ) &
-    !$ACC REDUCTION( +: nPhaseActive )
+    !$ACC REDUCTION( +: nPhaseActive, nNeedSingleEmAb ) &
+    !$ACC REDUCTION( MAX: MaxGroups )
 #endif
     DO iX = iX_Start, iX_End
       StepPhaseActive(iX) = 0
@@ -268,13 +287,499 @@ CONTAINS
         CYCLE
       END IF
 
-      CALL SolveLeptonAndMomentum_Point( iX, nE_G, nSpecies, nES, dt, DnuMax, Error, EvalReason )
-      WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
-      IF ( Error /= 0 ) THEN
-        StatusCode(iX)  = Error
+      MuonCap    = Zero
+      MuonDestr1 = Zero
+      MuonDestr2 = Zero
+      IF ( ActiveMatter(2,iX) ) THEN
+        MuonCap = MuonPairCap(iX)
+        IF ( Ym(iX) /= Zero .AND. Mu_mu(iX) /= Zero .AND. T(iX) > Zero ) THEN
+          MuonDeg = ABS( Mu_mu(iX) ) / ( BoltzmannConstant * T(iX) )
+          TanhDeg = TANH( MuonDeg )
+          IF ( TanhDeg > Zero ) THEN
+            IF ( ABS( Ym(iX) ) < HUGE( One ) * TanhDeg ) MuonCap = ABS( Ym(iX) ) / TanhDeg
+          END IF
+        END IF
+        MuonDestr1 = dt * MuonDestr(1,iX)
+        MuonDestr2 = dt * MuonDestr(2,iX)
+      END IF
+
+      IF ( MuonCap < Zero .OR. .NOT. IsFiniteDP( MuonCap ) &
+           .OR. MuonDestr1 < Zero .OR. MuonDestr2 < Zero &
+           .OR. .NOT. ( IsFiniteDP( MuonDestr1 ) .AND. IsFiniteDP( MuonDestr2 ) ) &
+           .OR. nES_Mod /= nES ) THEN
+        WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+        StatusCode(iX)  = 1
         StageCode(iX)   = iStage_BalancedStage
-        ReasonCode(iX)  = EvalReason
+        ReasonCode(iX)  = iReason_LeptonInvert
         PointStatus(iX) = -1
+        CYCLE
+      END IF
+
+      StepMuonDestr1(iX) = MuonDestr1
+      StepMuonDestr2(iX) = MuonDestr2
+      MaxMuonScale       = MAX( MuonCap, MuonDestr1, MuonDestr2 )
+      IF ( MaxMuonScale > Zero ) THEN
+        CapNorm             = MuonCap    / MaxMuonScale
+        DestrNorm1          = MuonDestr1 / MaxMuonScale
+        DestrNorm2          = MuonDestr2 / MaxMuonScale
+        Denom1              = CapNorm + DestrNorm1
+        DenomAll            = Denom1  + DestrNorm2
+        StepMuonChgW(iX)    = MERGE( CapNorm    / Denom1, One,  Denom1 > Zero )
+        StepMuonMatW(iX)    = MERGE( DestrNorm1 / Denom1, Zero, Denom1 > Zero )
+        StepFlavSrcW(iX)    = Denom1     / DenomAll
+        StepMuonSrcW(iX)    = DestrNorm2 / DenomAll
+        StepScaledFlavW(iX) = CapNorm    / DenomAll
+      ELSE
+        StepMuonChgW(iX)    = One
+        StepMuonMatW(iX)    = Zero
+        StepFlavSrcW(iX)    = One
+        StepMuonSrcW(iX)    = Zero
+        StepScaledFlavW(iX) = One
+      END IF
+
+      DO iES = 1, nES
+        dDnu_Corr(iES,iX) = Zero
+      END DO
+      StepFamChg(1,iX) = Zero
+      StepFamChg(2,iX) = Zero
+      StepFamChg(3,iX) = Zero
+
+      HasSingleEmAb = .FALSE.
+      DO iS = 1, nSpecies
+        IF ( SpeciesGroup(iS,iX) == 0 ) HasSingleEmAb = .TRUE.
+      END DO
+      IF ( HasSingleEmAb ) nNeedSingleEmAb = nNeedSingleEmAb + 1
+      MaxGroups           = MAX( MaxGroups, nGroups(iX) )
+      StepPhaseActive(iX) = 1
+      nPhaseActive        = nPhaseActive + 1
+    END DO
+
+    IF ( nPhaseActive == 0 ) RETURN
+
+    ! --- Coupled species groups split into small zero-call kernels (2b/2c/2d) ---
+    DO iGroup = 1, MaxGroups
+      ! --- Kernel 2b: Pass-1 group family source & monotone lepton-charge paths ---
+      nNeedFlavor      = 0
+      nNeedGroupFinish = 0
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+      !$OMP PRIVATE( iLocal, iS, iE1, iES, iFamily, nFamNodes, FamCnt1, FamCnt2, FamCnt3, &
+      !$OMP          SFam1, SFam2, SFam3, Def1, Def2, Def3, GroupResNorm, GroupDnuSum, &
+      !$OMP          DnuFraction, Val, Error ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt, DnuMax ) &
+      !$OMP REDUCTION( +: nNeedFlavor, nNeedGroupFinish )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iLocal, iS, iE1, iES, iFamily, nFamNodes, FamCnt1, FamCnt2, FamCnt3, &
+      !$ACC          SFam1, SFam2, SFam3, Def1, Def2, Def3, GroupResNorm, GroupDnuSum, &
+      !$ACC          DnuFraction, Val, Error ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt, DnuMax ) &
+      !$ACC REDUCTION( +: nNeedFlavor, nNeedGroupFinish )
+#endif
+      DO iX = iX_Start, iX_End
+        StepGroupActive(iX) = 0
+        IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+        IF ( iGroup > nGroups(iX) ) CYCLE
+
+        FamCnt1 = 0
+        FamCnt2 = 0
+        FamCnt3 = 0
+        DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+          iS      = GroupSpecies(iLocal, iGroup, iX)
+          iFamily = ( iS + 1 ) / 2
+          IF ( iFamily == 1 ) THEN
+            nFamNodes = FamCnt1
+            FamCnt1   = nFamNodes + nE_G
+          ELSE IF ( iFamily == 2 ) THEN
+            nFamNodes = FamCnt2
+            FamCnt2   = nFamNodes + nE_G
+          ELSE
+            nFamNodes = FamCnt3
+            FamCnt3   = nFamNodes + nE_G
+          END IF
+          DO iE1 = 1, nE_G
+            iES = ( iS - 1 ) * nE_G + iE1
+            FamilyNode(nFamNodes + iE1, iFamily, iX) = iES
+            Dnu_Cap(iES,iX)     = MIN( DnuMax, Dnu_Map(iES,iX) )
+            dDnu_Eq_Cap(iES,iX) = dDnu_Eq_Map(iES,iX)
+            IF ( Dnu_Map(iES,iX) >= DnuMax ) dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
+            IF ( Dnu_Map(iES,iX) == Zero )   dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
+          END DO
+        END DO
+        StepGroupFamCount(1,iX) = FamCnt1
+        StepGroupFamCount(2,iX) = FamCnt2
+        StepGroupFamCount(3,iX) = FamCnt3
+
+        IF ( ( StepMuonDestr1(iX) > Zero .OR. StepMuonDestr2(iX) > Zero ) &
+             .AND. FamCnt2 > 0 .AND. FamCnt2 /= 2 * nE_G ) THEN
+          WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+          StatusCode(iX)      = 2
+          StageCode(iX)       = iStage_BalancedStage
+          ReasonCode(iX)      = iReason_LeptonInvert
+          PointStatus(iX)     = -1
+          StepPhaseActive(iX) = 0
+          CYCLE
+        END IF
+
+        CALL ComputeGroupFamilySource_Point( iX, iGroup, nE_G, nSpecies, nES, SFam1, SFam2, SFam3 )
+
+        Def1         = -dt * SFam1
+        Def2         = -dt * SFam2
+        Def3         = -dt * SFam3
+        GroupResNorm = Zero
+        GroupDnuSum  = Zero
+        DO iS = 1, nSpecies
+          IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
+          iFamily = ( iS + 1 ) / 2
+          DO iE1 = 1, nE_G
+            iES = ( iS - 1 ) * nE_G + iE1
+            Val = ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Map(1,iES,iX)
+            IF ( iFamily == 1 ) THEN
+              Def1 = Def1 + Val
+            ELSE IF ( iFamily == 2 ) THEN
+              Def2 = Def2 + Val
+            ELSE
+              Def3 = Def3 + Val
+            END IF
+            GroupResNorm = GroupResNorm + W2_Node(iES,iX) * ABS( RadRes(1,iES,iX) )
+            GroupDnuSum  = GroupDnuSum  + W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX)
+          END DO
+        END DO
+
+        IF ( Def1 == Zero .AND. Def2 == Zero .AND. Def3 == Zero &
+             .AND. .NOT. ( StepMuonDestr1(iX) > Zero .OR. StepMuonDestr2(iX) > Zero ) ) THEN
+          StepFamChg(1,iX) = StepFamChg(1,iX) + dt * SFam1
+          StepFamChg(2,iX) = StepFamChg(2,iX) + dt * SFam2
+          StepFamChg(3,iX) = StepFamChg(3,iX) + dt * SFam3
+          CYCLE
+        END IF
+
+        GroupResNorm = MAX( GroupResNorm, ABS( Def1 ), ABS( Def2 ), ABS( Def3 ) )
+        DO iS = 1, nSpecies
+          IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
+          DO iE1 = 1, nE_G
+            iES         = ( iS - 1 ) * nE_G + iE1
+            DnuFraction = Zero
+            IF ( GroupDnuSum > Zero ) THEN
+              DnuFraction = W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX) / GroupDnuSum
+            END IF
+            NodeWeight(iES,iX) = W2_Node(iES,iX) * dN_dDnu(iES,iX) &
+              * Dnu(iES,iX) * ( One - Dnu(iES,iX) ) + GroupResNorm * DnuFraction
+            NodeDir(iES,iX) = ChargeSign_ES(iES) &
+              * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
+          END DO
+        END DO
+
+        Error = 0
+        DO iFamily = 1, nTotalFamilies
+          nFamNodes = StepGroupFamCount(iFamily,iX)
+          IF ( nFamNodes == 0 ) CYCLE
+          CALL BuildLeptonChargePath_Point &
+            ( iX, iFamily, nFamNodes, dt, DnuMax, &
+              ( iFamily == 2 .AND. StepMuonDestr1(iX) > Zero ), &
+              StepMuonChgW(iX), StepMuonMatW(iX), U_FP(FamilyOffset + 2, iX), Error )
+          IF ( Error /= 0 ) EXIT
+        END DO
+        IF ( Error /= 0 ) THEN
+          WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+          StatusCode(iX)      = Error
+          StageCode(iX)       = iStage_BalancedStage
+          ReasonCode(iX)      = iReason_LeptonInvert
+          PointStatus(iX)     = -1
+          StepPhaseActive(iX) = 0
+          CYCLE
+        END IF
+
+        StepGroupLam(1,iX) = Zero
+        StepGroupLam(2,iX) = Zero
+        StepGroupLam(3,iX) = Zero
+        IF ( GroupHasFlavor(iGroup,iX) ) THEN
+          StepGroupActive(iX) = 2
+          nNeedFlavor         = nNeedFlavor + 1
+        ELSE
+          StepGroupActive(iX) = 1
+        END IF
+        nNeedGroupFinish = nNeedGroupFinish + 1
+      END DO
+
+      ! --- Kernel 2c: Coupled electron-muon flavor-exchange root find (calls=0) ---
+      IF ( nNeedFlavor > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+        !$OMP PRIVATE( Lam1, Lam2, Error ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt, DnuMax )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( Lam1, Lam2, Error ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt, DnuMax )
+#endif
+        DO iX = iX_Start, iX_End
+          IF ( StepGroupActive(iX) /= 2 ) CYCLE
+          CALL SolveFlavorExchange_Point &
+            ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, &
+              StepGroupFamCount(1,iX), StepGroupFamCount(2,iX), &
+              StepMuonDestr2(iX), U_FP(FamilyOffset + 2, iX), &
+              StepMuonChgW(iX), StepFlavSrcW(iX), StepMuonSrcW(iX), &
+              Lam1, Lam2, Error )
+          IF ( Error /= 0 ) THEN
+            WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+            StatusCode(iX)      = Error
+            StageCode(iX)       = iStage_BalancedStage
+            ReasonCode(iX)      = iReason_FlavorInvert
+            PointStatus(iX)     = -1
+            StepPhaseActive(iX) = 0
+            StepGroupActive(iX) = 0
+            CYCLE
+          END IF
+          StepGroupLam(1,iX) = Lam1
+          StepGroupLam(2,iX) = Lam2
+        END DO
+      END IF
+
+      ! --- Kernel 2d: Non-flavor inversion, dDnu_Corr update & Pass-2 family source ---
+      IF ( nNeedGroupFinish > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+        !$OMP PRIVATE( HasFlav, iFamily, nFamNodes, nBreakpoints, LamLoc, InvSlope, Piece, &
+        !$OMP          Error, iLocal, iES, Dnu_New, SFam1, SFam2, SFam3, &
+        !$OMP          MuonSrcDiff, MuonCorr, dYm_Map ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt, DnuMax )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( HasFlav, iFamily, nFamNodes, nBreakpoints, LamLoc, InvSlope, Piece, &
+        !$ACC          Error, iLocal, iES, Dnu_New, SFam1, SFam2, SFam3, &
+        !$ACC          MuonSrcDiff, MuonCorr, dYm_Map ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt, DnuMax )
+#endif
+        DO iX = iX_Start, iX_End
+          IF ( StepGroupActive(iX) == 0 ) CYCLE
+          HasFlav = ( StepGroupActive(iX) == 2 )
+          Error   = 0
+          DO iFamily = 1, nTotalFamilies
+            nFamNodes = StepGroupFamCount(iFamily,iX)
+            IF ( nFamNodes == 0 ) CYCLE
+            LamLoc       = StepGroupLam(iFamily,iX)
+            nBreakpoints = 2 * nFamNodes + 1
+            IF ( .NOT. HasFlav .OR. iFamily == 3 ) THEN
+              CALL InvertLeptonChargePath_Point &
+                ( iX, iFamily, nBreakpoints, Zero, .TRUE., LamLoc, InvSlope, Piece, Error )
+              IF ( Error /= 0 ) EXIT
+            END IF
+            DO iLocal = 1, nFamNodes
+              iES               = FamilyNode(iLocal,iFamily,iX)
+              dDnu_Corr(iES,iX) = NodeDir(iES,iX) * LamLoc
+              Dnu_New           = Dnu_Map(iES,iX) + dDnu_Corr(iES,iX)
+              IF ( Dnu_New < Zero ) THEN
+                dDnu_Corr(iES,iX) = -Dnu_Map(iES,iX)
+                Dnu_New           = Zero
+              END IF
+              Dnu_Cap(iES,iX)     = MIN( DnuMax, Dnu_New )
+              dDnu_Eq_Cap(iES,iX) = dDnu_Eq_Map(iES,iX) + dDnu_Corr(iES,iX)
+              IF ( Dnu_New >= DnuMax ) dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
+              IF ( Dnu_New == Zero )   dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
+            END DO
+          END DO
+          IF ( Error /= 0 ) THEN
+            WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+            StatusCode(iX)      = Error
+            StageCode(iX)       = iStage_BalancedStage
+            ReasonCode(iX)      = iReason_LeptonInvert
+            PointStatus(iX)     = -1
+            StepPhaseActive(iX) = 0
+            CYCLE
+          END IF
+
+          CALL ComputeGroupFamilySource_Point( iX, iGroup, nE_G, nSpecies, nES, SFam1, SFam2, SFam3 )
+          IF ( ( StepMuonDestr1(iX) > Zero .OR. StepMuonDestr2(iX) > Zero ) &
+               .AND. StepGroupFamCount(2,iX) > 0 ) THEN
+            MuonSrcDiff      = dt * SFam2 - U_FP(FamilyOffset + 2, iX)
+            MuonCorr         = StepScaledFlavW(iX) * MuonSrcDiff
+            dYm_Map          = U_FP(FamilyOffset + 2, iX) + MuonCorr
+            StepFamChg(1,iX) = StepFamChg(1,iX) + dt * SFam1 + StepMuonSrcW(iX) * MuonSrcDiff
+            StepFamChg(2,iX) = StepFamChg(2,iX) + dYm_Map
+            StepFamChg(3,iX) = StepFamChg(3,iX) + dt * SFam3
+          ELSE
+            StepFamChg(1,iX) = StepFamChg(1,iX) + dt * SFam1
+            StepFamChg(2,iX) = StepFamChg(2,iX) + dt * SFam2
+            StepFamChg(3,iX) = StepFamChg(3,iX) + dt * SFam3
+          END IF
+        END DO
+      END IF
+    END DO
+
+    ! --- Kernel 2e (optional): Reaction-free EmAb species (SpeciesGroup == 0) ---
+    IF ( nNeedSingleEmAb > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+      !$OMP PRIVATE( iS, iFamily, iES, SingleDeparture, SingleSrc, SingleDef, &
+      !$OMP          GroupResNorm, DnuFraction, SChargeParam, Dnu_New, Error ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt, DnuMax )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iS, iFamily, iES, SingleDeparture, SingleSrc, SingleDef, &
+      !$ACC          GroupResNorm, DnuFraction, SChargeParam, Dnu_New, Error ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt, DnuMax )
+#endif
+      DO iX = iX_Start, iX_End
+        IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+        Error = 0
+        DO iS = 1, nSpecies
+          IF ( SpeciesGroup(iS,iX) /= 0 ) CYCLE
+          iFamily = ( iS + 1 ) / 2
+          IF ( iFamily == 2 .AND. ( StepMuonDestr1(iX) > Zero .OR. StepMuonDestr2(iX) > Zero ) ) THEN
+            Error = 2
+            EXIT
+          END IF
+          DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+            Dnu_Cap(iES,iX) = MIN( DnuMax, Dnu_Map(iES,iX) )
+            SingleDeparture = dDnu_Eq_Map(iES,iX)
+            IF ( Dnu_Map(iES,iX) >= DnuMax ) SingleDeparture = DnuMax - Dnu_0_Node(iES,iX)
+            IF ( Dnu_Map(iES,iX) == Zero )   SingleDeparture = -Dnu_0_Node(iES,iX)
+            SingleSrc = -ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
+            SingleDef = ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Map(1,iES,iX) - dt * SingleSrc
+            IF ( SingleDef == Zero ) THEN
+              StepFamChg(iFamily,iX) = StepFamChg(iFamily,iX) + dt * SingleSrc
+              CYCLE
+            END IF
+            GroupResNorm       = MAX( W2_Node(iES,iX) * ABS( RadRes(1,iES,iX) ), ABS( SingleDef ) )
+            DnuFraction        = MERGE( One, Zero, Dnu_Cap(iES,iX) > Zero )
+            NodeWeight(iES,iX) = W2_Node(iES,iX) * dN_dDnu(iES,iX) &
+              * Dnu(iES,iX) * ( One - Dnu(iES,iX) ) + GroupResNorm * DnuFraction
+            NodeDir(iES,iX)    = ChargeSign_ES(iES) &
+              * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
+
+            CALL SolveSingleNodeLeptonBalance_Point( iX, iES, dt, DnuMax, SChargeParam, Error )
+            IF ( Error /= 0 ) EXIT
+
+            dDnu_Corr(iES,iX) = NodeDir(iES,iX) * SChargeParam
+            Dnu_New           = Dnu_Map(iES,iX) + dDnu_Corr(iES,iX)
+            IF ( Dnu_New < Zero ) THEN
+              dDnu_Corr(iES,iX) = -Dnu_Map(iES,iX)
+              Dnu_New           = Zero
+            END IF
+            SingleDeparture = dDnu_Eq_Map(iES,iX) + dDnu_Corr(iES,iX)
+            IF ( Dnu_New >= DnuMax ) SingleDeparture = DnuMax - Dnu_0_Node(iES,iX)
+            IF ( Dnu_New == Zero )   SingleDeparture = -Dnu_0_Node(iES,iX)
+            SingleSrc = -dt * ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
+            StepFamChg(iFamily,iX) = StepFamChg(iFamily,iX) + SingleSrc
+          END DO
+          IF ( Error /= 0 ) EXIT
+        END DO
+        IF ( Error /= 0 ) THEN
+          WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+          StatusCode(iX)      = Error
+          StageCode(iX)       = iStage_BalancedStage
+          ReasonCode(iX)      = iReason_LeptonInvert
+          PointStatus(iX)     = -1
+          StepPhaseActive(iX) = 0
+        END IF
+      END DO
+    END IF
+
+    ! --- Kernel 2f-1: Parallel per-(iX,iES) radiation moment & G_FP/F_FP/dU_Try assembly ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iX, iES, iFP0, CorrLoc ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iX, iES, iFP0, CorrLoc ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES )
+#endif
+    DO iPointNode = 1, nPointNodes
+      iX  = iX_Start + ( iPointNode - 1 ) / nES
+      iES = iPointNode - ( iX - iX_Start ) * nES
+      IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+      CorrLoc           = dDnu_Corr(iES,iX)
+      dNF_Map(1,iES,iX) = dNF_Map(1,iES,iX) + dNF_dDnu(1,iES,iX) * CorrLoc
+      dNF_Map(2,iES,iX) = dNF_Map(2,iES,iX) + dNF_dDnu(2,iES,iX) * CorrLoc
+      dNF_Map(3,iES,iX) = dNF_Map(3,iES,iX) + dNF_dDnu(3,iES,iX) * CorrLoc
+      dNF_Map(4,iES,iX) = dNF_Map(4,iES,iX) + dNF_dDnu(4,iES,iX) * CorrLoc
+      dF_Map(1,iES,iX)  = dF_Map(1,iES,iX)  + dNF_dDnu(2,iES,iX) * CorrLoc
+      dF_Map(2,iES,iX)  = dF_Map(2,iES,iX)  + dNF_dDnu(3,iES,iX) * CorrLoc
+      dF_Map(3,iES,iX)  = dF_Map(3,iES,iX)  + dNF_dDnu(4,iES,iX) * CorrLoc
+      IF ( Dnu_Map(iES,iX) + CorrLoc == Zero ) THEN
+        dNF_Map(1,iES,iX) = -NF_In(1,iES,iX)
+        dNF_Map(2,iES,iX) = -NF_In(2,iES,iX)
+        dNF_Map(3,iES,iX) = -NF_In(3,iES,iX)
+        dNF_Map(4,iES,iX) = -NF_In(4,iES,iX)
+        dF_Map(1,iES,iX)  = dNF_Map(2,iES,iX) - dNF(2,iES,iX)
+        dF_Map(2,iES,iX)  = dNF_Map(3,iES,iX) - dNF(3,iES,iX)
+        dF_Map(3,iES,iX)  = dNF_Map(4,iES,iX) - dNF(4,iES,iX)
+      END IF
+      iFP0                 = nConservedMoments * ( iES - 1 )
+      G_FP(iFP0 + 1, iX)   = dNF_Map(1,iES,iX)
+      G_FP(iFP0 + 2, iX)   = dNF_Map(2,iES,iX)
+      G_FP(iFP0 + 3, iX)   = dNF_Map(3,iES,iX)
+      G_FP(iFP0 + 4, iX)   = dNF_Map(4,iES,iX)
+      F_FP(iFP0 + 1, iX)   = G_FP(iFP0 + 1, iX) - U_FP(iFP0 + 1, iX)
+      F_FP(iFP0 + 2, iX)   = G_FP(iFP0 + 2, iX) - U_FP(iFP0 + 2, iX)
+      F_FP(iFP0 + 3, iX)   = G_FP(iFP0 + 3, iX) - U_FP(iFP0 + 3, iX)
+      F_FP(iFP0 + 4, iX)   = G_FP(iFP0 + 4, iX) - U_FP(iFP0 + 4, iX)
+      dU_Try(iFP0 + 1, iX) = F_FP(iFP0 + 1, iX)
+      dU_Try(iFP0 + 2, iX) = F_FP(iFP0 + 2, iX)
+      dU_Try(iFP0 + 3, iX) = F_FP(iFP0 + 3, iX)
+      dU_Try(iFP0 + 4, iX) = F_FP(iFP0 + 4, iX)
+    END DO
+
+    ! --- Kernel 2f-2: Per-point finite momentum balance, zero-advance check & Phase-1 init ---
+    nPhaseActive = 0
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+    !$OMP PRIVATE( iES, iFP, iComponent, B1, B2, B3, CorrLoc, DensChg, DensAfter, &
+    !$OMP          Mom1, Mom2, Mom3, nNonZero ) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nES ) &
+    !$OMP REDUCTION( +: nPhaseActive )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iES, iFP, iComponent, B1, B2, B3, CorrLoc, DensChg, DensAfter, &
+    !$ACC          Mom1, Mom2, Mom3, nNonZero ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nES ) &
+    !$ACC REDUCTION( +: nPhaseActive )
+#endif
+    DO iX = iX_Start, iX_End
+      IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+      B1        = V(1,iX)
+      B2        = V(2,iX)
+      B3        = V(3,iX)
+      Mom1      = Zero
+      Mom2      = Zero
+      Mom3      = Zero
+      DensChg   = Zero
+      DensAfter = Zero
+      DO iES = 1, nES
+        CorrLoc   = dDnu_Corr(iES,iX)
+        DensChg   = DensChg   + W3_Node(iES,iX) * ( dDnu_Map(iES,iX) + CorrLoc )
+        DensAfter = DensAfter + W3_Node(iES,iX) * ( Dnu_Map(iES,iX)  + CorrLoc )
+        Mom1      = Mom1      + W3_Node(iES,iX) * dF_Map(1,iES,iX)
+        Mom2      = Mom2      + W3_Node(iES,iX) * dF_Map(2,iES,iX)
+        Mom3      = Mom3      + W3_Node(iES,iX) * dF_Map(3,iES,iX)
+      END DO
+
+      G_FP(FamilyOffset + 1, iX)   = StepFamChg(1,iX)
+      G_FP(FamilyOffset + 2, iX)   = StepFamChg(2,iX)
+      G_FP(MomentumOffset + 1, iX) = U_FP(MomentumOffset + 1, iX) + ( Mom1 + B1 * DensChg - H_Res(5,iX) ) / ( One + DensAfter )
+      G_FP(MomentumOffset + 2, iX) = U_FP(MomentumOffset + 2, iX) + ( Mom2 + B2 * DensChg - H_Res(6,iX) ) / ( One + DensAfter )
+      G_FP(MomentumOffset + 3, iX) = U_FP(MomentumOffset + 3, iX) + ( Mom3 + B3 * DensChg - H_Res(7,iX) ) / ( One + DensAfter )
+      DO iComponent = 1, 3
+        IF ( .NOT. ActiveMatter(iComponent + 3, iX) ) G_FP(MomentumOffset + iComponent, iX) = Zero
+      END DO
+      DO iFP = FamilyOffset + 1, nVar_FP
+        F_FP(iFP,iX)   = G_FP(iFP,iX) - U_FP(iFP,iX)
+        dU_Try(iFP,iX) = F_FP(iFP,iX)
+      END DO
+
+      WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+      nNonZero = 0
+      DO iFP = 1, nVar_FP
+        IF ( F_FP(iFP,iX) /= Zero ) nNonZero = nNonZero + 1
+      END DO
+      IF ( nNonZero == 0 ) THEN
+        StatusCode(iX)      = 7
+        StageCode(iX)       = iStage_BalancedStage
+        ReasonCode(iX)      = iReason_ZeroAdvance
+        PointStatus(iX)     = -1
+        StepPhaseActive(iX) = 0
         CYCLE
       END IF
 
@@ -334,21 +839,17 @@ CONTAINS
           END IF
         END DO
 
-        ! --- Kernel 7: Per-point Scale_FP & row-scaled Anderson LS solve (Alpha_FP) ---
+        ! --- Kernel 7a: Per-point history counter, matter Scale_FP & nNeedRay count ---
         nNeedRay = 0
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-        !$OMP PRIVATE( HistoryIndex, nCol, iS, iFirst, iLast, iES, iFP, iField, iCol, iM, jM, kM, &
-        !$OMP          RowMax, RowTerm, RowSumSq, ProdNorm, SpScale, MomScale, MomNorm, FmVal, &
-        !$OMP          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt ) &
+        !$OMP PRIVATE( HistoryIndex, iField, iCol, MomScale, MomNorm ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End ) &
         !$OMP REDUCTION( +: nNeedRay )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( HistoryIndex, nCol, iS, iFirst, iLast, iES, iFP, iField, iCol, iM, jM, kM, &
-        !$ACC          RowMax, RowTerm, RowSumSq, ProdNorm, SpScale, MomScale, MomNorm, FmVal, &
-        !$ACC          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt ) &
+        !$ACC PRIVATE( HistoryIndex, iField, iCol, MomScale, MomNorm ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End ) &
         !$ACC REDUCTION( +: nNeedRay )
 #endif
         DO iX = iX_Start, iX_End
@@ -369,40 +870,6 @@ CONTAINS
             CYCLE
           END IF
 
-          DO iFP = 1, nVar_FP
-            Scale_FP(iFP,iX) = Zero
-          END DO
-          DO iS = 1, nSpecies
-            iFirst = ( iS - 1 ) * nE_G + 1
-            iLast  = iS * nE_G
-            RowMax = Zero
-            DO iES = iFirst, iLast
-              RowTerm = SQRT( W2_Node(iES,iX) )
-              Scale_FP((iES-1)*nConservedMoments + 1, iX) = RowTerm
-              RowTerm = RowTerm * dt * Prod(iES,iX) / ( One + dt * Relax(iES,iX) )
-              Scale_FP((iES-1)*nConservedMoments + 2, iX) = RowTerm
-              RowMax = MAX( RowMax, ABS( RowTerm ) )
-            END DO
-            IF ( RowMax == Zero ) THEN
-              ProdNorm = Zero
-            ELSE
-              RowSumSq = Zero
-              DO iES = iFirst, iLast
-                RowTerm  = Scale_FP((iES-1)*nConservedMoments + 2, iX) / RowMax
-                RowSumSq = RowSumSq + RowTerm * RowTerm
-              END DO
-              ProdNorm = RowMax * SQRT( RowSumSq )
-            END IF
-            SpScale = MAX( SpeciesScale(iS,iX), ProdNorm )
-            DO iES = iFirst, iLast
-              RowTerm = SpScale / Scale_FP((iES-1)*nConservedMoments + 1, iX)
-              Scale_FP((iES-1)*nConservedMoments + 1, iX) = RowTerm
-              Scale_FP((iES-1)*nConservedMoments + 2, iX) = RowTerm
-              Scale_FP((iES-1)*nConservedMoments + 3, iX) = RowTerm
-              Scale_FP((iES-1)*nConservedMoments + 4, iX) = RowTerm
-            END DO
-          END DO
-
           DO iField = 1, nActiveFamilies
             Scale_FP(FamilyOffset+iField,iX) = MAX( G_Scale(iField,iX), &
               ABS( U_FP(FamilyOffset+iField,iX) ) )
@@ -422,36 +889,117 @@ CONTAINS
           Scale_FP(MomentumOffset+1,iX) = MomScale
           Scale_FP(MomentumOffset+2,iX) = MomScale
           Scale_FP(MomentumOffset+3,iX) = MomScale
+          nNeedRay = nNeedRay + 1
+        END DO
 
-          DO iFP = 1, nVar_FP
-            IF ( Scale_FP(iFP,iX) == Zero ) THEN
-              RowMax = Zero
-              DO iCol = 1, HistoryIndex
-                IF ( ABS( FVEC(iFP,iCol,iX) ) > RowMax ) RowMax = ABS( FVEC(iFP,iCol,iX) )
-              END DO
-              IF ( RowMax > Zero ) Scale_FP(iFP,iX) = RowMax
-            END IF
-          END DO
+        IF ( nNeedRay == 0 ) EXIT
 
-          nCol = HistoryIndex - 1
-          DO iFP = 1, nVar_FP
-            IF ( Scale_FP(iFP,iX) == Zero ) THEN
-              LS_B(iFP,iX) = Zero
-              DO iM = 1, nCol
-                LS_A(iFP,iM,iX) = Zero
-              END DO
-            ELSE
-              FmVal        = FVEC(iFP,HistoryIndex,iX) / Scale_FP(iFP,iX)
-              LS_B(iFP,iX) = -FmVal
-              DO iM = 1, nCol
-                LS_A(iFP,iM,iX) = ( FVEC(iFP,iM,iX) / Scale_FP(iFP,iX) ) - FmVal
-              END DO
-            END IF
+        ! --- Kernel 7b-s: Parallel per-(iX,iS) radiation Scale_FP ---
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsSp) &
+        !$OMP PRIVATE( iX, iS, iFirst, iLast, iES, RowMax, RowTerm, RowSumSq, ProdNorm, SpScale ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, dt )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iX, iS, iFirst, iLast, iES, RowMax, RowTerm, RowSumSq, ProdNorm, SpScale ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, dt )
+#endif
+        DO iPointSpecies = 1, nPointSpecies
+          iX = iX_Start + ( iPointSpecies - 1 ) / nSpecies
+          iS = iPointSpecies - ( iX - iX_Start ) * nSpecies
+          IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+          iFirst = ( iS - 1 ) * nE_G + 1
+          iLast  = iS * nE_G
+          RowMax = Zero
+          DO iES = iFirst, iLast
+            RowTerm = SQRT( W2_Node(iES,iX) )
+            Scale_FP((iES-1)*nConservedMoments + 1, iX) = RowTerm
+            RowTerm = RowTerm * dt * Prod(iES,iX) / ( One + dt * Relax(iES,iX) )
+            Scale_FP((iES-1)*nConservedMoments + 2, iX) = RowTerm
+            RowMax = MAX( RowMax, ABS( RowTerm ) )
           END DO
+          IF ( RowMax == Zero ) THEN
+            ProdNorm = Zero
+          ELSE
+            RowSumSq = Zero
+            DO iES = iFirst, iLast
+              RowTerm  = Scale_FP((iES-1)*nConservedMoments + 2, iX) / RowMax
+              RowSumSq = RowSumSq + RowTerm * RowTerm
+            END DO
+            ProdNorm = RowMax * SQRT( RowSumSq )
+          END IF
+          SpScale = MAX( SpeciesScale(iS,iX), ProdNorm )
+          DO iES = iFirst, iLast
+            RowTerm = SpScale / Scale_FP((iES-1)*nConservedMoments + 1, iX)
+            Scale_FP((iES-1)*nConservedMoments + 1, iX) = RowTerm
+            Scale_FP((iES-1)*nConservedMoments + 2, iX) = RowTerm
+            Scale_FP((iES-1)*nConservedMoments + 3, iX) = RowTerm
+            Scale_FP((iES-1)*nConservedMoments + 4, iX) = RowTerm
+          END DO
+        END DO
+
+        ! --- Kernel 7b-c: Parallel per-(iX,iFP) zero-scale fallback & LS_A / LS_B assembly ---
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( iX, iFP, HistoryIndex, nCol, iCol, iM, RowMax, FmVal ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iX, iFP, HistoryIndex, nCol, iCol, iM, RowMax, FmVal ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
+#endif
+        DO iPointCoord = 1, nPointCoords
+          iX  = iX_Start + ( iPointCoord - 1 ) / nVar_FP
+          iFP = iPointCoord - ( iX - iX_Start ) * nVar_FP
+          IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+          HistoryIndex = nHistPt(iX)
+          nCol         = HistoryIndex - 1
+          IF ( Scale_FP(iFP,iX) == Zero ) THEN
+            RowMax = Zero
+            DO iCol = 1, HistoryIndex
+              IF ( ABS( FVEC(iFP,iCol,iX) ) > RowMax ) RowMax = ABS( FVEC(iFP,iCol,iX) )
+            END DO
+            IF ( RowMax > Zero ) Scale_FP(iFP,iX) = RowMax
+          END IF
+          IF ( Scale_FP(iFP,iX) == Zero ) THEN
+            LS_B(iFP,iX) = Zero
+            DO iM = 1, nCol
+              LS_A(iFP,iM,iX) = Zero
+            END DO
+          ELSE
+            FmVal        = FVEC(iFP,HistoryIndex,iX) / Scale_FP(iFP,iX)
+            LS_B(iFP,iX) = -FmVal
+            DO iM = 1, nCol
+              LS_A(iFP,iM,iX) = ( FVEC(iFP,iM,iX) / Scale_FP(iFP,iX) ) - FmVal
+            END DO
+          END IF
+        END DO
+
+        ! --- Kernel 7c: Team-parallel row-scaled Anderson LS solve (Alpha_FP) ---
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE NUM_TEAMS(nTeamsPt) &
+        !$OMP PRIVATE( HistoryIndex, nCol, iFP, iM, jM, kM, &
+        !$OMP          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nVar_FP )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG &
+        !$ACC PRIVATE( HistoryIndex, nCol, iFP, iM, jM, kM, &
+        !$ACC          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nVar_FP )
+#endif
+        DO iX = iX_Start, iX_End
+          IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+          HistoryIndex = nHistPt(iX)
+          nCol         = HistoryIndex - 1
 
           IF ( HistoryIndex == 2 ) THEN
             AA11 = Zero
             AB1  = Zero
+#if defined(THORNADO_OMP_OL)
+            !$OMP PARALLEL DO REDUCTION( +: AA11, AB1 )
+#elif defined(THORNADO_OACC)
+            !$ACC LOOP VECTOR REDUCTION( +: AA11, AB1 )
+#endif
             DO iFP = 1, nVar_FP
               AA11 = AA11 + LS_A(iFP,1,iX) * LS_A(iFP,1,iX)
               AB1  = AB1  + LS_A(iFP,1,iX) * LS_B(iFP,iX)
@@ -464,6 +1012,11 @@ CONTAINS
           ELSE IF ( HistoryIndex == 3 ) THEN
             AA11 = Zero; AA12 = Zero; AA22 = Zero
             AB1  = Zero; AB2  = Zero
+#if defined(THORNADO_OMP_OL)
+            !$OMP PARALLEL DO REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
+#elif defined(THORNADO_OACC)
+            !$ACC LOOP VECTOR REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
+#endif
             DO iFP = 1, nVar_FP
               AA11 = AA11 + LS_A(iFP,1,iX) * LS_A(iFP,1,iX)
               AA12 = AA12 + LS_A(iFP,1,iX) * LS_A(iFP,2,iX)
@@ -482,6 +1035,11 @@ CONTAINS
           ELSE
             DO kM = 1, nCol
               NormSq = Zero
+#if defined(THORNADO_OMP_OL)
+              !$OMP PARALLEL DO REDUCTION( +: NormSq )
+#elif defined(THORNADO_OACC)
+              !$ACC LOOP VECTOR REDUCTION( +: NormSq )
+#endif
               DO iFP = kM, nVar_FP
                 NormSq = NormSq + LS_A(iFP,kM,iX) * LS_A(iFP,kM,iX)
               END DO
@@ -497,19 +1055,39 @@ CONTAINS
               BetaVal        = -One / ( DiagVal * LS_A(kM,kM,iX) )
               DO jM = kM + 1, nCol
                 DotVal = Zero
+#if defined(THORNADO_OMP_OL)
+                !$OMP PARALLEL DO REDUCTION( +: DotVal )
+#elif defined(THORNADO_OACC)
+                !$ACC LOOP VECTOR REDUCTION( +: DotVal )
+#endif
                 DO iFP = kM, nVar_FP
                   DotVal = DotVal + LS_A(iFP,kM,iX) * LS_A(iFP,jM,iX)
                 END DO
                 DotVal = BetaVal * DotVal
+#if defined(THORNADO_OMP_OL)
+                !$OMP PARALLEL DO
+#elif defined(THORNADO_OACC)
+                !$ACC LOOP VECTOR
+#endif
                 DO iFP = kM, nVar_FP
                   LS_A(iFP,jM,iX) = LS_A(iFP,jM,iX) - DotVal * LS_A(iFP,kM,iX)
                 END DO
               END DO
               DotVal = Zero
+#if defined(THORNADO_OMP_OL)
+              !$OMP PARALLEL DO REDUCTION( +: DotVal )
+#elif defined(THORNADO_OACC)
+              !$ACC LOOP VECTOR REDUCTION( +: DotVal )
+#endif
               DO iFP = kM, nVar_FP
                 DotVal = DotVal + LS_A(iFP,kM,iX) * LS_B(iFP,iX)
               END DO
               DotVal = BetaVal * DotVal
+#if defined(THORNADO_OMP_OL)
+              !$OMP PARALLEL DO
+#elif defined(THORNADO_OACC)
+              !$ACC LOOP VECTOR
+#endif
               DO iFP = kM, nVar_FP
                 LS_B(iFP,iX) = LS_B(iFP,iX) - DotVal * LS_A(iFP,kM,iX)
               END DO
@@ -538,10 +1116,7 @@ CONTAINS
             SUM1            = SUM1 + LS_B(iM,iX)
           END DO
           Alpha_FP(HistoryIndex,iX) = One - SUM1
-          nNeedRay = nNeedRay + 1
         END DO
-
-        IF ( nNeedRay == 0 ) EXIT
 
         ! --- Kernel 8: Parallel per-(iX,iES) radiation Anderson ray & pure-scalar flux-cone bound ---
 #if defined(THORNADO_OMP_OL)
@@ -638,24 +1213,22 @@ CONTAINS
           NodeError(iES,iX)     = ConeErr
         END DO
 
-        ! --- Kernel 9: Per-point matter ray assembly, common-ray bound & reference lepton check ---
-        nPhaseActive = 0
+        ! --- Kernel 9: Team-parallel matter ray, common-ray bound & reference lepton check ---
+        nPhaseActive = nNeedRay
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+        !$OMP TARGET TEAMS DISTRIBUTE NUM_TEAMS(nTeamsPt) &
         !$OMP PRIVATE( iES, iFP, iS, iE, iFamily, iCol, HistoryIndex, AlphaCol, ConeErr, Error, &
         !$OMP          nChanged, CoefficientFraction, AnyChanged, &
         !$OMP          dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, &
         !$OMP          LepInv1, LepInv2, LepInv3, RefTest1, RefTest2, RefTest3 ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES ) &
-        !$OMP REDUCTION( +: nPhaseActive )
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, nVar_FP )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PARALLEL LOOP GANG &
         !$ACC PRIVATE( iES, iFP, iS, iE, iFamily, iCol, HistoryIndex, AlphaCol, ConeErr, Error, &
         !$ACC          nChanged, CoefficientFraction, AnyChanged, &
         !$ACC          dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, &
         !$ACC          LepInv1, LepInv2, LepInv3, RefTest1, RefTest2, RefTest3 ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES ) &
-        !$ACC REDUCTION( +: nPhaseActive )
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, nVar_FP )
 #endif
         DO iX = iX_Start, iX_End
           IF ( StepPhaseActive(iX) /= 1 ) CYCLE
@@ -688,6 +1261,11 @@ CONTAINS
             CoefficientFraction = NEAREST( CoefficientFraction, -One )
 
           IF ( CoefficientFraction == Zero ) THEN
+#if defined(THORNADO_OMP_OL)
+            !$OMP PARALLEL DO
+#elif defined(THORNADO_OACC)
+            !$ACC LOOP VECTOR
+#endif
             DO iFP = 1, nVar_FP
               U_FP(iFP,iX) = G_FP(iFP,iX)
             END DO
@@ -696,12 +1274,22 @@ CONTAINS
           END IF
 
           nChanged = 0
+#if defined(THORNADO_OMP_OL)
+          !$OMP PARALLEL DO REDUCTION( +: nChanged )
+#elif defined(THORNADO_OACC)
+          !$ACC LOOP VECTOR REDUCTION( +: nChanged )
+#endif
           DO iFP = 1, nVar_FP
             dU_Try(iFP,iX) = CoefficientFraction * dU_Try(iFP,iX)
             IF ( U_Base(iFP,iX) + dU_Try(iFP,iX) /= U_Base(iFP,iX) ) nChanged = nChanged + 1
           END DO
           AnyChanged = ( nChanged > 0 )
           IF ( .NOT. AnyChanged ) THEN
+#if defined(THORNADO_OMP_OL)
+            !$OMP PARALLEL DO
+#elif defined(THORNADO_OACC)
+            !$ACC LOOP VECTOR
+#endif
             DO iFP = 1, nVar_FP
               U_FP(iFP,iX)   = G_FP(iFP,iX)
               dU_Try(iFP,iX) = Zero
@@ -761,7 +1349,6 @@ CONTAINS
           StepRefLeptonTest(1,iX) = RefTest1
           StepRefLeptonTest(2,iX) = RefTest2
           StepRefLeptonTest(3,iX) = RefTest3
-          nPhaseActive            = nPhaseActive + 1
         END DO
       END IF
 
@@ -1826,383 +2413,6 @@ CONTAINS
   END SUBROUTINE ApplyStiffPairCorrection_Point
 
 
-  SUBROUTINE SolveLeptonAndMomentum_Point( iX, nE_G, nSpecies, nES, dt, DnuMax, Error, EvalReason )
-    ! Single-pass piecewise-affine lepton-charge exchange inversion, uncoupled
-    ! EmAb balance, finite momentum balance, and fixed-point map assembly
-    ! (G_FP, F_FP, dU_Try) for spatial point iX.
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    INTEGER,  INTENT(in)  :: iX, nE_G, nSpecies, nES
-    REAL(DP), INTENT(in)  :: dt, DnuMax
-    INTEGER,  INTENT(out) :: Error, EvalReason
-
-    INTEGER  :: iGroup, iLocal, iS, iE1, iES, iFamily, iFP, iFP0, iComponent
-    INTEGER  :: FamCnt1, FamCnt2, FamCnt3, nFamNodes, nBreakpoints, Piece, nNonZero
-    LOGICAL  :: HasFlav
-    REAL(DP) :: MuonCap, MuonDestr1, MuonDestr2, MuonDeg, TanhDeg, MuonChange
-    REAL(DP) :: MaxMuonScale, CapNorm, DestrNorm1, DestrNorm2, Denom1, DenomAll
-    REAL(DP) :: MuonChgW, MuonMatW, FlavSrcW, MuonSrcW, ScaledFlavW
-    REAL(DP) :: FamChg1, FamChg2, FamChg3, SFam1, SFam2, SFam3, Def1, Def2, Def3
-    REAL(DP) :: GroupResNorm, GroupDnuSum, DnuFraction, Val
-    REAL(DP) :: Lam1, Lam2, Lam3, LamLoc, InvSlope, Dnu_New, MuonSrcDiff, MuonCorr, dYm_Map
-    REAL(DP) :: SingleDeparture, SingleSrc, SingleDef, SChargeParam
-    REAL(DP) :: CorrLoc, DensChg, DensAfter, Mom1, Mom2, Mom3, B1, B2, B3
-
-    Error      = 0
-    EvalReason = iReason_LeptonInvert
-
-    MuonCap    = Zero
-    MuonDestr1 = Zero
-    MuonDestr2 = Zero
-    IF ( ActiveMatter(2,iX) ) THEN
-      MuonCap = MuonPairCap(iX)
-      IF ( Ym(iX) /= Zero .AND. Mu_mu(iX) /= Zero .AND. T(iX) > Zero ) THEN
-        MuonDeg = ABS( Mu_mu(iX) ) / ( BoltzmannConstant * T(iX) )
-        TanhDeg = TANH( MuonDeg )
-        IF ( TanhDeg > Zero ) THEN
-          IF ( ABS( Ym(iX) ) < HUGE( One ) * TanhDeg ) MuonCap = ABS( Ym(iX) ) / TanhDeg
-        END IF
-      END IF
-      MuonDestr1 = dt * MuonDestr(1,iX)
-      MuonDestr2 = dt * MuonDestr(2,iX)
-    END IF
-
-    IF ( MuonCap < Zero .OR. .NOT. IsFiniteDP( MuonCap ) &
-         .OR. MuonDestr1 < Zero .OR. MuonDestr2 < Zero &
-         .OR. .NOT. ( IsFiniteDP( MuonDestr1 ) .AND. IsFiniteDP( MuonDestr2 ) ) &
-         .OR. nES_Mod /= nES ) THEN
-      Error = 1
-      RETURN
-    END IF
-
-    MuonChange   = U_FP(FamilyOffset + 2, iX)
-    MaxMuonScale = MAX( MuonCap, MuonDestr1, MuonDestr2 )
-    IF ( MaxMuonScale > Zero ) THEN
-      CapNorm     = MuonCap    / MaxMuonScale
-      DestrNorm1  = MuonDestr1 / MaxMuonScale
-      DestrNorm2  = MuonDestr2 / MaxMuonScale
-      Denom1      = CapNorm + DestrNorm1
-      DenomAll    = Denom1  + DestrNorm2
-      MuonChgW    = MERGE( CapNorm    / Denom1, One,  Denom1 > Zero )
-      MuonMatW    = MERGE( DestrNorm1 / Denom1, Zero, Denom1 > Zero )
-      FlavSrcW    = Denom1     / DenomAll
-      MuonSrcW    = DestrNorm2 / DenomAll
-      ScaledFlavW = CapNorm    / DenomAll
-    ELSE
-      MuonChgW    = One
-      MuonMatW    = Zero
-      FlavSrcW    = One
-      MuonSrcW    = Zero
-      ScaledFlavW = One
-    END IF
-
-    DO iES = 1, nES
-      dDnu_Corr(iES,iX) = Zero
-    END DO
-    FamChg1 = Zero
-    FamChg2 = Zero
-    FamChg3 = Zero
-
-    ! --- 1. Coupled species groups ---
-    DO iGroup = 1, nGroups(iX)
-      FamCnt1 = 0
-      FamCnt2 = 0
-      FamCnt3 = 0
-      DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
-        iS      = GroupSpecies(iLocal, iGroup, iX)
-        iFamily = ( iS + 1 ) / 2
-        IF ( iFamily == 1 ) THEN
-          nFamNodes = FamCnt1
-          FamCnt1   = nFamNodes + nE_G
-        ELSE IF ( iFamily == 2 ) THEN
-          nFamNodes = FamCnt2
-          FamCnt2   = nFamNodes + nE_G
-        ELSE
-          nFamNodes = FamCnt3
-          FamCnt3   = nFamNodes + nE_G
-        END IF
-        DO iE1 = 1, nE_G
-          iES = ( iS - 1 ) * nE_G + iE1
-          FamilyNode(nFamNodes + iE1, iFamily, iX) = iES
-          Dnu_Cap(iES,iX)     = MIN( DnuMax, Dnu_Map(iES,iX) )
-          dDnu_Eq_Cap(iES,iX) = dDnu_Eq_Map(iES,iX)
-          IF ( Dnu_Map(iES,iX) >= DnuMax ) dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
-          IF ( Dnu_Map(iES,iX) == Zero )   dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
-        END DO
-      END DO
-
-      IF ( ( MuonDestr1 > Zero .OR. MuonDestr2 > Zero ) .AND. FamCnt2 > 0 .AND. FamCnt2 /= 2 * nE_G ) THEN
-        Error      = 2
-        EvalReason = iReason_LeptonInvert
-        RETURN
-      END IF
-
-      ! Pass-1 group family source
-      CALL ComputeGroupFamilySource_Point( iX, iGroup, nE_G, nSpecies, nES, SFam1, SFam2, SFam3 )
-
-      Def1         = -dt * SFam1
-      Def2         = -dt * SFam2
-      Def3         = -dt * SFam3
-      GroupResNorm = Zero
-      GroupDnuSum  = Zero
-      DO iS = 1, nSpecies
-        IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
-        iFamily = ( iS + 1 ) / 2
-        DO iE1 = 1, nE_G
-          iES = ( iS - 1 ) * nE_G + iE1
-          Val = ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Map(1,iES,iX)
-          IF ( iFamily == 1 ) THEN
-            Def1 = Def1 + Val
-          ELSE IF ( iFamily == 2 ) THEN
-            Def2 = Def2 + Val
-          ELSE
-            Def3 = Def3 + Val
-          END IF
-          GroupResNorm = GroupResNorm + W2_Node(iES,iX) * ABS( RadRes(1,iES,iX) )
-          GroupDnuSum  = GroupDnuSum  + W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX)
-        END DO
-      END DO
-
-      IF ( Def1 == Zero .AND. Def2 == Zero .AND. Def3 == Zero &
-           .AND. .NOT. ( MuonDestr1 > Zero .OR. MuonDestr2 > Zero ) ) THEN
-        FamChg1 = FamChg1 + dt * SFam1
-        FamChg2 = FamChg2 + dt * SFam2
-        FamChg3 = FamChg3 + dt * SFam3
-        CYCLE
-      END IF
-
-      GroupResNorm = MAX( GroupResNorm, ABS( Def1 ), ABS( Def2 ), ABS( Def3 ) )
-      DO iS = 1, nSpecies
-        IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
-        DO iE1 = 1, nE_G
-          iES         = ( iS - 1 ) * nE_G + iE1
-          DnuFraction = Zero
-          IF ( GroupDnuSum > Zero ) THEN
-            DnuFraction = W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX) / GroupDnuSum
-          END IF
-          NodeWeight(iES,iX) = W2_Node(iES,iX) * dN_dDnu(iES,iX) &
-            * Dnu(iES,iX) * ( One - Dnu(iES,iX) ) + GroupResNorm * DnuFraction
-          NodeDir(iES,iX) = ChargeSign_ES(iES) &
-            * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
-        END DO
-      END DO
-
-      ! Build sorted piecewise-affine charge paths for active families in iGroup
-      IF ( FamCnt1 > 0 ) THEN
-        CALL BuildLeptonChargePath_Point &
-          ( iX, 1, FamCnt1, dt, DnuMax, .FALSE., MuonChgW, MuonMatW, MuonChange, Error )
-        IF ( Error /= 0 ) THEN
-          EvalReason = iReason_LeptonInvert
-          RETURN
-        END IF
-      END IF
-      IF ( FamCnt2 > 0 ) THEN
-        CALL BuildLeptonChargePath_Point &
-          ( iX, 2, FamCnt2, dt, DnuMax, ( MuonDestr1 > Zero ), MuonChgW, MuonMatW, MuonChange, Error )
-        IF ( Error /= 0 ) THEN
-          EvalReason = iReason_LeptonInvert
-          RETURN
-        END IF
-      END IF
-      IF ( FamCnt3 > 0 ) THEN
-        CALL BuildLeptonChargePath_Point &
-          ( iX, 3, FamCnt3, dt, DnuMax, .FALSE., MuonChgW, MuonMatW, MuonChange, Error )
-        IF ( Error /= 0 ) THEN
-          EvalReason = iReason_LeptonInvert
-          RETURN
-        END IF
-      END IF
-
-      Lam1    = Zero
-      Lam2    = Zero
-      Lam3    = Zero
-      HasFlav = GroupHasFlavor(iGroup,iX)
-      IF ( HasFlav ) THEN
-        CALL SolveFlavorExchange_Point &
-          ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-            MuonDestr2, MuonChange, MuonChgW, FlavSrcW, MuonSrcW, Lam1, Lam2, Error )
-        IF ( Error /= 0 ) THEN
-          EvalReason = iReason_FlavorInvert
-          RETURN
-        END IF
-      END IF
-
-      DO iFamily = 1, nTotalFamilies
-        IF ( iFamily == 1 ) THEN
-          nFamNodes = FamCnt1
-          LamLoc    = Lam1
-        ELSE IF ( iFamily == 2 ) THEN
-          nFamNodes = FamCnt2
-          LamLoc    = Lam2
-        ELSE
-          nFamNodes = FamCnt3
-          LamLoc    = Lam3
-        END IF
-        IF ( nFamNodes == 0 ) CYCLE
-        nBreakpoints = 2 * nFamNodes + 1
-        IF ( .NOT. HasFlav .OR. iFamily == 3 ) THEN
-          CALL InvertLeptonChargePath_Point &
-            ( iX, iFamily, nBreakpoints, Zero, .TRUE., LamLoc, InvSlope, Piece, Error )
-          IF ( Error /= 0 ) THEN
-            EvalReason = iReason_LeptonInvert
-            RETURN
-          END IF
-        END IF
-        DO iLocal = 1, nFamNodes
-          iES               = FamilyNode(iLocal,iFamily,iX)
-          dDnu_Corr(iES,iX) = NodeDir(iES,iX) * LamLoc
-          Dnu_New           = Dnu_Map(iES,iX) + dDnu_Corr(iES,iX)
-          IF ( Dnu_New < Zero ) THEN
-            dDnu_Corr(iES,iX) = -Dnu_Map(iES,iX)
-            Dnu_New           = Zero
-          END IF
-          Dnu_Cap(iES,iX)     = MIN( DnuMax, Dnu_New )
-          dDnu_Eq_Cap(iES,iX) = dDnu_Eq_Map(iES,iX) + dDnu_Corr(iES,iX)
-          IF ( Dnu_New >= DnuMax ) dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
-          IF ( Dnu_New == Zero )   dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
-        END DO
-      END DO
-
-      ! Pass-2 group family source & charge accumulation
-      CALL ComputeGroupFamilySource_Point( iX, iGroup, nE_G, nSpecies, nES, SFam1, SFam2, SFam3 )
-      IF ( ( MuonDestr1 > Zero .OR. MuonDestr2 > Zero ) .AND. FamCnt2 > 0 ) THEN
-        MuonSrcDiff = dt * SFam2 - MuonChange
-        MuonCorr    = ScaledFlavW * MuonSrcDiff
-        dYm_Map     = MuonChange + MuonCorr
-        FamChg1     = FamChg1 + dt * SFam1 + MuonSrcW * MuonSrcDiff
-        FamChg2     = FamChg2 + dYm_Map
-        FamChg3     = FamChg3 + dt * SFam3
-      ELSE
-        FamChg1 = FamChg1 + dt * SFam1
-        FamChg2 = FamChg2 + dt * SFam2
-        FamChg3 = FamChg3 + dt * SFam3
-      END IF
-    END DO
-
-    ! --- 2. Reaction-free EmAb species (SpeciesGroup == 0) ---
-    DO iS = 1, nSpecies
-      IF ( SpeciesGroup(iS,iX) /= 0 ) CYCLE
-      iFamily = ( iS + 1 ) / 2
-      IF ( iFamily == 2 .AND. ( MuonDestr1 > Zero .OR. MuonDestr2 > Zero ) ) THEN
-        Error      = 2
-        EvalReason = iReason_LeptonInvert
-        RETURN
-      END IF
-      DO iES = (iS - 1) * nE_G + 1, iS * nE_G
-        Dnu_Cap(iES,iX) = MIN( DnuMax, Dnu_Map(iES,iX) )
-        SingleDeparture = dDnu_Eq_Map(iES,iX)
-        IF ( Dnu_Map(iES,iX) >= DnuMax ) SingleDeparture = DnuMax - Dnu_0_Node(iES,iX)
-        IF ( Dnu_Map(iES,iX) == Zero )   SingleDeparture = -Dnu_0_Node(iES,iX)
-        SingleSrc = -ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
-        SingleDef = ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Map(1,iES,iX) - dt * SingleSrc
-        IF ( SingleDef == Zero ) THEN
-          IF ( iFamily == 1 ) THEN
-            FamChg1 = FamChg1 + dt * SingleSrc
-          ELSE IF ( iFamily == 2 ) THEN
-            FamChg2 = FamChg2 + dt * SingleSrc
-          ELSE
-            FamChg3 = FamChg3 + dt * SingleSrc
-          END IF
-          CYCLE
-        END IF
-        GroupResNorm       = MAX( W2_Node(iES,iX) * ABS( RadRes(1,iES,iX) ), ABS( SingleDef ) )
-        DnuFraction        = MERGE( One, Zero, Dnu_Cap(iES,iX) > Zero )
-        NodeWeight(iES,iX) = W2_Node(iES,iX) * dN_dDnu(iES,iX) &
-          * Dnu(iES,iX) * ( One - Dnu(iES,iX) ) + GroupResNorm * DnuFraction
-        NodeDir(iES,iX)    = ChargeSign_ES(iES) &
-          * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
-
-        CALL SolveSingleNodeLeptonBalance_Point( iX, iES, dt, DnuMax, SChargeParam, Error )
-        IF ( Error /= 0 ) THEN
-          EvalReason = iReason_LeptonInvert
-          RETURN
-        END IF
-
-        dDnu_Corr(iES,iX) = NodeDir(iES,iX) * SChargeParam
-        Dnu_New           = Dnu_Map(iES,iX) + dDnu_Corr(iES,iX)
-        IF ( Dnu_New < Zero ) THEN
-          dDnu_Corr(iES,iX) = -Dnu_Map(iES,iX)
-          Dnu_New           = Zero
-        END IF
-        SingleDeparture = dDnu_Eq_Map(iES,iX) + dDnu_Corr(iES,iX)
-        IF ( Dnu_New >= DnuMax ) SingleDeparture = DnuMax - Dnu_0_Node(iES,iX)
-        IF ( Dnu_New == Zero )   SingleDeparture = -Dnu_0_Node(iES,iX)
-        SingleSrc = -dt * ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * SingleDeparture
-        IF ( iFamily == 1 ) THEN
-          FamChg1 = FamChg1 + SingleSrc
-        ELSE IF ( iFamily == 2 ) THEN
-          FamChg2 = FamChg2 + SingleSrc
-        ELSE
-          FamChg3 = FamChg3 + SingleSrc
-        END IF
-      END DO
-    END DO
-
-    ! --- 3. Finite momentum balance & fixed-point map vectors G_FP, F_FP, dU_Try ---
-    B1        = V(1,iX)
-    B2        = V(2,iX)
-    B3        = V(3,iX)
-    Mom1      = Zero
-    Mom2      = Zero
-    Mom3      = Zero
-    DensChg   = Zero
-    DensAfter = Zero
-    DO iES = 1, nES
-      CorrLoc           = dDnu_Corr(iES,iX)
-      dNF_Map(1,iES,iX) = dNF_Map(1,iES,iX) + dNF_dDnu(1,iES,iX) * CorrLoc
-      dNF_Map(2,iES,iX) = dNF_Map(2,iES,iX) + dNF_dDnu(2,iES,iX) * CorrLoc
-      dNF_Map(3,iES,iX) = dNF_Map(3,iES,iX) + dNF_dDnu(3,iES,iX) * CorrLoc
-      dNF_Map(4,iES,iX) = dNF_Map(4,iES,iX) + dNF_dDnu(4,iES,iX) * CorrLoc
-      dF_Map(1,iES,iX)  = dF_Map(1,iES,iX)  + dNF_dDnu(2,iES,iX) * CorrLoc
-      dF_Map(2,iES,iX)  = dF_Map(2,iES,iX)  + dNF_dDnu(3,iES,iX) * CorrLoc
-      dF_Map(3,iES,iX)  = dF_Map(3,iES,iX)  + dNF_dDnu(4,iES,iX) * CorrLoc
-      IF ( Dnu_Map(iES,iX) + CorrLoc == Zero ) THEN
-        dNF_Map(1,iES,iX) = -NF_In(1,iES,iX)
-        dNF_Map(2,iES,iX) = -NF_In(2,iES,iX)
-        dNF_Map(3,iES,iX) = -NF_In(3,iES,iX)
-        dNF_Map(4,iES,iX) = -NF_In(4,iES,iX)
-        dF_Map(1,iES,iX)  = dNF_Map(2,iES,iX) - dNF(2,iES,iX)
-        dF_Map(2,iES,iX)  = dNF_Map(3,iES,iX) - dNF(3,iES,iX)
-        dF_Map(3,iES,iX)  = dNF_Map(4,iES,iX) - dNF(4,iES,iX)
-      END IF
-      DensChg   = DensChg   + W3_Node(iES,iX) * ( dDnu_Map(iES,iX) + CorrLoc )
-      DensAfter = DensAfter + W3_Node(iES,iX) * ( Dnu_Map(iES,iX)  + CorrLoc )
-      Mom1      = Mom1      + W3_Node(iES,iX) * dF_Map(1,iES,iX)
-      Mom2      = Mom2      + W3_Node(iES,iX) * dF_Map(2,iES,iX)
-      Mom3      = Mom3      + W3_Node(iES,iX) * dF_Map(3,iES,iX)
-
-      iFP0               = nConservedMoments * ( iES - 1 )
-      G_FP(iFP0 + 1, iX) = dNF_Map(1,iES,iX)
-      G_FP(iFP0 + 2, iX) = dNF_Map(2,iES,iX)
-      G_FP(iFP0 + 3, iX) = dNF_Map(3,iES,iX)
-      G_FP(iFP0 + 4, iX) = dNF_Map(4,iES,iX)
-    END DO
-
-    G_FP(FamilyOffset + 1, iX)   = FamChg1
-    G_FP(FamilyOffset + 2, iX)   = FamChg2
-    G_FP(MomentumOffset + 1, iX) = U_FP(MomentumOffset + 1, iX) + ( Mom1 + B1 * DensChg - H_Res(5,iX) ) / ( One + DensAfter )
-    G_FP(MomentumOffset + 2, iX) = U_FP(MomentumOffset + 2, iX) + ( Mom2 + B2 * DensChg - H_Res(6,iX) ) / ( One + DensAfter )
-    G_FP(MomentumOffset + 3, iX) = U_FP(MomentumOffset + 3, iX) + ( Mom3 + B3 * DensChg - H_Res(7,iX) ) / ( One + DensAfter )
-    DO iComponent = 1, 3
-      IF ( .NOT. ActiveMatter(iComponent + 3, iX) ) G_FP(MomentumOffset + iComponent, iX) = Zero
-    END DO
-
-    nNonZero = 0
-    DO iFP = 1, nVar_FP
-      F_FP(iFP,iX)   = G_FP(iFP,iX) - U_FP(iFP,iX)
-      dU_Try(iFP,iX) = F_FP(iFP,iX)
-      IF ( F_FP(iFP,iX) /= Zero ) nNonZero = nNonZero + 1
-    END DO
-    IF ( nNonZero == 0 ) THEN
-      Error      = 7
-      EvalReason = iReason_ZeroAdvance
-    END IF
-  END SUBROUTINE SolveLeptonAndMomentum_Point
-
-
   SUBROUTINE ComputeGroupFamilySource_Point( iX, iGroup, nE_G, nSpecies, nES, SFam1, SFam2, SFam3 )
     ! Shared Pass-1 / Pass-2 group family source (EmAb + flavor scattering + IMD)
     ! in pure scalars with exact Neumaier summation when IMD is enabled.
@@ -2700,15 +2910,19 @@ CONTAINS
     REAL(DP), INTENT(out) :: Lam1_Out, Lam2_Out
     INTEGER,  INTENT(out) :: Error
 
+    INTEGER, PARAMETER :: iProbe_Break2 = 1, iProbe_BreakFin = 2, iProbe_Bisect = 3, &
+                          iProbe_RayDouble = 4, iProbe_ReEvalLo = 5, iProbe_ReEvalHi = 6, &
+                          iProbe_Done = 7
+
     INTEGER  :: iMuonPoint, iFlavor, iChiral, iLocal, iES, iE1, iE2, iS1, iS2, iOff1, iES_1, iES_2
     INTEGER  :: nBreak_e, nBreak_m, iBreak_e, iBreak_m, Step_e, Step_m
-    INTEGER  :: nBreakAll, nBreakFin, iE_Lo, iE_Hi, iMid
-    LOGICAL  :: FlavorOverflow, HasBreak_e, HasBreak_m, PickElec, FoundRoot, NeedReEvalBounds, ProbeRight
+    INTEGER  :: nBreakAll, nBreakFin, iE_Lo, iE_Hi, iMid, ProbeMode
+    LOGICAL  :: FlavorOverflow, HasBreak_e, HasBreak_m, PickElec, FoundRoot, ProbeRight, WriteRef
     REAL(DP) :: FlavorBound, FlavorBoundLoc, E_Min, E_Max, E_Lo, E_Hi, E_End, E_Try, E_Last, Dir_E, RayStep
     REAL(DP) :: RawExch, MappedExch, E_Break_e, E_Break_m, BreakpointExchange
     REAL(DP) :: LamLo1, LamLo2, LamHi1, LamHi2, LamTry1, LamTry2
     REAL(DP) :: I_Flav_Lo, I_Flav_Hi, I_Flav_Try, S_Mu_Lo, S_Mu_Hi, S_Mu_Try
-    REAL(DP) :: Poly_C0, Poly_C1, Poly_C2, Q_Hi, Q_Try, Q_Mid, dE_Seg, RootFrac, E_Root
+    REAL(DP) :: Poly_C0, Poly_C1, Poly_C2, Q_Try, Q_Hi, dE_Seg, RootFrac, E_Root
     REAL(DP) :: Dnu_Raw_Lo, Dnu_Raw_Hi, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, dDnu_1, dDnu_2
     REAL(DP) :: Gain, Loss, ChargeSign, LocalLin, LocalQuad, dI_Flav_Lin, dI_Flav_Quad
     REAL(DP) :: ConsSlope2, SrcSlope2, DenomSlope, ConsFrac, EndPoly, EndScale
@@ -2910,209 +3124,155 @@ CONTAINS
       RETURN
     END IF
 
-    ! 4. Bracket the single smooth breakpoint interval [iE_Lo, iE_Hi] containing the root
-    FoundRoot           = .FALSE.
-    NeedReEvalBounds = .TRUE.
-    iE_Lo               = 1
-    iE_Hi               = 2
-
+    ! 4. Bracket smooth breakpoint interval [iE_Lo, iE_Hi] and evaluate its endpoints
+    !    through ONE EvaluateFlavorExchange_Point call site so the compiler inlines
+    !    it cleanly on GPU without generating a device ABI stack frame.
+    FoundRoot = .FALSE.
+    iE_Lo     = 1
+    iE_Hi     = 2
+    nBreakFin = nBreakAll
     IF ( nBreakAll == 2 .AND. ABS( FlavBreakPt(2,iMuonPoint) ) == HUGE( One ) ) THEN
       nBreakFin = 1
       E_Last    = FlavBreakPt(1,iMuonPoint)
       RayStep   = MAX( One, ABS( E_Last ), ABS( Poly_C0 ) )
-      DO
+      ProbeMode = iProbe_RayDouble
+    ELSE
+      IF ( ABS( FlavBreakPt(nBreakAll,iMuonPoint) ) == HUGE( One ) .AND. nBreakAll >= 3 ) &
+        nBreakFin = nBreakAll - 1
+      ProbeMode = iProbe_Break2
+    END IF
+
+    DO WHILE ( ProbeMode /= iProbe_Done )
+      WriteRef = .FALSE.
+      IF ( ProbeMode == iProbe_Break2 ) THEN
+        E_Try = FlavBreakPt(2,iMuonPoint)
+      ELSE IF ( ProbeMode == iProbe_BreakFin ) THEN
+        E_Try = FlavBreakPt(nBreakFin,iMuonPoint)
+      ELSE IF ( ProbeMode == iProbe_Bisect ) THEN
+        iMid  = ( iE_Lo + iE_Hi ) / 2
+        E_Try = FlavBreakPt(iMid,iMuonPoint)
+      ELSE IF ( ProbeMode == iProbe_RayDouble ) THEN
         E_Try = E_Last + Dir_E * RayStep
         IF ( .NOT. IsFiniteDP( E_Try ) ) THEN
           Error = 2
           RETURN
         END IF
-        CALL EvaluateFlavorExchange_Point &
-          ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-            MuonDestr2, MuonChgW, E_Try, ProbeRight, .FALSE., LamTry1, LamTry2, I_Flav_Try, S_Mu_Try, Error )
-        IF ( Error /= 0 ) RETURN
-        IF ( MuonDestr2 > Zero ) THEN
-          Q_Try = Dir_E * ( E_Try - FlavSrcW * dt * I_Flav_Try - MuonSrcW * ( S_Mu_Try - MuonChange ) )
-        ELSE
-          Q_Try = Dir_E * ( E_Try - dt * I_Flav_Try )
-        END IF
-        IF ( .NOT. IsFiniteDP( Q_Try ) ) THEN
-          Error = 2
-          RETURN
-        END IF
-        IF ( Q_Try >= Zero ) THEN
-          FlavBreakPt(nBreakAll,iMuonPoint) = E_Try
-          iE_Lo     = 1
-          iE_Hi     = 2
-          FoundRoot = .TRUE.
-          EXIT
-        END IF
-        IF ( RayStep >= HUGE( One ) * 0.25_DP ) THEN
-          Error = 2
-          RETURN
-        END IF
-        RayStep = Two * RayStep
-      END DO
-    ELSE
-      E_Try = FlavBreakPt(2,iMuonPoint)
+      ELSE IF ( ProbeMode == iProbe_ReEvalLo ) THEN
+        E_Lo     = FlavBreakPt(iE_Lo,iMuonPoint)
+        E_Try    = E_Lo
+        WriteRef = .TRUE.
+      ELSE
+        E_Hi  = FlavBreakPt(iE_Hi,iMuonPoint)
+        E_Try = E_Hi
+      END IF
+
       CALL EvaluateFlavorExchange_Point &
         ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-          MuonDestr2, MuonChgW, E_Try, ProbeRight, .FALSE., LamHi1, LamHi2, I_Flav_Hi, S_Mu_Hi, Error )
+          MuonDestr2, MuonChgW, E_Try, ProbeRight, WriteRef, LamTry1, LamTry2, I_Flav_Try, S_Mu_Try, Error )
       IF ( Error /= 0 ) RETURN
-      IF ( MuonDestr2 > Zero ) THEN
-        Q_Hi = Dir_E * ( E_Try - FlavSrcW * dt * I_Flav_Hi - MuonSrcW * ( S_Mu_Hi - MuonChange ) )
-      ELSE
-        Q_Hi = Dir_E * ( E_Try - dt * I_Flav_Hi )
+
+      IF ( ProbeMode == iProbe_ReEvalLo ) THEN
+        LamLo1    = LamTry1
+        LamLo2    = LamTry2
+        I_Flav_Lo = I_Flav_Try
+        S_Mu_Lo   = S_Mu_Try
+        ProbeMode = iProbe_ReEvalHi
+        CYCLE
+      ELSE IF ( ProbeMode == iProbe_ReEvalHi ) THEN
+        LamHi1    = LamTry1
+        LamHi2    = LamTry2
+        I_Flav_Hi = I_Flav_Try
+        S_Mu_Hi   = S_Mu_Try
+        ProbeMode = iProbe_Done
+        CYCLE
       END IF
-      IF ( .NOT. IsFiniteDP( Q_Hi ) ) THEN
+
+      IF ( MuonDestr2 > Zero ) THEN
+        Q_Try = Dir_E * ( E_Try - FlavSrcW * dt * I_Flav_Try - MuonSrcW * ( S_Mu_Try - MuonChange ) )
+      ELSE
+        Q_Try = Dir_E * ( E_Try - dt * I_Flav_Try )
+      END IF
+      IF ( .NOT. IsFiniteDP( Q_Try ) ) THEN
         Error = 2
         RETURN
       END IF
 
-      IF ( Q_Hi >= Zero ) THEN
-        FoundRoot           = .TRUE.
-        NeedReEvalBounds = .FALSE.
-        E_Lo                = FlavBreakPt(1,iMuonPoint)
-        E_Hi                = FlavBreakPt(2,iMuonPoint)
-        CALL InvertFlavorChargePaths_Point &
-          ( iX, FamCnt1, FamCnt2, MuonChgW, E_Lo, ProbeRight, LamLo1, LamLo2, Error )
-        IF ( Error /= 0 ) RETURN
-      ELSE IF ( nBreakAll > 2 ) THEN
-        nBreakFin = nBreakAll
-        IF ( ABS( FlavBreakPt(nBreakAll,iMuonPoint) ) == HUGE( One ) .AND. nBreakAll >= 3 ) &
-          nBreakFin = nBreakAll - 1
-
-        IF ( nBreakFin > 2 ) THEN
-          E_Try = FlavBreakPt(nBreakFin,iMuonPoint)
-          CALL EvaluateFlavorExchange_Point &
-            ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-              MuonDestr2, MuonChgW, E_Try, ProbeRight, .FALSE., LamTry1, LamTry2, I_Flav_Try, S_Mu_Try, Error )
+      IF ( ProbeMode == iProbe_Break2 ) THEN
+        Q_Hi = Q_Try
+        IF ( Q_Hi >= Zero ) THEN
+          FoundRoot = .TRUE.
+          E_Lo      = FlavBreakPt(1,iMuonPoint)
+          E_Hi      = FlavBreakPt(2,iMuonPoint)
+          LamHi1    = LamTry1
+          LamHi2    = LamTry2
+          I_Flav_Hi = I_Flav_Try
+          S_Mu_Hi   = S_Mu_Try
+          CALL InvertFlavorChargePaths_Point &
+            ( iX, FamCnt1, FamCnt2, MuonChgW, E_Lo, ProbeRight, LamLo1, LamLo2, Error )
           IF ( Error /= 0 ) RETURN
-          IF ( MuonDestr2 > Zero ) THEN
-            Q_Mid = Dir_E * ( E_Try - FlavSrcW * dt * I_Flav_Try - MuonSrcW * ( S_Mu_Try - MuonChange ) )
+          ProbeMode = iProbe_Done
+        ELSE IF ( nBreakAll > 2 ) THEN
+          IF ( nBreakFin > 2 ) THEN
+            ProbeMode = iProbe_BreakFin
+          ELSE IF ( nBreakFin < nBreakAll ) THEN
+            E_Last    = FlavBreakPt(nBreakFin,iMuonPoint)
+            RayStep   = MAX( One, ABS( E_Last ), -Q_Hi )
+            iE_Lo     = nBreakFin
+            iE_Hi     = nBreakAll
+            ProbeMode = iProbe_RayDouble
           ELSE
-            Q_Mid = Dir_E * ( E_Try - dt * I_Flav_Try )
+            ProbeMode = iProbe_Done
           END IF
-          IF ( .NOT. IsFiniteDP( Q_Mid ) ) THEN
+        ELSE
+          ProbeMode = iProbe_Done
+        END IF
+      ELSE IF ( ProbeMode == iProbe_BreakFin ) THEN
+        IF ( Q_Try >= Zero ) THEN
+          iE_Lo = 2
+          iE_Hi = nBreakFin
+          IF ( iE_Hi - iE_Lo > 1 ) THEN
+            ProbeMode = iProbe_Bisect
+          ELSE
+            FoundRoot = .TRUE.
+            ProbeMode = iProbe_ReEvalLo
+          END IF
+        ELSE IF ( nBreakFin < nBreakAll ) THEN
+          E_Last    = FlavBreakPt(nBreakFin,iMuonPoint)
+          RayStep   = MAX( One, ABS( E_Last ), -Q_Try )
+          iE_Lo     = nBreakFin
+          iE_Hi     = nBreakAll
+          ProbeMode = iProbe_RayDouble
+        ELSE
+          ProbeMode = iProbe_Done
+        END IF
+      ELSE IF ( ProbeMode == iProbe_Bisect ) THEN
+        IF ( Q_Try >= Zero ) THEN
+          iE_Hi = iMid
+        ELSE
+          iE_Lo = iMid
+        END IF
+        IF ( iE_Hi - iE_Lo <= 1 ) THEN
+          FoundRoot = .TRUE.
+          ProbeMode = iProbe_ReEvalLo
+        END IF
+      ELSE
+        IF ( Q_Try >= Zero ) THEN
+          FlavBreakPt(nBreakAll,iMuonPoint) = E_Try
+          FoundRoot = .TRUE.
+          ProbeMode = iProbe_ReEvalLo
+        ELSE
+          IF ( RayStep >= HUGE( One ) * 0.25_DP ) THEN
             Error = 2
             RETURN
           END IF
-          IF ( Q_Mid >= Zero ) THEN
-            iE_Lo = 2
-            iE_Hi = nBreakFin
-            DO WHILE ( iE_Hi - iE_Lo > 1 )
-              iMid  = ( iE_Lo + iE_Hi ) / 2
-              E_Try = FlavBreakPt(iMid,iMuonPoint)
-              CALL EvaluateFlavorExchange_Point &
-                ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-                  MuonDestr2, MuonChgW, E_Try, ProbeRight, .FALSE., LamTry1, LamTry2, I_Flav_Try, S_Mu_Try, Error )
-              IF ( Error /= 0 ) RETURN
-              IF ( MuonDestr2 > Zero ) THEN
-                Q_Mid = Dir_E * ( E_Try - FlavSrcW * dt * I_Flav_Try - MuonSrcW * ( S_Mu_Try - MuonChange ) )
-              ELSE
-                Q_Mid = Dir_E * ( E_Try - dt * I_Flav_Try )
-              END IF
-              IF ( .NOT. IsFiniteDP( Q_Mid ) ) THEN
-                Error = 2
-                RETURN
-              END IF
-              IF ( Q_Mid >= Zero ) THEN
-                iE_Hi = iMid
-              ELSE
-                iE_Lo = iMid
-              END IF
-            END DO
-            FoundRoot = .TRUE.
-          ELSE IF ( nBreakFin < nBreakAll ) THEN
-            E_Last  = FlavBreakPt(nBreakFin,iMuonPoint)
-            RayStep = MAX( One, ABS( E_Last ), -Q_Mid )
-            DO
-              E_Try = E_Last + Dir_E * RayStep
-              IF ( .NOT. IsFiniteDP( E_Try ) ) THEN
-                Error = 2
-                RETURN
-              END IF
-              CALL EvaluateFlavorExchange_Point &
-                ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-                  MuonDestr2, MuonChgW, E_Try, ProbeRight, .FALSE., LamTry1, LamTry2, I_Flav_Try, S_Mu_Try, Error )
-              IF ( Error /= 0 ) RETURN
-              IF ( MuonDestr2 > Zero ) THEN
-                Q_Try = Dir_E * ( E_Try - FlavSrcW * dt * I_Flav_Try - MuonSrcW * ( S_Mu_Try - MuonChange ) )
-              ELSE
-                Q_Try = Dir_E * ( E_Try - dt * I_Flav_Try )
-              END IF
-              IF ( .NOT. IsFiniteDP( Q_Try ) ) THEN
-                Error = 2
-                RETURN
-              END IF
-              IF ( Q_Try >= Zero ) THEN
-                FlavBreakPt(nBreakAll,iMuonPoint) = E_Try
-                iE_Lo     = nBreakFin
-                iE_Hi     = nBreakAll
-                FoundRoot = .TRUE.
-                EXIT
-              END IF
-              IF ( RayStep >= HUGE( One ) * 0.25_DP ) THEN
-                Error = 2
-                RETURN
-              END IF
-              RayStep = Two * RayStep
-            END DO
-          END IF
-        ELSE IF ( nBreakFin < nBreakAll ) THEN
-          E_Last  = FlavBreakPt(nBreakFin,iMuonPoint)
-          RayStep = MAX( One, ABS( E_Last ), -Q_Hi )
-          DO
-            E_Try = E_Last + Dir_E * RayStep
-            IF ( .NOT. IsFiniteDP( E_Try ) ) THEN
-              Error = 2
-              RETURN
-            END IF
-            CALL EvaluateFlavorExchange_Point &
-              ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-                MuonDestr2, MuonChgW, E_Try, ProbeRight, .FALSE., LamTry1, LamTry2, I_Flav_Try, S_Mu_Try, Error )
-            IF ( Error /= 0 ) RETURN
-            IF ( MuonDestr2 > Zero ) THEN
-              Q_Try = Dir_E * ( E_Try - FlavSrcW * dt * I_Flav_Try - MuonSrcW * ( S_Mu_Try - MuonChange ) )
-            ELSE
-              Q_Try = Dir_E * ( E_Try - dt * I_Flav_Try )
-            END IF
-            IF ( .NOT. IsFiniteDP( Q_Try ) ) THEN
-              Error = 2
-              RETURN
-            END IF
-            IF ( Q_Try >= Zero ) THEN
-              FlavBreakPt(nBreakAll,iMuonPoint) = E_Try
-              iE_Lo     = nBreakFin
-              iE_Hi     = nBreakAll
-              FoundRoot = .TRUE.
-              EXIT
-            END IF
-            IF ( RayStep >= HUGE( One ) * 0.25_DP ) THEN
-              Error = 2
-              RETURN
-            END IF
-            RayStep = Two * RayStep
-          END DO
+          RayStep = Two * RayStep
         END IF
       END IF
-    END IF
+    END DO
 
     IF ( .NOT. FoundRoot ) THEN
       Error = 2
       RETURN
-    END IF
-
-    IF ( NeedReEvalBounds ) THEN
-      E_Lo = FlavBreakPt(iE_Lo,iMuonPoint)
-      E_Hi = FlavBreakPt(iE_Hi,iMuonPoint)
-      CALL EvaluateFlavorExchange_Point &
-        ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-          MuonDestr2, MuonChgW, E_Lo, ProbeRight, .TRUE., LamLo1, LamLo2, I_Flav_Lo, S_Mu_Lo, Error )
-      IF ( Error /= 0 ) RETURN
-      CALL EvaluateFlavorExchange_Point &
-        ( iX, iGroup, nE_G, nSpecies, nES, dt, DnuMax, FamCnt1, FamCnt2, &
-          MuonDestr2, MuonChgW, E_Hi, ProbeRight, .FALSE., LamHi1, LamHi2, I_Flav_Hi, S_Mu_Hi, Error )
-      IF ( Error /= 0 ) RETURN
     END IF
 
     ! 5. Exact quadratic root on the affine segment [E_Lo, E_Hi]

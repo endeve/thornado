@@ -131,9 +131,11 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   INTEGER, PARAMETER :: nFlavorChannels     = 3
 
   ! Threshold below which per-point OpenMP offload loops assign one point per
-  ! team (spreading 1D batches across compute units) and default wavefront width
-  ! used to size team counts for larger 2D/3D batches without runtime THREAD_LIMIT.
+  ! team (spreading 1D batches across compute units), minimum team count to
+  ! saturate multi-CU GPUs for medium 2D/3D batches, and default wavefront width
+  ! used to size team counts without runtime THREAD_LIMIT.
   INTEGER, PARAMETER :: nSmallBatchTeamThreshold = 256
+  INTEGER, PARAMETER :: nMinFullGPUTeams         = 256
   INTEGER, PARAMETER :: nWavefrontWidth          = 64
 
   ! Module-level solver dimensions and read-only node charge sign.
@@ -206,11 +208,14 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   INTEGER,  ALLOCATABLE :: NodeIterCount(:,:)
   INTEGER,  ALLOCATABLE :: NeedPrimitiveRecovery(:), NeedC2PCheck(:)
   INTEGER,  ALLOCATABLE :: StepPhaseActive(:), StepFailReason(:), StepPointError(:)
-  INTEGER,  ALLOCATABLE :: StepRefLeptonTest(:,:)
+  INTEGER,  ALLOCATABLE :: StepRefLeptonTest(:,:), StepGroupActive(:), StepGroupFamCount(:,:)
   LOGICAL,  ALLOCATABLE :: StepWasInitialHistory(:), FlavorOverflow_Cached(:,:,:)
   REAL(DP), ALLOCATABLE :: NodePartial(:,:,:), NodePartialSum(:,:)
   REAL(DP), ALLOCATABLE :: StepFraction(:), StepTempGuess(:), StepBetaNorm(:)
   REAL(DP), ALLOCATABLE :: StepRefLeptonRes(:,:), StepRefLeptonInv(:,:)
+  REAL(DP), ALLOCATABLE :: StepFamChg(:,:), StepGroupLam(:,:)
+  REAL(DP), ALLOCATABLE :: StepMuonDestr1(:), StepMuonDestr2(:), StepMuonChgW(:), StepMuonMatW(:)
+  REAL(DP), ALLOCATABLE :: StepFlavSrcW(:), StepMuonSrcW(:), StepScaledFlavW(:)
   REAL(DP), ALLOCATABLE :: FlavorBound_Cached(:,:,:)
   INTEGER,  ALLOCATABLE :: nGroups(:), SpeciesGroup(:,:), GroupSpeciesCount(:,:)
   INTEGER,  ALLOCATABLE :: GroupSpecies(:,:,:), nHistPt(:)
@@ -265,8 +270,11 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$OMP   EnergyPairError, EnergyNodeError, NodeError, NodePartial, NodePartialSum, &
   !$OMP   NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
   !$OMP   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
+  !$OMP   StepGroupActive, StepGroupFamCount, &
   !$OMP   StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
   !$OMP   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
+  !$OMP   StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+  !$OMP   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
   !$OMP   nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
   !$OMP   StatusCode, StageCode, ReasonCode, WorkCounts, &
   !$OMP   RadiationTest, ConservationTest, SourceTest, &
@@ -312,8 +320,11 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$ACC   EnergyPairError, EnergyNodeError, NodeError, NodePartial, NodePartialSum, &
   !$ACC   NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
   !$ACC   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
+  !$ACC   StepGroupActive, StepGroupFamCount, &
   !$ACC   StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
   !$ACC   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
+  !$ACC   StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+  !$ACC   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
   !$ACC   nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
   !$ACC   StatusCode, StageCode, ReasonCode, WorkCounts, &
   !$ACC   RadiationTest, ConservationTest, SourceTest, &
@@ -355,6 +366,24 @@ CONTAINS
   END FUNCTION ComputePerPointTeamCount
 
 
+  PURE INTEGER FUNCTION ComputeBatchTeamCount( nItems )
+    ! Choose team count for multi-item OpenMP offload loops (e.g. nPoints*nS or
+    ! nPoints*nE_G*3) WITHOUT passing THREAD_LIMIT, ensuring at least
+    ! nMinFullGPUTeams = 256 teams whenever nItems >= 256 so all GPU compute
+    ! units remain occupied instead of collapsing to 2..12 workgroups.
+    INTEGER, INTENT(in) :: nItems
+
+    INTEGER :: nPos
+
+    nPos = MAX( 1, nItems )
+    IF ( nPos <= nMinFullGPUTeams ) THEN
+      ComputeBatchTeamCount = nPos
+    ELSE
+      ComputeBatchTeamCount = MAX( nMinFullGPUTeams, ( nPos + nWavefrontWidth - 1 ) / nWavefrontWidth )
+    END IF
+  END FUNCTION ComputeBatchTeamCount
+
+
   INTEGER(INT64) FUNCTION EstimateBalancedWorkspaceBytesPerPoint &
     ( nE_G, nSpecies, HistoryLength, CollectProcessSources )
     ! Exact per-point device/host scratch footprint (bytes) of workspace module
@@ -384,8 +413,8 @@ CONTAINS
     IF ( CollectProcessSources ) THEN
       RealCount = RealCount + 6_INT64 * nE64 * nE64 * ( nS64 + nF64 ) + 5_INT64 * INT( nC, INT64 ) * nES64
     END IF
-    RealCount = RealCount + 41_INT64 * nES64 + 56_INT64
-    IntCount  = nE64 * nE64 + 3_INT64 * nE64 + 2_INT64 * nES64 + 6_INT64 * nBreak64 + 6_INT64 * nE64 + 300_INT64
+    RealCount = RealCount + 41_INT64 * nES64 + 69_INT64
+    IntCount  = nE64 * nE64 + 3_INT64 * nE64 + 2_INT64 * nES64 + 6_INT64 * nBreak64 + 6_INT64 * nE64 + 304_INT64
     EstimateBalancedWorkspaceBytesPerPoint = 8_INT64 * RealCount + 4_INT64 * IntCount
   END FUNCTION EstimateBalancedWorkspaceBytesPerPoint
 
@@ -441,10 +470,14 @@ CONTAINS
               NodePartial(41,nES,nX_P), NodePartialSum(41,nX_P), &
               NeedPrimitiveRecovery(nX_P), NeedC2PCheck(nX_P), &
               StepPhaseActive(nX_P), StepFailReason(nX_P), StepPointError(nX_P), &
-              StepRefLeptonTest(nTotalFamilies,nX_P), &
+              StepRefLeptonTest(nTotalFamilies,nX_P), StepGroupActive(nX_P), &
+              StepGroupFamCount(nTotalFamilies,nX_P), &
               StepWasInitialHistory(nX_P), FlavorOverflow_Cached(2,nFlavorChannels,nMuonPoints), &
               StepFraction(nX_P), StepTempGuess(nX_P), StepBetaNorm(nX_P), &
               StepRefLeptonRes(nTotalFamilies,nX_P), StepRefLeptonInv(nTotalFamilies,nX_P), &
+              StepFamChg(nTotalFamilies,nX_P), StepGroupLam(nTotalFamilies,nX_P), &
+              StepMuonDestr1(nX_P), StepMuonDestr2(nX_P), StepMuonChgW(nX_P), StepMuonMatW(nX_P), &
+              StepFlavSrcW(nX_P), StepMuonSrcW(nX_P), StepScaledFlavW(nX_P), &
               FlavorBound_Cached(2,nFlavorChannels,nMuonPoints), STAT=iStat )
     IF ( iStat /= 0 ) THEN
       Error = 5
@@ -525,8 +558,11 @@ CONTAINS
                   NodePartial, NodePartialSum, &
                   NeedPrimitiveRecovery, NeedC2PCheck, &
                   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
+                  StepGroupActive, StepGroupFamCount, &
                   StepWasInitialHistory, FlavorOverflow_Cached, &
                   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
+                  StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+                  StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
                   FlavorBound_Cached )
       Error = 5
       RETURN
@@ -601,8 +637,11 @@ CONTAINS
     !$OMP             NodePartial, NodePartialSum, NodeIterCount, &
     !$OMP             NeedPrimitiveRecovery, NeedC2PCheck, &
     !$OMP             StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
+    !$OMP             StepGroupActive, StepGroupFamCount, &
     !$OMP             StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
     !$OMP             StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
+    !$OMP             StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+    !$OMP             StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
     !$OMP             nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
     !$OMP             StatusCode, StageCode, ReasonCode, WorkCounts, &
     !$OMP             RadiationTest, ConservationTest, SourceTest, &
@@ -649,8 +688,11 @@ CONTAINS
     !$ACC         NodePartial, NodePartialSum, NodeIterCount, &
     !$ACC         NeedPrimitiveRecovery, NeedC2PCheck, &
     !$ACC         StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
+    !$ACC         StepGroupActive, StepGroupFamCount, &
     !$ACC         StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
     !$ACC         StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
+    !$ACC         StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+    !$ACC         StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
     !$ACC         nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
     !$ACC         StatusCode, StageCode, ReasonCode, WorkCounts, &
     !$ACC         RadiationTest, ConservationTest, SourceTest, &
@@ -702,8 +744,11 @@ CONTAINS
       !$OMP               EnergyPairError, EnergyNodeError, NodeError, NodePartial, NodePartialSum, &
       !$OMP               NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
       !$OMP               StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
+      !$OMP               StepGroupActive, StepGroupFamCount, &
       !$OMP               StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
       !$OMP               StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
+      !$OMP               StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+      !$OMP               StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
       !$OMP               nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
       !$OMP               StatusCode, StageCode, ReasonCode, WorkCounts, &
       !$OMP               RadiationTest, ConservationTest, SourceTest, &
@@ -746,8 +791,11 @@ CONTAINS
       !$ACC         EnergyPairError, EnergyNodeError, NodeError, NodePartial, NodePartialSum, &
       !$ACC         NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
       !$ACC         StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
+      !$ACC         StepGroupActive, StepGroupFamCount, &
       !$ACC         StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
       !$ACC         StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
+      !$ACC         StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+      !$ACC         StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
       !$ACC         nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
       !$ACC         StatusCode, StageCode, ReasonCode, WorkCounts, &
       !$ACC         RadiationTest, ConservationTest, SourceTest, &
@@ -780,6 +828,8 @@ CONTAINS
     IF ( ALLOCATED(StepFailReason) )         DEALLOCATE( StepFailReason )
     IF ( ALLOCATED(StepPointError) )         DEALLOCATE( StepPointError )
     IF ( ALLOCATED(StepRefLeptonTest) )      DEALLOCATE( StepRefLeptonTest )
+    IF ( ALLOCATED(StepGroupActive) )        DEALLOCATE( StepGroupActive )
+    IF ( ALLOCATED(StepGroupFamCount) )      DEALLOCATE( StepGroupFamCount )
     IF ( ALLOCATED(StepWasInitialHistory) )  DEALLOCATE( StepWasInitialHistory )
     IF ( ALLOCATED(FlavorOverflow_Cached) )  DEALLOCATE( FlavorOverflow_Cached )
     IF ( ALLOCATED(StepFraction) )           DEALLOCATE( StepFraction )
@@ -787,6 +837,15 @@ CONTAINS
     IF ( ALLOCATED(StepBetaNorm) )           DEALLOCATE( StepBetaNorm )
     IF ( ALLOCATED(StepRefLeptonRes) )       DEALLOCATE( StepRefLeptonRes )
     IF ( ALLOCATED(StepRefLeptonInv) )       DEALLOCATE( StepRefLeptonInv )
+    IF ( ALLOCATED(StepFamChg) )             DEALLOCATE( StepFamChg )
+    IF ( ALLOCATED(StepGroupLam) )           DEALLOCATE( StepGroupLam )
+    IF ( ALLOCATED(StepMuonDestr1) )         DEALLOCATE( StepMuonDestr1 )
+    IF ( ALLOCATED(StepMuonDestr2) )         DEALLOCATE( StepMuonDestr2 )
+    IF ( ALLOCATED(StepMuonChgW) )           DEALLOCATE( StepMuonChgW )
+    IF ( ALLOCATED(StepMuonMatW) )           DEALLOCATE( StepMuonMatW )
+    IF ( ALLOCATED(StepFlavSrcW) )           DEALLOCATE( StepFlavSrcW )
+    IF ( ALLOCATED(StepMuonSrcW) )           DEALLOCATE( StepMuonSrcW )
+    IF ( ALLOCATED(StepScaledFlavW) )        DEALLOCATE( StepScaledFlavW )
     IF ( ALLOCATED(FlavorBound_Cached) )     DEALLOCATE( FlavorBound_Cached )
     IF ( ALLOCATED(ChargeSign_ES) )          DEALLOCATE( ChargeSign_ES )
     IF ( ALLOCATED(NF_RawIn) )               DEALLOCATE( NF_RawIn )

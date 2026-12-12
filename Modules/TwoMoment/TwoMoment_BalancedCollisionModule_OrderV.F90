@@ -709,7 +709,7 @@ CONTAINS
     REAL(DP) :: MaxDiff1, MaxDiff2, MaxDiff3, MaxDiff4, SumSq1, SumSq2, SumSq3, SumSq4
     REAL(DP) :: ScaleRatio, NormVal, Term
 #if defined(THORNADO_OMP_OL)
-    INTEGER  :: nTeamsPt
+    INTEGER  :: nTeamsPt, nTeamsSp
 #endif
 
     nStillActive  = 0
@@ -721,6 +721,7 @@ CONTAINS
     nPointSpecies = nRangePoints * nSpecies
 #if defined(THORNADO_OMP_OL)
     nTeamsPt = ComputePerPointTeamCount( nRangePoints )
+    nTeamsSp = ComputeBatchTeamCount( nPointSpecies )
 #endif
 
     ! --- Kernel 2A: Prepare per-node Dnu, Inu, dDnu_Eq, InvW2, NodeEnergy, InSterbenz ---
@@ -1372,7 +1373,7 @@ CONTAINS
 
     ! --- Kernel 2C-s: Parallel per-(iX, iS) scaled L2 radiation norms ---
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsSp) &
     !$OMP PRIVATE( iX, iS, iFirst, iLast, iES, HasFatalNode, BadSpeciesNorm, SqrtW, Term, &
     !$OMP          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
     !$OMP          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, InitNormLoc ) &
