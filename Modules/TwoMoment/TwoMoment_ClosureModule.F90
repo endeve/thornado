@@ -2,7 +2,7 @@ MODULE TwoMoment_ClosureModule
 
   USE KindModule, ONLY: &
     DP, SqrtTiny, &
-    Zero, One, Two, Three, Four, Five, &
+    Zero, Half, One, Two, Three, Four, Five, &
     Fifth, Third
 
   USE ArrayUtilitiesModule, ONLY: IsFiniteDP
@@ -70,8 +70,70 @@ MODULE TwoMoment_ClosureModule
 
   PUBLIC :: ComputeMinerboTensor_Scalar, ComputeMinerboPressure_Scalar
   PUBLIC :: ComputeMinerboPressureAndRatio_Scalar, ComputeMinerboPressureIncrement_Scalar
+  PUBLIC :: ComputeVectorNorm3_Scalar, ProjectRadiationCone_Pure
+  PUBLIC :: ComputeMinerboPressureDotBeta_Scalar, ComputeMinerboPressureIncDotBeta_Scalar
 
 CONTAINS
+
+  PURE REAL(DP) FUNCTION ComputeVectorNorm3_Scalar( X1, X2, X3 ) RESULT( Norm )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Overflow/underflow-safe Euclidean 3-norm of scalar components (X1, X2, X3).
+    REAL(DP), INTENT(in) :: X1, X2, X3
+    REAL(DP) :: MagnitudeScale
+
+    MagnitudeScale = MAX( ABS( X1 ), ABS( X2 ), ABS( X3 ) )
+    Norm = Zero
+    IF ( MagnitudeScale > Zero ) THEN
+      Norm = MagnitudeScale * SQRT( ( X1 / MagnitudeScale )**2 &
+                                  + ( X2 / MagnitudeScale )**2 &
+                                  + ( X3 / MagnitudeScale )**2 )
+    END IF
+  END FUNCTION ComputeVectorNorm3_Scalar
+
+
+  PURE SUBROUTINE ProjectRadiationCone_Pure( D, I1, I2, I3, Cap, PD, PI1, PI2, PI3 )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Pure-scalar Euclidean projection onto 0 <= D <= Cap, |I| <= D (zero local stack arrays).
+    REAL(DP), INTENT(in)  :: D, I1, I2, I3, Cap
+    REAL(DP), INTENT(out) :: PD, PI1, PI2, PI3
+
+    REAL(DP) :: R, T, InvR
+
+    R = ComputeVectorNorm3_Scalar( I1, I2, I3 )
+    IF ( D >= Zero .AND. D <= Cap .AND. R <= D ) THEN
+      PD  = D
+      PI1 = I1
+      PI2 = I2
+      PI3 = I3
+      RETURN
+    END IF
+    IF ( R <= Cap .AND. D >= Cap ) THEN
+      PD  = Cap
+      PI1 = I1
+      PI2 = I2
+      PI3 = I3
+      RETURN
+    END IF
+    T   = MAX( Zero, MIN( Cap, Half * ( D + R ) ) )
+    PD  = T
+    PI1 = Zero
+    PI2 = Zero
+    PI3 = Zero
+    IF ( R == Zero ) RETURN
+    InvR = One / R
+    PI1  = T * ( I1 * InvR )
+    PI2  = T * ( I2 * InvR )
+    PI3  = T * ( I3 * InvR )
+  END SUBROUTINE ProjectRadiationCone_Pure
+
 
   PURE REAL(DP) FUNCTION ComputeFluxNorm_Scalar(X) RESULT(Norm)
 #if defined(THORNADO_OMP_OL)
@@ -1313,6 +1375,252 @@ CONTAINS
     END DO
 
   END SUBROUTINE ComputeMinerboPressureIncrement_Scalar
+
+
+  SUBROUTINE ComputeMinerboPressureDotBeta_Scalar &
+    ( Dnu, I1, I2, I3, B1, B2, B3, PB1, PB2, PB3, Error )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Pure-scalar Minerbo pressure contraction P(Dnu, I) * Beta (zero local arrays).
+    ! Identical arithmetic to ComputeMinerboPressure_Scalar followed by P * Beta.
+    REAL(DP), INTENT(in)  :: Dnu, I1, I2, I3, B1, B2, B3
+    REAL(DP), INTENT(out) :: PB1, PB2, PB3
+    INTEGER,  INTENT(out) :: Error
+
+    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = Four * EPSILON( One )
+    REAL(DP) :: R1, R2, R3, LargestRatio, FluxRatioNorm, FluxRatioSquared
+    REAL(DP) :: ClosureCoefficient, DiagBase
+    REAL(DP) :: P11, P12, P13, P22, P23, P33
+
+    PB1   = Zero
+    PB2   = Zero
+    PB3   = Zero
+    Error = 1
+    IF ( .NOT. ( IsFiniteDP( Dnu ) .AND. IsFiniteDP( I1 ) &
+                 .AND. IsFiniteDP( I2 ) .AND. IsFiniteDP( I3 ) ) ) RETURN
+    Error = 2
+    IF ( Dnu < Zero ) RETURN
+    IF ( Dnu == Zero ) THEN
+      IF ( I1 /= Zero .OR. I2 /= Zero .OR. I3 /= Zero ) RETURN
+      Error = 0
+      RETURN
+    END IF
+    IF ( ABS( I1 ) > Dnu .OR. ABS( I2 ) > Dnu .OR. ABS( I3 ) > Dnu ) RETURN
+
+    R1            = I1 / Dnu
+    R2            = I2 / Dnu
+    R3            = I3 / Dnu
+    LargestRatio  = MAX( ABS( R1 ), ABS( R2 ), ABS( R3 ) )
+    FluxRatioNorm = Zero
+    IF ( LargestRatio > Zero ) THEN
+      FluxRatioNorm = LargestRatio * SQRT( ( R1 / LargestRatio )**2 &
+                                         + ( R2 / LargestRatio )**2 &
+                                         + ( R3 / LargestRatio )**2 )
+    END IF
+    IF ( FluxRatioNorm > One ) THEN
+      IF ( FluxRatioNorm > One + UnitNormRoundoffTolerance ) RETURN
+      R1            = R1 / FluxRatioNorm
+      R2            = R2 / FluxRatioNorm
+      R3            = R3 / FluxRatioNorm
+      FluxRatioNorm = One
+    END IF
+
+    FluxRatioSquared   = FluxRatioNorm * FluxRatioNorm
+    ClosureCoefficient = ( Three - FluxRatioNorm + Three * FluxRatioSquared ) / Five
+    DiagBase           = One / Three - ClosureCoefficient * ( FluxRatioSquared / Three )
+    P11 = Dnu * ( DiagBase + ClosureCoefficient * ( R1 * R1 ) )
+    P12 = Dnu * ( ClosureCoefficient * ( R2 * R1 ) )
+    P13 = Dnu * ( ClosureCoefficient * ( R3 * R1 ) )
+    P22 = Dnu * ( DiagBase + ClosureCoefficient * ( R2 * R2 ) )
+    P23 = Dnu * ( ClosureCoefficient * ( R3 * R2 ) )
+    P33 = Dnu * ( DiagBase + ClosureCoefficient * ( R3 * R3 ) )
+
+    PB1   = P11 * B1 + P12 * B2 + P13 * B3
+    PB2   = P12 * B1 + P22 * B2 + P23 * B3
+    PB3   = P13 * B1 + P23 * B2 + P33 * B3
+    Error = 0
+  END SUBROUTINE ComputeMinerboPressureDotBeta_Scalar
+
+
+  SUBROUTINE ComputeMinerboPressureIncDotBeta_Scalar &
+    ( DnuOld, I1Old, I2Old, I3Old, dDnu, dI1, dI2, dI3, &
+      DnuNew, I1New, I2New, I3New, B1, B2, B3, dB1, dB2, dB3, &
+      Kappa1, Kappa2, Kappa3, Error, &
+      UnitPB1_Option, UnitPB2_Option, UnitPB3_Option )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Pure-scalar contraction dP * Beta + P_old * dBeta (zero local arrays).
+    ! Matches ComputeMinerboPressureIncrement_Scalar * Beta + ComputeMinerboPressure_Scalar * dBeta.
+    ! Optional UnitPB1_Option..UnitPB3_Option return the new unit Minerbo tensor
+    ! contracted with Beta, TensorNew * Beta.
+    REAL(DP), INTENT(in)            :: DnuOld, I1Old, I2Old, I3Old, dDnu, dI1, dI2, dI3
+    REAL(DP), INTENT(in)            :: DnuNew, I1New, I2New, I3New
+    REAL(DP), INTENT(in)            :: B1, B2, B3, dB1, dB2, dB3
+    REAL(DP), INTENT(out)           :: Kappa1, Kappa2, Kappa3
+    INTEGER,  INTENT(out)           :: Error
+    REAL(DP), INTENT(out), OPTIONAL :: UnitPB1_Option, UnitPB2_Option, UnitPB3_Option
+
+    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = Four * EPSILON( One )
+    REAL(DP) :: RO1, RO2, RO3, NormO, RN1, RN2, RN3, NormN, Largest
+    REAL(DP) :: RC1, RC2, RC3, SqO, SqN, SqChg, NormChg
+    REAL(DP) :: CoeffO, DiagO, CoeffN, DiagN, CoeffChg
+    REAL(DP) :: TO11, TO12, TO13, TO22, TO23, TO33
+    REAL(DP) :: TN11, TN12, TN13, TN22, TN23, TN33
+    REAL(DP) :: dP11, dP12, dP13, dP21, dP22, dP23, dP31, dP32, dP33
+    REAL(DP) :: PO11, PO12, PO13, PO22, PO23, PO33
+
+    Kappa1 = Zero
+    Kappa2 = Zero
+    Kappa3 = Zero
+    IF ( PRESENT( UnitPB1_Option ) ) UnitPB1_Option = Zero
+    IF ( PRESENT( UnitPB2_Option ) ) UnitPB2_Option = Zero
+    IF ( PRESENT( UnitPB3_Option ) ) UnitPB3_Option = Zero
+    Error  = 1
+    IF ( .NOT. ( IsFiniteDP( DnuOld ) .AND. IsFiniteDP( I1Old ) .AND. IsFiniteDP( I2Old ) .AND. IsFiniteDP( I3Old ) &
+                 .AND. IsFiniteDP( DnuNew ) .AND. IsFiniteDP( I1New ) .AND. IsFiniteDP( I2New ) .AND. IsFiniteDP( I3New ) ) ) RETURN
+    Error = 2
+    IF ( DnuOld < Zero .OR. DnuNew < Zero ) RETURN
+
+    ! Validate old ratio
+    RO1 = Zero; RO2 = Zero; RO3 = Zero; NormO = Zero
+    IF ( DnuOld == Zero ) THEN
+      IF ( I1Old /= Zero .OR. I2Old /= Zero .OR. I3Old /= Zero ) RETURN
+    ELSE
+      IF ( ABS( I1Old ) > DnuOld .OR. ABS( I2Old ) > DnuOld .OR. ABS( I3Old ) > DnuOld ) RETURN
+      RO1     = I1Old / DnuOld
+      RO2     = I2Old / DnuOld
+      RO3     = I3Old / DnuOld
+      Largest = MAX( ABS( RO1 ), ABS( RO2 ), ABS( RO3 ) )
+      IF ( Largest > Zero ) THEN
+        NormO = Largest * SQRT( ( RO1 / Largest )**2 + ( RO2 / Largest )**2 + ( RO3 / Largest )**2 )
+      END IF
+      IF ( NormO > One ) THEN
+        IF ( NormO > One + UnitNormRoundoffTolerance ) RETURN
+        RO1   = RO1 / NormO
+        RO2   = RO2 / NormO
+        RO3   = RO3 / NormO
+        NormO = One
+      END IF
+    END IF
+
+    ! Validate new ratio
+    RN1 = Zero; RN2 = Zero; RN3 = Zero; NormN = Zero
+    IF ( DnuNew == Zero ) THEN
+      IF ( I1New /= Zero .OR. I2New /= Zero .OR. I3New /= Zero ) RETURN
+    ELSE
+      IF ( ABS( I1New ) > DnuNew .OR. ABS( I2New ) > DnuNew .OR. ABS( I3New ) > DnuNew ) RETURN
+      RN1     = I1New / DnuNew
+      RN2     = I2New / DnuNew
+      RN3     = I3New / DnuNew
+      Largest = MAX( ABS( RN1 ), ABS( RN2 ), ABS( RN3 ) )
+      IF ( Largest > Zero ) THEN
+        NormN = Largest * SQRT( ( RN1 / Largest )**2 + ( RN2 / Largest )**2 + ( RN3 / Largest )**2 )
+      END IF
+      IF ( NormN > One ) THEN
+        IF ( NormN > One + UnitNormRoundoffTolerance ) RETURN
+        RN1   = RN1 / NormN
+        RN2   = RN2 / NormN
+        RN3   = RN3 / NormN
+        NormN = One
+      END IF
+    END IF
+
+    SqO    = NormO * NormO
+    CoeffO = ( Three - NormO + Three * SqO ) / Five
+    DiagO  = One / Three - CoeffO * ( SqO / Three )
+    TO11   = DiagO + CoeffO * ( RO1 * RO1 )
+    TO12   = CoeffO * ( RO2 * RO1 )
+    TO13   = CoeffO * ( RO3 * RO1 )
+    TO22   = DiagO + CoeffO * ( RO2 * RO2 )
+    TO23   = CoeffO * ( RO3 * RO2 )
+    TO33   = DiagO + CoeffO * ( RO3 * RO3 )
+    PO11   = DnuOld * TO11; PO12 = DnuOld * TO12; PO13 = DnuOld * TO13
+    PO22   = DnuOld * TO22; PO23 = DnuOld * TO23; PO33 = DnuOld * TO33
+
+    SqN    = NormN * NormN
+    CoeffN = ( Three - NormN + Three * SqN ) / Five
+    DiagN  = One / Three - CoeffN * ( SqN / Three )
+    TN11   = DiagN + CoeffN * ( RN1 * RN1 )
+    TN12   = CoeffN * ( RN2 * RN1 )
+    TN13   = CoeffN * ( RN3 * RN1 )
+    TN22   = DiagN + CoeffN * ( RN2 * RN2 )
+    TN23   = CoeffN * ( RN3 * RN2 )
+    TN33   = DiagN + CoeffN * ( RN3 * RN3 )
+
+    IF ( PRESENT( UnitPB1_Option ) ) UnitPB1_Option = TN11 * B1 + TN12 * B2 + TN13 * B3
+    IF ( PRESENT( UnitPB2_Option ) ) UnitPB2_Option = TN12 * B1 + TN22 * B2 + TN23 * B3
+    IF ( PRESENT( UnitPB3_Option ) ) UnitPB3_Option = TN13 * B1 + TN23 * B2 + TN33 * B3
+
+    IF ( DnuOld == Zero ) THEN
+      dP11 = DnuNew * TN11; dP12 = DnuNew * TN12; dP13 = DnuNew * TN13
+      dP21 = dP12;          dP22 = DnuNew * TN22; dP23 = DnuNew * TN23
+      dP31 = dP13;          dP32 = dP23;          dP33 = DnuNew * TN33
+    ELSE IF ( DnuNew == Zero ) THEN
+      dP11 = -PO11; dP12 = -PO12; dP13 = -PO13
+      dP21 = -PO12; dP22 = -PO22; dP23 = -PO23
+      dP31 = -PO13; dP32 = -PO23; dP33 = -PO33
+    ELSE
+      IF ( DnuNew >= DnuOld ) THEN
+        RC1 = ( dI1 - RO1 * dDnu ) / DnuNew
+        RC2 = ( dI2 - RO2 * dDnu ) / DnuNew
+        RC3 = ( dI3 - RO3 * dDnu ) / DnuNew
+      ELSE
+        RC1 = ( dI1 - RN1 * dDnu ) / DnuOld
+        RC2 = ( dI2 - RN2 * dDnu ) / DnuOld
+        RC3 = ( dI3 - RN3 * dDnu ) / DnuOld
+      END IF
+      SqChg   = RC1 * ( RN1 + RO1 ) + RC2 * ( RN2 + RO2 ) + RC3 * ( RN3 + RO3 )
+      NormChg = Zero
+      IF ( NormO + NormN > Zero ) NormChg = SqChg / ( NormO + NormN )
+      CoeffChg = NormChg * ( -One + Three * ( NormO + NormN ) ) / Five
+
+      IF ( DnuNew >= DnuOld ) THEN
+        dP11 = dDnu * TN11 + DnuOld * ( CoeffN * ( RC1 * RN1 + RO1 * RC1 - SqChg / Three ) &
+                                      + CoeffChg * ( RO1 * RO1 - SqO / Three ) )
+        dP12 = dDnu * TN12 + DnuOld * ( CoeffN * ( RC1 * RN2 + RO1 * RC2 ) + CoeffChg * ( RO1 * RO2 ) )
+        dP13 = dDnu * TN13 + DnuOld * ( CoeffN * ( RC1 * RN3 + RO1 * RC3 ) + CoeffChg * ( RO1 * RO3 ) )
+        dP21 = dDnu * TN12 + DnuOld * ( CoeffN * ( RC2 * RN1 + RO2 * RC1 ) + CoeffChg * ( RO2 * RO1 ) )
+        dP22 = dDnu * TN22 + DnuOld * ( CoeffN * ( RC2 * RN2 + RO2 * RC2 - SqChg / Three ) &
+                                      + CoeffChg * ( RO2 * RO2 - SqO / Three ) )
+        dP23 = dDnu * TN23 + DnuOld * ( CoeffN * ( RC2 * RN3 + RO2 * RC3 ) + CoeffChg * ( RO2 * RO3 ) )
+        dP31 = dDnu * TN13 + DnuOld * ( CoeffN * ( RC3 * RN1 + RO3 * RC1 ) + CoeffChg * ( RO3 * RO1 ) )
+        dP32 = dDnu * TN23 + DnuOld * ( CoeffN * ( RC3 * RN2 + RO3 * RC2 ) + CoeffChg * ( RO3 * RO2 ) )
+        dP33 = dDnu * TN33 + DnuOld * ( CoeffN * ( RC3 * RN3 + RO3 * RC3 - SqChg / Three ) &
+                                      + CoeffChg * ( RO3 * RO3 - SqO / Three ) )
+      ELSE
+        dP11 = dDnu * TO11 + DnuNew * ( CoeffN * ( RC1 * RN1 + RO1 * RC1 - SqChg / Three ) &
+                                      + CoeffChg * ( RO1 * RO1 - SqO / Three ) )
+        dP12 = dDnu * TO12 + DnuNew * ( CoeffN * ( RC1 * RN2 + RO1 * RC2 ) + CoeffChg * ( RO1 * RO2 ) )
+        dP13 = dDnu * TO13 + DnuNew * ( CoeffN * ( RC1 * RN3 + RO1 * RC3 ) + CoeffChg * ( RO1 * RO3 ) )
+        dP21 = dDnu * TO12 + DnuNew * ( CoeffN * ( RC2 * RN1 + RO2 * RC1 ) + CoeffChg * ( RO2 * RO1 ) )
+        dP22 = dDnu * TO22 + DnuNew * ( CoeffN * ( RC2 * RN2 + RO2 * RC2 - SqChg / Three ) &
+                                      + CoeffChg * ( RO2 * RO2 - SqO / Three ) )
+        dP23 = dDnu * TO23 + DnuNew * ( CoeffN * ( RC2 * RN3 + RO2 * RC3 ) + CoeffChg * ( RO2 * RO3 ) )
+        dP31 = dDnu * TO13 + DnuNew * ( CoeffN * ( RC3 * RN1 + RO3 * RC1 ) + CoeffChg * ( RO3 * RO1 ) )
+        dP32 = dDnu * TO23 + DnuNew * ( CoeffN * ( RC3 * RN2 + RO3 * RC2 ) + CoeffChg * ( RO3 * RO2 ) )
+        dP33 = dDnu * TO33 + DnuNew * ( CoeffN * ( RC3 * RN3 + RO3 * RC3 - SqChg / Three ) &
+                                      + CoeffChg * ( RO3 * RO3 - SqO / Three ) )
+      END IF
+    END IF
+
+    IF ( .NOT. ( IsFiniteDP( dP11 ) .AND. IsFiniteDP( dP12 ) .AND. IsFiniteDP( dP13 ) &
+                 .AND. IsFiniteDP( dP21 ) .AND. IsFiniteDP( dP22 ) .AND. IsFiniteDP( dP23 ) &
+                 .AND. IsFiniteDP( dP31 ) .AND. IsFiniteDP( dP32 ) .AND. IsFiniteDP( dP33 ) ) ) THEN
+      Error = 4
+      RETURN
+    END IF
+
+    Kappa1 = ( dP11 * B1 + dP12 * B2 + dP13 * B3 ) + ( PO11 * dB1 + PO12 * dB2 + PO13 * dB3 )
+    Kappa2 = ( dP21 * B1 + dP22 * B2 + dP23 * B3 ) + ( PO12 * dB1 + PO22 * dB2 + PO23 * dB3 )
+    Kappa3 = ( dP31 * B1 + dP32 * B2 + dP33 * B3 ) + ( PO13 * dB1 + PO23 * dB2 + PO33 * dB3 )
+    Error  = 0
+  END SUBROUTINE ComputeMinerboPressureIncDotBeta_Scalar
 
 
 END MODULE TwoMoment_ClosureModule

@@ -74,16 +74,18 @@ MODULE TwoMoment_UtilitiesModule
   USE ArrayUtilitiesModule, ONLY: IsFiniteDP
 
 
-  USE TwoMoment_ClosureModule, ONLY: ComputeFluxNorm_Scalar, ComputeMinerboTensor_Scalar, ProjectRadiationCone_Scalar
-  USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
-    ComputeMovingIncrement, ComputeMovingMoments
+  USE TwoMoment_ClosureModule, ONLY: &
+    ComputeFluxNorm_Scalar, ComputeVectorNorm3_Scalar, &
+    ComputeMinerboTensor_Scalar, ProjectRadiationCone_Scalar, ProjectRadiationCone_Pure, &
+    ComputeMinerboPressureDotBeta_Scalar, ComputeMinerboPressureIncDotBeta_Scalar
 
   IMPLICIT NONE
   PRIVATE
 
   PUBLIC :: RecoverIncoming_TwoMoment
-  PUBLIC :: InitializeIncomingRadiation
+  PUBLIC :: RecoverIncoming_TwoMoment_Scalar
   PUBLIC :: InitializeIncomingRadiation_Node
+  PUBLIC :: InitializeIncomingRadiation_Scalar
   PUBLIC :: InitializeComputePrimitive_TwoMoment
   PUBLIC :: FinalizeComputePrimitive_TwoMoment
   PUBLIC :: ComputePrimitive_TwoMoment
@@ -118,129 +120,118 @@ MODULE TwoMoment_UtilitiesModule
 CONTAINS
 
 
-  SUBROUTINE InitializeIncomingRadiation &
-    ( nBins, NF, Estimate, Beta, DnuMax, UseInteractions, MaxIterations, &
-      DI_In, C2P_Res, Lim_Exch, dNF_Lim, &
-      TotalIterations, ExchangeFromRecovery, Bypass, Error, FailureBin )
+  SUBROUTINE InitializeIncomingRadiation_Scalar &
+    ( NF1, NF2, NF3, NF4, Est1, Est2, Est3, Est4, B1, B2, B3, DnuMax, MaxIterations, &
+      DI1, DI2, DI3, DI4, Res1, Res2, Res3, Res4, &
+      LimExch1, LimExch2, LimExch3, LimExch4, dLim1, dLim2, dLim3, dLim4, &
+      BinIterations, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    ! Recover bounded incoming comoving radiation primitives DI_In from
-    ! authoritative conserved moments NF using Thornado's existing scalar
-    ! Anderson C2P. Tallies any entry cone-limiting change separately in
-    ! dNF_Lim (never transferred to matter) and freezes signed forward-map
-    ! roundoff residuals in C2P_Res.
-    INTEGER,  INTENT(in)  :: nBins, MaxIterations
-    REAL(DP), INTENT(in)  :: NF(4,nBins), Estimate(4,nBins), Beta(3), DnuMax
-    LOGICAL,  INTENT(in)  :: UseInteractions
-    REAL(DP), INTENT(out) :: DI_In(4,nBins), C2P_Res(4,nBins)
-    REAL(DP), INTENT(out) :: Lim_Exch(4,nBins), dNF_Lim(4,nBins)
-    INTEGER,  INTENT(out) :: TotalIterations, Error, FailureBin
-    LOGICAL,  INTENT(out) :: ExchangeFromRecovery, Bypass
+    ! Pure-scalar single energy-species node incoming C2P recovery, entry cone
+    ! limiting, and forward-map roundoff residual (zero local stack arrays).
+    REAL(DP), INTENT(in)  :: NF1, NF2, NF3, NF4, Est1, Est2, Est3, Est4, B1, B2, B3, DnuMax
+    INTEGER,  INTENT(in)  :: MaxIterations
+    REAL(DP), INTENT(out) :: DI1, DI2, DI3, DI4, Res1, Res2, Res3, Res4
+    REAL(DP), INTENT(out) :: LimExch1, LimExch2, LimExch3, LimExch4
+    REAL(DP), INTENT(out) :: dLim1, dLim2, dLim3, dLim4
+    INTEGER,  INTENT(out) :: BinIterations, Error
 
-    REAL(DP) :: Forward(4), Exchange(4), ZeroBeta(3), FluxNorm
-    REAL(DP) :: Recovered(4), Projected(4)
-    REAL(DP) :: dNF_Proj(4), dFrame_Proj(4)
-    LOGICAL  :: MovingFrame, InsideCone
-    INTEGER  :: iBin, iField, BinIterations, BinError
+    REAL(DP) :: Rec1, Rec2, Rec3, Rec4, Proj1, Proj2, Proj3, Proj4
+    REAL(DP) :: Fwd1, Fwd2, Fwd3, Fwd4, PB1, PB2, PB3, FluxDot, FluxNorm
+    REAL(DP) :: dDnu, dInu1, dInu2, dInu3, AlphaVal, Kappa1, Kappa2, Kappa3
+    LOGICAL  :: MovingFrame, InsideCone, UseEst
+    INTEGER  :: BinError
 
-    Bypass               = .FALSE.
-    ExchangeFromRecovery = .FALSE.
-    TotalIterations      = 0
-    Error                = 1
-    FailureBin           = 0
-    ZeroBeta             = Zero
+    DI1 = Est1; DI2 = Est2; DI3 = Est3; DI4 = Est4
+    Res1 = Zero; Res2 = Zero; Res3 = Zero; Res4 = Zero
+    LimExch1 = Zero; LimExch2 = Zero; LimExch3 = Zero; LimExch4 = Zero
+    dLim1 = Zero; dLim2 = Zero; dLim3 = Zero; dLim4 = Zero
+    BinIterations = 0
+    Error         = 1
 
-    IF ( nBins < 1 ) RETURN
-    IF ( .NOT. ALL( IsFiniteDP( NF ) ) .OR. .NOT. ALL( IsFiniteDP( Beta ) ) .OR. .NOT. IsFiniteDP( DnuMax ) ) RETURN
+    IF ( .NOT. ( IsFiniteDP( NF1 ) .AND. IsFiniteDP( NF2 ) .AND. IsFiniteDP( NF3 ) .AND. IsFiniteDP( NF4 ) &
+                 .AND. IsFiniteDP( Est1 ) .AND. IsFiniteDP( Est2 ) .AND. IsFiniteDP( Est3 ) .AND. IsFiniteDP( Est4 ) &
+                 .AND. IsFiniteDP( B1 ) .AND. IsFiniteDP( B2 ) .AND. IsFiniteDP( B3 ) &
+                 .AND. IsFiniteDP( DnuMax ) ) ) RETURN
     IF ( DnuMax <= Zero .OR. DnuMax > One ) RETURN
 
-    DI_In    = Estimate
-    C2P_Res  = Zero
-    Lim_Exch = Zero
-    dNF_Lim  = Zero
-
-    IF ( .NOT. UseInteractions ) THEN
-      Bypass = .TRUE.
-      Error  = 0
+    MovingFrame = ( B1 /= Zero .OR. B2 /= Zero .OR. B3 /= Zero )
+    UseEst      = ( MovingFrame .AND. Est1 > Zero .AND. NF1 > Zero )
+    CALL RecoverIncoming_TwoMoment_Scalar &
+      ( NF1, NF2, NF3, NF4, B1, B2, B3, DnuMax, MaxIterations, &
+        UseEst, Est1, Est2, Est3, Est4, Rec1, Rec2, Rec3, Rec4, BinIterations, BinError )
+    IF ( BinError /= 0 ) THEN
+      Error = BinError
       RETURN
     END IF
-    IF ( .NOT. ALL( IsFiniteDP( Estimate ) ) ) RETURN
 
-    MovingFrame = ( Beta(1) /= Zero .OR. Beta(2) /= Zero .OR. Beta(3) /= Zero )
-    DO iBin = 1, nBins
-      IF ( MovingFrame .AND. Estimate(1,iBin) > Zero .AND. NF(1,iBin) > Zero ) THEN
-        CALL RecoverIncoming_TwoMoment( NF(:,iBin), Beta, DnuMax, MaxIterations, &
-                                        Recovered, BinIterations, BinError, &
-                                        Estimate_Option = Estimate(:,iBin) )
+    FluxNorm   = ComputeVectorNorm3_Scalar( Rec2, Rec3, Rec4 )
+    InsideCone = ( Rec1 >= Zero .AND. Rec1 <= DnuMax .AND. FluxNorm <= Rec1 )
+    IF ( InsideCone ) THEN
+      DI1 = Rec1; DI2 = Rec2; DI3 = Rec3; DI4 = Rec4
+    ELSE
+      CALL ProjectRadiationCone_Pure( Rec1, Rec2, Rec3, Rec4, DnuMax, Proj1, Proj2, Proj3, Proj4 )
+      DI1 = Proj1; DI2 = Proj2; DI3 = Proj3; DI4 = Proj4
+      IF ( FluxNorm <= Rec1 .AND. Rec1 >= Zero ) THEN
+        dDnu  = Proj1 - Rec1
+        dInu1 = Proj2 - Rec2
+        dInu2 = Proj3 - Rec3
+        dInu3 = Proj4 - Rec4
+        CALL ComputeMinerboPressureIncDotBeta_Scalar &
+          ( Rec1, Rec2, Rec3, Rec4, dDnu, dInu1, dInu2, dInu3, &
+            Proj1, Proj2, Proj3, Proj4, B1, B2, B3, Zero, Zero, Zero, &
+            Kappa1, Kappa2, Kappa3, Error )
+        IF ( Error /= 0 ) RETURN
+        AlphaVal = B1 * dInu1 + B2 * dInu2 + B3 * dInu3
+        dLim1    = dDnu + AlphaVal
+        dLim2    = dInu1 + Kappa1
+        dLim3    = dInu2 + Kappa2
+        dLim4    = dInu3 + Kappa3
+        LimExch1 = dDnu + Two * AlphaVal
+        LimExch2 = dLim2 + B1 * dDnu
+        LimExch3 = dLim3 + B2 * dDnu
+        LimExch4 = dLim4 + B3 * dDnu
       ELSE
-        CALL RecoverIncoming_TwoMoment( NF(:,iBin), Beta, DnuMax, MaxIterations, &
-                                        Recovered, BinIterations, BinError )
-      END IF
-      TotalIterations = TotalIterations + BinIterations
-      IF ( BinError /= 0 ) THEN
-        Error      = BinError
-        FailureBin = iBin
-        RETURN
-      END IF
-
-      FluxNorm   = ComputeFluxNorm_Scalar( Recovered(2:4) )
-      InsideCone = ( Recovered(1) >= Zero .AND. Recovered(1) <= DnuMax .AND. FluxNorm <= Recovered(1) )
-      IF ( InsideCone ) THEN
-        DI_In(:,iBin)    = Recovered
-        dNF_Lim(:,iBin)  = Zero
-        Lim_Exch(:,iBin) = Zero
-      ELSE
-        CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), DnuMax, &
-                                          Projected(1), Projected(2:4) )
-        DI_In(:,iBin) = Projected
-        IF ( FluxNorm <= Recovered(1) .AND. Recovered(1) >= Zero ) THEN
-          CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
-                                       Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
-                                       dNF_Proj, Lim_Exch(:,iBin), dFrame_Proj, Error )
-          IF ( Error /= 0 ) THEN
-            FailureBin = iBin
-            RETURN
-          END IF
-          dNF_Lim(:,iBin) = dNF_Proj
+        IF ( MovingFrame ) THEN
+          CALL ComputeMinerboPressureDotBeta_Scalar( Proj1, Proj2, Proj3, Proj4, B1, B2, B3, PB1, PB2, PB3, Error )
+          IF ( Error /= 0 ) RETURN
+          FluxDot = B1 * Proj2 + B2 * Proj3 + B3 * Proj4
+          Fwd1    = Proj1 + FluxDot
+          Fwd2    = Proj2 + PB1
+          Fwd3    = Proj3 + PB2
+          Fwd4    = Proj4 + PB3
+          dLim1   = Fwd1 - NF1
+          dLim2   = Fwd2 - NF2
+          dLim3   = Fwd3 - NF3
+          dLim4   = Fwd4 - NF4
         ELSE
-          IF ( MovingFrame ) THEN
-            CALL ComputeMovingMoments( Projected(1), Projected(2:4), Beta, &
-                                       Forward, Exchange, Error )
-            IF ( Error /= 0 ) THEN
-              FailureBin = iBin
-              RETURN
-            END IF
-            dNF_Lim(:,iBin) = Forward - NF(:,iBin)
-          ELSE
-            dNF_Lim(:,iBin) = Projected - NF(:,iBin)
-          END IF
-          Lim_Exch(:,iBin) = Zero
+          dLim1   = Proj1 - NF1
+          dLim2   = Proj2 - NF2
+          dLim3   = Proj3 - NF3
+          dLim4   = Proj4 - NF4
         END IF
       END IF
+    END IF
 
-      IF ( MovingFrame ) THEN
-        CALL ComputeMovingMoments( DI_In(1,iBin), DI_In(2:4,iBin), Beta, &
-                                   Forward, Exchange, Error )
-        IF ( Error /= 0 ) THEN
-          FailureBin = iBin
-          RETURN
-        END IF
-        DO iField = 1, 4
-          C2P_Res(iField,iBin) = Forward(iField) - ( NF(iField,iBin) + dNF_Lim(iField,iBin) )
-        END DO
-      ELSE
-        DO iField = 1, 4
-          C2P_Res(iField,iBin) = DI_In(iField,iBin) - ( NF(iField,iBin) + dNF_Lim(iField,iBin) )
-        END DO
-      END IF
-    END DO
-
-    ExchangeFromRecovery = .TRUE.
-    Error                = 0
-  END SUBROUTINE InitializeIncomingRadiation
+    IF ( MovingFrame ) THEN
+      CALL ComputeMinerboPressureDotBeta_Scalar( DI1, DI2, DI3, DI4, B1, B2, B3, PB1, PB2, PB3, Error )
+      IF ( Error /= 0 ) RETURN
+      FluxDot = B1 * DI2 + B2 * DI3 + B3 * DI4
+      Res1    = ( DI1 + FluxDot ) - ( NF1 + dLim1 )
+      Res2    = ( DI2 + PB1 )     - ( NF2 + dLim2 )
+      Res3    = ( DI3 + PB2 )     - ( NF3 + dLim3 )
+      Res4    = ( DI4 + PB3 )     - ( NF4 + dLim4 )
+    ELSE
+      Res1    = DI1 - ( NF1 + dLim1 )
+      Res2    = DI2 - ( NF2 + dLim2 )
+      Res3    = DI3 - ( NF3 + dLim3 )
+      Res4    = DI4 - ( NF4 + dLim4 )
+    END IF
+    Error = 0
+  END SUBROUTINE InitializeIncomingRadiation_Scalar
 
 
   SUBROUTINE InitializeIncomingRadiation_Node &
@@ -252,98 +243,108 @@ CONTAINS
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    ! Single energy-species node incoming C2P recovery, entry cone limiting, and
-    ! forward-map roundoff residual. Matches InitializeIncomingRadiation per bin.
     INTEGER,  INTENT(in)  :: MaxIterations
     REAL(DP), INTENT(in)  :: NF_Node(4), Estimate_Node(4), Beta(3), DnuMax
     REAL(DP), INTENT(out) :: DI_In_Node(4), C2P_Res_Node(4)
     REAL(DP), INTENT(out) :: Lim_Exch_Node(4), dNF_Lim_Node(4)
     INTEGER,  INTENT(out) :: BinIterations, Error
 
-    REAL(DP) :: Forward(4), Exchange(4), ZeroBeta(3), FluxNorm
-    REAL(DP) :: Recovered(4), Projected(4)
-    REAL(DP) :: dNF_Proj(4), dFrame_Proj(4)
-    LOGICAL  :: MovingFrame, InsideCone
-    INTEGER  :: iField, BinError
+    CALL InitializeIncomingRadiation_Scalar &
+      ( NF_Node(1), NF_Node(2), NF_Node(3), NF_Node(4), &
+        Estimate_Node(1), Estimate_Node(2), Estimate_Node(3), Estimate_Node(4), &
+        Beta(1), Beta(2), Beta(3), DnuMax, MaxIterations, &
+        DI_In_Node(1), DI_In_Node(2), DI_In_Node(3), DI_In_Node(4), &
+        C2P_Res_Node(1), C2P_Res_Node(2), C2P_Res_Node(3), C2P_Res_Node(4), &
+        Lim_Exch_Node(1), Lim_Exch_Node(2), Lim_Exch_Node(3), Lim_Exch_Node(4), &
+        dNF_Lim_Node(1), dNF_Lim_Node(2), dNF_Lim_Node(3), dNF_Lim_Node(4), &
+        BinIterations, Error )
+  END SUBROUTINE InitializeIncomingRadiation_Node
 
-    DI_In_Node    = Estimate_Node
-    C2P_Res_Node  = Zero
-    Lim_Exch_Node = Zero
-    dNF_Lim_Node  = Zero
-    BinIterations = 0
-    Error         = 1
-    ZeroBeta      = Zero
 
-    IF ( .NOT. ALL( IsFiniteDP( NF_Node ) ) .OR. .NOT. ALL( IsFiniteDP( Estimate_Node ) ) ) RETURN
-    IF ( .NOT. ALL( IsFiniteDP( Beta ) ) .OR. .NOT. IsFiniteDP( DnuMax ) ) RETURN
-    IF ( DnuMax <= Zero .OR. DnuMax > One ) RETURN
+  SUBROUTINE RecoverIncoming_TwoMoment_Scalar &
+    ( NF1, NF2, NF3, NF4, B1, B2, B3, DnuMax, MaxIterations, &
+      UseEstimate, Est1, Est2, Est3, Est4, DI1, DI2, DI3, DI4, Iterations, Error )
+    ! Pure-scalar wrapper around Thornado's existing Anderson C2P
+    ! (ComputePrimitive_TwoMoment_Scalar), with zero local stack arrays.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(in)  :: NF1, NF2, NF3, NF4, B1, B2, B3, DnuMax
+    INTEGER,  INTENT(in)  :: MaxIterations
+    LOGICAL,  INTENT(in)  :: UseEstimate
+    REAL(DP), INTENT(in)  :: Est1, Est2, Est3, Est4
+    REAL(DP), INTENT(out) :: DI1, DI2, DI3, DI4
+    INTEGER,  INTENT(out) :: Iterations, Error
 
-    MovingFrame = ( Beta(1) /= Zero .OR. Beta(2) /= Zero .OR. Beta(3) /= Zero )
-    IF ( MovingFrame .AND. Estimate_Node(1) > Zero .AND. NF_Node(1) > Zero ) THEN
-      CALL RecoverIncoming_TwoMoment( NF_Node, Beta, DnuMax, MaxIterations, &
-                                      Recovered, BinIterations, BinError, &
-                                      Estimate_Option = Estimate_Node )
-    ELSE
-      CALL RecoverIncoming_TwoMoment( NF_Node, Beta, DnuMax, MaxIterations, &
-                                      Recovered, BinIterations, BinError )
+    INTEGER  :: nIterations, AndersonError
+    REAL(DP) :: NF_Scale, InvNF_Scale, NF_S1, NF_S2, NF_S3, NF_S4
+    REAL(DP) :: DI_S1, DI_S2, DI_S3, DI_S4, Est_S1, Est_S2, Est_S3, Est_S4, BetaNorm
+    LOGICAL  :: HaveScaledEstimate
+
+    Error      = 1
+    Iterations = 0
+    DI1 = Zero; DI2 = Zero; DI3 = Zero; DI4 = Zero
+
+    IF ( .NOT. ( IsFiniteDP( NF1 ) .AND. IsFiniteDP( NF2 ) &
+                 .AND. IsFiniteDP( NF3 ) .AND. IsFiniteDP( NF4 ) ) ) RETURN
+    IF ( .NOT. ( IsFiniteDP( B1 ) .AND. IsFiniteDP( B2 ) .AND. IsFiniteDP( B3 ) ) ) RETURN
+    IF ( .NOT. IsFiniteDP( DnuMax ) ) RETURN
+    IF ( DnuMax <= Zero .OR. DnuMax > One .OR. MaxIterations < 1 ) RETURN
+
+    BetaNorm = ComputeVectorNorm3_Scalar( B1, B2, B3 )
+    IF ( BetaNorm >= One ) RETURN
+    IF ( ( NF1 /= Zero .OR. NF2 /= Zero .OR. NF3 /= Zero .OR. NF4 /= Zero ) .AND. NF1 <= Zero ) THEN
+      Error = 6
+      RETURN
     END IF
-    IF ( BinError /= 0 ) THEN
-      Error = BinError
+    IF ( ( NF1 == Zero .AND. NF2 == Zero .AND. NF3 == Zero .AND. NF4 == Zero ) &
+         .OR. ( B1 == Zero .AND. B2 == Zero .AND. B3 == Zero ) ) THEN
+      DI1 = NF1; DI2 = NF2; DI3 = NF3; DI4 = NF4
+      Error = 0
       RETURN
     END IF
 
-    FluxNorm   = ComputeFluxNorm_Scalar( Recovered(2:4) )
-    InsideCone = ( Recovered(1) >= Zero .AND. Recovered(1) <= DnuMax .AND. FluxNorm <= Recovered(1) )
-    IF ( InsideCone ) THEN
-      DI_In_Node    = Recovered
-      dNF_Lim_Node  = Zero
-      Lim_Exch_Node = Zero
-    ELSE
-      CALL ProjectRadiationCone_Scalar( Recovered(1), Recovered(2:4), DnuMax, &
-                                        Projected(1), Projected(2:4) )
-      DI_In_Node = Projected
-      IF ( FluxNorm <= Recovered(1) .AND. Recovered(1) >= Zero ) THEN
-        CALL ComputeMovingIncrement( Recovered(1), Recovered(2:4), Beta, &
-                                     Projected(1) - Recovered(1), Projected(2:4) - Recovered(2:4), ZeroBeta, &
-                                     dNF_Proj, Lim_Exch_Node, dFrame_Proj, Error )
-        IF ( Error /= 0 ) RETURN
-        dNF_Lim_Node = dNF_Proj
-      ELSE
-        IF ( MovingFrame ) THEN
-          CALL ComputeMovingMoments( Projected(1), Projected(2:4), Beta, &
-                                     Forward, Exchange, Error )
-          IF ( Error /= 0 ) RETURN
-          dNF_Lim_Node = Forward - NF_Node
-        ELSE
-          dNF_Lim_Node = Projected - NF_Node
-        END IF
-        Lim_Exch_Node = Zero
-      END IF
+    NF_Scale    = MAX( ABS( NF1 ), ABS( NF2 ), ABS( NF3 ), ABS( NF4 ) )
+    InvNF_Scale = One / NF_Scale
+    NF_S1       = NF1 * InvNF_Scale
+    NF_S2       = NF2 * InvNF_Scale
+    NF_S3       = NF3 * InvNF_Scale
+    NF_S4       = NF4 * InvNF_Scale
+    HaveScaledEstimate = .FALSE.
+    IF ( UseEstimate .AND. Est1 > Zero ) THEN
+      Est_S1 = Est1 * InvNF_Scale
+      Est_S2 = Est2 * InvNF_Scale
+      Est_S3 = Est3 * InvNF_Scale
+      Est_S4 = Est4 * InvNF_Scale
+      HaveScaledEstimate = IsFiniteDP( Est_S1 ) .AND. IsFiniteDP( Est_S2 ) &
+                           .AND. IsFiniteDP( Est_S3 ) .AND. IsFiniteDP( Est_S4 )
     END IF
-
-    IF ( MovingFrame ) THEN
-      CALL ComputeMovingMoments( DI_In_Node(1), DI_In_Node(2:4), Beta, &
-                                 Forward, Exchange, Error )
-      IF ( Error /= 0 ) RETURN
-      DO iField = 1, 4
-        C2P_Res_Node(iField) = Forward(iField) - ( NF_Node(iField) + dNF_Lim_Node(iField) )
-      END DO
+    IF ( HaveScaledEstimate ) THEN
+      CALL ComputePrimitive_TwoMoment_Scalar &
+        ( NF_S1, NF_S2, NF_S3, NF_S4, DI_S1, DI_S2, DI_S3, DI_S4, &
+          B1, B2, B3, One, One, One, nIterations, &
+          MaxIterations_Option = MaxIterations, Error_Option = AndersonError, &
+          EstD_Option = Est_S1, EstI1_Option = Est_S2, EstI2_Option = Est_S3, EstI3_Option = Est_S4 )
     ELSE
-      DO iField = 1, 4
-        C2P_Res_Node(iField) = DI_In_Node(iField) - ( NF_Node(iField) + dNF_Lim_Node(iField) )
-      END DO
+      CALL ComputePrimitive_TwoMoment_Scalar &
+        ( NF_S1, NF_S2, NF_S3, NF_S4, DI_S1, DI_S2, DI_S3, DI_S4, &
+          B1, B2, B3, One, One, One, nIterations, &
+          MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
     END IF
-    Error = 0
-  END SUBROUTINE InitializeIncomingRadiation_Node
+    Error      = AndersonError
+    Iterations = nIterations
+    IF ( AndersonError /= 0 ) RETURN
+    DI1 = DI_S1 * NF_Scale
+    DI2 = DI_S2 * NF_Scale
+    DI3 = DI_S3 * NF_Scale
+    DI4 = DI_S4 * NF_Scale
+  END SUBROUTINE RecoverIncoming_TwoMoment_Scalar
 
 
   SUBROUTINE RecoverIncoming_TwoMoment &
     ( NF, Beta, DnuMax, MaxIterations, DI, Iterations, Error, Estimate_Option )
-    ! sec:v2recoverycomparison: invoke Thornado's existing scalar Anderson C2P.
-    ! NF(4), DI(4) are dimensionless orthonormal conserved (N,F) and comoving
-    ! (Dnu,Inu) moments; Beta(3) is velocity/c. Scaling by NF_Scale keeps the
-    ! Anderson norm away from underflow without changing the fixed point or
-    ! tolerance. Optional Estimate_Option warm-starts from a nearby DI.
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -355,75 +356,18 @@ CONTAINS
     INTEGER,  INTENT(out)          :: Iterations, Error
     REAL(DP), INTENT(in), OPTIONAL :: Estimate_Option(4)
 
-    INTEGER  :: nIterations, AndersonError
-    REAL(DP) :: NF_Scale, InvNF_Scale, NF_S1, NF_S2, NF_S3, NF_S4
-    REAL(DP) :: DI_S1, DI_S2, DI_S3, DI_S4, Est_Scaled(4), BetaNorm
-    LOGICAL  :: UseEstimate
+    LOGICAL  :: UseEst
+    REAL(DP) :: E1, E2, E3, E4
 
-    Error      = 1
-    Iterations = 0
-    DI         = Zero
-
-    IF ( .NOT. ( IsFiniteDP( NF(1) ) .AND. IsFiniteDP( NF(2) ) &
-                 .AND. IsFiniteDP( NF(3) ) .AND. IsFiniteDP( NF(4) ) ) ) RETURN
-    IF ( .NOT. ( IsFiniteDP( Beta(1) ) .AND. IsFiniteDP( Beta(2) ) &
-                 .AND. IsFiniteDP( Beta(3) ) ) ) RETURN
-    IF ( .NOT. IsFiniteDP( DnuMax ) ) RETURN
-    IF ( DnuMax <= Zero .OR. DnuMax > One .OR. MaxIterations < 1 ) RETURN
-
-    BetaNorm = ComputeFluxNorm_Scalar( Beta )
-    IF ( BetaNorm >= One ) RETURN
-    IF ( ( NF(1) /= Zero .OR. NF(2) /= Zero .OR. NF(3) /= Zero .OR. NF(4) /= Zero ) &
-         .AND. NF(1) <= Zero ) THEN
-      Error = 6
-      RETURN
-    END IF
-    IF ( ( NF(1) == Zero .AND. NF(2) == Zero .AND. NF(3) == Zero .AND. NF(4) == Zero ) &
-         .OR. ( Beta(1) == Zero .AND. Beta(2) == Zero .AND. Beta(3) == Zero ) ) THEN
-      DI(1) = NF(1)
-      DI(2) = NF(2)
-      DI(3) = NF(3)
-      DI(4) = NF(4)
-      Error = 0
-      RETURN
-    END IF
-
-    NF_Scale    = MAX( ABS( NF(1) ), ABS( NF(2) ), ABS( NF(3) ), ABS( NF(4) ) )
-    InvNF_Scale = One / NF_Scale
-    NF_S1       = NF(1) * InvNF_Scale
-    NF_S2       = NF(2) * InvNF_Scale
-    NF_S3       = NF(3) * InvNF_Scale
-    NF_S4       = NF(4) * InvNF_Scale
-    UseEstimate = .FALSE.
-    IF ( PRESENT( Estimate_Option ) ) THEN
-      IF ( Estimate_Option(1) > Zero ) THEN
-        Est_Scaled(1) = Estimate_Option(1) * InvNF_Scale
-        Est_Scaled(2) = Estimate_Option(2) * InvNF_Scale
-        Est_Scaled(3) = Estimate_Option(3) * InvNF_Scale
-        Est_Scaled(4) = Estimate_Option(4) * InvNF_Scale
-        UseEstimate   = IsFiniteDP( Est_Scaled(1) ) .AND. IsFiniteDP( Est_Scaled(2) ) &
-                        .AND. IsFiniteDP( Est_Scaled(3) ) .AND. IsFiniteDP( Est_Scaled(4) )
-      END IF
-    END IF
-    IF ( UseEstimate ) THEN
-      CALL ComputePrimitive_TwoMoment_Scalar &
-        ( NF_S1, NF_S2, NF_S3, NF_S4, DI_S1, DI_S2, DI_S3, DI_S4, &
-          Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
-          Estimate_Option = Est_Scaled, &
-          MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
+    UseEst = PRESENT( Estimate_Option )
+    IF ( UseEst ) THEN
+      E1 = Estimate_Option(1); E2 = Estimate_Option(2); E3 = Estimate_Option(3); E4 = Estimate_Option(4)
     ELSE
-      CALL ComputePrimitive_TwoMoment_Scalar &
-        ( NF_S1, NF_S2, NF_S3, NF_S4, DI_S1, DI_S2, DI_S3, DI_S4, &
-          Beta(1), Beta(2), Beta(3), One, One, One, nIterations, &
-          MaxIterations_Option = MaxIterations, Error_Option = AndersonError )
+      E1 = Zero; E2 = Zero; E3 = Zero; E4 = Zero
     END IF
-    Error      = AndersonError
-    Iterations = nIterations
-    IF ( AndersonError /= 0 ) RETURN
-    DI(1) = DI_S1 * NF_Scale
-    DI(2) = DI_S2 * NF_Scale
-    DI(3) = DI_S3 * NF_Scale
-    DI(4) = DI_S4 * NF_Scale
+    CALL RecoverIncoming_TwoMoment_Scalar &
+      ( NF(1), NF(2), NF(3), NF(4), Beta(1), Beta(2), Beta(3), DnuMax, MaxIterations, &
+        UseEst, E1, E2, E3, E4, DI(1), DI(2), DI(3), DI(4), Iterations, Error )
   END SUBROUTINE RecoverIncoming_TwoMoment
 
 
@@ -1282,6 +1226,7 @@ CONTAINS
     ( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, V_u_1, V_u_2, V_u_3, &
       Gm_dd_11, Gm_dd_22, Gm_dd_33, nIterations_Option &
       ,Estimate_Option,RelativeTolerance_Option,MaxIterations_Option,Error_Option &
+      ,EstD_Option,EstI1_Option,EstI2_Option,EstI3_Option &
       )
 
 #if   defined( THORNADO_OMP_OL )
@@ -1301,6 +1246,7 @@ CONTAINS
     INTEGER,  PARAMETER :: M = 2
     REAL(DP), PARAMETER :: AndersonRangeBound = SQRT( HUGE( One ) ) / 4.0_DP
     REAL(DP), INTENT(in),  OPTIONAL :: Estimate_Option(4), RelativeTolerance_Option
+    REAL(DP), INTENT(in),  OPTIONAL :: EstD_Option, EstI1_Option, EstI2_Option, EstI3_Option
     INTEGER,  INTENT(in),  OPTIONAL :: MaxIterations_Option
     INTEGER,  INTENT(out), OPTIONAL :: Error_Option
     INTEGER  :: MaxIterations
@@ -1372,6 +1318,14 @@ CONTAINS
       I_u_1 = Estimate_Option(2)
       I_u_2 = Estimate_Option(3)
       I_u_3 = Estimate_Option(4)
+    ELSE IF ( PRESENT( EstD_Option ) .AND. PRESENT( EstI1_Option ) &
+              .AND. PRESENT( EstI2_Option ) .AND. PRESENT( EstI3_Option ) ) THEN
+      IF ( .NOT. ( IsFiniteDP( EstD_Option ) .AND. IsFiniteDP( EstI1_Option ) &
+                   .AND. IsFiniteDP( EstI2_Option ) .AND. IsFiniteDP( EstI3_Option ) ) ) RETURN
+      D     = EstD_Option
+      I_u_1 = EstI1_Option
+      I_u_2 = EstI2_Option
+      I_u_3 = EstI3_Option
     END IF
     I_d_1 = Gm_dd_11 * I_u_1
     I_d_2 = Gm_dd_22 * I_u_2

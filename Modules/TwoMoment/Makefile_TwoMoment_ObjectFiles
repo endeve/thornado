@@ -20,11 +20,10 @@ else
 COLLISION_FP_FLAGS ?= -fno-fast-math -fprotect-parens
 endif
 
+TwoMoment_BalancedWorkspaceModule_OrderV.o \
+TwoMoment_BalancedOpacitiesModule_OrderV.o \
 TwoMoment_BalancedCollisionModule_OrderV.o \
-TwoMoment_BalancedStorageModule_OrderV.o \
-TwoMoment_BalancedRecoveryModule_OrderV.o \
-TwoMoment_BalancedLeptonMapModule_OrderV.o \
-TwoMoment_BalancedAndersonModule_OrderV.o \
+TwoMoment_BalancedStepModule_OrderV.o \
 TwoMoment_BalancedSolverModule_OrderV.o: FLAGS += $(COLLISION_FP_FLAGS)
 
 TWO_MOMENT += TwoMoment_TimersModule.o TwoMoment_ClosureModule.o \
@@ -32,14 +31,12 @@ TWO_MOMENT += TwoMoment_TimersModule.o TwoMoment_ClosureModule.o \
   TwoMoment_NeutrinoMatterSolverModule.o TwoMoment_DiscretizationModule_Collisions_Neutrinos.o
 
 ifeq ($(TWOMOMENT_ORDER),ORDER_V)
-TWO_MOMENT += TwoMoment_BalancedCollisionModule_OrderV.o
 ifeq ($(MICROPHYSICS),WEAKLIB)
 TWO_MOMENT += \
-  TwoMoment_CollisionCoefficientsModule.o \
-  TwoMoment_BalancedStorageModule_OrderV.o \
-  TwoMoment_BalancedRecoveryModule_OrderV.o \
-  TwoMoment_BalancedLeptonMapModule_OrderV.o \
-  TwoMoment_BalancedAndersonModule_OrderV.o \
+  TwoMoment_BalancedWorkspaceModule_OrderV.o \
+  TwoMoment_BalancedOpacitiesModule_OrderV.o \
+  TwoMoment_BalancedCollisionModule_OrderV.o \
+  TwoMoment_BalancedStepModule_OrderV.o \
   TwoMoment_BalancedSolverModule_OrderV.o
 endif
 endif

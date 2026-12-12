@@ -1592,16 +1592,16 @@ CONTAINS
   SUBROUTINE FinalizeNeutrinoMatterSolverParameters
 
 #if defined(TWOMOMENT_ORDER_V)
-    USE TwoMoment_CollisionCoefficientsModule, ONLY: &
-      FinalizeCollisionCoefficients
+    USE TwoMoment_BalancedOpacitiesModule_OrderV, ONLY: &
+      FinalizeBalancedOpacities
     USE TwoMoment_BalancedSolverModule_OrderV, ONLY: &
-      FinalizeBalancedSolverStorage
+      FinalizeBalancedWorkspace
 #endif
 
     CALL FinalizeNeutrinoLeptonInteractionKernels
 #if defined(TWOMOMENT_ORDER_V)
-    CALL FinalizeBalancedSolverStorage()
-    CALL FinalizeCollisionCoefficients()
+    CALL FinalizeBalancedWorkspace()
+    CALL FinalizeBalancedOpacities()
 #endif
     SolverParametersInitialized = .FALSE.
 
@@ -1614,7 +1614,7 @@ CONTAINS
     CALL FinalizeNeutrinoLeptonInteractions
 
 #if defined(TWOMOMENT_ORDER_V)
-    ! Keep DirectLepton tables, BalancedSolverStorage, and CollisionCoefficients
+    ! Keep DirectLepton tables, BalancedWorkspace, and BalancedOpacities
     ! persistent across blocks (reused in-place by EnsureGeneralKernelWorkspace /
     ! Initialize* when dimensions match; torn down in FinalizeNeutrinoMatterSolverParameters).
     IF(ALLOCATED(CollisionRadiationIncrement))THEN
@@ -3271,15 +3271,15 @@ CONTAINS
     USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
       iProc_IMD, iStage_Config, iStage_MuonMethod, iStage_Init, iReason_InvalidInput, iReason_MuonMethod, &
       DescribeBalancedStatus
-    USE TwoMoment_CollisionCoefficientsModule, ONLY: &
-      InitializeCollisionCoefficients, EstimateCollisionCoefficientsBytesPerPoint, GetAcceptedEmAbChi
+    USE TwoMoment_BalancedOpacitiesModule_OrderV, ONLY: &
+      InitializeBalancedOpacities, EstimateBalancedOpacitiesBytesPerPoint, GetAcceptedEmAbChi
     USE TwoMoment_BalancedSolverModule_OrderV, ONLY: &
       nWorkCounts, nWorkTimers, iWork_Updates, iWork_CoefficientEvaluations, &
       iWork_SourceEvaluations, iWork_ConservedMapSolves, &
       iWork_AdmissibilityProbes, iWork_AdmissibilityRejections, &
       iTime_Source, iTime_ConservedMap, iTime_Admissibility, &
-      EstimateBalancedSolverBytesPerPoint, &
-      InitializeBalancedSolverStorage, SetBalancedPointInput, SetBalancedNodeMoments, &
+      EstimateBalancedWorkspaceBytesPerPoint, &
+      InitializeBalancedWorkspace, SetBalancedPointInput, SetBalancedNodeMoments, &
       GetBalancedPointResult, GetBalancedPointAcceptedResult, &
       GetBalancedPointFailureResult, GetBalancedNodeMoments, GetBalancedPointProcessSource, &
       GetBalancedPointProcessMoments, &
@@ -3476,9 +3476,9 @@ CONTAINS
     ! compaction or host-device array transfers.
     ! CPU allocates one cache-resident point per OpenMP thread in a single dynamic loop.
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
-    BytesPerPoint = EstimateBalancedSolverBytesPerPoint &
+    BytesPerPoint = EstimateBalancedWorkspaceBytesPerPoint &
                       ( nE_G, nSpecies, M_History, .FALSE. ) &
-                  + EstimateCollisionCoefficientsBytesPerPoint &
+                  + EstimateBalancedOpacitiesBytesPerPoint &
                       ( nE_G, nSpecies, nE, UseGeneralNES, UseTables )
     nX_P_Max = MIN( nX_G, MAX( MIN( nX_G, BalancedPoolMinPoints ), &
                                INT( BalancedPoolMemoryBudgetBytes / MAX( 1_INT64, BytesPerPoint ) ) ) )
@@ -3488,7 +3488,7 @@ CONTAINS
     nX_P_Max = 1
 #endif
     nX_P = MAX( 1, nX_P_Max )
-    CALL InitializeCollisionCoefficients &
+    CALL InitializeBalancedOpacities &
       ( nE_G, nSpecies, nDOFE, nE, nFaces, nX_P, &
         StageEnergy, WeightsE, InterpMat_E, W2_N, Couplings, NuPairCouplings, &
         UseGeneralNES, UseTables, NNS_ApplyWeakMagnetism, NNS_ApplyManyBodyCorrection, &
@@ -3502,7 +3502,7 @@ CONTAINS
       CALL AbortStage()
     END IF
 
-    CALL InitializeBalancedSolverStorage &
+    CALL InitializeBalancedWorkspace &
       ( nE_G, nSpecies, M_History, nX_P, ComputeCollisionChecks, Error )
     IF ( Error /= 0 ) THEN
       FailedStatusCode = Error

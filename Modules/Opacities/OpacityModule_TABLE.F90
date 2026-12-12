@@ -583,7 +583,7 @@ CONTAINS
 
 
   SUBROUTINE LocateAlignedOpacityCell &
-    ( Process, Component, Coordinate, Primary, Fractions, Error )
+    ( Process, Component, Coord1, Coord2, Primary, Fractions, Error )
     ! Locate the 2D table cell (Primary, Fractions) and validate table bounds once
     ! per spatial point for parallel per-pair aligned-table evaluation via
     ! EvaluateAlignedOpacityEntry. Identical grids, boundary extrapolation, and
@@ -595,7 +595,7 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     INTEGER,  INTENT(in)  :: Process, Component
-    REAL(DP), INTENT(in)  :: Coordinate(2)
+    REAL(DP), INTENT(in)  :: Coord1, Coord2
     INTEGER,  INTENT(out) :: Primary(2)
     REAL(DP), INTENT(out) :: Fractions(2)
     INTEGER,  INTENT(out) :: Error
@@ -611,11 +611,11 @@ CONTAINS
 
     IF ( Process == 5 ) THEN
       IF ( .NOT. ALLOCATED( LogDs_T ) ) RETURN
-      CALL LocateOpacityCoordinate( Coordinate(1), Grid=LogDs_T, Primary=Primary(1), &
+      CALL LocateOpacityCoordinate( Coord1, Grid=LogDs_T, Primary=Primary(1), &
                                     FractionValue=Fractions(1), Error=Error, &
                                     AllowBoundaryExtrapolation_Option=.TRUE. )
     ELSE
-      CALL LocateOpacityCoordinate( Coordinate(1), Grid=LogTs_T, Primary=Primary(1), &
+      CALL LocateOpacityCoordinate( Coord1, Grid=LogTs_T, Primary=Primary(1), &
                                     FractionValue=Fractions(1), Error=Error, &
                                     AllowBoundaryExtrapolation_Option=.TRUE. )
     END IF
@@ -627,7 +627,7 @@ CONTAINS
         Error = 1
         RETURN
       END IF
-      CALL LocateOpacityCoordinate( Coordinate(2), Grid=MuBs_T, Primary=Primary(2), &
+      CALL LocateOpacityCoordinate( Coord2, Grid=MuBs_T, Primary=Primary(2), &
                                     FractionValue=Fractions(2), Error=Error, &
                                     AllowBoundaryExtrapolation_Option=.TRUE. )
       Dim3 = SIZE( NNS_AT, 3 )
@@ -652,7 +652,7 @@ CONTAINS
         Dim3 = SIZE( Pair_AT, 3 )
         Dim4 = SIZE( Pair_AT, 4 )
       END IF
-      CALL LocateOpacityCoordinate( Coordinate(2), Grid=LogEtas_T, Primary=Primary(2), &
+      CALL LocateOpacityCoordinate( Coord2, Grid=LogEtas_T, Primary=Primary(2), &
                                     FractionValue=Fractions(2), Error=Error, &
                                     AllowBoundaryExtrapolation_Option=.TRUE. )
     CASE ( 5 )
@@ -660,7 +660,7 @@ CONTAINS
         Error = 1
         RETURN
       END IF
-      CALL LocateOpacityCoordinate( Coordinate(2), Grid=LogTs_T, Primary=Primary(2), &
+      CALL LocateOpacityCoordinate( Coord2, Grid=LogTs_T, Primary=Primary(2), &
                                     FractionValue=Fractions(2), Error=Error, &
                                     AllowBoundaryExtrapolation_Option=.TRUE. )
       Dim3 = SIZE( Brem_AT, 3 )
