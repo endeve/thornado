@@ -65,6 +65,9 @@ CONTAINS
     REAL(DP) :: BaseSlope(2), ColScale(2), BaseFrac(2), PairFrac(2), ScaledDet, SpeciesStep(2)
     REAL(DP) :: SumCurr, SumPair1, SumPair2, SumFlav
     INTEGER  :: nRangePoints, nPointCoords, iPointCoord, nPointNodes, iPointNode, nNeedPairCorr
+#if defined(THORNADO_OMP_OL)
+    INTEGER  :: nTeams, nThreads
+#endif
 
     nES          = nE_G * nSpecies
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
@@ -75,7 +78,9 @@ CONTAINS
     ! Explicit 1D loop over (iX, iFP) to work around Cray CCE 20 not collapsing
     ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, iFP ) &
+    CALL ComputeOffloadLaunchGeometry( nPointCoords, nTeams, nThreads )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
+    !$OMP PRIVATE( iX, iFP ) &
     !$OMP FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iFP ) &
@@ -92,7 +97,8 @@ CONTAINS
     ! Explicit 1D loop over (iX, iES) to work around Cray CCE 20 not collapsing
     ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    CALL ComputeOffloadLaunchGeometry( nPointNodes, nTeams, nThreads )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
     !$OMP PRIVATE( iX, iES, NodeErrLoc, MovingFrame, Beta, PressureBeforeLoc, UnitTensorBefore, &
     !$OMP          PressureInc, UnitP, RatioBefore, NormBefore, Inu_Map, dDI_Map, &
     !$OMP          FluxRatio_Map, dNF_Map_Step ) &
@@ -184,7 +190,8 @@ CONTAINS
     ! --- GPU Kernel 3C: Reduce node errors & check which points need stiff-pair correction ---
     nNeedPairCorr = 0
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    CALL ComputeOffloadLaunchGeometry( nRangePoints, nTeams, nThreads )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
     !$OMP PRIVATE( iES, Error, iGroup, iLocal, iS, StiffLoss ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, dt ) &
     !$OMP REDUCTION( +: nNeedPairCorr )
@@ -233,7 +240,7 @@ CONTAINS
     ! --- GPU Kernel 3D: Bounded stiff-pair 2x2 / EmAb-free quadratic correction (only if nNeedPairCorr > 0) ---
     IF ( nNeedPairCorr > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
       !$OMP PRIVATE( iES, Error, iGroup, iLocal, iS, iChannel, iChiral, iFamily, &
       !$OMP          iSpeciesIndex, iFirst, iLast, iE1, iE2, iS1, iS2, iES_1, iES_2, SpeciesIndex, &
       !$OMP          LocalIndex, StiffLoss, HaveDir, HasEmAb, HasFlav, StiffFam, &
@@ -746,23 +753,32 @@ CONTAINS
     ! Roundoff tolerance for checking whether Poly_C0 + Poly_C1 + Poly_C2 < 0 is pure
     ! cancellation when direct Q_Hi > 0 on the bracketed segment [0, 1].
     REAL(DP), PARAMETER :: QuadraticEndpointRoundoffFactor = 64.0_DP
-    INTEGER  :: nRangePoints, nPointChiralE2, iPointChiralE2, iMuonPoint
-    INTEGER  :: MaxGroups, nGroupFlavorActive, nProbing, nNeedFlavEval, nNeedSegment
-    INTEGER  :: nFamNodes, nBad, SortP, SortK, jStart, Idx0, Idx1, iBreak, RefBreak
-    INTEGER  :: NodeA, NodeB, nNonZero, nFlavNodes
+    INTEGER  :: nRangePoints, nPointChiralE2, iPointChiralE2, nPointFamilies, iPointFamily, iMuonPoint
+    INTEGER  :: MaxGroups, nGroupFlavorActive, nNeedPath, nProbing, nNeedFlavEval, nNeedSegment
+    INTEGER  :: nFamNodes, nBad, SortP, SortK, TwoP, TwoP_m1, TwoK, jStart, IdxBlock, IdxEnd, Idx0, Idx1
+    INTEGER  :: iBreak, RefBreak, NodeA, NodeB, nNonZero, nFlavSpecies
     LOGICAL  :: CapA, CapB, SwapPair
     REAL(DP) :: SFam1, SFam2, SFam3, Def1, Def2, Def3, ChargeWeight_Loc, MatterWeight_Loc
     REAL(DP) :: DnuDirLocal, ValA, ValB, SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef
     REAL(DP) :: DnuChange, DnuBefore, DnuAfter, DnuDeparture, ChargeTerm
+#if defined(THORNADO_OMP_OL)
+    INTEGER  :: nTeamsPt, nThreadsPt, nTeamsFam, nThreadsFam, nTeamsFlav, nThreadsFlav
+#endif
 
     nES            = nE_G * nSpecies
     nRangePoints   = MAX( 0, iX_End - iX_Start + 1 )
+    nPointFamilies = nRangePoints * nTotalFamilies
     nPointChiralE2 = nRangePoints * 2 * nE_G
+#if defined(THORNADO_OMP_OL)
+    CALL ComputeOffloadLaunchGeometry( nRangePoints,   nTeamsPt,   nThreadsPt )
+    CALL ComputeOffloadLaunchGeometry( nPointFamilies, nTeamsFam,  nThreadsFam )
+    CALL ComputeOffloadLaunchGeometry( nPointChiralE2, nTeamsFlav, nThreadsFlav )
+#endif
 
     ! --- GPU Kernel L0: Muon material-response weights & max reaction-group count ---
     MaxGroups = 0
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
     !$OMP PRIVATE( MuonCap, MuonDestrStep, MuonDeg, TanhDeg, MuonChange, MaxMuonScale, &
     !$OMP          CapNorm, DestrNorm1, DestrNorm2, Denom1, DenomAll, &
     !$OMP          MuonChargeWeight, MuonMatterWeight, FlavorSourceWeight, MuonSourceWeight, &
@@ -847,16 +863,16 @@ CONTAINS
       ! --- GPU Kernel L1-a: Flat per-point group node list & Pass-1 EmAb family source ---
       nGroupFlavorActive = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
       !$OMP PRIVATE( iLocal, iE1, iES, iS, iFamily, iMuonPoint, nFamNodes, FamCnt1, FamCnt2, FamCnt3, &
       !$OMP          S_Family, SourceCorrection, GroupTarget, Val, SFam1, SFam2, SFam3 ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, DnuMax ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, DnuMax ) &
       !$OMP REDUCTION( +: nGroupFlavorActive )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC PRIVATE( iLocal, iE1, iES, iS, iFamily, iMuonPoint, nFamNodes, FamCnt1, FamCnt2, FamCnt3, &
       !$ACC          S_Family, SourceCorrection, GroupTarget, Val, SFam1, SFam2, SFam3 ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, DnuMax ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, DnuMax ) &
       !$ACC REDUCTION( +: nGroupFlavorActive )
 #endif
       DO iX = iX_Start, iX_End
@@ -907,37 +923,45 @@ CONTAINS
         SourceCorrection = Zero
         GroupTarget      = Enabled(iProc_IMD,iX) .AND. ( nSpecies_Mod >= 4 )
         IF ( GroupTarget ) THEN
-          DO iES = 1, nES
-            Dnu_0_Coeff(:,iES,iMuonPoint) = Zero
-            CoeffCorr(:,iES,iMuonPoint)   = Zero
-            iS = ( iES - 1 ) / nE_G + 1
-            IF ( SpeciesGroup(iS,iX) == iGroup ) &
-              InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
+          DO iS = 1, nSpecies
+            DO iE1 = 1, nE_G
+              iES = ( iS - 1 ) * nE_G + iE1
+              Dnu_0_Coeff(:,iES,iMuonPoint) = Zero
+              CoeffCorr(:,iES,iMuonPoint)   = Zero
+              IF ( SpeciesGroup(iS,iX) == iGroup ) &
+                InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
+            END DO
           END DO
-          DO iES = 1, nES
-            iS = ( iES - 1 ) / nE_G + 1
+          DO iS = 1, nSpecies
             IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
             iFamily = ( iS + 1 ) / 2
-            CALL AccumulateEmissionFamilySource &
-              ( nES, iES, iFamily, ChargeSign_ES(iES) * W2_Node(iES,iX), &
-                Chi(iES,iX), Dnu_0_Node(iES,iX), Dnu_Cap(iES,iX), dDnu_Eq_Cap(iES,iX), &
-                Dnu_0_Coeff(:,:,iMuonPoint), CoeffCorr(:,:,iMuonPoint), S_Family, SourceCorrection )
+            DO iE1 = 1, nE_G
+              iES = ( iS - 1 ) * nE_G + iE1
+              CALL AccumulateEmissionFamilySource &
+                ( nES, iES, iFamily, ChargeSign_ES(iES) * W2_Node(iES,iX), &
+                  Chi(iES,iX), Dnu_0_Node(iES,iX), Dnu_Cap(iES,iX), dDnu_Eq_Cap(iES,iX), &
+                  Dnu_0_Coeff(:,:,iMuonPoint), CoeffCorr(:,:,iMuonPoint), S_Family, SourceCorrection )
+            END DO
           END DO
         ELSE
-          SFam1 = Zero; SFam2 = Zero; SFam3 = Zero
-          DO iES = 1, nES
-            iS = ( iES - 1 ) / nE_G + 1
+          SFam1 = Zero
+          SFam2 = Zero
+          SFam3 = Zero
+          DO iS = 1, nSpecies
             IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
-            iFamily            = ( iS + 1 ) / 2
-            InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
-            Val = -ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * dDnu_Eq_Cap(iES,iX)
-            IF ( iFamily == 1 ) THEN
-              SFam1 = SFam1 + Val
-            ELSE IF ( iFamily == 2 ) THEN
-              SFam2 = SFam2 + Val
-            ELSE
-              SFam3 = SFam3 + Val
-            END IF
+            iFamily = ( iS + 1 ) / 2
+            DO iE1 = 1, nE_G
+              iES                = ( iS - 1 ) * nE_G + iE1
+              InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
+              Val = -ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * dDnu_Eq_Cap(iES,iX)
+              IF ( iFamily == 1 ) THEN
+                SFam1 = SFam1 + Val
+              ELSE IF ( iFamily == 2 ) THEN
+                SFam2 = SFam2 + Val
+              ELSE
+                SFam3 = SFam3 + Val
+              END IF
+            END DO
           END DO
           S_Family(1) = SFam1
           S_Family(2) = SFam2
@@ -956,7 +980,7 @@ CONTAINS
         ! Explicit 1D loop over (iX, iChiral, iE2) to work around Cray CCE 20 not collapsing
         ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFlav) THREAD_LIMIT(nThreadsFlav) &
         !$OMP PRIVATE( iX, iChiral, iE2, iMuonPoint, iS1, iS2, iOff1, iE1, iES_1, iES_2, &
         !$OMP          ChargeSign, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, &
         !$OMP          dDnu_Eq_A, dDnu_Eq_B, InSterbenz_2, UseSterbenz, FactorProd, GroupTarget, &
@@ -1119,32 +1143,24 @@ CONTAINS
         END DO
       END IF
 
-      ! --- GPU Kernel L1-c: Flat per-point Pass-1 finalize, sorted charge paths & probe init ---
-      nProbing = 0
+      ! --- GPU Kernel L1-c1: Flat per-point Pass-1 finalize, Defect & NodeWeight ---
+      nNeedPath = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iMuonPoint, iChiral, iE2, iES, iS, iLocal, iFamily, iFlavor, nFamNodes, nBreakpoints, Error, nBad, &
-      !$OMP          SortP, SortK, jStart, Idx0, Idx1, iBreak, RefBreak, NodeA, NodeB, CapA, CapB, SwapPair, &
-      !$OMP          GroupTarget, HasFlav, UseMatResp, FlavorOverflow, ChargeSign, dS_e, dS_m, Val, DnuFraction, &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
+      !$OMP PRIVATE( iMuonPoint, iChiral, iE1, iE2, iES, iS, iFamily, &
+      !$OMP          GroupTarget, ChargeSign, dS_e, dS_m, Val, DnuFraction, &
       !$OMP          S_Family, SourceCorrection, Defect, Def1, Def2, Def3, GroupResNorm, GroupDnuSum, &
-      !$OMP          FamilyCount, MuonDestrStep, MuonChange, MuonChargeWeight, MuonMatterWeight, &
-      !$OMP          ChargeWeight_Loc, MatterWeight_Loc, DnuDirLocal, ValA, ValB, SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef, &
-      !$OMP          DnuChange, DnuBefore, DnuAfter, DnuDeparture, ChargeTerm, &
-      !$OMP          FlavorBound, FlavorBoundLoc, E_Min, E_Max, E_Lo, RawExch, MappedExch ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, dt, DnuMax ) &
-      !$OMP REDUCTION( +: nProbing )
+      !$OMP          MuonDestrStep ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt ) &
+      !$OMP REDUCTION( +: nNeedPath )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iMuonPoint, iChiral, iE2, iES, iS, iLocal, iFamily, iFlavor, nFamNodes, nBreakpoints, Error, nBad, &
-      !$ACC          SortP, SortK, jStart, Idx0, Idx1, iBreak, RefBreak, NodeA, NodeB, CapA, CapB, SwapPair, &
-      !$ACC          GroupTarget, HasFlav, UseMatResp, FlavorOverflow, ChargeSign, dS_e, dS_m, Val, DnuFraction, &
+      !$ACC PRIVATE( iMuonPoint, iChiral, iE1, iE2, iES, iS, iFamily, &
+      !$ACC          GroupTarget, ChargeSign, dS_e, dS_m, Val, DnuFraction, &
       !$ACC          S_Family, SourceCorrection, Defect, Def1, Def2, Def3, GroupResNorm, GroupDnuSum, &
-      !$ACC          FamilyCount, MuonDestrStep, MuonChange, MuonChargeWeight, MuonMatterWeight, &
-      !$ACC          ChargeWeight_Loc, MatterWeight_Loc, DnuDirLocal, ValA, ValB, SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef, &
-      !$ACC          DnuChange, DnuBefore, DnuAfter, DnuDeparture, ChargeTerm, &
-      !$ACC          FlavorBound, FlavorBoundLoc, E_Min, E_Max, E_Lo, RawExch, MappedExch ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, dt, DnuMax ) &
-      !$ACC REDUCTION( +: nProbing )
+      !$ACC          MuonDestrStep ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt ) &
+      !$ACC REDUCTION( +: nNeedPath )
 #endif
       DO iX = iX_Start, iX_End
         IF ( LepGroupState(iX) /= 1 ) CYCLE
@@ -1152,12 +1168,8 @@ CONTAINS
         GroupTarget      = Enabled(iProc_IMD,iX) .AND. ( nSpecies_Mod >= 4 )
         S_Family         = LepSFamily(:,iX)
         SourceCorrection = LepSrcCorr(:,iX)
-        FamilyCount      = LepFamilyCount(:,iX)
         MuonDestrStep(1) = LepMuonWeights(2,iX)
         MuonDestrStep(2) = LepMuonWeights(3,iX)
-        MuonChange       = LepMuonWeights(4,iX)
-        MuonChargeWeight = LepMuonWeights(5,iX)
-        MuonMatterWeight = LepMuonWeights(6,iX)
 
         IF ( GroupHasFlavor(iGroup,iX) ) THEN
           IF ( HasAnyFlavScat(iX) ) THEN
@@ -1209,20 +1221,22 @@ CONTAINS
         Def3         = -dt * S_Family(3)
         GroupResNorm = Zero
         GroupDnuSum  = Zero
-        DO iES = 1, nES
-          iS = ( iES - 1 ) / nE_G + 1
+        DO iS = 1, nSpecies
           IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
           iFamily = ( iS + 1 ) / 2
-          Val     = ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Map(1,iES,iX)
-          IF ( iFamily == 1 ) THEN
-            Def1 = Def1 + Val
-          ELSE IF ( iFamily == 2 ) THEN
-            Def2 = Def2 + Val
-          ELSE
-            Def3 = Def3 + Val
-          END IF
-          GroupResNorm = GroupResNorm + W2_Node(iES,iX) * ABS( RadRes(1,iES,iX) )
-          GroupDnuSum  = GroupDnuSum  + W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX)
+          DO iE1 = 1, nE_G
+            iES = ( iS - 1 ) * nE_G + iE1
+            Val = ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Map(1,iES,iX)
+            IF ( iFamily == 1 ) THEN
+              Def1 = Def1 + Val
+            ELSE IF ( iFamily == 2 ) THEN
+              Def2 = Def2 + Val
+            ELSE
+              Def3 = Def3 + Val
+            END IF
+            GroupResNorm = GroupResNorm + W2_Node(iES,iX) * ABS( RadRes(1,iES,iX) )
+            GroupDnuSum  = GroupDnuSum  + W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX)
+          END DO
         END DO
         Defect(1) = Def1
         Defect(2) = Def2
@@ -1235,29 +1249,64 @@ CONTAINS
         END IF
 
         GroupResNorm = MAX( GroupResNorm, MAXVAL( ABS( Defect ) ) )
-        DO iES = 1, nES
-          iS = ( iES - 1 ) / nE_G + 1
+        DO iS = 1, nSpecies
           IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
-          DnuFraction = Zero
-          IF ( GroupDnuSum > Zero ) THEN
-            DnuFraction = W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX) / GroupDnuSum
-          END IF
-          NodeWeight(iES,iX) = W2_Node(iES,iX) * dN_dDnu(iES,iX) &
-            * Dnu(iES,iX) * ( One - Dnu(iES,iX) ) + GroupResNorm * DnuFraction
-          NodeDir(iES,iX) = ChargeSign_ES(iES) &
-            * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
+          DO iE1 = 1, nE_G
+            iES         = ( iS - 1 ) * nE_G + iE1
+            DnuFraction = Zero
+            IF ( GroupDnuSum > Zero ) THEN
+              DnuFraction = W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX) / GroupDnuSum
+            END IF
+            NodeWeight(iES,iX) = W2_Node(iES,iX) * dN_dDnu(iES,iX) &
+              * Dnu(iES,iX) * ( One - Dnu(iES,iX) ) + GroupResNorm * DnuFraction
+            NodeDir(iES,iX) = ChargeSign_ES(iES) &
+              * ( NodeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
+          END DO
         END DO
+        nNeedPath = nNeedPath + 1
+      END DO
 
-        ! BuildLeptonChargePath using Batcher's Odd-Even Mergesort (Knuth 5.2.2M).
-        Error = 0
-        DO iFamily = 1, nTotalFamilies
-          nFamNodes = FamilyCount(iFamily)
+      ! --- GPU Kernel L1-c2: Parallel per-(iX,iFamily) sorted charge path (zero-division Batcher sort) ---
+      nProbing = 0
+      IF ( nNeedPath > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFam) THREAD_LIMIT(nThreadsFam) &
+        !$OMP PRIVATE( iX, iFamily, iLocal, iES, nFamNodes, nBreakpoints, Error, nBad, &
+        !$OMP          SortP, SortK, TwoP, TwoP_m1, TwoK, jStart, IdxBlock, IdxEnd, Idx0, Idx1, &
+        !$OMP          iBreak, RefBreak, NodeA, NodeB, CapA, CapB, SwapPair, UseMatResp, &
+        !$OMP          MuonDestrStep, MuonChange, MuonChargeWeight, MuonMatterWeight, &
+        !$OMP          ChargeWeight_Loc, MatterWeight_Loc, DnuDirLocal, ValA, ValB, &
+        !$OMP          SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef, &
+        !$OMP          DnuChange, DnuBefore, DnuAfter, DnuDeparture, ChargeTerm ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointFamilies, dt, DnuMax )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iX, iFamily, iLocal, iES, nFamNodes, nBreakpoints, Error, nBad, &
+        !$ACC          SortP, SortK, TwoP, TwoP_m1, TwoK, jStart, IdxBlock, IdxEnd, Idx0, Idx1, &
+        !$ACC          iBreak, RefBreak, NodeA, NodeB, CapA, CapB, SwapPair, UseMatResp, &
+        !$ACC          MuonDestrStep, MuonChange, MuonChargeWeight, MuonMatterWeight, &
+        !$ACC          ChargeWeight_Loc, MatterWeight_Loc, DnuDirLocal, ValA, ValB, &
+        !$ACC          SlopeSum, LossSlope, NewSlope, MinAbs, ChargeRef, &
+        !$ACC          DnuChange, DnuBefore, DnuAfter, DnuDeparture, ChargeTerm ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointFamilies, dt, DnuMax )
+#endif
+        DO iPointFamily = 1, nPointFamilies
+          iX      = iX_Start + ( iPointFamily - 1 ) / nTotalFamilies
+          iFamily = iPointFamily - ( iX - iX_Start ) * nTotalFamilies
+          LepFamErr(iFamily,iX) = 0
+          IF ( LepGroupState(iX) /= 1 ) CYCLE
+          nFamNodes = LepFamilyCount(iFamily,iX)
           IF ( nFamNodes == 0 ) CYCLE
-          nBreakpoints = 2 * nFamNodes + 1
-          UseMatResp   = ( iFamily == 2 .AND. MuonDestrStep(1) > Zero )
+
+          nBreakpoints     = 2 * nFamNodes + 1
+          MuonDestrStep(1) = LepMuonWeights(2,iX)
+          MuonChange       = LepMuonWeights(4,iX)
+          MuonChargeWeight = LepMuonWeights(5,iX)
+          MuonMatterWeight = LepMuonWeights(6,iX)
+          UseMatResp       = ( iFamily == 2 .AND. MuonDestrStep(1) > Zero )
           IF ( .NOT. ( dt >= Zero .AND. DnuMax > Zero .AND. DnuMax <= One ) ) THEN
-            Error = 1
-            EXIT
+            LepFamErr(iFamily,iX) = 1
+            CYCLE
           END IF
 
           nBad = 0
@@ -1270,8 +1319,8 @@ CONTAINS
             END IF
           END DO
           IF ( nBad > 0 ) THEN
-            Error = 1
-            EXIT
+            LepFamErr(iFamily,iX) = 1
+            CYCLE
           END IF
 
           ChargeWeight_Loc = One
@@ -1279,8 +1328,8 @@ CONTAINS
           IF ( UseMatResp ) THEN
             IF ( MuonChargeWeight < Zero .OR. MuonChargeWeight > One &
                  .OR. MuonMatterWeight < Zero .OR. MuonMatterWeight > One ) THEN
-              Error = 1
-              EXIT
+              LepFamErr(iFamily,iX) = 1
+              CYCLE
             END IF
             ChargeWeight_Loc = MuonChargeWeight
             MatterWeight_Loc = MuonMatterWeight
@@ -1320,19 +1369,24 @@ CONTAINS
             END DO
           END IF
           IF ( nBad > 0 ) THEN
-            Error = 3
-            EXIT
+            LepFamErr(iFamily,iX) = 3
+            CYCLE
           END IF
 
-          ! Batcher's Odd-Even Mergesort (Knuth 5.2.2M) with deterministic tie-breaking.
+          ! Batcher's Odd-Even Mergesort (Knuth 5.2.2M) using power-of-2 bit masks
+          ! and direct 2*SortK block stepping (zero integer division; bit-exact tie order).
           SortP = 1
           DO WHILE ( SortP < nBreakpoints )
-            SortK = SortP
+            TwoP    = 2 * SortP
+            TwoP_m1 = TwoP - 1
+            SortK   = SortP
             DO WHILE ( SortK >= 1 )
-              jStart = MOD( SortK, SortP )
-              DO Idx0 = jStart, nBreakpoints - 1 - SortK
-                IF ( MOD( Idx0 - jStart, 2 * SortK ) < SortK &
-                     .AND. ( Idx0 / ( 2 * SortP ) ) == ( ( Idx0 + SortK ) / ( 2 * SortP ) ) ) THEN
+              jStart = MERGE( 0, SortK, SortK == SortP )
+              TwoK   = 2 * SortK
+              DO IdxBlock = jStart, nBreakpoints - 1 - SortK, TwoK
+                IF ( IAND( IdxBlock, TwoP_m1 ) + SortK >= TwoP ) CYCLE
+                IdxEnd = MIN( IdxBlock + SortK - 1, nBreakpoints - 1 - SortK )
+                DO Idx0 = IdxBlock, IdxEnd
                   Idx1  = Idx0 + SortK + 1
                   ValA  = BreakPt(Idx0+1,iFamily,iX)
                   ValB  = BreakPt(Idx1,  iFamily,iX)
@@ -1350,21 +1404,22 @@ CONTAINS
                     BreakAtCap(Idx0+1,iFamily,iX) = CapB
                     BreakAtCap(Idx1,  iFamily,iX) = CapA
                   END IF
-                END IF
+                END DO
               END DO
-              SortK = SortK / 2
+              SortK = ISHFT( SortK, -1 )
             END DO
-            SortP = 2 * SortP
+            SortP = TwoP
           END DO
 
+          ! Use node index iES in dDnu_Work(iES,iX) so families 1..3 write disjoint slots.
           SlopeSum = Zero
           DO iLocal = 1, nFamNodes
             iES = FamilyNode(iLocal,iFamily,iX)
             IF ( ChargeSign_ES(iES) < Zero ) THEN
-              dDnu_Work(iLocal,iX) = NodeWeight(iES,iX)
-              SlopeSum             = SlopeSum + NodeWeight(iES,iX)
+              dDnu_Work(iES,iX) = NodeWeight(iES,iX)
+              SlopeSum          = SlopeSum + NodeWeight(iES,iX)
             ELSE
-              dDnu_Work(iLocal,iX) = Zero
+              dDnu_Work(iES,iX) = Zero
             END IF
           END DO
           ChargeSlope(1,iFamily,iX) = SlopeSum
@@ -1382,8 +1437,8 @@ CONTAINS
             ELSE
               NewSlope = MERGE( NodeWeight(iES,iX) + LossSlope, Zero, ChargeSign_ES(iES) > Zero )
             END IF
-            SlopeSum                         = SlopeSum + ( NewSlope - dDnu_Work(iLocal,iX) )
-            dDnu_Work(iLocal,iX)             = NewSlope
+            SlopeSum                         = SlopeSum + ( NewSlope - dDnu_Work(iES,iX) )
+            dDnu_Work(iES,iX)                = NewSlope
             ChargeSlope(iBreak+1,iFamily,iX) = SlopeSum
           END DO
 
@@ -1440,141 +1495,172 @@ CONTAINS
           IF ( .NOT. IsFiniteDP( ChargeSlope(nBreakpoints+1,iFamily,iX) ) &
                .OR. ChargeSlope(nBreakpoints+1,iFamily,iX) < Zero ) nBad = nBad + 1
           IF ( nBad > 0 ) THEN
-            Error = 3
-            EXIT
+            LepFamErr(iFamily,iX) = 3
+            CYCLE
           END IF
         END DO
-        IF ( Error /= 0 ) THEN
-          LepErr(iX)        = Error
-          LepReason(iX)     = iReason_LeptonInvert
-          LepGroupState(iX) = 0
-          CYCLE
-        END IF
 
-        LepChargeParam(:,iX) = Zero
-        HasFlav              = GroupHasFlavor(iGroup,iX)
-        IF ( .NOT. HasFlav ) CYCLE
-
-        ! Assemble FlavorBound from per-coefficient cached sums (zero O(nE^2) work per iteration).
-        FlavorBound    = Zero
-        FlavorOverflow = .FALSE.
-        IF ( .NOT. ( MuonDestrStep(2) > Zero ) ) THEN
-          DO iFlavor = 1, nFlavProcesses
-            IF ( .NOT. Enabled(FlavorProcessIDOf(iFlavor),iX) .OR. FlavorOverflow ) CYCLE
-            DO iChiral = 1, 2
-              IF ( SpeciesGroup(iChiral,iX) /= iGroup .OR. FlavorOverflow ) CYCLE
-              FlavorBoundLoc = FlavorBound_Cached(iChiral,iFlavor,iMuonPoint)
-              IF ( FlavorOverflow_Cached(iChiral,iFlavor,iMuonPoint) .OR. .NOT. IsFiniteDP( FlavorBoundLoc ) ) THEN
-                FlavorBound    = HUGE( One )
-                FlavorOverflow = .TRUE.
-              ELSE IF ( FlavorBoundLoc > HUGE( One ) - FlavorBound ) THEN
-                FlavorBound    = HUGE( One )
-                FlavorOverflow = .TRUE.
-              ELSE
-                FlavorBound = FlavorBound + FlavorBoundLoc
-              END IF
-            END DO
+        ! --- GPU Kernel L1-c3: Check family path errors, FlavorBound & initialize flavor probe ---
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
+        !$OMP PRIVATE( iMuonPoint, iChiral, iFamily, iFlavor, nBreakpoints, Error, &
+        !$OMP          HasFlav, FlavorOverflow, FamilyCount, MuonDestrStep, MuonChargeWeight, &
+        !$OMP          FlavorBound, FlavorBoundLoc, E_Min, E_Max, E_Lo, RawExch, MappedExch ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup ) &
+        !$OMP REDUCTION( +: nProbing )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iMuonPoint, iChiral, iFamily, iFlavor, nBreakpoints, Error, &
+        !$ACC          HasFlav, FlavorOverflow, FamilyCount, MuonDestrStep, MuonChargeWeight, &
+        !$ACC          FlavorBound, FlavorBoundLoc, E_Min, E_Max, E_Lo, RawExch, MappedExch ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup ) &
+        !$ACC REDUCTION( +: nProbing )
+#endif
+        DO iX = iX_Start, iX_End
+          IF ( LepGroupState(iX) /= 1 ) CYCLE
+          Error = 0
+          DO iFamily = 1, nTotalFamilies
+            IF ( LepFamErr(iFamily,iX) /= 0 ) THEN
+              Error = LepFamErr(iFamily,iX)
+              EXIT
+            END IF
           END DO
-        END IF
-
-        E_Min = MERGE( -HUGE( One ), -FlavorBound, MuonDestrStep(2) > Zero )
-        E_Max = MERGE(  HUGE( One ),  FlavorBound, MuonDestrStep(2) > Zero )
-        IF ( .NOT. IsFiniteDP( E_Min ) .OR. .NOT. IsFiniteDP( E_Max ) ) THEN
-          LepErr(iX)        = 2
-          LepReason(iX)     = iReason_FlavorInvert
-          LepGroupState(iX) = 0
-          CYCLE
-        END IF
-
-        DO iFamily = 1, 2
-          nBreakpoints = 2 * FamilyCount(iFamily) + 1
-          IF ( FamilyCount(iFamily) == 0 ) THEN
-            Error = 2
-            EXIT
+          IF ( Error /= 0 ) THEN
+            LepErr(iX)        = Error
+            LepReason(iX)     = iReason_LeptonInvert
+            LepGroupState(iX) = 0
+            CYCLE
           END IF
-          IF ( ChargeSlope(1,iFamily,iX) == Zero ) THEN
-            IF ( iFamily == 1 ) THEN
-              E_Min = MAX( E_Min, ChargeVal(1,iFamily,iX) )
-            ELSE IF ( MuonChargeWeight > Zero ) THEN
-              RawExch = -ChargeVal(1,iFamily,iX)
-              IF ( ABS( RawExch ) >= HUGE( One ) * MuonChargeWeight ) THEN
-                MappedExch = SIGN( HUGE( One ), RawExch )
-              ELSE
-                MappedExch = RawExch / MuonChargeWeight
-              END IF
-              E_Max = MIN( E_Max, MappedExch )
-            ELSE IF ( ChargeVal(1,iFamily,iX) > Zero ) THEN
+
+          iMuonPoint           = MERGE( iX, 1, nMuonPts > 1 )
+          FamilyCount          = LepFamilyCount(:,iX)
+          MuonDestrStep(2)     = LepMuonWeights(3,iX)
+          MuonChargeWeight     = LepMuonWeights(5,iX)
+          LepChargeParam(:,iX) = Zero
+          HasFlav              = GroupHasFlavor(iGroup,iX)
+          IF ( .NOT. HasFlav ) CYCLE
+
+          ! Assemble FlavorBound from per-coefficient cached sums (zero O(nE^2) work per iteration).
+          FlavorBound    = Zero
+          FlavorOverflow = .FALSE.
+          IF ( .NOT. ( MuonDestrStep(2) > Zero ) ) THEN
+            DO iFlavor = 1, nFlavProcesses
+              IF ( .NOT. Enabled(FlavorProcessIDOf(iFlavor),iX) .OR. FlavorOverflow ) CYCLE
+              DO iChiral = 1, 2
+                IF ( SpeciesGroup(iChiral,iX) /= iGroup .OR. FlavorOverflow ) CYCLE
+                FlavorBoundLoc = FlavorBound_Cached(iChiral,iFlavor,iMuonPoint)
+                IF ( FlavorOverflow_Cached(iChiral,iFlavor,iMuonPoint) .OR. .NOT. IsFiniteDP( FlavorBoundLoc ) ) THEN
+                  FlavorBound    = HUGE( One )
+                  FlavorOverflow = .TRUE.
+                ELSE IF ( FlavorBoundLoc > HUGE( One ) - FlavorBound ) THEN
+                  FlavorBound    = HUGE( One )
+                  FlavorOverflow = .TRUE.
+                ELSE
+                  FlavorBound = FlavorBound + FlavorBoundLoc
+                END IF
+              END DO
+            END DO
+          END IF
+
+          E_Min = MERGE( -HUGE( One ), -FlavorBound, MuonDestrStep(2) > Zero )
+          E_Max = MERGE(  HUGE( One ),  FlavorBound, MuonDestrStep(2) > Zero )
+          IF ( .NOT. IsFiniteDP( E_Min ) .OR. .NOT. IsFiniteDP( E_Max ) ) THEN
+            LepErr(iX)        = 2
+            LepReason(iX)     = iReason_FlavorInvert
+            LepGroupState(iX) = 0
+            CYCLE
+          END IF
+
+          DO iFamily = 1, 2
+            nBreakpoints = 2 * FamilyCount(iFamily) + 1
+            IF ( FamilyCount(iFamily) == 0 ) THEN
               Error = 2
               EXIT
             END IF
-          END IF
-          IF ( ChargeSlope(nBreakpoints+1,iFamily,iX) == Zero ) THEN
-            IF ( iFamily == 1 ) THEN
-              E_Max = MIN( E_Max, ChargeVal(nBreakpoints,iFamily,iX) )
-            ELSE IF ( MuonChargeWeight > Zero ) THEN
-              RawExch = -ChargeVal(nBreakpoints,iFamily,iX)
-              IF ( ABS( RawExch ) >= HUGE( One ) * MuonChargeWeight ) THEN
-                MappedExch = SIGN( HUGE( One ), RawExch )
-              ELSE
-                MappedExch = RawExch / MuonChargeWeight
+            IF ( ChargeSlope(1,iFamily,iX) == Zero ) THEN
+              IF ( iFamily == 1 ) THEN
+                E_Min = MAX( E_Min, ChargeVal(1,iFamily,iX) )
+              ELSE IF ( MuonChargeWeight > Zero ) THEN
+                RawExch = -ChargeVal(1,iFamily,iX)
+                IF ( ABS( RawExch ) >= HUGE( One ) * MuonChargeWeight ) THEN
+                  MappedExch = SIGN( HUGE( One ), RawExch )
+                ELSE
+                  MappedExch = RawExch / MuonChargeWeight
+                END IF
+                E_Max = MIN( E_Max, MappedExch )
+              ELSE IF ( ChargeVal(1,iFamily,iX) > Zero ) THEN
+                Error = 2
+                EXIT
               END IF
-              E_Min = MAX( E_Min, MappedExch )
-            ELSE IF ( ChargeVal(nBreakpoints,iFamily,iX) < Zero ) THEN
-              Error = 2
-              EXIT
             END IF
+            IF ( ChargeSlope(nBreakpoints+1,iFamily,iX) == Zero ) THEN
+              IF ( iFamily == 1 ) THEN
+                E_Max = MIN( E_Max, ChargeVal(nBreakpoints,iFamily,iX) )
+              ELSE IF ( MuonChargeWeight > Zero ) THEN
+                RawExch = -ChargeVal(nBreakpoints,iFamily,iX)
+                IF ( ABS( RawExch ) >= HUGE( One ) * MuonChargeWeight ) THEN
+                  MappedExch = SIGN( HUGE( One ), RawExch )
+                ELSE
+                  MappedExch = RawExch / MuonChargeWeight
+                END IF
+                E_Min = MAX( E_Min, MappedExch )
+              ELSE IF ( ChargeVal(nBreakpoints,iFamily,iX) < Zero ) THEN
+                Error = 2
+                EXIT
+              END IF
+            END IF
+          END DO
+          IF ( Error /= 0 .OR. E_Min > E_Max ) THEN
+            LepErr(iX)        = 2
+            LepReason(iX)     = iReason_FlavorInvert
+            LepGroupState(iX) = 0
+            CYCLE
           END IF
+
+          E_Lo                  = MAX( E_Min, MIN( Zero, E_Max ) )
+          LepProbeStage(iX)     = 0
+          LepProbeFlags(1,iX)   = .FALSE.
+          LepProbeFlags(2,iX)   = .TRUE.
+          LepProbeFlags(3,iX)   = .TRUE.
+          LepProbeFlags(4,iX)   = .FALSE.
+          LepProbeIdx(1,iX)     = 1
+          LepProbeIdx(2,iX)     = 2
+          LepProbeIdx(3,iX)     = 0
+          LepProbeIdx(4,iX)     = 0
+          LepBreakFin(iX)       = 0
+          LepProbeScalars(1,iX) = E_Min
+          LepProbeScalars(2,iX) = E_Max
+          LepProbeScalars(3,iX) = E_Lo
+          LepProbeScalars(4,iX) = Zero
+          LepProbeScalars(5,iX) = Zero
+          LepProbeScalars(6,iX) = E_Lo
+          LepProbeScalars(7,iX) = Zero
+          LepProbeScalars(8,iX) = One
+          LepProbeScalars(9,iX) = Zero
+          LepProbeScalars(10,iX)= Zero
+          LepProbeScalars(11:15,iX) = Zero
+          LepSMuTry(iX)         = Zero
+          nProbing              = nProbing + 1
         END DO
-        IF ( Error /= 0 .OR. E_Min > E_Max ) THEN
-          LepErr(iX)        = 2
-          LepReason(iX)     = iReason_FlavorInvert
-          LepGroupState(iX) = 0
-          CYCLE
-        END IF
-
-        E_Lo                  = MAX( E_Min, MIN( Zero, E_Max ) )
-        LepProbeStage(iX)     = 0
-        LepProbeFlags(1,iX)   = .FALSE.
-        LepProbeFlags(2,iX)   = .TRUE.
-        LepProbeFlags(3,iX)   = .TRUE.
-        LepProbeFlags(4,iX)   = .FALSE.
-        LepProbeIdx(1,iX)     = 1
-        LepProbeIdx(2,iX)     = 2
-        LepProbeIdx(3,iX)     = 0
-        LepProbeIdx(4,iX)     = 0
-        LepBreakFin(iX)       = 0
-        LepProbeScalars(1,iX) = E_Min
-        LepProbeScalars(2,iX) = E_Max
-        LepProbeScalars(3,iX) = E_Lo
-        LepProbeScalars(4,iX) = Zero
-        LepProbeScalars(5,iX) = Zero
-        LepProbeScalars(6,iX) = E_Lo
-        LepProbeScalars(7,iX) = Zero
-        LepProbeScalars(8,iX) = One
-        LepProbeScalars(9,iX) = Zero
-        LepProbeScalars(10,iX)= Zero
-        LepProbeScalars(11:15,iX) = Zero
-        LepSMuTry(iX)         = Zero
-        nProbing              = nProbing + 1
-      END DO
+      END IF
 
       ! --- GPU Probe State Machine (stages 0..6): Flat per-point probe prep + parallel I_Flav_Try ---
       DO WHILE ( nProbing > 0 )
         nNeedFlavEval = 0
-        nFlavNodes    = MIN( 4 * nE_G, nES )
+        nFlavSpecies  = MIN( 4, nSpecies )
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iMuonPoint, iFamily, iLocal, iES, nFamNodes, Error, FamilyCount, &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
+        !$OMP PRIVATE( iMuonPoint, iFamily, iLocal, iS, iE1, iES, nFamNodes, Error, FamilyCount, &
         !$OMP          MuonChargeWeight, MuonDestrStep, E_Try, ProbeRightLimit, WriteToRef, SkipDnuCur, &
         !$OMP          Lambda_Try, LambdaSlope, S_Mu_Try, Dnu_Raw_Node, LocalDeparture, Dnu_Raw ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nFlavNodes, dt, DnuMax ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nFlavSpecies, dt, DnuMax ) &
         !$OMP REDUCTION( +: nNeedFlavEval )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iMuonPoint, iFamily, iLocal, iES, nFamNodes, Error, FamilyCount, &
+        !$ACC PRIVATE( iMuonPoint, iFamily, iLocal, iS, iE1, iES, nFamNodes, Error, FamilyCount, &
         !$ACC          MuonChargeWeight, MuonDestrStep, E_Try, ProbeRightLimit, WriteToRef, SkipDnuCur, &
         !$ACC          Lambda_Try, LambdaSlope, S_Mu_Try, Dnu_Raw_Node, LocalDeparture, Dnu_Raw ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nFlavNodes, dt, DnuMax ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nFlavSpecies, dt, DnuMax ) &
         !$ACC REDUCTION( +: nNeedFlavEval )
 #endif
         DO iX = iX_Start, iX_End
@@ -1627,16 +1713,19 @@ CONTAINS
               END DO
             END IF
 
-            DO iES = 1, nFlavNodes
-              iFamily = ( (iES - 1) / nE_G + 2 ) / 2
-              Dnu_Raw = Dnu_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Try(iFamily)
-              IF ( Dnu_Raw > Zero .AND. Dnu_Raw < DnuMax ) THEN
-                dDnu_Eq_Flav(iES,iMuonPoint) = dDnu_Eq_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Try(iFamily)
-              ELSE
-                dDnu_Eq_Flav(iES,iMuonPoint) = Dnu_Hi(iES,iMuonPoint) - Dnu_0_Node(iES,iX)
-              END IF
-              OneMinusDnu_Flav(iES,iMuonPoint) = One - Dnu_Hi(iES,iMuonPoint)
-              InSterbenz(iES,iX)               = InSterbenzInterval( Dnu_Hi(iES,iMuonPoint), Dnu_0_Node(iES,iX) )
+            DO iS = 1, nFlavSpecies
+              iFamily = ( iS + 1 ) / 2
+              DO iE1 = 1, nE_G
+                iES     = ( iS - 1 ) * nE_G + iE1
+                Dnu_Raw = Dnu_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Try(iFamily)
+                IF ( Dnu_Raw > Zero .AND. Dnu_Raw < DnuMax ) THEN
+                  dDnu_Eq_Flav(iES,iMuonPoint) = dDnu_Eq_Map(iES,iX) + NodeDir(iES,iX) * Lambda_Try(iFamily)
+                ELSE
+                  dDnu_Eq_Flav(iES,iMuonPoint) = Dnu_Hi(iES,iMuonPoint) - Dnu_0_Node(iES,iX)
+                END IF
+                OneMinusDnu_Flav(iES,iMuonPoint) = One - Dnu_Hi(iES,iMuonPoint)
+                InSterbenz(iES,iX)               = InSterbenzInterval( Dnu_Hi(iES,iMuonPoint), Dnu_0_Node(iES,iX) )
+              END DO
             END DO
             nNeedFlavEval = nNeedFlavEval + 1
           END IF
@@ -1646,7 +1735,7 @@ CONTAINS
           ! Explicit 1D loop over (iX, iChiral, iE2) to work around Cray CCE 20 not collapsing
           ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFlav) THREAD_LIMIT(nThreadsFlav) &
           !$OMP PRIVATE( iX, iChiral, iE2, iMuonPoint, iS1, iS2, iOff1, iE1, iES_1, iES_2, &
           !$OMP          Dnu_2, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_B, dDnu_Eq_1, &
           !$OMP          Gain, Loss, LocalSum ) &
@@ -1729,7 +1818,7 @@ CONTAINS
         ! --- GPU Kernel L2-c: Advance flavor probe state machine per point ---
         nProbing = 0
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
         !$OMP PRIVATE( iMuonPoint, iChiral, iE2, ProbeStage, FamilyCount, nBreak_e, nBreak_m, &
         !$OMP          iBreak_e, iBreak_m, Step_e, Step_m, nBreakAll, nBreakFin, iE_Lo, iE_Hi, iMid, &
         !$OMP          HasBreak_e, HasBreak_m, PickElec, FoundRoot, ProbeRightLimit, WriteToRef, SkipDnuCur, &
@@ -2191,7 +2280,7 @@ CONTAINS
       ! --- GPU Kernel L3-a: Flat per-point segment dDnu_Seg for flavor quadratic ---
       nNeedSegment = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
       !$OMP PRIVATE( iMuonPoint, iFamily, iLocal, iES, nFamNodes, FamilyCount, Lambda_Lo, Lambda_Hi, &
       !$OMP          Dnu_Raw_Lo, Dnu_Raw_Hi ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nES, DnuMax ) &
@@ -2233,7 +2322,7 @@ CONTAINS
         ! Explicit 1D loop over (iX, iChiral, iE2) to work around Cray CCE 20 not collapsing
         ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFlav) THREAD_LIMIT(nThreadsFlav) &
         !$OMP PRIVATE( iX, iChiral, iE2, iMuonPoint, iS1, iS2, iOff1, iE1, iES_1, iES_2, &
         !$OMP          Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, dDnu_1, dDnu_2, Gain, Loss, LocalLin, LocalQuad ) &
         !$OMP FIRSTPRIVATE( iX_Start, nPointChiralE2, iGroup, nE_G )
@@ -2305,8 +2394,8 @@ CONTAINS
       ! --- GPU Kernel L3-c: Flat per-point quadratic solve, lepton update & Pass-2 EmAb ---
       nGroupFlavorActive = 0
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iMuonPoint, iChiral, iE2, iFamily, iLocal, iES, iS, nFamNodes, nBreakpoints, Piece, Error, &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
+      !$OMP PRIVATE( iMuonPoint, iChiral, iE1, iE2, iFamily, iLocal, iES, iS, nFamNodes, nBreakpoints, Piece, Error, &
       !$OMP          HasFlav, FoundRoot, GroupTarget, FamilyCount, ChargeParameter, &
       !$OMP          MuonDestrStep, MuonChange, MuonChargeWeight, FlavorSourceWeight, MuonSourceWeight, &
       !$OMP          E_Lo, E_Hi, Dir_E, Poly_C0, Poly_C1, Poly_C2, Q_Hi, dE_Seg, RootFrac, E_Root, &
@@ -2315,11 +2404,11 @@ CONTAINS
       !$OMP          Dnu_Raw_Lo, Dnu_Raw_Hi, Dnu_New, Val, &
       !$OMP          EndPoly, EndScale, Lambda_Lo, Lambda_Hi, LambdaSlope, &
       !$OMP          InvSlope, S_Family, SourceCorrection, SFam1, SFam2, SFam3 ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, dt, DnuMax ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt, DnuMax ) &
       !$OMP REDUCTION( +: nGroupFlavorActive )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iMuonPoint, iChiral, iE2, iFamily, iLocal, iES, iS, nFamNodes, nBreakpoints, Piece, Error, &
+      !$ACC PRIVATE( iMuonPoint, iChiral, iE1, iE2, iFamily, iLocal, iES, iS, nFamNodes, nBreakpoints, Piece, Error, &
       !$ACC          HasFlav, FoundRoot, GroupTarget, FamilyCount, ChargeParameter, &
       !$ACC          MuonDestrStep, MuonChange, MuonChargeWeight, FlavorSourceWeight, MuonSourceWeight, &
       !$ACC          E_Lo, E_Hi, Dir_E, Poly_C0, Poly_C1, Poly_C2, Q_Hi, dE_Seg, RootFrac, E_Root, &
@@ -2328,7 +2417,7 @@ CONTAINS
       !$ACC          Dnu_Raw_Lo, Dnu_Raw_Hi, Dnu_New, Val, &
       !$ACC          EndPoly, EndScale, Lambda_Lo, Lambda_Hi, LambdaSlope, &
       !$ACC          InvSlope, S_Family, SourceCorrection, SFam1, SFam2, SFam3 ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nES, dt, DnuMax ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iGroup, nE_G, nSpecies, nES, dt, DnuMax ) &
       !$ACC REDUCTION( +: nGroupFlavorActive )
 #endif
       DO iX = iX_Start, iX_End
@@ -2505,37 +2594,45 @@ CONTAINS
         SourceCorrection = Zero
         GroupTarget      = Enabled(iProc_IMD,iX) .AND. ( nSpecies_Mod >= 4 )
         IF ( GroupTarget ) THEN
-          DO iES = 1, nES
-            Dnu_0_Coeff(:,iES,iMuonPoint) = Zero
-            CoeffCorr(:,iES,iMuonPoint)   = Zero
-            iS = ( iES - 1 ) / nE_G + 1
-            IF ( SpeciesGroup(iS,iX) == iGroup ) &
-              InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
+          DO iS = 1, nSpecies
+            DO iE1 = 1, nE_G
+              iES = ( iS - 1 ) * nE_G + iE1
+              Dnu_0_Coeff(:,iES,iMuonPoint) = Zero
+              CoeffCorr(:,iES,iMuonPoint)   = Zero
+              IF ( SpeciesGroup(iS,iX) == iGroup ) &
+                InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
+            END DO
           END DO
-          DO iES = 1, nES
-            iS = ( iES - 1 ) / nE_G + 1
+          DO iS = 1, nSpecies
             IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
             iFamily = ( iS + 1 ) / 2
-            CALL AccumulateEmissionFamilySource &
-              ( nES, iES, iFamily, ChargeSign_ES(iES) * W2_Node(iES,iX), &
-                Chi(iES,iX), Dnu_0_Node(iES,iX), Dnu_Cap(iES,iX), dDnu_Eq_Cap(iES,iX), &
-                Dnu_0_Coeff(:,:,iMuonPoint), CoeffCorr(:,:,iMuonPoint), S_Family, SourceCorrection )
+            DO iE1 = 1, nE_G
+              iES = ( iS - 1 ) * nE_G + iE1
+              CALL AccumulateEmissionFamilySource &
+                ( nES, iES, iFamily, ChargeSign_ES(iES) * W2_Node(iES,iX), &
+                  Chi(iES,iX), Dnu_0_Node(iES,iX), Dnu_Cap(iES,iX), dDnu_Eq_Cap(iES,iX), &
+                  Dnu_0_Coeff(:,:,iMuonPoint), CoeffCorr(:,:,iMuonPoint), S_Family, SourceCorrection )
+            END DO
           END DO
         ELSE
-          SFam1 = Zero; SFam2 = Zero; SFam3 = Zero
-          DO iES = 1, nES
-            iS = ( iES - 1 ) / nE_G + 1
+          SFam1 = Zero
+          SFam2 = Zero
+          SFam3 = Zero
+          DO iS = 1, nSpecies
             IF ( SpeciesGroup(iS,iX) /= iGroup ) CYCLE
-            iFamily            = ( iS + 1 ) / 2
-            InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
-            Val = -ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * dDnu_Eq_Cap(iES,iX)
-            IF ( iFamily == 1 ) THEN
-              SFam1 = SFam1 + Val
-            ELSE IF ( iFamily == 2 ) THEN
-              SFam2 = SFam2 + Val
-            ELSE
-              SFam3 = SFam3 + Val
-            END IF
+            iFamily = ( iS + 1 ) / 2
+            DO iE1 = 1, nE_G
+              iES                = ( iS - 1 ) * nE_G + iE1
+              InSterbenz(iES,iX) = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
+              Val = -ChargeSign_ES(iES) * W2_Node(iES,iX) * Chi(iES,iX) * dDnu_Eq_Cap(iES,iX)
+              IF ( iFamily == 1 ) THEN
+                SFam1 = SFam1 + Val
+              ELSE IF ( iFamily == 2 ) THEN
+                SFam2 = SFam2 + Val
+              ELSE
+                SFam3 = SFam3 + Val
+              END IF
+            END DO
           END DO
           S_Family(1) = SFam1
           S_Family(2) = SFam2
@@ -2553,7 +2650,7 @@ CONTAINS
         ! Explicit 1D loop over (iX, iChiral, iE2) to work around Cray CCE 20 not collapsing
         ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFlav) THREAD_LIMIT(nThreadsFlav) &
         !$OMP PRIVATE( iX, iChiral, iE2, iMuonPoint, iS1, iS2, iOff1, iE1, iES_1, iES_2, &
         !$OMP          ChargeSign, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, &
         !$OMP          dDnu_Eq_A, dDnu_Eq_B, InSterbenz_2, UseSterbenz, FactorProd, GroupTarget, &
@@ -2718,7 +2815,7 @@ CONTAINS
 
       ! --- GPU Kernel L4-b: Pass-2 FinalizeFamilySource & accumulate FamilyChargeChange ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
       !$OMP PRIVATE( iMuonPoint, iChiral, iE2, GroupTarget, ChargeSign, dS_e, dS_m, &
       !$OMP          S_Family, SourceCorrection, MuonDestrStep, MuonChange, MuonSourceWeight, &
       !$OMP          ScaledFlavorWeight, MuonSrcDiff, MuonCorr, dYm_Map ) &
@@ -2802,7 +2899,7 @@ CONTAINS
 
     ! --- GPU Kernel L5: Flat per-point reaction-free EmAb, momentum balance, G_FP/F_FP/dU_Try ---
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
     !$OMP PRIVATE( iS, iFamily, iES, iFP, iFP0, iComponent, Piece, RefBreak, Error, EvalReason, nNonZero, AnyNonZero, &
     !$OMP          SN1, SN2, SN3, NodeA, SC1, SC2, SC3, CapA, &
     !$OMP          SB1, SB2, SB3, SV1, SV2, SV3, SSl1, SSl2, SSl3, SSl4, SB_Ref, SV_Ref, SSl_Piece, &

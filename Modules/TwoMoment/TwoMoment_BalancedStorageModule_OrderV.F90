@@ -128,7 +128,7 @@ MODULE TwoMoment_BalancedStorageModule_OrderV
   INTEGER,  ALLOCATABLE :: NeedPrimitiveRecovery(:), NeedC2PCheck(:), NeedPairCorrection(:)
   INTEGER,  ALLOCATABLE :: StepPhaseActive(:), StepFailReason(:), StepPointError(:)
   INTEGER,  ALLOCATABLE :: StepRefLeptonTest(:,:)
-  INTEGER,  ALLOCATABLE :: LepErr(:), LepReason(:), LepFamilyCount(:,:)
+  INTEGER,  ALLOCATABLE :: LepErr(:), LepReason(:), LepFamilyCount(:,:), LepFamErr(:,:)
   INTEGER,  ALLOCATABLE :: LepGroupState(:), LepProbeStage(:), LepProbeIdx(:,:), LepBreakFin(:)
   LOGICAL,  ALLOCATABLE :: StepWasInitialHistory(:), StepKeepMapState(:)
   LOGICAL,  ALLOCATABLE :: LepProbeFlags(:,:), FlavorOverflow_Cached(:,:,:)
@@ -209,7 +209,7 @@ MODULE TwoMoment_BalancedStorageModule_OrderV
   !$OMP   StepWasInitialHistory, StepKeepMapState, &
   !$OMP   StepFraction, StepTempGuess, StepBetaNorm, &
   !$OMP   StepRefLeptonRes, StepRefLeptonInv, &
-  !$OMP   LepErr, LepReason, LepFamilyCount, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
+  !$OMP   LepErr, LepReason, LepFamilyCount, LepFamErr, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
   !$OMP   LepProbeFlags, FlavorOverflow_Cached, FlavRowSum, FlavorBound_Cached, &
   !$OMP   LepMuonWeights, LepScaledFlavorW, LepFamilyCharge, LepSFamily, LepSrcCorr, LepChargeParam, &
   !$OMP   LepProbeScalars, LepSMuTry, LepLambda, &
@@ -273,7 +273,7 @@ MODULE TwoMoment_BalancedStorageModule_OrderV
   !$ACC   StepWasInitialHistory, StepKeepMapState, &
   !$ACC   StepFraction, StepTempGuess, StepBetaNorm, &
   !$ACC   StepRefLeptonRes, StepRefLeptonInv, &
-  !$ACC   LepErr, LepReason, LepFamilyCount, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
+  !$ACC   LepErr, LepReason, LepFamilyCount, LepFamErr, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
   !$ACC   LepProbeFlags, FlavorOverflow_Cached, FlavRowSum, FlavorBound_Cached, &
   !$ACC   LepMuonWeights, LepScaledFlavorW, LepFamilyCharge, LepSFamily, LepSrcCorr, LepChargeParam, &
   !$ACC   LepProbeScalars, LepSMuTry, LepLambda, &
@@ -301,6 +301,37 @@ MODULE TwoMoment_BalancedStorageModule_OrderV
 #endif
 
 CONTAINS
+
+  PURE SUBROUTINE ComputeOffloadLaunchGeometry( nWork, nTeams, nThreads )
+    ! Choose portable (nTeams, nThreads) for flat OpenMP TARGET TEAMS DISTRIBUTE
+    ! PARALLEL DO kernels from total work items nWork. Small work sizes (such as
+    ! 1D per-point batches with nWork <= 256) use fewer threads per team so work
+    ! spreads across compute units instead of collapsing onto a single team, while
+    ! large work sizes saturate full 64-lane wavefronts / 32-lane warps.
+    INTEGER, INTENT(in)  :: nWork
+    INTEGER, INTENT(out) :: nTeams, nThreads
+
+    INTEGER :: nWorkPos
+
+    nWorkPos = MAX( 1, nWork )
+    IF ( nWorkPos <= 256 ) THEN
+      nThreads = 1
+    ELSE IF ( nWorkPos <= 512 ) THEN
+      nThreads = 2
+    ELSE IF ( nWorkPos <= 1024 ) THEN
+      nThreads = 4
+    ELSE IF ( nWorkPos <= 2048 ) THEN
+      nThreads = 8
+    ELSE IF ( nWorkPos <= 4096 ) THEN
+      nThreads = 16
+    ELSE IF ( nWorkPos <= 8192 ) THEN
+      nThreads = 32
+    ELSE
+      nThreads = 64
+    END IF
+    nTeams = ( nWorkPos + nThreads - 1 ) / nThreads
+  END SUBROUTINE ComputeOffloadLaunchGeometry
+
 
   INTEGER(INT64) FUNCTION EstimateBalancedSolverBytesPerPoint &
     ( nE_G, nSpecies, HistoryLength, CollectProcessSources )
@@ -399,6 +430,7 @@ CONTAINS
               StepFraction(nX_P), StepTempGuess(nX_P), StepBetaNorm(nX_P), &
               StepRefLeptonRes(nTotalFamilies,nX_P), StepRefLeptonInv(nTotalFamilies,nX_P), &
               LepErr(nX_P), LepReason(nX_P), LepFamilyCount(nTotalFamilies,nX_P), &
+              LepFamErr(nTotalFamilies,nX_P), &
               LepGroupState(nX_P), LepProbeStage(nX_P), LepProbeIdx(4,nX_P), LepBreakFin(nX_P), &
               LepProbeFlags(4,nX_P), FlavorOverflow_Cached(2,nFlavorChannels,nMuonPoints), &
               FlavRowSum(nE_G,2,4,nMuonPoints), FlavorBound_Cached(2,nFlavorChannels,nMuonPoints), &
@@ -500,7 +532,7 @@ CONTAINS
                   StepWasInitialHistory, StepKeepMapState, &
                   StepFraction, StepTempGuess, StepBetaNorm, &
                   StepRefLeptonRes, StepRefLeptonInv, &
-                  LepErr, LepReason, LepFamilyCount, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
+                  LepErr, LepReason, LepFamilyCount, LepFamErr, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
                   LepProbeFlags, FlavorOverflow_Cached, FlavRowSum, FlavorBound_Cached, &
                   LepMuonWeights, LepScaledFlavorW, LepFamilyCharge, LepSFamily, LepSrcCorr, LepChargeParam, &
                   LepProbeScalars, LepSMuTry, LepLambda )
@@ -570,7 +602,7 @@ CONTAINS
     !$OMP   StepWasInitialHistory, StepKeepMapState, &
     !$OMP   StepFraction, StepTempGuess, StepBetaNorm, &
     !$OMP   StepRefLeptonRes, StepRefLeptonInv, &
-    !$OMP   LepErr, LepReason, LepFamilyCount, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
+    !$OMP   LepErr, LepReason, LepFamilyCount, LepFamErr, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
     !$OMP   LepProbeFlags, FlavorOverflow_Cached, FlavRowSum, FlavorBound_Cached, &
     !$OMP   LepMuonWeights, LepScaledFlavorW, LepFamilyCharge, LepSFamily, LepSrcCorr, LepChargeParam, &
     !$OMP   LepProbeScalars, LepSMuTry, LepLambda, &
@@ -637,7 +669,7 @@ CONTAINS
     !$ACC   StepWasInitialHistory, StepKeepMapState, &
     !$ACC   StepFraction, StepTempGuess, StepBetaNorm, &
     !$ACC   StepRefLeptonRes, StepRefLeptonInv, &
-    !$ACC   LepErr, LepReason, LepFamilyCount, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
+    !$ACC   LepErr, LepReason, LepFamilyCount, LepFamErr, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
     !$ACC   LepProbeFlags, FlavorOverflow_Cached, FlavRowSum, FlavorBound_Cached, &
     !$ACC   LepMuonWeights, LepScaledFlavorW, LepFamilyCharge, LepSFamily, LepSrcCorr, LepChargeParam, &
     !$ACC   LepProbeScalars, LepSMuTry, LepLambda, &
@@ -710,7 +742,7 @@ CONTAINS
     !$OMP   StepWasInitialHistory, StepKeepMapState, &
     !$OMP   StepFraction, StepTempGuess, StepBetaNorm, &
     !$OMP   StepRefLeptonRes, StepRefLeptonInv, &
-    !$OMP   LepErr, LepReason, LepFamilyCount, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
+    !$OMP   LepErr, LepReason, LepFamilyCount, LepFamErr, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
     !$OMP   LepProbeFlags, FlavorOverflow_Cached, FlavRowSum, FlavorBound_Cached, &
     !$OMP   LepMuonWeights, LepScaledFlavorW, LepFamilyCharge, LepSFamily, LepSrcCorr, LepChargeParam, &
     !$OMP   LepProbeScalars, LepSMuTry, LepLambda, &
@@ -773,7 +805,7 @@ CONTAINS
     !$ACC   StepWasInitialHistory, StepKeepMapState, &
     !$ACC   StepFraction, StepTempGuess, StepBetaNorm, &
     !$ACC   StepRefLeptonRes, StepRefLeptonInv, &
-    !$ACC   LepErr, LepReason, LepFamilyCount, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
+    !$ACC   LepErr, LepReason, LepFamilyCount, LepFamErr, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
     !$ACC   LepProbeFlags, FlavorOverflow_Cached, FlavRowSum, FlavorBound_Cached, &
     !$ACC   LepMuonWeights, LepScaledFlavorW, LepFamilyCharge, LepSFamily, LepSrcCorr, LepChargeParam, &
     !$ACC   LepProbeScalars, LepSMuTry, LepLambda, &
@@ -857,7 +889,7 @@ CONTAINS
                 StepWasInitialHistory, StepKeepMapState, &
                 StepFraction, StepTempGuess, StepBetaNorm, &
                 StepRefLeptonRes, StepRefLeptonInv, &
-                LepErr, LepReason, LepFamilyCount, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
+                LepErr, LepReason, LepFamilyCount, LepFamErr, LepGroupState, LepProbeStage, LepProbeIdx, LepBreakFin, &
                 LepProbeFlags, FlavorOverflow_Cached, FlavRowSum, FlavorBound_Cached, &
                 LepMuonWeights, LepScaledFlavorW, LepFamilyCharge, LepSFamily, LepSrcCorr, LepChargeParam, &
                 LepProbeScalars, LepSMuTry, LepLambda )

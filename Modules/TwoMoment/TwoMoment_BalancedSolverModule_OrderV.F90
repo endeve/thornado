@@ -108,13 +108,18 @@ CONTAINS
     LOGICAL, INTENT(in) :: CollectProcessSources
 
     INTEGER :: nE_G, nS, nES, iX, iES, iC
+#if defined(THORNADO_OMP_OL)
+    INTEGER :: nTeams, nThreads
+#endif
 
     IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > nX_P_Mod ) RETURN
     nE_G = nE_G_Mod
     nS   = nSpecies_Mod
     nES  = nE_G * nS
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) PRIVATE( iC ) FIRSTPRIVATE( nActive, nES )
+    CALL ComputeOffloadLaunchGeometry( nActive * nES, nTeams, nThreads )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
+    !$OMP PRIVATE( iC ) FIRSTPRIVATE( nActive, nES )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) PRIVATE( iC ) FIRSTPRIVATE( nActive, nES )
 #endif
@@ -147,10 +152,15 @@ CONTAINS
     INTEGER, INTENT(in) :: nActive
 
     INTEGER :: iX
+#if defined(THORNADO_OMP_OL)
+    INTEGER :: nTeams, nThreads
+#endif
 
     IF ( .NOT. SolverInitialized .OR. nActive < 1 ) RETURN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nActive )
+    CALL ComputeOffloadLaunchGeometry( nActive, nTeams, nThreads )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
+    !$OMP FIRSTPRIVATE( nActive )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nActive )
 #endif
@@ -183,9 +193,13 @@ CONTAINS
     INTEGER  :: nE_G, nS, nES, nUpperPairs, iX, iPair, iE1, iE2, iE3, iES, iN_E, iReaction, nNeedEval
     INTEGER  :: iDiagnosticPoint, iMuonPoint, StageErr, iRow, iCol, ErrReduce
     INTEGER  :: nPointPairs, iPointPair, nPointFlavors, iPointFlavor, iFlavor, iChiral
-    INTEGER  :: nPairsFull, iPairFlat, nOverflow
+    INTEGER  :: nOverflow
     LOGICAL  :: NeedLogRatio, RowOverflow
     REAL(DP) :: BndScale, BndTerm, FlavorBoundLoc
+#if defined(THORNADO_OMP_OL)
+    INTEGER  :: nTeamsPt, nThreadsPt, nTeamsNode, nThreadsNode, nTeamsPair, nThreadsPair
+    INTEGER  :: nTeamsFull, nThreadsFull, nTeamsMuon, nThreadsMuon, nTeamsFlav, nThreadsFlav
+#endif
 
     nStillActive = 0
     IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > nX_P_Mod ) RETURN
@@ -193,7 +207,6 @@ CONTAINS
     nS          = nSpecies_Mod
     nES         = nES_Mod
     nUpperPairs = ( nE_G * ( nE_G + 1 ) ) / 2
-    nPairsFull  = nE_G * nE_G
 
     ! --- Recover primitive state (if needed), EOS T(E) & potentials, discrete Dnu_0_Node ---
     CALL RecoverStateAndEquilibrium_Range &
@@ -202,9 +215,18 @@ CONTAINS
 
     IF ( nNeedEval > 0 ) THEN
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+#if defined(THORNADO_OMP_OL)
+      CALL ComputeOffloadLaunchGeometry( nActive,                       nTeamsPt,   nThreadsPt )
+      CALL ComputeOffloadLaunchGeometry( nActive * nES,                 nTeamsNode, nThreadsNode )
+      CALL ComputeOffloadLaunchGeometry( nActive * nUpperPairs,         nTeamsPair, nThreadsPair )
+      CALL ComputeOffloadLaunchGeometry( nActive * nE_G * nE_G,         nTeamsFull, nThreadsFull )
+      CALL ComputeOffloadLaunchGeometry( nActive * nE_G * 3,            nTeamsMuon, nThreadsMuon )
+      CALL ComputeOffloadLaunchGeometry( nActive * nFlavorChannels * 2, nTeamsFlav, nThreadsFlav )
+#endif
       ! --- GPU Stage 1A: Zero 2D collision rate matrices and error scratch across all CUs ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) PRIVATE( iDiagnosticPoint, iMuonPoint ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) NUM_TEAMS(nTeamsFull) THREAD_LIMIT(nThreadsFull) &
+      !$OMP PRIVATE( iDiagnosticPoint, iMuonPoint ) &
       !$OMP FIRSTPRIVATE( nActive, nE_G, CollectProcessSources )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) PRIVATE( iDiagnosticPoint, iMuonPoint ) &
@@ -230,7 +252,8 @@ CONTAINS
 
       ! --- GPU Stage 1B: EmAb/EC/Iso lookups + conventional aligned-table cell setup (SPMD per point) ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iDiagnosticPoint, iMuonPoint, StageErr ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
+      !$OMP PRIVATE( iDiagnosticPoint, iMuonPoint, StageErr ) &
       !$OMP FIRSTPRIVATE( nActive, CollectProcessSources )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iDiagnosticPoint, iMuonPoint, StageErr ) &
@@ -262,7 +285,8 @@ CONTAINS
 
       ! --- GPU Stage 1C: Per-node interior detailed-balance ratios across (iX, iES) ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) PRIVATE( NeedLogRatio, StageErr ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) NUM_TEAMS(nTeamsNode) THREAD_LIMIT(nThreadsNode) &
+      !$OMP PRIVATE( NeedLogRatio, StageErr ) &
       !$OMP FIRSTPRIVATE( nActive, nES, nS )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) PRIVATE( NeedLogRatio, StageErr ) &
@@ -284,7 +308,7 @@ CONTAINS
 
       ! --- GPU Stage 1D: NNS and legacy NES upper-triangle evaluation & assembly ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) NUM_TEAMS(nTeamsPair) THREAD_LIMIT(nThreadsPair) &
       !$OMP PRIVATE( iDiagnosticPoint, StageErr, iRow, iCol ) &
       !$OMP FIRSTPRIVATE( nActive, nUpperPairs, nE_G, CollectProcessSources )
 #elif defined(THORNADO_OACC)
@@ -312,7 +336,7 @@ CONTAINS
 
       ! --- GPU Stage 1E: Pair, NuPair, and Brem full-grid evaluation & assembly ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) NUM_TEAMS(nTeamsFull) THREAD_LIMIT(nThreadsFull) &
       !$OMP PRIVATE( iDiagnosticPoint, StageErr ) &
       !$OMP FIRSTPRIVATE( nActive, nE_G, CollectProcessSources )
 #elif defined(THORNADO_OACC)
@@ -340,7 +364,7 @@ CONTAINS
       ! --- GPU Stage 1F: Table-backed general-lepton kernels (cell prep + 1D pair interpolation) ---
       IF ( RunLeptonTables ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
         !$OMP PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
@@ -359,7 +383,8 @@ CONTAINS
         ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
         nPointPairs = nActive * nUpperPairs
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( iX, iPair ) &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPair) THREAD_LIMIT(nThreadsPair) &
+        !$OMP PRIVATE( iX, iPair ) &
         !$OMP FIRSTPRIVATE( nPointPairs, nUpperPairs )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iPair ) &
@@ -376,7 +401,7 @@ CONTAINS
       ! --- GPU Stage 1G: Direct on-the-fly leptonic kernels (upper-triangle NES/NMS/IMD + full-grid LFE/LFC) ---
       IF ( RunLeptonDirect ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) NUM_TEAMS(nTeamsPair) THREAD_LIMIT(nThreadsPair) &
         !$OMP FIRSTPRIVATE( nActive, nUpperPairs )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
@@ -392,7 +417,8 @@ CONTAINS
         END DO
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) PRIVATE( StageErr ) &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) NUM_TEAMS(nTeamsFull) THREAD_LIMIT(nThreadsFull) &
+        !$OMP PRIVATE( StageErr ) &
         !$OMP FIRSTPRIVATE( nActive, nE_G )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) PRIVATE( StageErr ) &
@@ -416,7 +442,7 @@ CONTAINS
       ! --- GPU Stage 1H: Method-2 2D muon EmAb (SPMD per-point prep + COLLAPSE(3) quadrature) ---
       IF ( RunMuonEmAb2D ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
         !$OMP PRIVATE( StageErr ) FIRSTPRIVATE( nActive )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
@@ -431,7 +457,8 @@ CONTAINS
         END DO
 
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) PRIVATE( StageErr ) &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) NUM_TEAMS(nTeamsMuon) THREAD_LIMIT(nThreadsMuon) &
+        !$OMP PRIVATE( StageErr ) &
         !$OMP FIRSTPRIVATE( nActive, nE_G )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) PRIVATE( StageErr ) &
@@ -455,22 +482,22 @@ CONTAINS
 
       ! --- GPU Stage 1I: Flat per-point pre-assembly error check, CombineMuonEmAb2D, and reset ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( StageErr, ErrReduce, iPairFlat, iE1, iE3, iES, iN_E, iReaction ) &
-      !$OMP FIRSTPRIVATE( nActive, nE_G, nPairsFull, nES, RunMuonEmAb2D )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
+      !$OMP PRIVATE( StageErr, ErrReduce, iE1, iE3, iES, iN_E, iReaction ) &
+      !$OMP FIRSTPRIVATE( nActive, nE_G, nES, RunMuonEmAb2D )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( StageErr, ErrReduce, iPairFlat, iE1, iE3, iES, iN_E, iReaction ) &
-      !$ACC FIRSTPRIVATE( nActive, nE_G, nPairsFull, nES, RunMuonEmAb2D )
+      !$ACC PRIVATE( StageErr, ErrReduce, iE1, iE3, iES, iN_E, iReaction ) &
+      !$ACC FIRSTPRIVATE( nActive, nE_G, nES, RunMuonEmAb2D )
 #endif
       DO iX = 1, nActive
         IF ( NeedEval(iX) /= 1 ) CYCLE
         ErrReduce = 0
-        DO iPairFlat = 1, nPairsFull
-          iE1 = MOD( iPairFlat - 1, nE_G ) + 1
-          iE3 = ( iPairFlat - 1 ) / nE_G + 1
-          IF ( EnergyPairError(iE1,iE3,iX) /= 0 ) ErrReduce = MAX( ErrReduce, EnergyPairError(iE1,iE3,iX) )
-          EnergyPairError(iE1,iE3,iX) = 0
+        DO iE3 = 1, nE_G
+          DO iE1 = 1, nE_G
+            IF ( EnergyPairError(iE1,iE3,iX) /= 0 ) ErrReduce = MAX( ErrReduce, EnergyPairError(iE1,iE3,iX) )
+            EnergyPairError(iE1,iE3,iX) = 0
+          END DO
         END DO
         IF ( StageError(iX) == 0 .AND. ErrReduce /= 0 ) StageError(iX) = ErrReduce
 
@@ -501,7 +528,7 @@ CONTAINS
 
       ! --- GPU Stage 1J: General NES and NMS scattering assembly across (iX, iPair) ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) NUM_TEAMS(nTeamsPair) THREAD_LIMIT(nThreadsPair) &
       !$OMP PRIVATE( iDiagnosticPoint, StageErr, iRow, iCol ) &
       !$OMP FIRSTPRIVATE( nActive, nUpperPairs, nE_G, CollectProcessSources )
 #elif defined(THORNADO_OACC)
@@ -529,7 +556,7 @@ CONTAINS
       ! --- GPU Stage 1K: LFE, LFC, IMD (standard/bounded) & TotalFlavScat assembly across (iX, iE2, iE1) ---
       IF ( nS >= 4 ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) NUM_TEAMS(nTeamsFull) THREAD_LIMIT(nThreadsFull) &
         !$OMP PRIVATE( iMuonPoint, StageErr ) &
         !$OMP FIRSTPRIVATE( nActive, nE_G )
 #elif defined(THORNADO_OACC)
@@ -562,15 +589,15 @@ CONTAINS
         nPointFlavors = nActive * nFlavorChannels * 2
         BndScale      = MERGE( HUGE( One ) / dt, HUGE( One ), dt > One )
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iFlavor, iChiral, iMuonPoint, iPairFlat, iE1, iE2, BndTerm, &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFlav) THREAD_LIMIT(nThreadsFlav) &
+        !$OMP PRIVATE( iX, iFlavor, iChiral, iMuonPoint, iE1, iE2, BndTerm, &
         !$OMP          FlavorBoundLoc, nOverflow, RowOverflow ) &
-        !$OMP FIRSTPRIVATE( nPointFlavors, nE_G, nPairsFull, dt, BndScale )
+        !$OMP FIRSTPRIVATE( nPointFlavors, nE_G, dt, BndScale )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iFlavor, iChiral, iMuonPoint, iPairFlat, iE1, iE2, BndTerm, &
+        !$ACC PRIVATE( iX, iFlavor, iChiral, iMuonPoint, iE1, iE2, BndTerm, &
         !$ACC          FlavorBoundLoc, nOverflow, RowOverflow ) &
-        !$ACC FIRSTPRIVATE( nPointFlavors, nE_G, nPairsFull, dt, BndScale )
+        !$ACC FIRSTPRIVATE( nPointFlavors, nE_G, dt, BndScale )
 #endif
         DO iPointFlavor = 1, nPointFlavors
           iX      = ( iPointFlavor - 1 ) / ( nFlavorChannels * 2 ) + 1
@@ -581,17 +608,17 @@ CONTAINS
           FlavorBoundLoc = Zero
           nOverflow      = 0
           IF ( Enabled(FlavorProcessIDOf(iFlavor),iX) ) THEN
-            DO iPairFlat = 1, nPairsFull
-              iE1 = MOD( iPairFlat - 1, nE_G ) + 1
-              iE2 = ( iPairFlat - 1 ) / nE_G + 1
-              BndTerm = MAX( FlavorGain(iE1,iE2,iChiral,iFlavor,iMuonPoint), &
-                             FlavorLoss(iE1,iE2,iChiral,iFlavor,iMuonPoint) )
-              IF ( BndTerm == Zero ) CYCLE
-              IF ( BndTerm > BndScale ) THEN
-                nOverflow = nOverflow + 1
-              ELSE
-                FlavorBoundLoc = FlavorBoundLoc + dt * BndTerm
-              END IF
+            DO iE2 = 1, nE_G
+              DO iE1 = 1, nE_G
+                BndTerm = MAX( FlavorGain(iE1,iE2,iChiral,iFlavor,iMuonPoint), &
+                               FlavorLoss(iE1,iE2,iChiral,iFlavor,iMuonPoint) )
+                IF ( BndTerm == Zero ) CYCLE
+                IF ( BndTerm > BndScale ) THEN
+                  nOverflow = nOverflow + 1
+                ELSE
+                  FlavorBoundLoc = FlavorBoundLoc + dt * BndTerm
+                END IF
+              END DO
             END DO
           END IF
           RowOverflow = ( nOverflow > 0 )
@@ -602,7 +629,7 @@ CONTAINS
 
       ! --- GPU Stage 1L: Per-node muon EmAb copy/bounding and NES/NMS diagonal Sigma ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) NUM_TEAMS(nTeamsNode) THREAD_LIMIT(nThreadsNode) &
       !$OMP PRIVATE( iDiagnosticPoint, StageErr ) &
       !$OMP FIRSTPRIVATE( nActive, nES, CollectProcessSources )
 #elif defined(THORNADO_OACC)
@@ -625,21 +652,21 @@ CONTAINS
 
       ! --- GPU Stage 1M: Flat per-point finalize of rate-assembly status and metadata ---
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( ErrReduce, iPairFlat, iE1, iE3, iES ) &
-      !$OMP FIRSTPRIVATE( nActive, nE_G, nPairsFull, nES, nS )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
+      !$OMP PRIVATE( ErrReduce, iE1, iE3, iES ) &
+      !$OMP FIRSTPRIVATE( nActive, nE_G, nES, nS )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( ErrReduce, iPairFlat, iE1, iE3, iES ) &
-      !$ACC FIRSTPRIVATE( nActive, nE_G, nPairsFull, nES, nS )
+      !$ACC PRIVATE( ErrReduce, iE1, iE3, iES ) &
+      !$ACC FIRSTPRIVATE( nActive, nE_G, nES, nS )
 #endif
       DO iX = 1, nActive
         IF ( NeedEval(iX) /= 1 ) CYCLE
         ErrReduce = 0
-        DO iPairFlat = 1, nPairsFull
-          iE1 = MOD( iPairFlat - 1, nE_G ) + 1
-          iE3 = ( iPairFlat - 1 ) / nE_G + 1
-          IF ( EnergyPairError(iE1,iE3,iX) /= 0 ) ErrReduce = MAX( ErrReduce, EnergyPairError(iE1,iE3,iX) )
+        DO iE3 = 1, nE_G
+          DO iE1 = 1, nE_G
+            IF ( EnergyPairError(iE1,iE3,iX) /= 0 ) ErrReduce = MAX( ErrReduce, EnergyPairError(iE1,iE3,iX) )
+          END DO
         END DO
         IF ( StageError(iX) == 0 .AND. ErrReduce /= 0 ) StageError(iX) = ErrReduce
 

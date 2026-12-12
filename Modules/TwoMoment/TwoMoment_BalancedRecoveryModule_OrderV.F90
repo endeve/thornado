@@ -17,6 +17,8 @@ MODULE TwoMoment_BalancedRecoveryModule_OrderV
 
   USE KindModule, ONLY: &
     DP, Zero, Half, One, Two
+  USE ArrayUtilitiesModule, ONLY: &
+    IsFiniteDP
   USE EquationOfStateModule_TABLE, ONLY: &
     ComputeTemperatureFromSpecificInternalEnergy_TABLE
   USE TwoMoment_ClosureModule, ONLY: &
@@ -35,7 +37,7 @@ MODULE TwoMoment_BalancedRecoveryModule_OrderV
     iReason_InteractionsDisabled, iReason_Accepted, &
     ComputeCollisionSources_Node, InSterbenzInterval, &
     AccumulateFamilySource, FinalizeFamilySource, &
-    ComputeInitialRadiationNorm, CheckConservation, &
+    CheckConservation, &
     CompareAcceptance, InitialNormScaleFraction
   USE TwoMoment_CollisionCoefficientsModule, ONLY: &
     ComputeEquilibriumAndPotentials_Point
@@ -62,13 +64,16 @@ CONTAINS
     REAL(DP), INTENT(in) :: dt, Cap
     LOGICAL,  INTENT(in) :: InteractionsEnabled, CollectProcessSources
 
-    INTEGER :: iX, nES, iES, iS, iS2, iFamily, iFP, RecIters, Error
+    INTEGER :: iX, nES, iES, iS, iS2, iE, iFamily, iFP, RecIters, Error
     INTEGER :: gA, gB, gKeep, gDrop, iGroup
     LOGICAL :: IsSpeciesActive
     LOGICAL :: HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor
     REAL(DP) :: LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, EnergyDef
     INTEGER :: nRangePoints, nPointNodes, iPointNode, nActiveInit, NodeErrLoc, NodeIterLoc
     LOGICAL :: HasInvalidNode
+#if defined(THORNADO_OMP_OL)
+    INTEGER :: nTeams, nThreads
+#endif
 
     nES          = nE_G * nSpecies
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
@@ -76,7 +81,8 @@ CONTAINS
 
     ! --- GPU Kernel 0A: Per-point metadata, reaction-group topology, and bypass check ---
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    CALL ComputeOffloadLaunchGeometry( nRangePoints, nTeams, nThreads )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
     !$OMP PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, &
     !$OMP          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
@@ -289,7 +295,8 @@ CONTAINS
     ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
     nPointNodes = nRangePoints * nES
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    CALL ComputeOffloadLaunchGeometry( nPointNodes, nTeams, nThreads )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
     !$OMP PRIVATE( iX, iES, NodeIterLoc, NodeErrLoc ) &
     !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, Cap, MaxRecoveryIterations )
 #elif defined(THORNADO_OACC)
@@ -325,15 +332,16 @@ CONTAINS
 
     ! --- GPU Kernel 0C: Per-point deterministic ascending-order tally of entry limiting & energy defect ---
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iES, iS, iFamily, RecIters, Error, HasInvalidNode, &
+    CALL ComputeOffloadLaunchGeometry( nRangePoints, nTeams, nThreads )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
+    !$OMP PRIVATE( iES, iS, iE, iFamily, RecIters, Error, HasInvalidNode, &
     !$OMP          LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, EnergyDef ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES )
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iES, iS, iFamily, RecIters, Error, HasInvalidNode, &
+    !$ACC PRIVATE( iES, iS, iE, iFamily, RecIters, Error, HasInvalidNode, &
     !$ACC          LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, EnergyDef ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES )
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES )
 #endif
     DO iX = iX_Start, iX_End
       IF ( PointStatus(iX) /= 1 ) CYCLE
@@ -363,21 +371,23 @@ CONTAINS
       LimM6     = Zero
       LimM7     = Zero
       EnergyDef = Zero
-      DO iES = 1, nES
-        iS      = ( iES - 1 ) / nE_G + 1
+      DO iS = 1, nSpecies
         iFamily = ( iS + 1 ) / 2
-        IF ( iFamily == 1 ) THEN
-          LimF1 = LimF1 + ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Lim(1,iES,iX)
-        ELSE IF ( iFamily == 2 ) THEN
-          LimF2 = LimF2 + ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Lim(1,iES,iX)
-        ELSE
-          LimF3 = LimF3 + ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Lim(1,iES,iX)
-        END IF
-        LimM4     = LimM4     + W3_Node(iES,iX) * Source(1,iES,iX)
-        LimM5     = LimM5     + W3_Node(iES,iX) * Source(2,iES,iX)
-        LimM6     = LimM6     + W3_Node(iES,iX) * Source(3,iES,iX)
-        LimM7     = LimM7     + W3_Node(iES,iX) * Source(4,iES,iX)
-        EnergyDef = EnergyDef + W3_Node(iES,iX) * InitC2P_Res(1,iES,iX)
+        DO iE = 1, nE_G
+          iES = ( iS - 1 ) * nE_G + iE
+          IF ( iFamily == 1 ) THEN
+            LimF1 = LimF1 + ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Lim(1,iES,iX)
+          ELSE IF ( iFamily == 2 ) THEN
+            LimF2 = LimF2 + ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Lim(1,iES,iX)
+          ELSE
+            LimF3 = LimF3 + ChargeSign_ES(iES) * W2_Node(iES,iX) * dNF_Lim(1,iES,iX)
+          END IF
+          LimM4     = LimM4     + W3_Node(iES,iX) * Source(1,iES,iX)
+          LimM5     = LimM5     + W3_Node(iES,iX) * Source(2,iES,iX)
+          LimM6     = LimM6     + W3_Node(iES,iX) * Source(3,iES,iX)
+          LimM7     = LimM7     + W3_Node(iES,iX) * Source(4,iES,iX)
+          EnergyDef = EnergyDef + W3_Node(iES,iX) * InitC2P_Res(1,iES,iX)
+        END DO
       END DO
       dLim_Moments(1,iX) = dLim_Moments(1,iX) + LimF1
       dLim_Moments(2,iX) = dLim_Moments(2,iX) + LimF2
@@ -403,25 +413,39 @@ CONTAINS
     INTEGER,  INTENT(out) :: nNeedEval
 
     INTEGER :: iX, RecIters, Error, EvalOp, EvalReason
-    LOGICAL :: NeedTempInversion, NeedEq, NeedRates, NeedRatesOut
+    LOGICAL :: NeedEq, NeedRates, NeedRatesOut
     REAL(DP) :: TempGuess
-    INTEGER :: nNeedRec
-
-    nNeedEval = 0
-    nNeedRec  = 0
-
-    ! --- GPU Kernel 1R-a: Identify cold-path primitive-recovery points (rare; keeps hot kernel spill-free) ---
+    INTEGER :: nRangePoints, nNeedRec, nNeedTemp
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End ) REDUCTION( +: nNeedRec )
+    INTEGER :: nTeams, nThreads
+#endif
+
+    nNeedEval    = 0
+    nNeedRec     = 0
+    nNeedTemp    = 0
+    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
+#if defined(THORNADO_OMP_OL)
+    CALL ComputeOffloadLaunchGeometry( nRangePoints, nTeams, nThreads )
+#endif
+
+    ! --- GPU Kernel 1R-a: Identify cold-path primitive-recovery and EOS T(E) inversion points ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End ) REDUCTION( +: nNeedRec, nNeedTemp )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End ) REDUCTION( +: nNeedRec )
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End ) REDUCTION( +: nNeedRec, nNeedTemp )
 #endif
     DO iX = iX_Start, iX_End
-      IF ( PointStatus(iX) == 1 .AND. ( .NOT. InitEval(iX) ) .AND. ( .NOT. HasGuessT(iX) ) ) THEN
+      IF ( PointStatus(iX) /= 1 ) THEN
+        NeedPrimitiveRecovery(iX) = 0
+      ELSE IF ( ( .NOT. InitEval(iX) ) .AND. ( .NOT. HasGuessT(iX) ) ) THEN
         NeedPrimitiveRecovery(iX) = 1
         nNeedRec                  = nNeedRec + 1
+        nNeedTemp                 = nNeedTemp + 1
+      ELSE IF ( InitEval(iX) .AND. E(iX) /= E_old(iX) ) THEN
+        NeedPrimitiveRecovery(iX) = 2
+        nNeedTemp                 = nNeedTemp + 1
       ELSE
         NeedPrimitiveRecovery(iX) = 0
       END IF
@@ -430,7 +454,8 @@ CONTAINS
     ! --- GPU Kernel 1R-b: Cold-path RecoverPrimitiveState isolated from hot equilibrium kernel ---
     IF ( nNeedRec > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE( RecIters, Error ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
+      !$OMP PRIVATE( RecIters, Error ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
       !$OMP               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
 #elif defined(THORNADO_OACC)
@@ -455,15 +480,38 @@ CONTAINS
       END DO
     END IF
 
-    ! --- GPU Kernel 1R-c: Hot EOS T(E) (when needed), chemical potentials, and discrete Dnu_0_Node ---
+    ! --- GPU Kernel 1R-b2: Cold-path EOS T(E) inversion isolated from hot equilibrium kernel ---
+    IF ( nNeedTemp > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( Error, EvalOp, EvalReason, NeedTempInversion, NeedEq, NeedRates, NeedRatesOut, TempGuess ) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
+      !$OMP PRIVATE( TempGuess, Error ) FIRSTPRIVATE( iX_Start, iX_End )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( TempGuess, Error ) FIRSTPRIVATE( iX_Start, iX_End )
+#endif
+      DO iX = iX_Start, iX_End
+        IF ( PointStatus(iX) /= 1 .OR. NeedPrimitiveRecovery(iX) == 0 ) CYCLE
+        TempGuess = T(iX)
+        CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
+          ( D_old(iX), E(iX), Ye(iX), Ym(iX), &
+            T(iX), TempGuess, Error )
+        IF ( Error /= 0 ) THEN
+          StatusCode(iX)  = Error
+          StageCode(iX)   = MERGE( iStage_EOSRecovery, iStage_BalancedStage, InitEval(iX) )
+          ReasonCode(iX)  = MERGE( iReason_EOSRecovery, iReason_PrimitiveRecovery, InitEval(iX) )
+          PointStatus(iX) = -1
+        END IF
+      END DO
+    END IF
+
+    ! --- GPU Kernel 1R-c: Hot chemical potentials and discrete Dnu_0_Node (no cold EOS T(E)) ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) THREAD_LIMIT(nThreads) &
+    !$OMP PRIVATE( Error, EvalOp, EvalReason, NeedEq, NeedRates, NeedRatesOut ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations ) &
     !$OMP REDUCTION( +: nNeedEval )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( Error, EvalOp, EvalReason, NeedTempInversion, NeedEq, NeedRates, NeedRatesOut, TempGuess ) &
+    !$ACC PRIVATE( Error, EvalOp, EvalReason, NeedEq, NeedRates, NeedRatesOut ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations ) &
     !$ACC REDUCTION( +: nNeedEval )
 #endif
@@ -476,28 +524,10 @@ CONTAINS
       NeedEval(iX)   = 0
       StageError(iX) = 0
 
-      NeedTempInversion = .FALSE.
-      TempGuess         = T(iX)
       IF ( InitEval(iX) ) THEN
-        dNF(:,:,iX)       = Zero
-        NeedTempInversion = ( E(iX) /= E_old(iX) )
-      ELSE IF ( NeedPrimitiveRecovery(iX) == 1 ) THEN
-        NeedTempInversion = .TRUE.
-      ELSE
+        dNF(:,:,iX) = Zero
+      ELSE IF ( NeedPrimitiveRecovery(iX) == 0 ) THEN
         T(iX) = T_Guess(iX)
-      END IF
-
-      IF ( NeedTempInversion ) THEN
-        CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
-          ( D_old(iX), E(iX), Ye(iX), Ym(iX), &
-            T(iX), TempGuess, Error )
-        IF ( Error /= 0 ) THEN
-          StatusCode(iX)  = Error
-          StageCode(iX)   = MERGE( iStage_EOSRecovery, iStage_BalancedStage, InitEval(iX) )
-          ReasonCode(iX)  = MERGE( iReason_EOSRecovery, iReason_PrimitiveRecovery, InitEval(iX) )
-          PointStatus(iX) = -1
-          CYCLE
-        END IF
       END IF
 
       NeedEq    = .TRUE.
@@ -578,24 +608,37 @@ CONTAINS
     REAL(DP) :: PressureChangeLoc(3,3), PressureRefLoc(3,3)
     REAL(DP) :: Dnu_0_Coeff_Loc(3), CoeffCorr_Loc(3), FamCorr_Loc(3)
     INTEGER  :: nRangePoints, nPointNodes, iPointNode, nPointComps, iPointComp, nNeedC2P
+    INTEGER  :: nPointSpecies, iPointSpecies
     INTEGER  :: iFamily, iField, iRow, nFamilies, nAcceptBad
-    REAL(DP) :: dN_Loc, CompSum, Y_Cur_Row, Y_Old_Row
+    LOGICAL  :: HasFatalNode, BadSpeciesNorm
+    REAL(DP) :: dN_Loc, CompSum, Y_Cur_Row, Y_Old_Row, InitNormLoc
     REAL(DP) :: MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4
     REAL(DP) :: SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, SqrtW, DnuNorm, MomentumScale
     INTEGER, PARAMETER :: nPartialComponents = 41
+#if defined(THORNADO_OMP_OL)
+    INTEGER  :: nTeamsPt, nThreadsPt, nTeamsNode, nThreadsNode
+    INTEGER  :: nTeamsComp, nThreadsComp, nTeamsSp, nThreadsSp
+#endif
 
-    nStillActive = 0
-    nNeedC2P     = 0
-    nES          = nE_G * nSpecies
-    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
-    nPointNodes  = nRangePoints * nES
-    nPointComps  = nRangePoints * nPartialComponents
+    nStillActive  = 0
+    nNeedC2P      = 0
+    nES           = nE_G * nSpecies
+    nRangePoints  = MAX( 0, iX_End - iX_Start + 1 )
+    nPointNodes   = nRangePoints * nES
+    nPointComps   = nRangePoints * nPartialComponents
+    nPointSpecies = nRangePoints * nSpecies
+#if defined(THORNADO_OMP_OL)
+    CALL ComputeOffloadLaunchGeometry( nRangePoints,  nTeamsPt,   nThreadsPt )
+    CALL ComputeOffloadLaunchGeometry( nPointNodes,   nTeamsNode, nThreadsNode )
+    CALL ComputeOffloadLaunchGeometry( nPointComps,   nTeamsComp, nThreadsComp )
+    CALL ComputeOffloadLaunchGeometry( nPointSpecies, nTeamsSp,   nThreadsSp )
+#endif
 
     ! --- GPU Kernel 2A: Prepare per-node Dnu, Inu, dDnu_Eq, InvW2, NodeEnergy, InSterbenz ---
     ! Explicit 1D loop over (iX, iES) to work around Cray CCE 20 not collapsing
     ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsNode) THREAD_LIMIT(nThreadsNode) &
     !$OMP PRIVATE( iX, iES, AnyEnabled, BadNode, iComponent ) &
     !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, DnuMax )
 #elif defined(THORNADO_OACC)
@@ -649,15 +692,15 @@ CONTAINS
     ! Explicit 1D loop over (iX, iES) to work around Cray CCE 20 not collapsing
     ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsNode) THREAD_LIMIT(nThreadsNode) &
     !$OMP PRIVATE( iX, iES, iS, iFamily, iMuonPoint, Dnu_0_Coeff_Loc, CoeffCorr_Loc, Error, dN_Loc, &
     !$OMP          Beta, dBeta, BetaDotdI, dExch_Node, dFrame_Node, NumFrameInv, EnergyInv, MomInv, FrameInv ) &
-    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nSpecies, nES, dt )
+    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nSpecies, nES, dt, DnuMax )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iX, iES, iS, iFamily, iMuonPoint, Dnu_0_Coeff_Loc, CoeffCorr_Loc, Error, dN_Loc, &
     !$ACC          Beta, dBeta, BetaDotdI, dExch_Node, dFrame_Node, NumFrameInv, EnergyInv, MomInv, FrameInv ) &
-    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nSpecies, nES, dt )
+    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nSpecies, nES, dt, DnuMax )
 #endif
     DO iPointNode = 1, nPointNodes
       iX  = iX_Start + ( iPointNode - 1 ) / nES
@@ -758,13 +801,25 @@ CONTAINS
         NodePartial(38,iES,iX) = -ChargeSign_ES(iES) * W2_Node(iES,iX) * dN_Loc
         NodePartial(41,iES,iX) = W2_Node(iES,iX) * ABS( dN_Loc )
       END IF
+
+      ! Flag per-node acceptance domain violations in NodeError = -1 (parallel across CUs).
+      IF ( W2_Node(iES,iX) <= Zero &
+           .OR. Dnu(iES,iX) < Zero .OR. Dnu(iES,iX) > DnuMax &
+           .OR. ABS( Inu(1,iES,iX) ) > Dnu(iES,iX) &
+           .OR. ABS( Inu(2,iES,iX) ) > Dnu(iES,iX) &
+           .OR. ABS( Inu(3,iES,iX) ) > Dnu(iES,iX) &
+           .OR. .NOT. ( ComputeFluxNorm_Scalar( Inu(:,iES,iX) ) <= Dnu(iES,iX) ) &
+           .OR. Damp(1,iES,iX) < One .OR. Damp(2,iES,iX) < One &
+           .OR. Damp(3,iES,iX) < One .OR. Damp(4,iES,iX) < One ) THEN
+        NodeError(iES,iX) = -1
+      END IF
     END DO
 
     ! --- Kernel 2C-a: Flat deterministic ascending sums over iES = 1..nES for all (iX, iComponent) ---
     ! Explicit 1D loop over (iX, iComponent) to work around Cray CCE 20 not collapsing
     ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsComp) THREAD_LIMIT(nThreadsComp) &
     !$OMP PRIVATE( iX, iComponent, iES, CompSum ) &
     !$OMP FIRSTPRIVATE( iX_Start, nPointComps, nES )
 #elif defined(THORNADO_OACC)
@@ -784,28 +839,131 @@ CONTAINS
       NodePartialSum(iComponent,iX) = CompSum
     END DO
 
+    ! --- Kernel 2C-s: Parallel per-(iX, iS) scaled L2 radiation norms (RadResNorm, InitRadNorm, SpeciesScale) ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsSp) THREAD_LIMIT(nThreadsSp) &
+    !$OMP PRIVATE( iX, iS, iFirst, iLast, iES, HasFatalNode, BadSpeciesNorm, SqrtW, Term, &
+    !$OMP          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
+    !$OMP          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, InitNormLoc ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, nES )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iX, iS, iFirst, iLast, iES, HasFatalNode, BadSpeciesNorm, SqrtW, Term, &
+    !$ACC          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
+    !$ACC          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, InitNormLoc ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, nES )
+#endif
+    DO iPointSpecies = 1, nPointSpecies
+      iX = iX_Start + ( iPointSpecies - 1 ) / nSpecies
+      iS = iPointSpecies - ( iX - iX_Start ) * nSpecies
+      IF ( PointStatus(iX) /= 1 ) CYCLE
+
+      HasFatalNode = .FALSE.
+      DO iES = 1, nES
+        IF ( NodeError(iES,iX) > 0 ) THEN
+          HasFatalNode = .TRUE.
+          EXIT
+        END IF
+      END DO
+      IF ( HasFatalNode ) CYCLE
+
+      iFirst         = ( iS - 1 ) * nE_G + 1
+      iLast          = iS * nE_G
+      BadSpeciesNorm = .FALSE.
+      MaxDnu         = Zero
+      MaxRes1        = Zero
+      MaxRes2        = Zero
+      MaxRes3        = Zero
+      MaxRes4        = Zero
+      DO iES = iFirst, iLast
+        IF ( .NOT. IsFiniteDP( W2_Node(iES,iX) ) .OR. W2_Node(iES,iX) <= Zero &
+             .OR. .NOT. IsFiniteDP( Damp(1,iES,iX) ) .OR. Damp(1,iES,iX) < One &
+             .OR. .NOT. IsFiniteDP( Damp(2,iES,iX) ) .OR. Damp(2,iES,iX) < One &
+             .OR. .NOT. IsFiniteDP( Damp(3,iES,iX) ) .OR. Damp(3,iES,iX) < One &
+             .OR. .NOT. IsFiniteDP( Damp(4,iES,iX) ) .OR. Damp(4,iES,iX) < One ) THEN
+          BadSpeciesNorm = .TRUE.
+          EXIT
+        END IF
+        SqrtW   = SQRT( W2_Node(iES,iX) )
+        Term    = ABS( SqrtW * Dnu(iES,iX) )
+        MaxDnu  = MAX( MaxDnu, Term )
+        Term    = ABS( ( SqrtW * RadRes(1,iES,iX) ) / Damp(1,iES,iX) )
+        MaxRes1 = MAX( MaxRes1, Term )
+        Term    = ABS( ( SqrtW * RadRes(2,iES,iX) ) / Damp(2,iES,iX) )
+        MaxRes2 = MAX( MaxRes2, Term )
+        Term    = ABS( ( SqrtW * RadRes(3,iES,iX) ) / Damp(3,iES,iX) )
+        MaxRes3 = MAX( MaxRes3, Term )
+        Term    = ABS( ( SqrtW * RadRes(4,iES,iX) ) / Damp(4,iES,iX) )
+        MaxRes4 = MAX( MaxRes4, Term )
+      END DO
+      IF ( BadSpeciesNorm ) THEN
+        SpeciesScale(iS,iX) = -One
+        CYCLE
+      END IF
+
+      SumSqDnu  = Zero
+      SumSqRes1 = Zero
+      SumSqRes2 = Zero
+      SumSqRes3 = Zero
+      SumSqRes4 = Zero
+      DO iES = iFirst, iLast
+        SqrtW = SQRT( W2_Node(iES,iX) )
+        IF ( MaxDnu > Zero ) THEN
+          Term     = ( SqrtW * Dnu(iES,iX) ) / MaxDnu
+          SumSqDnu = SumSqDnu + Term * Term
+        END IF
+        IF ( MaxRes1 > Zero ) THEN
+          Term      = ( ( SqrtW * RadRes(1,iES,iX) ) / Damp(1,iES,iX) ) / MaxRes1
+          SumSqRes1 = SumSqRes1 + Term * Term
+        END IF
+        IF ( MaxRes2 > Zero ) THEN
+          Term      = ( ( SqrtW * RadRes(2,iES,iX) ) / Damp(2,iES,iX) ) / MaxRes2
+          SumSqRes2 = SumSqRes2 + Term * Term
+        END IF
+        IF ( MaxRes3 > Zero ) THEN
+          Term      = ( ( SqrtW * RadRes(3,iES,iX) ) / Damp(3,iES,iX) ) / MaxRes3
+          SumSqRes3 = SumSqRes3 + Term * Term
+        END IF
+        IF ( MaxRes4 > Zero ) THEN
+          Term      = ( ( SqrtW * RadRes(4,iES,iX) ) / Damp(4,iES,iX) ) / MaxRes4
+          SumSqRes4 = SumSqRes4 + Term * Term
+        END IF
+      END DO
+
+      DnuNorm             = MaxDnu * SQRT( SumSqDnu )
+      RadResNorm(1,iS,iX) = MaxRes1 * SQRT( SumSqRes1 )
+      RadResNorm(2,iS,iX) = MaxRes2 * SQRT( SumSqRes2 )
+      RadResNorm(3,iS,iX) = MaxRes3 * SQRT( SumSqRes3 )
+      RadResNorm(4,iS,iX) = MaxRes4 * SQRT( SumSqRes4 )
+      IF ( .NOT. AcceptReady(iX) ) THEN
+        InitNormLoc = Zero
+        IF ( RadResNorm(1,iS,iX) > InitNormLoc ) InitNormLoc = RadResNorm(1,iS,iX)
+        IF ( RadResNorm(2,iS,iX) > InitNormLoc ) InitNormLoc = RadResNorm(2,iS,iX)
+        IF ( RadResNorm(3,iS,iX) > InitNormLoc ) InitNormLoc = RadResNorm(3,iS,iX)
+        IF ( RadResNorm(4,iS,iX) > InitNormLoc ) InitNormLoc = RadResNorm(4,iS,iX)
+        InitRadNorm(iS,iX) = InitNormLoc
+      END IF
+      SpeciesScale(iS,iX) = MAX( DnuNorm, InitialNormScaleFraction * InitRadNorm(iS,iX) )
+    END DO
+
     ! --- Kernel 2C-b: Flat per-point matter/source algebra and acceptance check (zero LDS/barriers) ---
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iS, iFirst, iLast, iES, iComponent, iField, iRow, iMuonPoint, nFamilies, &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
+    !$OMP PRIVATE( iS, iES, iComponent, iField, iRow, iMuonPoint, nFamilies, &
     !$OMP          Error, ErrReduce, nAcceptBad, ResidualAccepted, &
     !$OMP          Beta, dExch_Sum, dFrame_Sum, MovingSrc, &
     !$OMP          LeptonRes, LeptonInv, H_In, TauCons_In, G_In, H_Inv, G_Inv, FamCorr_Loc, &
-    !$OMP          Y_Cur_Row, Y_Old_Row, SqrtW, Term, &
-    !$OMP          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
-    !$OMP          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, MomentumScale ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax, Rtol, SourceTolerance, MaxUpdates ) &
+    !$OMP          Y_Cur_Row, Y_Old_Row, MomentumScale ) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Rtol, SourceTolerance, MaxUpdates ) &
     !$OMP REDUCTION( +: nStillActive, nNeedC2P )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iS, iFirst, iLast, iES, iComponent, iField, iRow, iMuonPoint, nFamilies, &
+    !$ACC PRIVATE( iS, iES, iComponent, iField, iRow, iMuonPoint, nFamilies, &
     !$ACC          Error, ErrReduce, nAcceptBad, ResidualAccepted, &
     !$ACC          Beta, dExch_Sum, dFrame_Sum, MovingSrc, &
     !$ACC          LeptonRes, LeptonInv, H_In, TauCons_In, G_In, H_Inv, G_Inv, FamCorr_Loc, &
-    !$ACC          Y_Cur_Row, Y_Old_Row, SqrtW, Term, &
-    !$ACC          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
-    !$ACC          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, MomentumScale ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax, Rtol, SourceTolerance, MaxUpdates ) &
+    !$ACC          Y_Cur_Row, Y_Old_Row, MomentumScale ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Rtol, SourceTolerance, MaxUpdates ) &
     !$ACC REDUCTION( +: nStillActive, nNeedC2P )
 #endif
     DO iX = iX_Start, iX_End
@@ -820,12 +978,9 @@ CONTAINS
 
       nAcceptBad = 0
       DO iES = 1, nES
-        IF ( NodeError(iES,iX) /= 0 ) ErrReduce = MAX( ErrReduce, NodeError(iES,iX) )
-        IF ( W2_Node(iES,iX) <= Zero &
-             .OR. Dnu(iES,iX) < Zero .OR. Dnu(iES,iX) > DnuMax &
-             .OR. ANY( ABS( Inu(:,iES,iX) ) > Dnu(iES,iX) ) &
-             .OR. .NOT. ( ComputeFluxNorm_Scalar( Inu(:,iES,iX) ) <= Dnu(iES,iX) ) &
-             .OR. ANY( Damp(:,iES,iX) < One ) ) THEN
+        IF ( NodeError(iES,iX) > 0 ) THEN
+          ErrReduce = MAX( ErrReduce, NodeError(iES,iX) )
+        ELSE IF ( NodeError(iES,iX) < 0 ) THEN
           nAcceptBad = nAcceptBad + 1
         END IF
       END DO
@@ -900,16 +1055,22 @@ CONTAINS
         + dt * ( SourceInv(5:7,iX) + ABS( Beta ) * SourceInv(4,iX) )
 
       IF ( .NOT. AcceptReady(iX) ) THEN
-        CALL ComputeInitialRadiationNorm &
-          ( nE_G, nSpecies, W2_Node(:,iX), RadRes(:,:,iX), &
-            Damp(:,:,iX), InitRadNorm(:,iX), Error )
+        Error = 0
+        IF ( nE_G < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) Error = 1
+        DO iS = 1, nSpecies
+          IF ( SpeciesScale(iS,iX) < Zero ) Error = 1
+        END DO
         IF ( Error /= 0 ) THEN
-          StatusCode(iX)  = Error
-          StageCode(iX)   = iStage_BalancedStage
-          ReasonCode(iX)  = iReason_InitialAccept
-          PointStatus(iX) = -1
+          InitRadNorm(:,iX) = Zero
+          StatusCode(iX)    = Error
+          StageCode(iX)     = iStage_BalancedStage
+          ReasonCode(iX)    = iReason_InitialAccept
+          PointStatus(iX)   = -1
           CYCLE
         END IF
+        DO iS = nSpecies + 1, 6
+          InitRadNorm(iS,iX) = Zero
+        END DO
         AcceptReady(iX) = .TRUE.
       END IF
 
@@ -918,8 +1079,6 @@ CONTAINS
       RadiationTest(:,:,iX)  = 0
       ConservationTest(:,iX) = 0
       SourceTest(:,iX)       = 0
-      RadResNorm(:,:,iX)     = Zero
-      SpeciesScale(:,iX)     = Zero
       H_Res(:,iX)            = Zero
       H_Scale(:,iX)          = Zero
       G_Res(:,iX)            = Zero
@@ -931,8 +1090,11 @@ CONTAINS
            .OR. .NOT. ( ComputeFluxNorm_Scalar( Beta ) < One ) &
            .OR. ( ActiveMatter(2,iX) .AND. nFamilies < 2 ) &
            .OR. nAcceptBad > 0 &
+           .OR. ANY( SpeciesScale(1:nSpecies,iX) < Zero ) &
            .OR. ANY( H_Inv < Zero ) .OR. ANY( G_Inv < Zero ) ) THEN
-        Error = 1
+        Error                = 1
+        RadResNorm(:,:,iX)   = Zero
+        SpeciesScale(:,iX)   = Zero
       END IF
 
       IF ( Error == 0 ) THEN
@@ -944,57 +1106,11 @@ CONTAINS
         G_Res(3,iX)   = Zero
         G_Res(4:7,iX) = G_In(3:6)
 
+        DO iS = nSpecies + 1, 6
+          RadResNorm(:,iS,iX) = Zero
+          SpeciesScale(iS,iX) = Zero
+        END DO
         DO iS = 1, nSpecies
-          iFirst  = ( iS - 1 ) * nE_G + 1
-          iLast   = iS * nE_G
-          MaxDnu  = Zero
-          MaxRes1 = Zero; MaxRes2 = Zero; MaxRes3 = Zero; MaxRes4 = Zero
-          DO iES = iFirst, iLast
-            SqrtW   = SQRT( W2_Node(iES,iX) )
-            Term    = ABS( SqrtW * Dnu(iES,iX) )
-            MaxDnu  = MAX( MaxDnu, Term )
-            Term    = ABS( ( SqrtW * RadRes(1,iES,iX) ) / Damp(1,iES,iX) )
-            MaxRes1 = MAX( MaxRes1, Term )
-            Term    = ABS( ( SqrtW * RadRes(2,iES,iX) ) / Damp(2,iES,iX) )
-            MaxRes2 = MAX( MaxRes2, Term )
-            Term    = ABS( ( SqrtW * RadRes(3,iES,iX) ) / Damp(3,iES,iX) )
-            MaxRes3 = MAX( MaxRes3, Term )
-            Term    = ABS( ( SqrtW * RadRes(4,iES,iX) ) / Damp(4,iES,iX) )
-            MaxRes4 = MAX( MaxRes4, Term )
-          END DO
-
-          SumSqDnu  = Zero
-          SumSqRes1 = Zero; SumSqRes2 = Zero; SumSqRes3 = Zero; SumSqRes4 = Zero
-          DO iES = iFirst, iLast
-            SqrtW = SQRT( W2_Node(iES,iX) )
-            IF ( MaxDnu > Zero ) THEN
-              Term     = ( SqrtW * Dnu(iES,iX) ) / MaxDnu
-              SumSqDnu = SumSqDnu + Term * Term
-            END IF
-            IF ( MaxRes1 > Zero ) THEN
-              Term      = ( ( SqrtW * RadRes(1,iES,iX) ) / Damp(1,iES,iX) ) / MaxRes1
-              SumSqRes1 = SumSqRes1 + Term * Term
-            END IF
-            IF ( MaxRes2 > Zero ) THEN
-              Term      = ( ( SqrtW * RadRes(2,iES,iX) ) / Damp(2,iES,iX) ) / MaxRes2
-              SumSqRes2 = SumSqRes2 + Term * Term
-            END IF
-            IF ( MaxRes3 > Zero ) THEN
-              Term      = ( ( SqrtW * RadRes(3,iES,iX) ) / Damp(3,iES,iX) ) / MaxRes3
-              SumSqRes3 = SumSqRes3 + Term * Term
-            END IF
-            IF ( MaxRes4 > Zero ) THEN
-              Term      = ( ( SqrtW * RadRes(4,iES,iX) ) / Damp(4,iES,iX) ) / MaxRes4
-              SumSqRes4 = SumSqRes4 + Term * Term
-            END IF
-          END DO
-
-          DnuNorm             = MaxDnu * SQRT( SumSqDnu )
-          SpeciesScale(iS,iX) = MAX( DnuNorm, InitialNormScaleFraction * InitRadNorm(iS,iX) )
-          RadResNorm(1,iS,iX) = MaxRes1 * SQRT( SumSqRes1 )
-          RadResNorm(2,iS,iX) = MaxRes2 * SQRT( SumSqRes2 )
-          RadResNorm(3,iS,iX) = MaxRes3 * SQRT( SumSqRes3 )
-          RadResNorm(4,iS,iX) = MaxRes4 * SQRT( SumSqRes4 )
           DO iField = 1, 4
             CALL CompareAcceptance( RadResNorm(iField,iS,iX), SpeciesScale(iS,iX), &
                                     Rtol, Zero, Zero, RadiationTest(iField,iS,iX), Error )
@@ -1071,7 +1187,7 @@ CONTAINS
       ! Explicit 1D loop over (iX, iES) to work around Cray CCE 20 not collapsing
       ! multi-dimensional OpenMP offload loops correctly under THORNADO_OMP_OL.
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsNode) THREAD_LIMIT(nThreadsNode) &
       !$OMP PRIVATE( iX, iES, Beta, dBeta, HasBetaChg, BetaDotdI, PressureChangeLoc, PressureRefLoc, &
       !$OMP          dNF_Fwd, C2P_Diff, iComponent, Error ) &
       !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES )
@@ -1118,7 +1234,7 @@ CONTAINS
       END DO
 
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) THREAD_LIMIT(nThreadsPt) &
       !$OMP PRIVATE( iS, iFirst, iLast, iES, iComponent, C2PPass, MaxDiff, SumSq, Term, ScaleRatio, NormVal ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Rtol, MaxUpdates ) &
       !$OMP REDUCTION( +: nStillActive )
