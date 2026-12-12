@@ -208,6 +208,18 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   INTEGER,  ALLOCATABLE :: StepPhaseActive(:), StepFailReason(:), StepPointError(:)
   INTEGER,  ALLOCATABLE :: StepRefLeptonTest(:,:), StepGroupActive(:), StepGroupFamCount(:,:)
   LOGICAL,  ALLOCATABLE :: StepWasInitialHistory(:), FlavorOverflow_Cached(:,:,:)
+  INTEGER,  ALLOCATABLE :: FlavorProbeMode(:), FlavorBreakAll(:), FlavorBreakFin(:)
+  INTEGER,  ALLOCATABLE :: FlavorIdxLo(:), FlavorIdxHi(:), FlavorErr(:)
+  LOGICAL,  ALLOCATABLE :: FlavorProbeRight(:), FlavorProbeRightLoc(:)
+  LOGICAL,  ALLOCATABLE :: FlavorWriteRef(:), FlavorFoundRoot(:), FlavorEarlyExact(:)
+  REAL(DP), ALLOCATABLE :: FlavorE_Min(:), FlavorE_Max(:), FlavorE_Lo(:), FlavorE_Hi(:)
+  REAL(DP), ALLOCATABLE :: FlavorE_Try(:), FlavorE_Last(:), FlavorDir(:), FlavorRayStep(:)
+  REAL(DP), ALLOCATABLE :: FlavorLeptonMultLo_e(:), FlavorLeptonMultLo_mu(:)
+  REAL(DP), ALLOCATABLE :: FlavorLeptonMultHi_e(:), FlavorLeptonMultHi_mu(:)
+  REAL(DP), ALLOCATABLE :: FlavorLeptonMultTry_e(:), FlavorLeptonMultTry_mu(:)
+  REAL(DP), ALLOCATABLE :: FlavorLeptonMult_e(:), FlavorLeptonMult_mu(:)
+  REAL(DP), ALLOCATABLE :: FlavorCurrLo(:), FlavorCurrHi(:), FlavorCurrTry(:)
+  REAL(DP), ALLOCATABLE :: FlavorMuonSrcLo(:), FlavorMuonSrcHi(:), FlavorMuonSrcTry(:)
   REAL(DP), ALLOCATABLE :: NodePartial(:,:,:), NodePartialSum(:,:)
   REAL(DP), ALLOCATABLE :: StepFraction(:), StepTempGuess(:), StepBetaNorm(:)
   REAL(DP), ALLOCATABLE :: StepRefLeptonRes(:,:), StepRefLeptonInv(:,:)
@@ -270,6 +282,13 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$OMP   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
   !$OMP   StepGroupActive, StepGroupFamCount, &
   !$OMP   StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
+  !$OMP   FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
+  !$OMP   FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
+  !$OMP   FlavorE_Min, FlavorE_Max, FlavorE_Lo, FlavorE_Hi, FlavorE_Try, FlavorE_Last, &
+  !$OMP   FlavorDir, FlavorRayStep, FlavorLeptonMultLo_e, FlavorLeptonMultLo_mu, &
+  !$OMP   FlavorLeptonMultHi_e, FlavorLeptonMultHi_mu, FlavorLeptonMultTry_e, FlavorLeptonMultTry_mu, &
+  !$OMP   FlavorLeptonMult_e, FlavorLeptonMult_mu, FlavorCurrLo, FlavorCurrHi, FlavorCurrTry, &
+  !$OMP   FlavorMuonSrcLo, FlavorMuonSrcHi, FlavorMuonSrcTry, &
   !$OMP   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
   !$OMP   StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
   !$OMP   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
@@ -320,6 +339,13 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$ACC   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
   !$ACC   StepGroupActive, StepGroupFamCount, &
   !$ACC   StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
+  !$ACC   FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
+  !$ACC   FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
+  !$ACC   FlavorE_Min, FlavorE_Max, FlavorE_Lo, FlavorE_Hi, FlavorE_Try, FlavorE_Last, &
+  !$ACC   FlavorDir, FlavorRayStep, FlavorLeptonMultLo_e, FlavorLeptonMultLo_mu, &
+  !$ACC   FlavorLeptonMultHi_e, FlavorLeptonMultHi_mu, FlavorLeptonMultTry_e, FlavorLeptonMultTry_mu, &
+  !$ACC   FlavorLeptonMult_e, FlavorLeptonMult_mu, FlavorCurrLo, FlavorCurrHi, FlavorCurrTry, &
+  !$ACC   FlavorMuonSrcLo, FlavorMuonSrcHi, FlavorMuonSrcTry, &
   !$ACC   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
   !$ACC   StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
   !$ACC   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
@@ -403,8 +429,8 @@ CONTAINS
     IF ( CollectProcessSources ) THEN
       RealCount = RealCount + 6_INT64 * nE64 * nE64 * ( nS64 + nF64 ) + 5_INT64 * INT( nC, INT64 ) * nES64
     END IF
-    RealCount = RealCount + 41_INT64 * nES64 + 69_INT64
-    IntCount  = nE64 * nE64 + 3_INT64 * nE64 + 2_INT64 * nES64 + 6_INT64 * nBreak64 + 6_INT64 * nE64 + 304_INT64
+    RealCount = RealCount + 41_INT64 * nES64 + 91_INT64
+    IntCount  = nE64 * nE64 + 3_INT64 * nE64 + 2_INT64 * nES64 + 6_INT64 * nBreak64 + 6_INT64 * nE64 + 315_INT64
     EstimateBalancedWorkspaceBytesPerPoint = 8_INT64 * RealCount + 4_INT64 * IntCount
   END FUNCTION EstimateBalancedWorkspaceBytesPerPoint
 
@@ -463,6 +489,18 @@ CONTAINS
               StepRefLeptonTest(nTotalFamilies,nX_P), StepGroupActive(nX_P), &
               StepGroupFamCount(nTotalFamilies,nX_P), &
               StepWasInitialHistory(nX_P), FlavorOverflow_Cached(2,nFlavorChannels,nMuonPoints), &
+              FlavorProbeMode(nX_P), FlavorBreakAll(nX_P), FlavorBreakFin(nX_P), &
+              FlavorIdxLo(nX_P), FlavorIdxHi(nX_P), FlavorErr(nX_P), &
+              FlavorProbeRight(nX_P), FlavorProbeRightLoc(nX_P), FlavorWriteRef(nX_P), &
+              FlavorFoundRoot(nX_P), FlavorEarlyExact(nX_P), &
+              FlavorE_Min(nX_P), FlavorE_Max(nX_P), FlavorE_Lo(nX_P), FlavorE_Hi(nX_P), &
+              FlavorE_Try(nX_P), FlavorE_Last(nX_P), FlavorDir(nX_P), FlavorRayStep(nX_P), &
+              FlavorLeptonMultLo_e(nX_P), FlavorLeptonMultLo_mu(nX_P), &
+              FlavorLeptonMultHi_e(nX_P), FlavorLeptonMultHi_mu(nX_P), &
+              FlavorLeptonMultTry_e(nX_P), FlavorLeptonMultTry_mu(nX_P), &
+              FlavorLeptonMult_e(nX_P), FlavorLeptonMult_mu(nX_P), &
+              FlavorCurrLo(nX_P), FlavorCurrHi(nX_P), FlavorCurrTry(nX_P), &
+              FlavorMuonSrcLo(nX_P), FlavorMuonSrcHi(nX_P), FlavorMuonSrcTry(nX_P), &
               StepFraction(nX_P), StepTempGuess(nX_P), StepBetaNorm(nX_P), &
               StepRefLeptonRes(nTotalFamilies,nX_P), StepRefLeptonInv(nTotalFamilies,nX_P), &
               StepFamChg(nTotalFamilies,nX_P), FamilyLeptonMultiplier(nTotalFamilies,nX_P), &
@@ -507,17 +545,18 @@ CONTAINS
       TotalFlavScatGain(nE_G,nE_G,2,nMuonPoints), TotalFlavScatLoss(nE_G,nE_G,2,nMuonPoints), &
       SigmaByProc(nDiagnosticNodes,nC,nDiagnosticPoints), &
       SpecSrcByProc(4,nDiagnosticNodes,nC,nDiagnosticPoints), &
-      ! Leading spatial index (SoA) on hot per-point piecewise-affine scratch
-      ! arrays so adjacent GPU lanes coalesce HBM loads/stores in 1D/2D/3D.
-      FamilyNode(nX_P,MaxFamNodes_Loc,nTotalFamilies), BreakNode(nX_P,nBreak,nTotalFamilies), &
-      BreakAtCap(nX_P,nBreak,nTotalFamilies), InSterbenz(nES,nX_P), &
+      ! Trailing spatial index (AoS) on per-point piecewise-affine scratch
+      ! arrays so each per-point/per-family sort and binary search walks
+      ! contiguous stride-1 cache lines.
+      FamilyNode(MaxFamNodes_Loc,nTotalFamilies,nX_P), BreakNode(nBreak,nTotalFamilies,nX_P), &
+      BreakAtCap(nBreak,nTotalFamilies,nX_P), InSterbenz(nES,nX_P), &
       NodeDir(nES,nX_P), NodeWeight(nES,nX_P), Dnu_Cap(nES,nX_P), dDnu_Eq_Cap(nES,nX_P), &
       PairWeight(nES,nX_P), Dnu_Work(nES,nX_P), dDnu_Work(nES,nX_P), &
-      Dnu_Lo(nMuonPoints,nES), Dnu_Hi(nMuonPoints,nES), dDnu_Seg(nMuonPoints,nES), &
-      dDnu_Eq_Flav(nMuonPoints,nES), OneMinusDnu_Flav(nMuonPoints,nES), &
+      Dnu_Lo(nES,nMuonPoints), Dnu_Hi(nES,nMuonPoints), dDnu_Seg(nES,nMuonPoints), &
+      dDnu_Eq_Flav(nES,nMuonPoints), OneMinusDnu_Flav(nES,nMuonPoints), &
       Dnu_0_Coeff(3,nES,nMuonPoints), CoeffCorr(3,nES,nMuonPoints), &
-      BreakPt(nX_P,nBreak,nTotalFamilies), ChargeVal(nX_P,nBreak,nTotalFamilies), &
-      ChargeSlope(nX_P,nBreak+1,nTotalFamilies), FlavBreakPt(nMuonPoints,2*nBreak+2), &
+      BreakPt(nBreak,nTotalFamilies,nX_P), ChargeVal(nBreak,nTotalFamilies,nX_P), &
+      ChargeSlope(nBreak+1,nTotalFamilies,nX_P), FlavBreakPt(2*nBreak+2,nMuonPoints), &
       PointStatus(nX_P), NeedEval(nX_P), StageError(nX_P), IterCount(nX_P), &
       nGroups(nX_P), SpeciesGroup(nMaxSpecies,nX_P), &
       GroupSpeciesCount(nMaxSpecies,nX_P), GroupSpecies(nMaxSpecies,nMaxSpecies,nX_P), &
@@ -552,6 +591,13 @@ CONTAINS
                   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
                   StepGroupActive, StepGroupFamCount, &
                   StepWasInitialHistory, FlavorOverflow_Cached, &
+                  FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
+                  FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
+                  FlavorE_Min, FlavorE_Max, FlavorE_Lo, FlavorE_Hi, FlavorE_Try, FlavorE_Last, &
+                  FlavorDir, FlavorRayStep, FlavorLeptonMultLo_e, FlavorLeptonMultLo_mu, &
+                  FlavorLeptonMultHi_e, FlavorLeptonMultHi_mu, FlavorLeptonMultTry_e, FlavorLeptonMultTry_mu, &
+                  FlavorLeptonMult_e, FlavorLeptonMult_mu, FlavorCurrLo, FlavorCurrHi, FlavorCurrTry, &
+                  FlavorMuonSrcLo, FlavorMuonSrcHi, FlavorMuonSrcTry, &
                   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
                   StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
                   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
@@ -631,6 +677,13 @@ CONTAINS
     !$OMP             StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
     !$OMP             StepGroupActive, StepGroupFamCount, &
     !$OMP             StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
+    !$OMP             FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
+    !$OMP             FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
+    !$OMP             FlavorE_Min, FlavorE_Max, FlavorE_Lo, FlavorE_Hi, FlavorE_Try, FlavorE_Last, &
+    !$OMP             FlavorDir, FlavorRayStep, FlavorLeptonMultLo_e, FlavorLeptonMultLo_mu, &
+    !$OMP             FlavorLeptonMultHi_e, FlavorLeptonMultHi_mu, FlavorLeptonMultTry_e, FlavorLeptonMultTry_mu, &
+    !$OMP             FlavorLeptonMult_e, FlavorLeptonMult_mu, FlavorCurrLo, FlavorCurrHi, FlavorCurrTry, &
+    !$OMP             FlavorMuonSrcLo, FlavorMuonSrcHi, FlavorMuonSrcTry, &
     !$OMP             StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
     !$OMP             StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
     !$OMP             StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
@@ -682,6 +735,13 @@ CONTAINS
     !$ACC         StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
     !$ACC         StepGroupActive, StepGroupFamCount, &
     !$ACC         StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
+    !$ACC         FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
+    !$ACC         FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
+    !$ACC         FlavorE_Min, FlavorE_Max, FlavorE_Lo, FlavorE_Hi, FlavorE_Try, FlavorE_Last, &
+    !$ACC         FlavorDir, FlavorRayStep, FlavorLeptonMultLo_e, FlavorLeptonMultLo_mu, &
+    !$ACC         FlavorLeptonMultHi_e, FlavorLeptonMultHi_mu, FlavorLeptonMultTry_e, FlavorLeptonMultTry_mu, &
+    !$ACC         FlavorLeptonMult_e, FlavorLeptonMult_mu, FlavorCurrLo, FlavorCurrHi, FlavorCurrTry, &
+    !$ACC         FlavorMuonSrcLo, FlavorMuonSrcHi, FlavorMuonSrcTry, &
     !$ACC         StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
     !$ACC         StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
     !$ACC         StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
@@ -738,6 +798,13 @@ CONTAINS
       !$OMP               StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
       !$OMP               StepGroupActive, StepGroupFamCount, &
       !$OMP               StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
+      !$OMP               FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
+      !$OMP               FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
+      !$OMP               FlavorE_Min, FlavorE_Max, FlavorE_Lo, FlavorE_Hi, FlavorE_Try, FlavorE_Last, &
+      !$OMP               FlavorDir, FlavorRayStep, FlavorLeptonMultLo_e, FlavorLeptonMultLo_mu, &
+      !$OMP               FlavorLeptonMultHi_e, FlavorLeptonMultHi_mu, FlavorLeptonMultTry_e, FlavorLeptonMultTry_mu, &
+      !$OMP               FlavorLeptonMult_e, FlavorLeptonMult_mu, FlavorCurrLo, FlavorCurrHi, FlavorCurrTry, &
+      !$OMP               FlavorMuonSrcLo, FlavorMuonSrcHi, FlavorMuonSrcTry, &
       !$OMP               StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
       !$OMP               StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
       !$OMP               StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
@@ -785,6 +852,13 @@ CONTAINS
       !$ACC         StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
       !$ACC         StepGroupActive, StepGroupFamCount, &
       !$ACC         StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
+      !$ACC         FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
+      !$ACC         FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
+      !$ACC         FlavorE_Min, FlavorE_Max, FlavorE_Lo, FlavorE_Hi, FlavorE_Try, FlavorE_Last, &
+      !$ACC         FlavorDir, FlavorRayStep, FlavorLeptonMultLo_e, FlavorLeptonMultLo_mu, &
+      !$ACC         FlavorLeptonMultHi_e, FlavorLeptonMultHi_mu, FlavorLeptonMultTry_e, FlavorLeptonMultTry_mu, &
+      !$ACC         FlavorLeptonMult_e, FlavorLeptonMult_mu, FlavorCurrLo, FlavorCurrHi, FlavorCurrTry, &
+      !$ACC         FlavorMuonSrcLo, FlavorMuonSrcHi, FlavorMuonSrcTry, &
       !$ACC         StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
       !$ACC         StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
       !$ACC         StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
@@ -824,6 +898,39 @@ CONTAINS
     IF ( ALLOCATED(StepGroupFamCount) )      DEALLOCATE( StepGroupFamCount )
     IF ( ALLOCATED(StepWasInitialHistory) )  DEALLOCATE( StepWasInitialHistory )
     IF ( ALLOCATED(FlavorOverflow_Cached) )  DEALLOCATE( FlavorOverflow_Cached )
+    IF ( ALLOCATED(FlavorProbeMode) )        DEALLOCATE( FlavorProbeMode )
+    IF ( ALLOCATED(FlavorBreakAll) )         DEALLOCATE( FlavorBreakAll )
+    IF ( ALLOCATED(FlavorBreakFin) )         DEALLOCATE( FlavorBreakFin )
+    IF ( ALLOCATED(FlavorIdxLo) )            DEALLOCATE( FlavorIdxLo )
+    IF ( ALLOCATED(FlavorIdxHi) )            DEALLOCATE( FlavorIdxHi )
+    IF ( ALLOCATED(FlavorErr) )              DEALLOCATE( FlavorErr )
+    IF ( ALLOCATED(FlavorProbeRight) )       DEALLOCATE( FlavorProbeRight )
+    IF ( ALLOCATED(FlavorProbeRightLoc) )    DEALLOCATE( FlavorProbeRightLoc )
+    IF ( ALLOCATED(FlavorWriteRef) )         DEALLOCATE( FlavorWriteRef )
+    IF ( ALLOCATED(FlavorFoundRoot) )        DEALLOCATE( FlavorFoundRoot )
+    IF ( ALLOCATED(FlavorEarlyExact) )       DEALLOCATE( FlavorEarlyExact )
+    IF ( ALLOCATED(FlavorE_Min) )            DEALLOCATE( FlavorE_Min )
+    IF ( ALLOCATED(FlavorE_Max) )            DEALLOCATE( FlavorE_Max )
+    IF ( ALLOCATED(FlavorE_Lo) )             DEALLOCATE( FlavorE_Lo )
+    IF ( ALLOCATED(FlavorE_Hi) )             DEALLOCATE( FlavorE_Hi )
+    IF ( ALLOCATED(FlavorE_Try) )            DEALLOCATE( FlavorE_Try )
+    IF ( ALLOCATED(FlavorE_Last) )           DEALLOCATE( FlavorE_Last )
+    IF ( ALLOCATED(FlavorDir) )              DEALLOCATE( FlavorDir )
+    IF ( ALLOCATED(FlavorRayStep) )          DEALLOCATE( FlavorRayStep )
+    IF ( ALLOCATED(FlavorLeptonMultLo_e) )   DEALLOCATE( FlavorLeptonMultLo_e )
+    IF ( ALLOCATED(FlavorLeptonMultLo_mu) )  DEALLOCATE( FlavorLeptonMultLo_mu )
+    IF ( ALLOCATED(FlavorLeptonMultHi_e) )   DEALLOCATE( FlavorLeptonMultHi_e )
+    IF ( ALLOCATED(FlavorLeptonMultHi_mu) )  DEALLOCATE( FlavorLeptonMultHi_mu )
+    IF ( ALLOCATED(FlavorLeptonMultTry_e) )  DEALLOCATE( FlavorLeptonMultTry_e )
+    IF ( ALLOCATED(FlavorLeptonMultTry_mu) ) DEALLOCATE( FlavorLeptonMultTry_mu )
+    IF ( ALLOCATED(FlavorLeptonMult_e) )     DEALLOCATE( FlavorLeptonMult_e )
+    IF ( ALLOCATED(FlavorLeptonMult_mu) )    DEALLOCATE( FlavorLeptonMult_mu )
+    IF ( ALLOCATED(FlavorCurrLo) )           DEALLOCATE( FlavorCurrLo )
+    IF ( ALLOCATED(FlavorCurrHi) )           DEALLOCATE( FlavorCurrHi )
+    IF ( ALLOCATED(FlavorCurrTry) )          DEALLOCATE( FlavorCurrTry )
+    IF ( ALLOCATED(FlavorMuonSrcLo) )        DEALLOCATE( FlavorMuonSrcLo )
+    IF ( ALLOCATED(FlavorMuonSrcHi) )        DEALLOCATE( FlavorMuonSrcHi )
+    IF ( ALLOCATED(FlavorMuonSrcTry) )       DEALLOCATE( FlavorMuonSrcTry )
     IF ( ALLOCATED(StepFraction) )           DEALLOCATE( StepFraction )
     IF ( ALLOCATED(StepTempGuess) )          DEALLOCATE( StepTempGuess )
     IF ( ALLOCATED(StepBetaNorm) )           DEALLOCATE( StepBetaNorm )

@@ -1917,25 +1917,18 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D(nP), Ev(nP), Ne(nP), Nm(nP)
     REAL(DP), INTENT(out) :: T(nP), Em(nP), Ye(nP), Ym(nP)
 
-    INTEGER  :: iP, nTeams, nChunk, Error(nP)
+    INTEGER  :: iP, Error(nP)
     REAL(DP) :: D_P, E_P, Ye_P, Ym_P
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-    ! Spread 1D/2D/3D batches across up to 256 GPU teams via DIST_SCHEDULE
-    ! without passing a runtime THREAD_LIMIT (which caps VGPRs and causes
-    ! severe register spilling on CCE/gfx90a).
-    nChunk = MIN( 256, MAX( 1, ( MAX( 1, nP ) + 255 ) / 256 ) )
-    nTeams = ( MAX( 1, nP ) + nChunk - 1 ) / nChunk
-
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP NUM_TEAMS( nTeams ) DIST_SCHEDULE( STATIC, nChunk ) &
     !$OMP FIRSTPRIVATE( nP ) &
     !$OMP MAP( to: D, Ev, Ne, Nm ) &
     !$OMP MAP( from: T, Em, Ye, Ym, Error )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR NUM_GANGS( nTeams ) &
+    !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC FIRSTPRIVATE( nP ) &
     !$ACC COPYIN( D, Ev, Ne, Nm ) &
     !$ACC COPYOUT( T, Em, Ye, Ym, Error )
