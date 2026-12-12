@@ -49,7 +49,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   USE OpacityModule_TABLE, ONLY: &
     ComputeNuclearCaptureSpectrum, EC_nE, &
     FermiDirac_Scalar, DivideByFermiDirac, FermiScalingInRange, &
-    GetCollisionKernelScale, ComputeEmAbIsoTables, &
+    GetCollisionKernelScale, LocateEmAbIsoTableCell, EvaluateEmAbIsoTableEnergy, &
     EmAb_Muon_Method, MuonCCCorrections, MuonCC_QuadratureNodes, &
     MuonCC_QuadratureWeights, nE_Muon_2D, &
     LocateAlignedOpacityCell, EvaluateAlignedOpacityEntry, &
@@ -69,7 +69,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   USE wlSemiLeptonicOpacityModule2D, ONLY: &
     AmpCoeffsType, Calc_AmpCoeffs, OpacityCC2D_SingleReaction
   USE DiscreteEquilibriumModule, ONLY: &
-    LimitEquilibriumValues
+    ComputeEquilibriumElementMean, LimitEquilibriumElement
   USE wlOpacityFieldsModule, ONLY: &
     iNeutron_NNS, iProton_NNS
   USE wlNeutralCurrentCorrectionsModule, ONLY: &
@@ -100,6 +100,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   LOGICAL :: OpacitiesInitialized = .FALSE.
   INTEGER :: nE_G_Op = 0, nSpecies_Op = 0, nDOFE_Op = 0, nE_Op = 0
   INTEGER :: nFaces_Op = 0, nX_P_Op = 0, nECFine_Op = 1, nUpperPairs_Op = 0
+  INTEGER :: MinEmAbCell_Op = 1, MaxEmAbCell_Op = 1, MinIsoCell_Op = 1, MaxIsoCell_Op = 1
   INTEGER :: nMuonPts_Op = 0, nLeptonScatPts_Op = 0, nChargedTablePts_Op = 0
   LOGICAL :: UseGeneralNES_Op = .FALSE.
   LOGICAL :: UseLeptonTable_NES = .FALSE., UseLeptonTable_NMS = .FALSE.
@@ -116,7 +117,10 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   ! Per-point opacity scratch arrays (Dnu_0_2D / OneMinusDnu_0_2D include species
   ! index iS so all 6 species evaluate LimitEquilibriumValues concurrently).
   INTEGER,  ALLOCATABLE :: NeedEquilibriumFlag(:), SpeciesEquilibriumError(:,:)
-  REAL(DP), ALLOCATABLE :: Dnu_0_2D(:,:,:,:), OneMinusDnu_0_2D(:,:,:,:), ElementMeans_2D(:,:,:)
+  REAL(DP), ALLOCATABLE :: Dnu_0_2D(:,:,:,:), OneMinusDnu_0_2D(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: ElementMeans_2D(:,:,:), OneMinusMean_2D(:,:,:)
+  INTEGER,  ALLOCATABLE :: EmAbIsoCellI(:,:)
+  REAL(DP), ALLOCATABLE :: EmAbIsoCellD(:,:)
   REAL(DP), ALLOCATABLE :: Chi_Electron(:,:,:), Chi_Muon(:,:,:), MuonAbs2D_Tmp(:,:,:)
   REAL(DP), ALLOCATABLE :: Phi_Iso(:,:,:,:), Chi_EC(:,:), CaptureFine(:,:)
   REAL(DP), ALLOCATABLE :: LeptonScat_Tmp(:,:,:,:,:), Flavor_Tmp(:,:,:,:,:)
@@ -136,6 +140,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$OMP DECLARE TARGET &
   !$OMP ( OpacitiesInitialized, nE_G_Op, nSpecies_Op, nDOFE_Op, nE_Op, &
   !$OMP   nFaces_Op, nX_P_Op, nECFine_Op, nUpperPairs_Op, &
+  !$OMP   MinEmAbCell_Op, MaxEmAbCell_Op, MinIsoCell_Op, MaxIsoCell_Op, &
   !$OMP   nMuonPts_Op, nLeptonScatPts_Op, nChargedTablePts_Op, &
   !$OMP   UseGeneralNES_Op, UseLeptonTable_NES, UseLeptonTable_NMS, &
   !$OMP   UseLeptonTable_LFE, UseLeptonTable_LFC, UseLeptonTable_IMD, &
@@ -146,7 +151,8 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$OMP   ElementWidthsMeV_Op, OpacityWeights_Op, &
   !$OMP   Couplings_Op, NuPairCouplings_Op, &
   !$OMP   NeedEquilibriumFlag, SpeciesEquilibriumError, &
-  !$OMP   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, &
+  !$OMP   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
+  !$OMP   EmAbIsoCellI, EmAbIsoCellD, &
   !$OMP   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, Phi_Iso, Chi_EC, CaptureFine, &
   !$OMP   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
   !$OMP   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
@@ -157,6 +163,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$ACC DECLARE CREATE &
   !$ACC ( OpacitiesInitialized, nE_G_Op, nSpecies_Op, nDOFE_Op, nE_Op, &
   !$ACC   nFaces_Op, nX_P_Op, nECFine_Op, nUpperPairs_Op, &
+  !$ACC   MinEmAbCell_Op, MaxEmAbCell_Op, MinIsoCell_Op, MaxIsoCell_Op, &
   !$ACC   nMuonPts_Op, nLeptonScatPts_Op, nChargedTablePts_Op, &
   !$ACC   UseGeneralNES_Op, UseLeptonTable_NES, UseLeptonTable_NMS, &
   !$ACC   UseLeptonTable_LFE, UseLeptonTable_LFC, UseLeptonTable_IMD, &
@@ -167,7 +174,8 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$ACC   ElementWidthsMeV_Op, OpacityWeights_Op, &
   !$ACC   Couplings_Op, NuPairCouplings_Op, &
   !$ACC   NeedEquilibriumFlag, SpeciesEquilibriumError, &
-  !$ACC   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, &
+  !$ACC   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
+  !$ACC   EmAbIsoCellI, EmAbIsoCellD, &
   !$ACC   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, Phi_Iso, Chi_EC, CaptureFine, &
   !$ACC   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
   !$ACC   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
@@ -264,7 +272,8 @@ CONTAINS
                 Couplings_Op(2,nSpecies), NuPairCouplings_Op(2,nSpecies), &
                 NeedEquilibriumFlag(nX_P), SpeciesEquilibriumError(nSpecies,nX_P), &
                 Dnu_0_2D(nDOFE,nE,nSpecies,nX_P), OneMinusDnu_0_2D(nDOFE,nE,nSpecies,nX_P), &
-                ElementMeans_2D(nE,nSpecies,nX_P), &
+                ElementMeans_2D(nE,nSpecies,nX_P), OneMinusMean_2D(nE,nSpecies,nX_P), &
+                EmAbIsoCellI(4,nX_P), EmAbIsoCellD(4,nX_P), &
                 Chi_Electron(nE_G,2,nX_P), Chi_Muon(nE_G,2,nMuonPoints), &
                 MuonAbs2D_Tmp(3,nE_G,nMuonPoints), &
                 Phi_Iso(nE_G,2,2,nX_P), Chi_EC(nE_G,nX_P), CaptureFine(nECFine,nX_P), &
@@ -330,6 +339,10 @@ CONTAINS
     ELSE
       IsoEnergyFrac_G   = EnergyFraction
     END IF
+    MinEmAbCell_Op      = MINVAL( EnergyCell_Op )
+    MaxEmAbCell_Op      = MAXVAL( EnergyCell_Op )
+    MinIsoCell_Op       = MINVAL( IsoEnergyCell_Op )
+    MaxIsoCell_Op       = MAXVAL( IsoEnergyCell_Op )
     EnergyDG_Op         = EnergyDG
     QuadWeights_Op      = QuadWeights
     Reconstruct_Op      = Reconstruction
@@ -358,6 +371,7 @@ CONTAINS
       !$OMP TARGET UPDATE TO &
       !$OMP ( OpacitiesInitialized, nE_G_Op, nSpecies_Op, nDOFE_Op, nE_Op, &
       !$OMP   nFaces_Op, nX_P_Op, nECFine_Op, nUpperPairs_Op, &
+      !$OMP   MinEmAbCell_Op, MaxEmAbCell_Op, MinIsoCell_Op, MaxIsoCell_Op, &
       !$OMP   nMuonPts_Op, nLeptonScatPts_Op, nChargedTablePts_Op, &
       !$OMP   UseGeneralNES_Op, UseLeptonTable_NES, UseLeptonTable_NMS, &
       !$OMP   UseLeptonTable_LFE, UseLeptonTable_LFC, UseLeptonTable_IMD, &
@@ -369,7 +383,8 @@ CONTAINS
       !$OMP          ElementWidthsMeV_Op, OpacityWeights_Op, &
       !$OMP          Couplings_Op, NuPairCouplings_Op, FlavorRev_Tmp ) &
       !$OMP MAP( alloc: NeedEquilibriumFlag, SpeciesEquilibriumError, &
-      !$OMP             Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, &
+      !$OMP             Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
+      !$OMP             EmAbIsoCellI, EmAbIsoCellD, &
       !$OMP             Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, Phi_Iso, Chi_EC, CaptureFine, &
       !$OMP             LeptonScat_Tmp, Flavor_Tmp, LeptonDiag_Tmp, &
       !$OMP             Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
@@ -379,6 +394,7 @@ CONTAINS
 #elif defined(THORNADO_OACC)
       !$ACC UPDATE DEVICE( OpacitiesInitialized, nE_G_Op, nSpecies_Op, nDOFE_Op, nE_Op, &
       !$ACC                nFaces_Op, nX_P_Op, nECFine_Op, nUpperPairs_Op, &
+      !$ACC                MinEmAbCell_Op, MaxEmAbCell_Op, MinIsoCell_Op, MaxIsoCell_Op, &
       !$ACC                nMuonPts_Op, nLeptonScatPts_Op, nChargedTablePts_Op, &
       !$ACC                UseGeneralNES_Op, UseLeptonTable_NES, UseLeptonTable_NMS, &
       !$ACC                UseLeptonTable_LFE, UseLeptonTable_LFC, UseLeptonTable_IMD, &
@@ -390,7 +406,8 @@ CONTAINS
       !$ACC         ElementWidthsMeV_Op, OpacityWeights_Op, &
       !$ACC         Couplings_Op, NuPairCouplings_Op, FlavorRev_Tmp ) &
       !$ACC CREATE( NeedEquilibriumFlag, SpeciesEquilibriumError, &
-      !$ACC         Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, &
+      !$ACC         Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
+      !$ACC         EmAbIsoCellI, EmAbIsoCellD, &
       !$ACC         Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, Phi_Iso, Chi_EC, CaptureFine, &
       !$ACC         LeptonScat_Tmp, Flavor_Tmp, LeptonDiag_Tmp, &
       !$ACC         Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
@@ -403,6 +420,7 @@ CONTAINS
       !$OMP TARGET UPDATE TO( UseGeneralNES_Op, UseLeptonTable_NES, UseLeptonTable_NMS, &
       !$OMP                   UseLeptonTable_LFE, UseLeptonTable_LFC, UseLeptonTable_IMD, &
       !$OMP                   NNSWeakMagnetism_Op, NNSManyBody_Op, &
+      !$OMP                   MinEmAbCell_Op, MaxEmAbCell_Op, MinIsoCell_Op, MaxIsoCell_Op, &
       !$OMP                   EnergyCell_Op, IsoEnergyCell_Op, &
       !$OMP                   Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$OMP                   EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
@@ -412,6 +430,7 @@ CONTAINS
       !$ACC UPDATE DEVICE( UseGeneralNES_Op, UseLeptonTable_NES, UseLeptonTable_NMS, &
       !$ACC                UseLeptonTable_LFE, UseLeptonTable_LFC, UseLeptonTable_IMD, &
       !$ACC                NNSWeakMagnetism_Op, NNSManyBody_Op, &
+      !$ACC                MinEmAbCell_Op, MaxEmAbCell_Op, MinIsoCell_Op, MaxIsoCell_Op, &
       !$ACC                EnergyCell_Op, IsoEnergyCell_Op, &
       !$ACC                Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$ACC                EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
@@ -435,7 +454,8 @@ CONTAINS
       !$OMP               ElementWidthsMeV_Op, OpacityWeights_Op, &
       !$OMP               Couplings_Op, NuPairCouplings_Op, &
       !$OMP               NeedEquilibriumFlag, SpeciesEquilibriumError, &
-      !$OMP               Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, &
+      !$OMP               Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
+      !$OMP               EmAbIsoCellI, EmAbIsoCellD, &
       !$OMP               Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, Phi_Iso, Chi_EC, CaptureFine, &
       !$OMP               LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
       !$OMP               Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
@@ -449,7 +469,8 @@ CONTAINS
       !$ACC                   ElementWidthsMeV_Op, OpacityWeights_Op, &
       !$ACC                   Couplings_Op, NuPairCouplings_Op, &
       !$ACC                   NeedEquilibriumFlag, SpeciesEquilibriumError, &
-      !$ACC                   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, &
+      !$ACC                   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
+      !$ACC                   EmAbIsoCellI, EmAbIsoCellD, &
       !$ACC                   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, Phi_Iso, Chi_EC, CaptureFine, &
       !$ACC                   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
       !$ACC                   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
@@ -479,6 +500,9 @@ CONTAINS
     IF ( ALLOCATED(Dnu_0_2D) )                DEALLOCATE( Dnu_0_2D )
     IF ( ALLOCATED(OneMinusDnu_0_2D) )        DEALLOCATE( OneMinusDnu_0_2D )
     IF ( ALLOCATED(ElementMeans_2D) )         DEALLOCATE( ElementMeans_2D )
+    IF ( ALLOCATED(OneMinusMean_2D) )         DEALLOCATE( OneMinusMean_2D )
+    IF ( ALLOCATED(EmAbIsoCellI) )            DEALLOCATE( EmAbIsoCellI )
+    IF ( ALLOCATED(EmAbIsoCellD) )            DEALLOCATE( EmAbIsoCellD )
     IF ( ALLOCATED(Chi_Electron) )            DEALLOCATE( Chi_Electron )
     IF ( ALLOCATED(Chi_Muon) )                DEALLOCATE( Chi_Muon )
     IF ( ALLOCATED(MuonAbs2D_Tmp) )           DEALLOCATE( MuonAbs2D_Tmp )
@@ -675,11 +699,13 @@ CONTAINS
     REAL(DP), INTENT(in)  :: Cap
     INTEGER,  INTENT(out) :: nNeedEval
 
-    INTEGER  :: nRangePoints, nPointSpecies, iPointSpecies, nNeedEq, nE_G, nS, nNodes, nElems
-    INTEGER  :: iX, iS, iE, iNodeE, iES, iFirst, iFamily, ErrLoc
+    INTEGER  :: nRangePoints, nPointElems, iPointElem, iPointSpec, nNeedEq
+    INTEGER  :: nE_G, nS, nNodes, nElems, nFaces
+    INTEGER  :: iX, iS, iE, iNodeE, iES, iFirst, iES_Start, iES_End, iFamily, ErrLoc
     REAL(DP) :: D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, f0_Max
     REAL(DP) :: TargetMu_e, TargetMu_mu, MuNu, Chirality, Arg, Occupied, OneMinusF0
-    LOGICAL  :: PrevHaveRates, NeedEq, NeedRates
+    REAL(DP) :: LowerBound, UpperOneMinusDnu
+    LOGICAL  :: PrevHaveRates, NeedEq, NeedRates, GridValid
     LOGICAL  :: ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP
 #if defined(THORNADO_OMP_OL)
     INTEGER  :: nChunkPt, nTeamsPt
@@ -694,23 +720,24 @@ CONTAINS
     nS     = nSpecies_Op
     nNodes = nDOFE_Op
     nElems = nE_Op
+    nFaces = nFaces_Op
     f0_Max = MIN( Cap, One - EPSILON( One ) )
 
     ! --- Kernel 1: Cache check, domain validation, and EOS chemical potentials ---
-    nPointSpecies = nRangePoints * nS
+    nPointElems = nRangePoints * nS * nElems
 #if defined(THORNADO_OMP_OL)
     nChunkPt = ComputeDistChunkSize( nRangePoints )
     nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
-    !$OMP          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc ) &
+    !$OMP          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc, iS ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nS ) &
     !$OMP REDUCTION( +: nNeedEq, nNeedEval )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
-    !$ACC          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc ) &
+    !$ACC          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc, iS ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nS ) &
     !$ACC REDUCTION( +: nNeedEq, nNeedEval )
 #endif
@@ -718,6 +745,9 @@ CONTAINS
       NeedEval(iX)            = 0
       NeedEquilibriumFlag(iX) = 0
       StageError(iX)          = 0
+      DO iS = 1, nS
+        SpeciesEquilibriumError(iS,iX) = 0
+      END DO
       IF ( PointStatus(iX) /= 1 ) CYCLE
 
       IF ( InitEval(iX) ) THEN
@@ -860,42 +890,72 @@ CONTAINS
       END IF
     END DO
 
-    ! --- Kernel 2: Parallel per-(iX, iS) limited discrete Fermi-Dirac equilibrium ---
+    ! --- Kernels 2a & 2b: Parallel per-(iX, iS, iE) 2-pass equilibrium limiter ---
+    ! Exposes nRangePoints * nS * nElems independent work items with explicit
+    ! contiguous element slices (zero assumed-shape descriptors, zero local
+    ! stack arrays, bit-for-bit identical to LimitEquilibriumValues).
     IF ( nNeedEq > 0 ) THEN
+      GridValid = IsFiniteDP( f0_Max ) .AND. ( f0_Max > Zero ) .AND. ( f0_Max <= One - EPSILON( One ) ) &
+                  .AND. ( nNodes >= 1 ) .AND. ( nElems >= 1 ) .AND. ( nFaces >= nNodes )
+      IF ( GridValid ) THEN
+        GridValid = ALL( IsFiniteDP( QuadWeights_Op ) ) .AND. ALL( QuadWeights_Op > Zero ) &
+                    .AND. ALL( IsFiniteDP( Reconstruct_Op ) ) &
+                    .AND. ALL( IsFiniteDP( EnergyDG_Op ) ) .AND. ALL( EnergyDG_Op > Zero )
+      END IF
+
+      IF ( .NOT. GridValid ) THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iX, iS, iFamily, ElecTargetActive, MuonTargetActive, TargetMu_e, TargetMu_mu, &
-      !$OMP          MuNu, Chirality, iFirst, iE, iNodeE, iES, Arg, Occupied, OneMinusF0, ErrLoc ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nS, nE_G, nElems, nNodes, f0_Max )
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+        !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+        !$OMP PRIVATE( iS ) FIRSTPRIVATE( iX_Start, iX_End, nS )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iS, iFamily, ElecTargetActive, MuonTargetActive, TargetMu_e, TargetMu_mu, &
-      !$ACC          MuNu, Chirality, iFirst, iE, iNodeE, iES, Arg, Occupied, OneMinusF0, ErrLoc ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nS, nE_G, nElems, nNodes, f0_Max )
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS ) FIRSTPRIVATE( iX_Start, iX_End, nS )
 #endif
-      DO iPointSpecies = 1, nPointSpecies
-        iX = iX_Start + ( iPointSpecies - 1 ) / nS
-        iS = iPointSpecies - ( iX - iX_Start ) * nS
-        SpeciesEquilibriumError(iS,iX) = 0
-        IF ( NeedEquilibriumFlag(iX) /= 1 ) CYCLE
+        DO iX = iX_Start, iX_End
+          IF ( NeedEquilibriumFlag(iX) == 1 ) THEN
+            DO iS = 1, nS
+              SpeciesEquilibriumError(iS,iX) = 1
+            END DO
+          END IF
+        END DO
+      ELSE
+        ! Pass 1: Fermi-Dirac nodal evaluation + E**2-weighted element means and cap
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( iPointSpec, iX, iS, iE, iFamily, ElecTargetActive, MuonTargetActive, &
+        !$OMP          TargetMu_e, TargetMu_mu, MuNu, Chirality, iFirst, iNodeE, iES, &
+        !$OMP          Arg, Occupied, OneMinusF0, ErrLoc ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, f0_Max )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iPointSpec, iX, iS, iE, iFamily, ElecTargetActive, MuonTargetActive, &
+        !$ACC          TargetMu_e, TargetMu_mu, MuNu, Chirality, iFirst, iNodeE, iES, &
+        !$ACC          Arg, Occupied, OneMinusF0, ErrLoc ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, f0_Max )
+#endif
+        DO iPointElem = 1, nPointElems
+          iPointSpec = ( iPointElem - 1 ) / nElems
+          iE         = iPointElem - iPointSpec * nElems
+          iX         = iX_Start + iPointSpec / nS
+          iS         = iPointSpec - ( iX - iX_Start ) * nS + 1
+          IF ( NeedEquilibriumFlag(iX) /= 1 ) CYCLE
 
-        ElecTargetActive = ActiveMatter(1,iX) .AND. ( D_old(iX) / ( Gram / Centimeter**3 ) >= Eos_MinD )
-        MuonTargetActive = ActiveMatter(2,iX) .AND. ( nS >= 4 )
-        TargetMu_e       = MERGE( Mu_e(iX), Zero, ElecTargetActive )
-        TargetMu_mu      = MERGE( Mu_mu(iX), Zero, MuonTargetActive )
+          ElecTargetActive = ActiveMatter(1,iX) .AND. ( D_old(iX) / ( Gram / Centimeter**3 ) >= Eos_MinD )
+          MuonTargetActive = ActiveMatter(2,iX) .AND. ( nS >= 4 )
+          TargetMu_e       = MERGE( Mu_e(iX), Zero, ElecTargetActive )
+          TargetMu_mu      = MERGE( Mu_mu(iX), Zero, MuonTargetActive )
 
-        iFamily = ( iS + 1 ) / 2
-        MuNu    = Zero
-        IF ( iFamily == 1 .AND. ElecTargetActive ) THEN
-          MuNu = TargetMu_e - ( Mu_n(iX) - Mu_p(iX) )
-        ELSE IF ( iFamily == 2 .AND. MuonTargetActive ) THEN
-          MuNu = TargetMu_mu - ( Mu_n(iX) - Mu_p(iX) )
-        END IF
-        Chirality = MERGE( One, -One, MOD( iS, 2 ) == 1 )
-        MuNu      = Chirality * MuNu
+          iFamily = ( iS + 1 ) / 2
+          MuNu    = Zero
+          IF ( iFamily == 1 .AND. ElecTargetActive ) THEN
+            MuNu = TargetMu_e - ( Mu_n(iX) - Mu_p(iX) )
+          ELSE IF ( iFamily == 2 .AND. MuonTargetActive ) THEN
+            MuNu = TargetMu_mu - ( Mu_n(iX) - Mu_p(iX) )
+          END IF
+          Chirality = MERGE( One, -One, MOD( iS, 2 ) == 1 )
+          MuNu      = Chirality * MuNu
 
-        iFirst = ( iS - 1 ) * nE_G + 1
-        DO iE = 1, nElems
+          iFirst = ( iS - 1 ) * nE_G + 1
           DO iNodeE = 1, nNodes
             Arg = ( EnergyDG_Op(iNodeE,iE) - MuNu ) / kT(iX)
             IF ( Arg >= Zero ) THEN
@@ -921,27 +981,77 @@ CONTAINS
               END IF
             END IF
           END DO
+
+          CALL ComputeEquilibriumElementMean &
+            ( nNodes, EnergyDG_Op(:,iE), QuadWeights_Op, f0_Max, &
+              Dnu_0_2D(:,iE,iS,iX), OneMinusDnu_0_2D(:,iE,iS,iX), &
+              ElementMeans_2D(iE,iS,iX), OneMinusMean_2D(iE,iS,iX), ErrLoc )
+          IF ( ErrLoc /= 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+            !$OMP ATOMIC WRITE
+#elif defined(THORNADO_OACC)
+            !$ACC ATOMIC WRITE
+#endif
+            SpeciesEquilibriumError(iS,iX) = ErrLoc
+          END IF
         END DO
 
-        ErrLoc = 4
-        CALL LimitEquilibriumValues &
-          ( EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
-            Dnu_0_2D(:,:,iS,iX), f0_Max, ElementMeans_2D(:,iS,iX), ErrLoc, &
-            OneMinusDnu_0_Option = OneMinusDnu_0_2D(:,:,iS,iX) )
-        IF ( ErrLoc /= 0 ) THEN
-          SpeciesEquilibriumError(iS,iX) = ErrLoc
-          CYCLE
-        END IF
+        ! Pass 2: Neighbor-bounded face limiting directly into Dnu_0_Node / OneMinusDnu_0
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( iPointSpec, iX, iS, iE, iES_Start, iES_End, iNodeE, &
+        !$OMP          LowerBound, UpperOneMinusDnu, ErrLoc ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, nFaces, f0_Max )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iPointSpec, iX, iS, iE, iES_Start, iES_End, iNodeE, &
+        !$ACC          LowerBound, UpperOneMinusDnu, ErrLoc ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, nFaces, f0_Max )
+#endif
+        DO iPointElem = 1, nPointElems
+          iPointSpec = ( iPointElem - 1 ) / nElems
+          iE         = iPointElem - iPointSpec * nElems
+          iX         = iX_Start + iPointSpec / nS
+          iS         = iPointSpec - ( iX - iX_Start ) * nS + 1
+          IF ( NeedEquilibriumFlag(iX) /= 1 ) CYCLE
+          IF ( SpeciesEquilibriumError(iS,iX) /= 0 ) CYCLE
 
-        DO iE = 1, nElems
-          DO iNodeE = 1, nNodes
-            iES                    = iFirst + ( iE - 1 ) * nNodes + iNodeE - 1
-            Dnu_0_Node(iES,iX)     = Dnu_0_2D(iNodeE,iE,iS,iX)
-            OneMinusDnu_0(iES,iX)  = OneMinusDnu_0_2D(iNodeE,iE,iS,iX)
-            EqIsZero(iES,iX)       = .FALSE.
+          LowerBound = Zero
+          IF ( iE < nElems ) THEN
+            LowerBound       = ElementMeans_2D(iE+1,iS,iX)
+            UpperOneMinusDnu = OneMinusMean_2D(iE+1,iS,iX)
+          ELSE IF ( nElems > 1 ) THEN
+            IF ( ElementMeans_2D(nElems-1,iS,iX) > Zero ) &
+              LowerBound = ElementMeans_2D(nElems,iS,iX) &
+                         * ( ElementMeans_2D(nElems,iS,iX) / ElementMeans_2D(nElems-1,iS,iX) )
+            UpperOneMinusDnu = One - LowerBound
+          ELSE
+            UpperOneMinusDnu = One
+          END IF
+
+          iES_Start = ( iS - 1 ) * nE_G + ( iE - 1 ) * nNodes + 1
+          iES_End   = iES_Start + nNodes - 1
+          CALL LimitEquilibriumElement &
+            ( nNodes, nFaces, Reconstruct_Op, f0_Max, &
+              ElementMeans_2D(iE,iS,iX), LowerBound, &
+              OneMinusMean_2D(iE,iS,iX), UpperOneMinusDnu, &
+              Dnu_0_2D(:,iE,iS,iX), OneMinusDnu_0_2D(:,iE,iS,iX), &
+              Dnu_0_Node(iES_Start:iES_End,iX), OneMinusDnu_0(iES_Start:iES_End,iX), ErrLoc )
+          IF ( ErrLoc /= 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+            !$OMP ATOMIC WRITE
+#elif defined(THORNADO_OACC)
+            !$ACC ATOMIC WRITE
+#endif
+            SpeciesEquilibriumError(iS,iX) = ErrLoc
+            CYCLE
+          END IF
+
+          DO iNodeE = 0, nNodes - 1
+            EqIsZero(iES_Start + iNodeE, iX) = .FALSE.
           END DO
         END DO
-      END DO
+      END IF
 
       ! Mark Dnu_0_Ready on succeeded points and record any equilibrium failure.
       CALL FinalizeMatterEquilibrium_Range( iX_Start, iX_End, nS, nNeedEval )
@@ -1102,7 +1212,10 @@ CONTAINS
     INTEGER(INT64) :: ValueFailure
     LOGICAL  :: NeedLogRatio, DoNNS, DoLegacyNES, DoGenNES, DoNMS
     LOGICAL  :: EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, LFC_IsTransposed
-    LOGICAL  :: GridOK, ChargedChannel, RowOverflow
+    LOGICAL  :: GridOK, ChargedChannel, RowOverflow, RunMixedLeptonTable
+    INTEGER  :: EmAb_iD, EmAb_iT, EmAb_iYe, EmAb_iYp
+    REAL(DP) :: EmAb_dD, EmAb_dT, EmAb_dYe, EmAb_dYp
+    REAL(DP) :: ChiNu_Loc, ChiNuBar_Loc, PhiIsoNu_Loc, PhiIsoNuBar_Loc
     REAL(DP) :: D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, Log10T_Loc
     REAL(DP) :: MuE_Loc, MuM_Loc, MuN_Loc, MuP_Loc, Mu_Table, MuMeV, Response
     REAL(DP) :: MassN, MassP, SelfEnergyN, SelfEnergyP, InvT_MeV, InvkT, Absorption
@@ -1138,110 +1251,68 @@ CONTAINS
     nUpperPairs = nUpperPairs_Op
     nMuonSub    = nE_G * 3
     nMuonItems  = nRangePoints * nMuonSub
-    KernelUnitScale = One / ( Centimeter * MeV**3 )
+    KernelUnitScale     = One / ( Centimeter * MeV**3 )
+    RunMixedLeptonTable = RunLeptonTables .AND. ( UseLeptonTable_LFE .OR. UseLeptonTable_LFC .OR. UseLeptonTable_IMD )
 
     ! =========================================================================
-    ! Kernel 1: Per-point EmAb/EC/Iso + table-cell setup + muon 2D prep
+    ! Kernel 1a: Per-point scalar table-cell location & muon 2D prep
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
     nChunkPt = ComputeDistChunkSize( nRangePoints )
     nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-    !$OMP PRIVATE( iDiagnosticPoint, StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
+    !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+    !$OMP PRIVATE( StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
     !$OMP          Log10T_Loc, MuE_Loc, MuM_Loc, MuN_Loc, MuP_Loc, Mu_Table, MuMeV, Response, &
-    !$OMP          FourPiE2, Coord1, Coord2, Xp, Xn, Xnp, MassN, MassP, SelfEnergyN, SelfEnergyP, &
-    !$OMP          iS, iChiral, iN_E, iES, EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, &
-    !$OMP          GridOK, ValueFailure ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, nES, CollectProcessSources, &
-    !$OMP               RunLeptonTables, RunMuonEmAb2D, KernelUnitScale )
+    !$OMP          Coord1, Coord2, Xp, Xn, Xnp, MassN, MassP, SelfEnergyN, SelfEnergyP, &
+    !$OMP          EnableNES, EnableNMS, ValueFailure, &
+    !$OMP          EmAb_iD, EmAb_iT, EmAb_iYe, EmAb_iYp, EmAb_dD, EmAb_dT, EmAb_dYe, EmAb_dYp ) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, RunLeptonTables, RunMuonEmAb2D )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iDiagnosticPoint, StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
+    !$ACC PRIVATE( StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
     !$ACC          Log10T_Loc, MuE_Loc, MuM_Loc, MuN_Loc, MuP_Loc, Mu_Table, MuMeV, Response, &
-    !$ACC          FourPiE2, Coord1, Coord2, Xp, Xn, Xnp, MassN, MassP, SelfEnergyN, SelfEnergyP, &
-    !$ACC          iS, iChiral, iN_E, iES, EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, &
-    !$ACC          GridOK, ValueFailure ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, nES, CollectProcessSources, &
-    !$ACC               RunLeptonTables, RunMuonEmAb2D, KernelUnitScale )
+    !$ACC          Coord1, Coord2, Xp, Xn, Xnp, MassN, MassP, SelfEnergyN, SelfEnergyP, &
+    !$ACC          EnableNES, EnableNMS, ValueFailure, &
+    !$ACC          EmAb_iD, EmAb_iT, EmAb_iYe, EmAb_iYp, EmAb_dD, EmAb_dT, EmAb_dYe, EmAb_dYp ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, RunLeptonTables, RunMuonEmAb2D )
 #endif
     DO iX = iX_Start, iX_End
       IF ( NeedEval(iX) /= 1 ) CYCLE
-      StageErr         = 0
-      iDiagnosticPoint = MERGE( iX, 1, HasDiagnostics )
-      D_Loc            = D_old(iX)
-      T_Loc            = T(iX)
-      Ye_Loc           = Ye(iX)
-      Ym_Loc           = Ym(iX)
-      kT_Loc           = kT(iX)
-      T_MeV_Loc        = T_MeV(iX)
-      Log10T_Loc       = Log10T(iX)
-      MuE_Loc          = Mu_e(iX)
-      MuM_Loc          = Mu_mu(iX)
-      MuN_Loc          = Mu_n(iX)
-      MuP_Loc          = Mu_p(iX)
+      PairErrorCount(iX) = 0
+      NodeErrorCount(iX) = 0
+      StageErr           = 0
+      D_Loc              = D_old(iX)
+      T_Loc              = T(iX)
+      Ye_Loc             = Ye(iX)
+      Ym_Loc             = Ym(iX)
+      kT_Loc             = kT(iX)
+      T_MeV_Loc          = T_MeV(iX)
+      Log10T_Loc         = Log10T(iX)
+      MuE_Loc            = Mu_e(iX)
+      MuM_Loc            = Mu_mu(iX)
+      MuN_Loc            = Mu_n(iX)
+      MuP_Loc            = Mu_p(iX)
 
-      DO iES = 1, nES
-        Chi(iES,iX)   = Zero
-        Sigma(iES,iX) = Zero
-      END DO
-      IF ( nS >= 4 ) THEN
-        IF ( EmAbECIso(2,iX) .AND. .NOT. ReuseMuon(iX) ) Chi_Muon(:,:,iX) = Zero
-      END IF
-      IF ( Enabled(iProc_NES,iX) .AND. UseGeneralNES_Op .AND. .NOT. ReuseNonMuon(iX) ) THEN
-        LeptonDiag_Tmp(:,:,1,iX) = Zero
-      END IF
-      IF ( Enabled(iProc_NMS,iX) .AND. .NOT. ReuseMuon(iX) ) THEN
-        LeptonDiag_Tmp(:,:,2,iX) = Zero
-      END IF
-
-      ! 1a. Electron EmAb and Iso tables
-      IF ( EmAbECIso(1,iX) .OR. EmAbECIso(4,iX) ) THEN
-        IF ( .NOT. ReuseNonMuon(iX) ) THEN
-          CALL ComputeEmAbIsoTables &
-            ( D=D_Loc, T=T_Loc, Ye=Ye_Loc, Ym=Ym_Loc, &
-              EnergyCell=EnergyCell_Op, EnergyFraction=EnergyFrac_G, &
-              IsoEnergyCell=IsoEnergyCell_Op, IsoEnergyFraction=IsoEnergyFrac_G, &
-              IncludeElectron=EmAbECIso(1,iX), IncludeIso=EmAbECIso(4,iX), &
-              ChiElectron=Chi_Electron(:,:,iX), PhiIso=Phi_Iso(:,:,:,iX), Error=StageErr, &
-              TransportOnly_Option=.TRUE. )
-        END IF
-        IF ( StageErr == 0 .AND. EmAbECIso(1,iX) ) THEN
-          DO iN_E = 1, nE_G
-            Chi(iN_E,iX)        = Chi_Electron(iN_E,1,iX)
-            Chi(nE_G+iN_E,iX)   = Chi_Electron(iN_E,2,iX)
-          END DO
-        END IF
+      ! 1a. Electron EmAb and Iso thermodynamic cell location (energy loop runs in Kernel 1b)
+      IF ( ( EmAbECIso(1,iX) .OR. EmAbECIso(4,iX) ) .AND. .NOT. ReuseNonMuon(iX) ) THEN
+        CALL LocateEmAbIsoTableCell &
+          ( D_Loc, T_Loc, Ye_Loc, Ym_Loc, EmAbECIso(1,iX), EmAbECIso(4,iX), &
+            MinEmAbCell_Op, MaxEmAbCell_Op, MinIsoCell_Op, MaxIsoCell_Op, &
+            EmAb_iD, EmAb_iT, EmAb_iYe, EmAb_iYp, &
+            EmAb_dD, EmAb_dT, EmAb_dYe, EmAb_dYp, StageErr )
+        EmAbIsoCellI(1,iX) = EmAb_iD
+        EmAbIsoCellI(2,iX) = EmAb_iT
+        EmAbIsoCellI(3,iX) = EmAb_iYe
+        EmAbIsoCellI(4,iX) = EmAb_iYp
+        EmAbIsoCellD(1,iX) = EmAb_dD
+        EmAbIsoCellD(2,iX) = EmAb_dT
+        EmAbIsoCellD(3,iX) = EmAb_dYe
+        EmAbIsoCellD(4,iX) = EmAb_dYp
       END IF
 
-      ! 1b. Nuclear EC table
-      IF ( StageErr == 0 .AND. EmAbECIso(3,iX) ) THEN
-        IF ( .NOT. ReuseNonMuon(iX) ) THEN
-          CALL ComputeNuclearCapture_Point( iX, StageErr )
-        END IF
-        IF ( StageErr == 0 ) THEN
-          DO iN_E = 1, nE_G
-            Chi(iN_E,iX) = Chi(iN_E,iX) + Chi_EC(iN_E,iX)
-          END DO
-        END IF
-      END IF
-
-      ! 1c. Iso angular opacity
-      IF ( StageErr == 0 .AND. EmAbECIso(4,iX) ) THEN
-        DO iS = 1, nS
-          iChiral = 1 + MOD( iS + 1, 2 )
-          DO iN_E = 1, nE_G
-            iES          = ( iS - 1 ) * nE_G + iN_E
-            FourPiE2     = 4.0_DP * Pi * Energy_G(iN_E)**2
-            Sigma(iES,iX) = FourPiE2 * Phi_Iso(iN_E,iChiral,1,iX)
-          END DO
-        END DO
-      END IF
-
-      IF ( StageErr == 0 .AND. CollectProcessSources ) THEN
-        SigmaByProc(:,:,iDiagnosticPoint) = Zero
-        DO iES = 1, nES
-          SigmaByProc(iES,iC_Iso,iDiagnosticPoint) = Sigma(iES,iX)
-        END DO
+      IF ( StageErr == 0 .AND. EmAbECIso(3,iX) .AND. EC_nE <= 0 ) THEN
+        StageErr = 1
       END IF
 
       ! 1d. Conventional aligned-table cells (NNS, legacy NES, Pair, NuPair, Brem)
@@ -1349,15 +1420,12 @@ CONTAINS
         END IF
       END IF
 
-      ! 1e. Table-backed general-lepton cell setup & mixed-lepton table grid lookup
+      ! 1e. Table-backed charged-lepton scattering (NES/NMS) cell setup
       IF ( StageErr == 0 .AND. RunLeptonTables ) THEN
         ChargedCellActive(1,iX) = .FALSE.
         ChargedCellActive(2,iX) = .FALSE.
         EnableNES = Enabled(iProc_NES,iX) .AND. UseGeneralNES_Op .AND. ( .NOT. ReuseNonMuon(iX) ) .AND. UseLeptonTable_NES
         EnableNMS = Enabled(iProc_NMS,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_NMS
-        EnableLFE = Enabled(iProc_LFE,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_LFE
-        EnableLFC = Enabled(iProc_LFC,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_LFC
-        EnableIMD = Enabled(iProc_IMD,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_IMD
         IF ( EnableNES ) THEN
           MuMeV = MuE_Loc / MeV
           CALL LocateChargedLeptonScatteringCell_Point &
@@ -1383,14 +1451,6 @@ CONTAINS
           ELSE
             ChargedCellActive(2,iX) = .TRUE.
           END IF
-        END IF
-        IF ( StageErr == 0 .AND. ( EnableLFE .OR. EnableLFC .OR. EnableIMD ) ) THEN
-          CALL LookupMixedLeptonKernelGrid &
-            ( nE_G, EnergyMeV_G, T_MeV_Loc, MuE_Loc / MeV, MuM_Loc / MeV, &
-              EnableLFE, EnableLFC, EnableIMD, &
-              Flavor_Tmp(:,:,:,:,iX), GridOK, MagnitudeScale_Option=KernelUnitScale, &
-              Dnu0_Elec_Option=Dnu_0_Node(1:2*nE_G,iX), ReverseKernel_Option=FlavorRev_Tmp(:,:,:,:,iX) )
-          IF ( .NOT. GridOK ) StageErr = 2
         END IF
       END IF
 
@@ -1430,6 +1490,139 @@ CONTAINS
     END DO
 
     ! =========================================================================
+    ! Kernel 1b: Parallel per-(iX, iN_E) EmAb/Iso table interpolation & Chi/Sigma init
+    ! =========================================================================
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+    !$OMP PRIVATE( iDiagnosticPoint, iS, iChiral, iES, FourPiE2, &
+    !$OMP          ChiNu_Loc, ChiNuBar_Loc, PhiIsoNu_Loc, PhiIsoNuBar_Loc ) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, CollectProcessSources )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
+    !$ACC PRIVATE( iDiagnosticPoint, iS, iChiral, iES, FourPiE2, &
+    !$ACC          ChiNu_Loc, ChiNuBar_Loc, PhiIsoNu_Loc, PhiIsoNuBar_Loc ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, CollectProcessSources )
+#endif
+    DO iX = iX_Start, iX_End
+      DO iN_E = 1, nE_G
+        IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+        iDiagnosticPoint = MERGE( iX, 1, HasDiagnostics )
+
+        DO iS = 1, nS
+          iES = ( iS - 1 ) * nE_G + iN_E
+          Chi(iES,iX)   = Zero
+          Sigma(iES,iX) = Zero
+          IF ( CollectProcessSources ) SigmaByProc(iES,:,iDiagnosticPoint) = Zero
+        END DO
+        IF ( nS >= 4 ) THEN
+          IF ( EmAbECIso(2,iX) .AND. .NOT. ReuseMuon(iX) ) THEN
+            Chi_Muon(iN_E,1,iX) = Zero
+            Chi_Muon(iN_E,2,iX) = Zero
+          END IF
+        END IF
+        IF ( Enabled(iProc_NES,iX) .AND. UseGeneralNES_Op .AND. .NOT. ReuseNonMuon(iX) ) THEN
+          DO iS = 1, nS
+            LeptonDiag_Tmp(iN_E,iS,1,iX) = Zero
+          END DO
+        END IF
+        IF ( Enabled(iProc_NMS,iX) .AND. .NOT. ReuseMuon(iX) ) THEN
+          DO iS = 1, nS
+            LeptonDiag_Tmp(iN_E,iS,2,iX) = Zero
+          END DO
+        END IF
+
+        IF ( ( EmAbECIso(1,iX) .OR. EmAbECIso(4,iX) ) .AND. .NOT. ReuseNonMuon(iX) ) THEN
+          CALL EvaluateEmAbIsoTableEnergy &
+            ( EmAbIsoCellI(1,iX), EmAbIsoCellI(2,iX), EmAbIsoCellI(3,iX), EmAbIsoCellI(4,iX), &
+              EmAbIsoCellD(1,iX), EmAbIsoCellD(2,iX), EmAbIsoCellD(3,iX), EmAbIsoCellD(4,iX), &
+              EnergyCell_Op(iN_E), EnergyFrac_G(iN_E), &
+              IsoEnergyCell_Op(iN_E), IsoEnergyFrac_G(iN_E), &
+              EmAbECIso(1,iX), EmAbECIso(4,iX), &
+              ChiNu_Loc, ChiNuBar_Loc, PhiIsoNu_Loc, PhiIsoNuBar_Loc )
+          Chi_Electron(iN_E,1,iX) = ChiNu_Loc
+          Chi_Electron(iN_E,2,iX) = ChiNuBar_Loc
+          Phi_Iso(iN_E,1,1,iX)    = PhiIsoNu_Loc
+          Phi_Iso(iN_E,2,1,iX)    = PhiIsoNuBar_Loc
+        END IF
+
+        IF ( EmAbECIso(1,iX) ) THEN
+          Chi(iN_E,iX)      = Chi_Electron(iN_E,1,iX)
+          Chi(nE_G+iN_E,iX) = Chi_Electron(iN_E,2,iX)
+        END IF
+
+        IF ( EmAbECIso(4,iX) ) THEN
+          FourPiE2 = 4.0_DP * Pi * Energy_G(iN_E)**2
+          DO iS = 1, nS
+            iChiral       = 1 + MOD( iS + 1, 2 )
+            iES           = ( iS - 1 ) * nE_G + iN_E
+            Sigma(iES,iX) = FourPiE2 * Phi_Iso(iN_E,iChiral,1,iX)
+            IF ( CollectProcessSources ) SigmaByProc(iES,iC_Iso,iDiagnosticPoint) = Sigma(iES,iX)
+          END DO
+        END IF
+      END DO
+    END DO
+
+    ! =========================================================================
+    ! Kernel 1c (optional): Nuclear electron-capture table evaluation
+    ! =========================================================================
+    IF ( EC_nE > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+      !$OMP PRIVATE( StageErr, iN_E ) FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( StageErr, iN_E ) FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+#endif
+      DO iX = iX_Start, iX_End
+        IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+        IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
+        StageErr = 0
+        IF ( .NOT. ReuseNonMuon(iX) ) THEN
+          CALL ComputeNuclearCapture_Point( iX, StageErr )
+        END IF
+        IF ( StageErr /= 0 ) THEN
+          StageError(iX) = StageErr
+        ELSE
+          DO iN_E = 1, nE_G
+            Chi(iN_E,iX) = Chi(iN_E,iX) + Chi_EC(iN_E,iX)
+          END DO
+        END IF
+      END DO
+    END IF
+
+    ! =========================================================================
+    ! Kernel 1d (optional): Table-backed mixed-lepton (LFE/LFC/IMD) grid lookup
+    ! Isolated from Kernel 1a so on-the-fly runs pay zero ABI/register cost.
+    ! =========================================================================
+    IF ( RunMixedLeptonTable ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+      !$OMP PRIVATE( EnableLFE, EnableLFC, EnableIMD, GridOK ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( EnableLFE, EnableLFC, EnableIMD, GridOK ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+#endif
+      DO iX = iX_Start, iX_End
+        IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+        EnableLFE = Enabled(iProc_LFE,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_LFE
+        EnableLFC = Enabled(iProc_LFC,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_LFC
+        EnableIMD = Enabled(iProc_IMD,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_IMD
+        IF ( EnableLFE .OR. EnableLFC .OR. EnableIMD ) THEN
+          CALL LookupMixedLeptonKernelGrid &
+            ( nE_G, EnergyMeV_G, T_MeV(iX), Mu_e(iX) / MeV, Mu_mu(iX) / MeV, &
+              EnableLFE, EnableLFC, EnableIMD, &
+              Flavor_Tmp(:,:,:,:,iX), GridOK, MagnitudeScale_Option=KernelUnitScale, &
+              Dnu0_Elec_Option=Dnu_0_Node(1:2*nE_G,iX), ReverseKernel_Option=FlavorRev_Tmp(:,:,:,:,iX) )
+          IF ( .NOT. GridOK ) StageError(iX) = 2
+        END IF
+      END DO
+    END IF
+
+    ! =========================================================================
     ! Kernel 2: Per-node interior detailed-balance ratios (iX, iES)
     ! =========================================================================
     NodeMinFloor = SQRT( TINY( One ) )
@@ -1444,7 +1637,6 @@ CONTAINS
 #endif
     DO iX = iX_Start, iX_End
       DO iES = 1, nES
-        NodeError(iES,iX) = 0
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
 
         StageErr = 0
@@ -1468,7 +1660,14 @@ CONTAINS
             LogDnu_0_Ratio(iES,iX) = Zero
           END IF
         END IF
-        NodeError(iES,iX) = StageErr
+        IF ( StageErr /= 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+          !$OMP ATOMIC WRITE
+#elif defined(THORNADO_OACC)
+          !$ACC ATOMIC WRITE
+#endif
+          NodeErrorCount(iX) = StageErr
+        END IF
       END DO
     END DO
 
@@ -1686,6 +1885,12 @@ CONTAINS
             END DO
             IF ( StageErr /= 0 .AND. EnergyPairError(iE1,iE3,iX) == 0 ) THEN
               EnergyPairError(iE1,iE3,iX) = StageErr
+#if defined(THORNADO_OMP_OL)
+              !$OMP ATOMIC UPDATE
+#elif defined(THORNADO_OACC)
+              !$ACC ATOMIC UPDATE
+#endif
+              PairErrorCount(iX) = PairErrorCount(iX) + 1
             END IF
           END DO
         END DO
@@ -1986,7 +2191,15 @@ CONTAINS
         IF ( StageErr /= 0 ) THEN
           iRow = MOD( iPair - 1, nE_G ) + 1
           iCol = ( iPair - 1 ) / nE_G + 1
-          IF ( EnergyPairError(iRow,iCol,iX) == 0 ) EnergyPairError(iRow,iCol,iX) = StageErr
+          IF ( EnergyPairError(iRow,iCol,iX) == 0 ) THEN
+            EnergyPairError(iRow,iCol,iX) = StageErr
+#if defined(THORNADO_OMP_OL)
+            !$OMP ATOMIC UPDATE
+#elif defined(THORNADO_OACC)
+            !$ACC ATOMIC UPDATE
+#endif
+            PairErrorCount(iX) = PairErrorCount(iX) + 1
+          END IF
         END IF
       END DO
     END DO
@@ -2184,6 +2397,12 @@ CONTAINS
 
           IF ( StageErr /= 0 .AND. EnergyPairError(iE1,iE2,iX) == 0 ) THEN
             EnergyPairError(iE1,iE2,iX) = StageErr
+#if defined(THORNADO_OMP_OL)
+            !$OMP ATOMIC UPDATE
+#elif defined(THORNADO_OACC)
+            !$ACC ATOMIC UPDATE
+#endif
+            PairErrorCount(iX) = PairErrorCount(iX) + 1
           END IF
         END DO
       END DO
@@ -2425,6 +2644,12 @@ CONTAINS
 
             IF ( StageErr /= 0 .AND. EnergyPairError(iE1,iE2,iX) == 0 ) THEN
               EnergyPairError(iE1,iE2,iX) = StageErr
+#if defined(THORNADO_OMP_OL)
+              !$OMP ATOMIC UPDATE
+#elif defined(THORNADO_OACC)
+              !$ACC ATOMIC UPDATE
+#endif
+              PairErrorCount(iX) = PairErrorCount(iX) + 1
             END IF
           END DO
         END DO
@@ -2510,10 +2735,10 @@ CONTAINS
     DO iX = iX_Start, iX_End
       DO iS = 1, nS
         DO iE1 = 1, nE_G
-          IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+          IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 .OR. NodeErrorCount(iX) /= 0 ) CYCLE
           iES              = ( iS - 1 ) * nE_G + iE1
           iDiagnosticPoint = MERGE( iX, 1, HasDiagnostics )
-          StageErr         = NodeError(iES,iX)
+          StageErr         = 0
 
           ! Combine per-reaction 2D muon absorption into Chi_Muon (unbounded) and Chi
           IF ( StageErr == 0 .AND. EmAbECIso(2,iX) .AND. nS >= 4 .AND. ( iS == 3 .OR. iS == 4 ) ) THEN
@@ -2588,45 +2813,51 @@ CONTAINS
             END IF
           END IF
 
-          NodeError(iES,iX) = StageErr
+          IF ( StageErr /= 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+            !$OMP ATOMIC WRITE
+#elif defined(THORNADO_OACC)
+            !$ACC ATOMIC WRITE
+#endif
+            NodeErrorCount(iX) = StageErr
+          END IF
         END DO
       END DO
     END DO
 
     ! =========================================================================
-    ! Kernel 10: Per-point error reduction, reset of EnergyPairError, and cache update
+    ! Kernel 10: Per-point error reduction (only scans pair errors when needed)
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( ErrReduce, iE1, iE3, iES ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nS )
+    !$OMP PRIVATE( ErrReduce, iE1, iE3 ) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( ErrReduce, iE1, iE3, iES ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nS )
+    !$ACC PRIVATE( ErrReduce, iE1, iE3 ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS )
 #endif
     DO iX = iX_Start, iX_End
       IF ( NeedEval(iX) /= 1 ) CYCLE
-      ErrReduce = 0
-      DO iE3 = 1, nE_G
-        DO iE1 = 1, nE_G
-          IF ( EnergyPairError(iE1,iE3,iX) /= 0 ) THEN
-            ErrReduce                   = MAX( ErrReduce, EnergyPairError(iE1,iE3,iX) )
-            EnergyPairError(iE1,iE3,iX) = 0
-          END IF
+      IF ( PairErrorCount(iX) > 0 ) THEN
+        ErrReduce = 0
+        DO iE3 = 1, nE_G
+          DO iE1 = 1, nE_G
+            IF ( EnergyPairError(iE1,iE3,iX) /= 0 ) THEN
+              ErrReduce                   = MAX( ErrReduce, EnergyPairError(iE1,iE3,iX) )
+              EnergyPairError(iE1,iE3,iX) = 0
+            END IF
+          END DO
         END DO
-      END DO
-      IF ( StageError(iX) == 0 .AND. ErrReduce /= 0 ) StageError(iX) = ErrReduce
+        PairErrorCount(iX) = 0
+        IF ( StageError(iX) == 0 .AND. ErrReduce /= 0 ) StageError(iX) = ErrReduce
+      END IF
 
-      ErrReduce = 0
-      DO iES = 1, nES
-        IF ( NodeError(iES,iX) /= 0 ) THEN
-          ErrReduce         = MAX( ErrReduce, NodeError(iES,iX) )
-          NodeError(iES,iX) = 0
-        END IF
-      END DO
-      IF ( StageError(iX) == 0 .AND. ErrReduce /= 0 ) StageError(iX) = ErrReduce
+      IF ( NodeErrorCount(iX) /= 0 ) THEN
+        IF ( StageError(iX) == 0 ) StageError(iX) = NodeErrorCount(iX)
+        NodeErrorCount(iX) = 0
+      END IF
 
       IF ( StageError(iX) == 0 .AND. BoundMuon(iX) .AND. nS >= 4 .AND. kT(iX) <= Zero ) THEN
         StageError(iX) = 1

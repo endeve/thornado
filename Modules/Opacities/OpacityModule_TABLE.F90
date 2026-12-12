@@ -198,7 +198,8 @@ MODULE OpacityModule_TABLE
   REAL(DP), PARAMETER :: C1_NuT_Bar = ( cv - ca         )**2, C2_NuT_Bar = ( cv + ca - 2.0d0 )**2
 
 #if defined(MICROPHYSICS_WEAKLIB)
-  PUBLIC :: ComputeEmAbIsoTables, ComputeAlignedOpacityTable, FermiScalingInRange
+  PUBLIC :: ComputeEmAbIsoTables, LocateEmAbIsoTableCell, EvaluateEmAbIsoTableEnergy, &
+            ComputeAlignedOpacityTable, FermiScalingInRange
   PUBLIC :: LocateAlignedOpacityCell, EvaluateAlignedOpacityEntry
   PUBLIC :: ComputeNuclearCaptureSpectrum
 #endif
@@ -947,6 +948,207 @@ CONTAINS
       Error=0
       RETURN
   END SUBROUTINE ComputeEmAbIsoTables
+
+
+  SUBROUTINE LocateEmAbIsoTableCell &
+    ( D, T, Ye, Ym, IncludeElectron, IncludeIso, &
+      MinEmAbCell, MaxEmAbCell, MinIsoCell, MaxIsoCell, &
+      iD, iT, iYe, iYp, dD, dT, dYe, dYp, Error )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Locate the thermodynamic cell (D, T, Ye, Ye+Ym) on the WeakLib EmAb/Iso
+    ! opacity axes using the same LocateOpacityCoordinate checks as
+    ! ComputeEmAbIsoTables (transport-only Iso table). Pure scalar arguments
+    ! allow callers to parallelize energy-bin evaluation in a subsequent kernel.
+    REAL(DP), INTENT(in)  :: D, T, Ye, Ym
+    LOGICAL,  INTENT(in)  :: IncludeElectron, IncludeIso
+    INTEGER,  INTENT(in)  :: MinEmAbCell, MaxEmAbCell, MinIsoCell, MaxIsoCell
+    INTEGER,  INTENT(out) :: iD, iT, iYe, iYp, Error
+    REAL(DP), INTENT(out) :: dD, dT, dYe, dYp
+
+    iD  = 1
+    iT  = 1
+    iYe = 1
+    iYp = 1
+    dD  = 0.0_DP
+    dT  = 0.0_DP
+    dYe = 0.0_DP
+    dYp = 0.0_DP
+    Error = 1
+    IF ( .NOT. ( IncludeElectron .OR. IncludeIso ) ) THEN
+      Error = 0
+      RETURN
+    END IF
+    IF ( .NOT. ALLOCATED( LogDs_T ) .OR. .NOT. ALLOCATED( LogTs_T ) .OR. .NOT. ALLOCATED( Ys_T ) ) RETURN
+    IF ( ( D <= 0.0_DP ) .OR. ( T <= 0.0_DP ) ) RETURN
+    IF ( IncludeElectron ) THEN
+      IF ( .NOT. ALLOCATED( LogEs_EmAb_T ) ) RETURN
+      IF ( MinEmAbCell < 1 .OR. MaxEmAbCell >= SIZE( LogEs_EmAb_T ) ) RETURN
+      IF ( ( .NOT. ALLOCATED( EmAb_T ) ) .OR. ( .NOT. ALLOCATED( OS_EmAb ) ) ) RETURN
+    END IF
+    IF ( IncludeIso ) THEN
+      IF ( .NOT. ALLOCATED( LogEs_Iso_T ) ) RETURN
+      IF ( MinIsoCell < 1 .OR. MaxIsoCell >= SIZE( LogEs_Iso_T ) ) RETURN
+      IF ( ( .NOT. ALLOCATED( IsoTransport_T ) ) .OR. ( .NOT. ALLOCATED( OS_IsoTransport ) ) ) RETURN
+    END IF
+
+    CALL LocateOpacityCoordinate &
+      ( LOG10( D / ( Gram / Centimeter**3 ) ), Grid=LogDs_T, Primary=iD, FractionValue=dD, Error=Error )
+    IF ( Error /= 0 ) RETURN
+    CALL LocateOpacityCoordinate &
+      ( LOG10( T / Kelvin ), Grid=LogTs_T, Primary=iT, FractionValue=dT, Error=Error )
+    IF ( Error /= 0 ) RETURN
+    IF ( IncludeElectron ) THEN
+      CALL LocateOpacityCoordinate &
+        ( Ye, Grid=Ys_T, Primary=iYe, FractionValue=dYe, Error=Error )
+      IF ( Error /= 0 ) RETURN
+    END IF
+    IF ( IncludeIso ) THEN
+      CALL LocateOpacityCoordinate &
+        ( Ye + Ym, Grid=Ys_T, Primary=iYp, FractionValue=dYp, Error=Error )
+      IF ( Error /= 0 ) RETURN
+    END IF
+    Error = 0
+  END SUBROUTINE LocateEmAbIsoTableCell
+
+
+  SUBROUTINE EvaluateEmAbIsoTableEnergy &
+    ( iD, iT, iYe, iYp, dD, dT, dYe, dYp, &
+      iE0_EmAb, dE_EmAb, iE0_Iso, dE_Iso, &
+      IncludeElectron, IncludeIso, &
+      ChiNu, ChiNuBar, PhiIsoNu, PhiIsoNuBar )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Evaluate electron EmAb (ChiNu, ChiNuBar in 1/length) and transport-only
+    ! Iso (PhiIsoNu, PhiIsoNuBar in 1/(length*energy^2)) for a single energy
+    ! bin using the exact same trilinear + energy log-interpolation formula as
+    ! ComputeEmAbIsoTables.
+    INTEGER,  INTENT(in)  :: iD, iT, iYe, iYp, iE0_EmAb, iE0_Iso
+    REAL(DP), INTENT(in)  :: dD, dT, dYe, dYp, dE_EmAb, dE_Iso
+    LOGICAL,  INTENT(in)  :: IncludeElectron, IncludeIso
+    REAL(DP), INTENT(out) :: ChiNu, ChiNuBar, PhiIsoNu, PhiIsoNuBar
+
+    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
+    REAL(DP) :: OmD, OmT, OmY, OmE, LoVal, HiVal, UnitsFactor, Value
+    REAL(DP) :: w000, w100, w010, w110, w001, w101, w011, w111
+
+    ChiNu       = 0.0_DP
+    ChiNuBar    = 0.0_DP
+    PhiIsoNu    = 0.0_DP
+    PhiIsoNuBar = 0.0_DP
+    OmD = 1.0_DP - dD
+    OmT = 1.0_DP - dT
+
+    IF ( IncludeElectron ) THEN
+      OmY         = 1.0_DP - dYe
+      w000        = OmD * OmT * OmY * Ln10
+      w100        = dD  * OmT * OmY * Ln10
+      w010        = OmD * dT  * OmY * Ln10
+      w110        = dD  * dT  * OmY * Ln10
+      w001        = OmD * OmT * dYe * Ln10
+      w101        = dD  * OmT * dYe * Ln10
+      w011        = OmD * dT  * dYe * Ln10
+      w111        = dD  * dT  * dYe * Ln10
+      UnitsFactor = 1.0_DP / Centimeter
+      OmE         = 1.0_DP - dE_EmAb
+
+      LoVal = w000 * EmAb_T(iE0_EmAb,  iD,  iT,  iYe,  1) &
+            + w100 * EmAb_T(iE0_EmAb,  iD+1,iT,  iYe,  1) &
+            + w010 * EmAb_T(iE0_EmAb,  iD,  iT+1,iYe,  1) &
+            + w110 * EmAb_T(iE0_EmAb,  iD+1,iT+1,iYe,  1) &
+            + w001 * EmAb_T(iE0_EmAb,  iD,  iT,  iYe+1,1) &
+            + w101 * EmAb_T(iE0_EmAb,  iD+1,iT,  iYe+1,1) &
+            + w011 * EmAb_T(iE0_EmAb,  iD,  iT+1,iYe+1,1) &
+            + w111 * EmAb_T(iE0_EmAb,  iD+1,iT+1,iYe+1,1)
+      HiVal = w000 * EmAb_T(iE0_EmAb+1,iD,  iT,  iYe,  1) &
+            + w100 * EmAb_T(iE0_EmAb+1,iD+1,iT,  iYe,  1) &
+            + w010 * EmAb_T(iE0_EmAb+1,iD,  iT+1,iYe,  1) &
+            + w110 * EmAb_T(iE0_EmAb+1,iD+1,iT+1,iYe,  1) &
+            + w001 * EmAb_T(iE0_EmAb+1,iD,  iT,  iYe+1,1) &
+            + w101 * EmAb_T(iE0_EmAb+1,iD+1,iT,  iYe+1,1) &
+            + w011 * EmAb_T(iE0_EmAb+1,iD,  iT+1,iYe+1,1) &
+            + w111 * EmAb_T(iE0_EmAb+1,iD+1,iT+1,iYe+1,1)
+      Value = EXP( OmE * LoVal + dE_EmAb * HiVal ) - OS_EmAb(1)
+      ChiNu = UnitsFactor * Value
+
+      LoVal = w000 * EmAb_T(iE0_EmAb,  iD,  iT,  iYe,  2) &
+            + w100 * EmAb_T(iE0_EmAb,  iD+1,iT,  iYe,  2) &
+            + w010 * EmAb_T(iE0_EmAb,  iD,  iT+1,iYe,  2) &
+            + w110 * EmAb_T(iE0_EmAb,  iD+1,iT+1,iYe,  2) &
+            + w001 * EmAb_T(iE0_EmAb,  iD,  iT,  iYe+1,2) &
+            + w101 * EmAb_T(iE0_EmAb,  iD+1,iT,  iYe+1,2) &
+            + w011 * EmAb_T(iE0_EmAb,  iD,  iT+1,iYe+1,2) &
+            + w111 * EmAb_T(iE0_EmAb,  iD+1,iT+1,iYe+1,2)
+      HiVal = w000 * EmAb_T(iE0_EmAb+1,iD,  iT,  iYe,  2) &
+            + w100 * EmAb_T(iE0_EmAb+1,iD+1,iT,  iYe,  2) &
+            + w010 * EmAb_T(iE0_EmAb+1,iD,  iT+1,iYe,  2) &
+            + w110 * EmAb_T(iE0_EmAb+1,iD+1,iT+1,iYe,  2) &
+            + w001 * EmAb_T(iE0_EmAb+1,iD,  iT,  iYe+1,2) &
+            + w101 * EmAb_T(iE0_EmAb+1,iD+1,iT,  iYe+1,2) &
+            + w011 * EmAb_T(iE0_EmAb+1,iD,  iT+1,iYe+1,2) &
+            + w111 * EmAb_T(iE0_EmAb+1,iD+1,iT+1,iYe+1,2)
+      Value    = EXP( OmE * LoVal + dE_EmAb * HiVal ) - OS_EmAb(2)
+      ChiNuBar = UnitsFactor * Value
+    END IF
+
+    IF ( IncludeIso ) THEN
+      OmY         = 1.0_DP - dYp
+      w000        = OmD * OmT * OmY * Ln10
+      w100        = dD  * OmT * OmY * Ln10
+      w010        = OmD * dT  * OmY * Ln10
+      w110        = dD  * dT  * OmY * Ln10
+      w001        = OmD * OmT * dYp * Ln10
+      w101        = dD  * OmT * dYp * Ln10
+      w011        = OmD * dT  * dYp * Ln10
+      w111        = dD  * dT  * dYp * Ln10
+      UnitsFactor = 1.0_DP / ( Centimeter * MeV**2 )
+      OmE         = 1.0_DP - dE_Iso
+
+      LoVal = w000 * IsoTransport_T(iE0_Iso,  iD,  iT,  iYp,  1) &
+            + w100 * IsoTransport_T(iE0_Iso,  iD+1,iT,  iYp,  1) &
+            + w010 * IsoTransport_T(iE0_Iso,  iD,  iT+1,iYp,  1) &
+            + w110 * IsoTransport_T(iE0_Iso,  iD+1,iT+1,iYp,  1) &
+            + w001 * IsoTransport_T(iE0_Iso,  iD,  iT,  iYp+1,1) &
+            + w101 * IsoTransport_T(iE0_Iso,  iD+1,iT,  iYp+1,1) &
+            + w011 * IsoTransport_T(iE0_Iso,  iD,  iT+1,iYp+1,1) &
+            + w111 * IsoTransport_T(iE0_Iso,  iD+1,iT+1,iYp+1,1)
+      HiVal = w000 * IsoTransport_T(iE0_Iso+1,iD,  iT,  iYp,  1) &
+            + w100 * IsoTransport_T(iE0_Iso+1,iD+1,iT,  iYp,  1) &
+            + w010 * IsoTransport_T(iE0_Iso+1,iD,  iT+1,iYp,  1) &
+            + w110 * IsoTransport_T(iE0_Iso+1,iD+1,iT+1,iYp,  1) &
+            + w001 * IsoTransport_T(iE0_Iso+1,iD,  iT,  iYp+1,1) &
+            + w101 * IsoTransport_T(iE0_Iso+1,iD+1,iT,  iYp+1,1) &
+            + w011 * IsoTransport_T(iE0_Iso+1,iD,  iT+1,iYp+1,1) &
+            + w111 * IsoTransport_T(iE0_Iso+1,iD+1,iT+1,iYp+1,1)
+      Value    = EXP( OmE * LoVal + dE_Iso * HiVal ) - OS_IsoTransport(1)
+      PhiIsoNu = MAX( UnitsFactor * Value, 0.0_DP )
+
+      LoVal = w000 * IsoTransport_T(iE0_Iso,  iD,  iT,  iYp,  2) &
+            + w100 * IsoTransport_T(iE0_Iso,  iD+1,iT,  iYp,  2) &
+            + w010 * IsoTransport_T(iE0_Iso,  iD,  iT+1,iYp,  2) &
+            + w110 * IsoTransport_T(iE0_Iso,  iD+1,iT+1,iYp,  2) &
+            + w001 * IsoTransport_T(iE0_Iso,  iD,  iT,  iYp+1,2) &
+            + w101 * IsoTransport_T(iE0_Iso,  iD+1,iT,  iYp+1,2) &
+            + w011 * IsoTransport_T(iE0_Iso,  iD,  iT+1,iYp+1,2) &
+            + w111 * IsoTransport_T(iE0_Iso,  iD+1,iT+1,iYp+1,2)
+      HiVal = w000 * IsoTransport_T(iE0_Iso+1,iD,  iT,  iYp,  2) &
+            + w100 * IsoTransport_T(iE0_Iso+1,iD+1,iT,  iYp,  2) &
+            + w010 * IsoTransport_T(iE0_Iso+1,iD,  iT+1,iYp,  2) &
+            + w110 * IsoTransport_T(iE0_Iso+1,iD+1,iT+1,iYp,  2) &
+            + w001 * IsoTransport_T(iE0_Iso+1,iD,  iT,  iYp+1,2) &
+            + w101 * IsoTransport_T(iE0_Iso+1,iD+1,iT,  iYp+1,2) &
+            + w011 * IsoTransport_T(iE0_Iso+1,iD,  iT+1,iYp+1,2) &
+            + w111 * IsoTransport_T(iE0_Iso+1,iD+1,iT+1,iYp+1,2)
+      Value       = EXP( OmE * LoVal + dE_Iso * HiVal ) - OS_IsoTransport(2)
+      PhiIsoNuBar = MAX( UnitsFactor * Value, 0.0_DP )
+    END IF
+  END SUBROUTINE EvaluateEmAbIsoTableEnergy
 
   SUBROUTINE LocateOpacityCoordinate (Coordinate, &
       Grid, &

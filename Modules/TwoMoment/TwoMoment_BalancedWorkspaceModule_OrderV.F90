@@ -203,10 +203,14 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   ! Per-point iteration control, error reduction, and thermodynamic/result state.
   INTEGER,  ALLOCATABLE :: PointStatus(:), NeedEval(:), StageError(:), IterCount(:)
   INTEGER,  ALLOCATABLE :: EnergyPairError(:,:,:), EnergyNodeError(:,:,:), NodeError(:,:)
+  INTEGER,  ALLOCATABLE :: PairErrorCount(:), NodeErrorCount(:)
   INTEGER,  ALLOCATABLE :: NodeIterCount(:,:)
   INTEGER,  ALLOCATABLE :: NeedPrimitiveRecovery(:), NeedC2PCheck(:)
   INTEGER,  ALLOCATABLE :: StepPhaseActive(:), StepFailReason(:), StepPointError(:)
   INTEGER,  ALLOCATABLE :: StepRefLeptonTest(:,:), StepGroupActive(:), StepGroupFamCount(:,:)
+  INTEGER,  ALLOCATABLE :: StepFamilyActive(:,:), StepFamilyError(:,:)
+  INTEGER,  ALLOCATABLE :: StepRadChanged(:), StepRadNonZero(:)
+  REAL(DP), ALLOCATABLE :: StepFamilyResNorm(:,:), StepFamilyDnuSum(:,:)
   LOGICAL,  ALLOCATABLE :: StepWasInitialHistory(:), FlavorOverflow_Cached(:,:,:)
   INTEGER,  ALLOCATABLE :: FlavorProbeMode(:), FlavorBreakAll(:), FlavorBreakFin(:)
   INTEGER,  ALLOCATABLE :: FlavorIdxLo(:), FlavorIdxHi(:), FlavorErr(:)
@@ -229,6 +233,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   REAL(DP), ALLOCATABLE :: FlavorBound_Cached(:,:,:)
   INTEGER,  ALLOCATABLE :: nGroups(:), SpeciesGroup(:,:), GroupSpeciesCount(:,:)
   INTEGER,  ALLOCATABLE :: GroupSpecies(:,:,:), nHistPt(:)
+  INTEGER,  ALLOCATABLE :: nGroupPasses(:), GroupPass(:,:), PassFamilyGroup(:,:,:), PassFlavorGroup(:,:)
   INTEGER,  ALLOCATABLE :: StatusCode(:), StageCode(:), ReasonCode(:), WorkCounts(:,:)
   INTEGER,  ALLOCATABLE :: RadiationTest(:,:,:), ConservationTest(:,:), SourceTest(:,:)
   LOGICAL,  ALLOCATABLE :: ActiveMatter(:,:), Enabled(:,:), EmAbECIso(:,:), BoundMuon(:)
@@ -277,10 +282,13 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$OMP   Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
   !$OMP   Dnu_0_Coeff, CoeffCorr, BreakPt, ChargeVal, ChargeSlope, FlavBreakPt, &
   !$OMP   PointStatus, NeedEval, StageError, IterCount, &
-  !$OMP   EnergyPairError, EnergyNodeError, NodeError, NodePartial, NodePartialSum, &
+  !$OMP   EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
+  !$OMP   NodePartial, NodePartialSum, &
   !$OMP   NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
   !$OMP   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
   !$OMP   StepGroupActive, StepGroupFamCount, &
+  !$OMP   StepFamilyActive, StepFamilyError, StepRadChanged, StepRadNonZero, &
+  !$OMP   StepFamilyResNorm, StepFamilyDnuSum, &
   !$OMP   StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
   !$OMP   FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
   !$OMP   FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
@@ -293,6 +301,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$OMP   StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
   !$OMP   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
   !$OMP   nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
+  !$OMP   nGroupPasses, GroupPass, PassFamilyGroup, PassFlavorGroup, &
   !$OMP   StatusCode, StageCode, ReasonCode, WorkCounts, &
   !$OMP   RadiationTest, ConservationTest, SourceTest, &
   !$OMP   ActiveMatter, Enabled, EmAbECIso, BoundMuon, GroupHasPair, GroupHasFlavor, &
@@ -334,10 +343,13 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$ACC   Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
   !$ACC   Dnu_0_Coeff, CoeffCorr, BreakPt, ChargeVal, ChargeSlope, FlavBreakPt, &
   !$ACC   PointStatus, NeedEval, StageError, IterCount, &
-  !$ACC   EnergyPairError, EnergyNodeError, NodeError, NodePartial, NodePartialSum, &
+  !$ACC   EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
+  !$ACC   NodePartial, NodePartialSum, &
   !$ACC   NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
   !$ACC   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
   !$ACC   StepGroupActive, StepGroupFamCount, &
+  !$ACC   StepFamilyActive, StepFamilyError, StepRadChanged, StepRadNonZero, &
+  !$ACC   StepFamilyResNorm, StepFamilyDnuSum, &
   !$ACC   StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
   !$ACC   FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
   !$ACC   FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
@@ -350,6 +362,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$ACC   StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
   !$ACC   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
   !$ACC   nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
+  !$ACC   nGroupPasses, GroupPass, PassFamilyGroup, PassFlavorGroup, &
   !$ACC   StatusCode, StageCode, ReasonCode, WorkCounts, &
   !$ACC   RadiationTest, ConservationTest, SourceTest, &
   !$ACC   ActiveMatter, Enabled, EmAbECIso, BoundMuon, GroupHasPair, GroupHasFlavor, &
@@ -482,12 +495,18 @@ CONTAINS
     END IF
 
     ALLOCATE( EnergyPairError(nE_G,nE_G,nX_P), EnergyNodeError(3,nE_G,nX_P), &
-              NodeError(nES,nX_P), NodeIterCount(nES,nX_P), &
+              NodeError(nES,nX_P), PairErrorCount(nX_P), NodeErrorCount(nX_P), &
+              NodeIterCount(nES,nX_P), &
               NodePartial(41,nES,nX_P), NodePartialSum(41,nX_P), &
               NeedPrimitiveRecovery(nX_P), NeedC2PCheck(nX_P), &
               StepPhaseActive(nX_P), StepFailReason(nX_P), StepPointError(nX_P), &
               StepRefLeptonTest(nTotalFamilies,nX_P), StepGroupActive(nX_P), &
               StepGroupFamCount(nTotalFamilies,nX_P), &
+              StepFamilyActive(nTotalFamilies,nX_P), StepFamilyError(nTotalFamilies,nX_P), &
+              StepRadChanged(nX_P), StepRadNonZero(nX_P), &
+              StepFamilyResNorm(nTotalFamilies,nX_P), StepFamilyDnuSum(nTotalFamilies,nX_P), &
+              nGroupPasses(nX_P), GroupPass(nMaxSpecies,nX_P), &
+              PassFamilyGroup(nTotalFamilies,2,nX_P), PassFlavorGroup(2,nX_P), &
               StepWasInitialHistory(nX_P), FlavorOverflow_Cached(2,nFlavorChannels,nMuonPoints), &
               FlavorProbeMode(nX_P), FlavorBreakAll(nX_P), FlavorBreakFin(nX_P), &
               FlavorIdxLo(nX_P), FlavorIdxHi(nX_P), FlavorErr(nX_P), &
@@ -585,11 +604,15 @@ CONTAINS
       MuonDestr(2,nX_P), ConservedSrc(7,nX_P), SourceInv(7,nX_P), &
       SourceByProc(7,nC,nDiagnosticPoints), STAT=iStat )
     IF ( iStat /= 0 ) THEN
-      DEALLOCATE( EnergyPairError, EnergyNodeError, NodeError, NodeIterCount, &
+      DEALLOCATE( EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
+                  NodeIterCount, &
                   NodePartial, NodePartialSum, &
                   NeedPrimitiveRecovery, NeedC2PCheck, &
                   StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
                   StepGroupActive, StepGroupFamCount, &
+                  StepFamilyActive, StepFamilyError, StepRadChanged, StepRadNonZero, &
+                  StepFamilyResNorm, StepFamilyDnuSum, &
+                  nGroupPasses, GroupPass, PassFamilyGroup, PassFlavorGroup, &
                   StepWasInitialHistory, FlavorOverflow_Cached, &
                   FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
                   FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
@@ -611,6 +634,8 @@ CONTAINS
     EnergyPairError = 0
     EnergyNodeError = 0
     NodeError       = 0
+    PairErrorCount  = 0
+    NodeErrorCount  = 0
     ScatGain        = Zero
     ScatLoss        = Zero
     PairGain        = Zero
@@ -652,6 +677,7 @@ CONTAINS
     !$OMP   MomentumOffset, MaxFamilyNodes, nBreakpoints_Max, HasDiagnostics )
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: ChargeSign_ES, EnergyPairError, EnergyNodeError, NodeError, &
+    !$OMP          PairErrorCount, NodeErrorCount, &
     !$OMP          ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
     !$OMP          TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
     !$OMP          TotalFlavScatGain, TotalFlavScatLoss ) &
@@ -676,6 +702,9 @@ CONTAINS
     !$OMP             NeedPrimitiveRecovery, NeedC2PCheck, &
     !$OMP             StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
     !$OMP             StepGroupActive, StepGroupFamCount, &
+    !$OMP             StepFamilyActive, StepFamilyError, StepRadChanged, StepRadNonZero, &
+    !$OMP             StepFamilyResNorm, StepFamilyDnuSum, &
+    !$OMP             nGroupPasses, GroupPass, PassFamilyGroup, PassFlavorGroup, &
     !$OMP             StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
     !$OMP             FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
     !$OMP             FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
@@ -710,6 +739,7 @@ CONTAINS
     !$ACC                MomentumOffset, MaxFamilyNodes, nBreakpoints_Max, HasDiagnostics )
     !$ACC ENTER DATA &
     !$ACC COPYIN( ChargeSign_ES, EnergyPairError, EnergyNodeError, NodeError, &
+    !$ACC         PairErrorCount, NodeErrorCount, &
     !$ACC         ScatGain, ScatLoss, PairGain, PairLoss, FlavorGain, FlavorLoss, &
     !$ACC         TotalScatGain, TotalScatLoss, TotalPairGain, TotalPairLoss, &
     !$ACC         TotalFlavScatGain, TotalFlavScatLoss ) &
@@ -734,6 +764,9 @@ CONTAINS
     !$ACC         NeedPrimitiveRecovery, NeedC2PCheck, &
     !$ACC         StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
     !$ACC         StepGroupActive, StepGroupFamCount, &
+    !$ACC         StepFamilyActive, StepFamilyError, StepRadChanged, StepRadNonZero, &
+    !$ACC         StepFamilyResNorm, StepFamilyDnuSum, &
+    !$ACC         nGroupPasses, GroupPass, PassFamilyGroup, PassFlavorGroup, &
     !$ACC         StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
     !$ACC         FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
     !$ACC         FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
@@ -793,10 +826,14 @@ CONTAINS
       !$OMP               Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
       !$OMP               Dnu_0_Coeff, CoeffCorr, BreakPt, ChargeVal, ChargeSlope, FlavBreakPt, &
       !$OMP               PointStatus, NeedEval, StageError, IterCount, &
-      !$OMP               EnergyPairError, EnergyNodeError, NodeError, NodePartial, NodePartialSum, &
+      !$OMP               EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
+      !$OMP               NodePartial, NodePartialSum, &
       !$OMP               NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
       !$OMP               StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
       !$OMP               StepGroupActive, StepGroupFamCount, &
+      !$OMP               StepFamilyActive, StepFamilyError, StepRadChanged, StepRadNonZero, &
+      !$OMP               StepFamilyResNorm, StepFamilyDnuSum, &
+      !$OMP               nGroupPasses, GroupPass, PassFamilyGroup, PassFlavorGroup, &
       !$OMP               StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
       !$OMP               FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
       !$OMP               FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
@@ -847,10 +884,14 @@ CONTAINS
       !$ACC         Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
       !$ACC         Dnu_0_Coeff, CoeffCorr, BreakPt, ChargeVal, ChargeSlope, FlavBreakPt, &
       !$ACC         PointStatus, NeedEval, StageError, IterCount, &
-      !$ACC         EnergyPairError, EnergyNodeError, NodeError, NodePartial, NodePartialSum, &
+      !$ACC         EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
+      !$ACC         NodePartial, NodePartialSum, &
       !$ACC         NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
       !$ACC         StepPhaseActive, StepFailReason, StepPointError, StepRefLeptonTest, &
       !$ACC         StepGroupActive, StepGroupFamCount, &
+      !$ACC         StepFamilyActive, StepFamilyError, StepRadChanged, StepRadNonZero, &
+      !$ACC         StepFamilyResNorm, StepFamilyDnuSum, &
+      !$ACC         nGroupPasses, GroupPass, PassFamilyGroup, PassFlavorGroup, &
       !$ACC         StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
       !$ACC         FlavorProbeMode, FlavorBreakAll, FlavorBreakFin, FlavorIdxLo, FlavorIdxHi, FlavorErr, &
       !$ACC         FlavorProbeRight, FlavorProbeRightLoc, FlavorWriteRef, FlavorFoundRoot, FlavorEarlyExact, &
@@ -885,6 +926,8 @@ CONTAINS
     IF ( ALLOCATED(EnergyPairError) )        DEALLOCATE( EnergyPairError )
     IF ( ALLOCATED(EnergyNodeError) )        DEALLOCATE( EnergyNodeError )
     IF ( ALLOCATED(NodeError) )              DEALLOCATE( NodeError )
+    IF ( ALLOCATED(PairErrorCount) )         DEALLOCATE( PairErrorCount )
+    IF ( ALLOCATED(NodeErrorCount) )         DEALLOCATE( NodeErrorCount )
     IF ( ALLOCATED(NodeIterCount) )          DEALLOCATE( NodeIterCount )
     IF ( ALLOCATED(NodePartial) )            DEALLOCATE( NodePartial )
     IF ( ALLOCATED(NodePartialSum) )         DEALLOCATE( NodePartialSum )
@@ -896,6 +939,16 @@ CONTAINS
     IF ( ALLOCATED(StepRefLeptonTest) )      DEALLOCATE( StepRefLeptonTest )
     IF ( ALLOCATED(StepGroupActive) )        DEALLOCATE( StepGroupActive )
     IF ( ALLOCATED(StepGroupFamCount) )      DEALLOCATE( StepGroupFamCount )
+    IF ( ALLOCATED(StepFamilyActive) )       DEALLOCATE( StepFamilyActive )
+    IF ( ALLOCATED(StepFamilyError) )        DEALLOCATE( StepFamilyError )
+    IF ( ALLOCATED(StepRadChanged) )         DEALLOCATE( StepRadChanged )
+    IF ( ALLOCATED(StepRadNonZero) )         DEALLOCATE( StepRadNonZero )
+    IF ( ALLOCATED(StepFamilyResNorm) )      DEALLOCATE( StepFamilyResNorm )
+    IF ( ALLOCATED(StepFamilyDnuSum) )       DEALLOCATE( StepFamilyDnuSum )
+    IF ( ALLOCATED(nGroupPasses) )           DEALLOCATE( nGroupPasses )
+    IF ( ALLOCATED(GroupPass) )              DEALLOCATE( GroupPass )
+    IF ( ALLOCATED(PassFamilyGroup) )        DEALLOCATE( PassFamilyGroup )
+    IF ( ALLOCATED(PassFlavorGroup) )        DEALLOCATE( PassFlavorGroup )
     IF ( ALLOCATED(StepWasInitialHistory) )  DEALLOCATE( StepWasInitialHistory )
     IF ( ALLOCATED(FlavorOverflow_Cached) )  DEALLOCATE( FlavorOverflow_Cached )
     IF ( ALLOCATED(FlavorProbeMode) )        DEALLOCATE( FlavorProbeMode )

@@ -213,7 +213,7 @@ CONTAINS
     LOGICAL,  INTENT(in) :: InteractionsEnabled, CollectProcessSources
 
     INTEGER  :: iX, nES, iES, iS, iS2, iE, iFamily, iFP, RecIters, Error
-    INTEGER  :: gA, gB, gKeep, gDrop, iGroup
+    INTEGER  :: gA, gB, gKeep, gDrop, iGroup, iPass
     LOGICAL  :: IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor
     REAL(DP) :: LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, EnergyDef
     REAL(DP) :: DI1, DI2, DI3, DI4, Res1, Res2, Res3, Res4
@@ -235,14 +235,14 @@ CONTAINS
     nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, &
+    !$OMP PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, iPass, &
     !$OMP          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$OMP               CollectProcessSources, MaxUpdates ) &
     !$OMP REDUCTION( +: nActiveInit )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, &
+    !$ACC PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, iPass, &
     !$ACC          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$ACC               CollectProcessSources, MaxUpdates ) &
@@ -376,6 +376,28 @@ CONTAINS
         IF ( HasPair )                 GroupHasPair(iGroup,iX)   = .TRUE.
         IF ( iS <= 4 .AND. HasFlavor ) GroupHasFlavor(iGroup,iX) = .TRUE.
         IF ( iS <= 4 .AND. HasIMD )    GroupHasPair(iGroup,iX)   = .TRUE.
+      END DO
+
+      ! Partition reaction groups into family-disjoint passes (1 pass whenever
+      ! neutrino and antineutrino of every family belong to the same group,
+      ! e.g. whenever Pair/NuPair/Brem is active; at most 2 passes otherwise).
+      nGroupPasses(iX)        = 0
+      GroupPass(:,iX)         = 0
+      PassFamilyGroup(:,:,iX) = 0
+      PassFlavorGroup(:,iX)   = 0
+      DO iGroup = 1, nGroups(iX)
+        iPass = 1
+        DO iS2 = 1, GroupSpeciesCount(iGroup,iX)
+          iFamily = ( GroupSpecies(iS2, iGroup, iX) + 1 ) / 2
+          IF ( PassFamilyGroup(iFamily, 1, iX) /= 0 ) iPass = 2
+        END DO
+        GroupPass(iGroup,iX) = iPass
+        IF ( iPass > nGroupPasses(iX) ) nGroupPasses(iX) = iPass
+        DO iS2 = 1, GroupSpeciesCount(iGroup,iX)
+          iFamily = ( GroupSpecies(iS2, iGroup, iX) + 1 ) / 2
+          PassFamilyGroup(iFamily, iPass, iX) = iGroup
+        END DO
+        IF ( GroupHasFlavor(iGroup,iX) ) PassFlavorGroup(iPass,iX) = iGroup
       END DO
 
       DO iFP = 1, nVar_FP
