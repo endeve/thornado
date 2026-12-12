@@ -675,7 +675,7 @@ CONTAINS
     REAL(DP), INTENT(in)  :: Cap
     INTEGER,  INTENT(out) :: nNeedEval
 
-    INTEGER  :: nRangePoints, nNeedEq, nEqErr, nE_G, nS, nNodes, nElems
+    INTEGER  :: nRangePoints, nPointSpecies, iPointSpecies, nNeedEq, nE_G, nS, nNodes, nElems
     INTEGER  :: iX, iS, iE, iNodeE, iES, iFirst, iFamily, ErrLoc
     REAL(DP) :: D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, f0_Max
     REAL(DP) :: TargetMu_e, TargetMu_mu, MuNu, Chirality, Arg, Occupied, OneMinusF0
@@ -697,8 +697,10 @@ CONTAINS
     f0_Max = MIN( Cap, One - EPSILON( One ) )
 
     ! --- Kernel 1: Cache check, domain validation, and EOS chemical potentials ---
+    nPointSpecies = nRangePoints * nS
 #if defined(THORNADO_OMP_OL)
     nTeamsPt = ComputePerPointTeamCount( nRangePoints )
+    nTeamsEq = ComputeBatchTeamCount( nPointSpecies )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
     !$OMP          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc ) &
@@ -859,136 +861,151 @@ CONTAINS
 
     ! --- Kernel 2: Parallel per-(iX, iS) limited discrete Fermi-Dirac equilibrium ---
     IF ( nNeedEq > 0 ) THEN
-      nEqErr = 0
 #if defined(THORNADO_OMP_OL)
-      nTeamsEq = ComputeBatchTeamCount( nRangePoints * nS )
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) NUM_TEAMS(nTeamsEq) &
-      !$OMP PRIVATE( iFamily, ElecTargetActive, MuonTargetActive, TargetMu_e, TargetMu_mu, &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsEq) &
+      !$OMP PRIVATE( iX, iS, iFamily, ElecTargetActive, MuonTargetActive, TargetMu_e, TargetMu_mu, &
       !$OMP          MuNu, Chirality, iFirst, iE, iNodeE, iES, Arg, Occupied, OneMinusF0, ErrLoc ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nS, nE_G, nElems, nNodes, f0_Max ) &
-      !$OMP REDUCTION( +: nEqErr )
+      !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nS, nE_G, nElems, nNodes, f0_Max )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-      !$ACC PRIVATE( iFamily, ElecTargetActive, MuonTargetActive, TargetMu_e, TargetMu_mu, &
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, iS, iFamily, ElecTargetActive, MuonTargetActive, TargetMu_e, TargetMu_mu, &
       !$ACC          MuNu, Chirality, iFirst, iE, iNodeE, iES, Arg, Occupied, OneMinusF0, ErrLoc ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS, nE_G, nElems, nNodes, f0_Max ) &
-      !$ACC REDUCTION( +: nEqErr )
+      !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nS, nE_G, nElems, nNodes, f0_Max )
 #endif
-      DO iX = iX_Start, iX_End
-        DO iS = 1, nS
-          SpeciesEquilibriumError(iS,iX) = 0
-          IF ( NeedEquilibriumFlag(iX) /= 1 ) CYCLE
+      DO iPointSpecies = 1, nPointSpecies
+        iX = iX_Start + ( iPointSpecies - 1 ) / nS
+        iS = iPointSpecies - ( iX - iX_Start ) * nS
+        SpeciesEquilibriumError(iS,iX) = 0
+        IF ( NeedEquilibriumFlag(iX) /= 1 ) CYCLE
 
-          ElecTargetActive = ActiveMatter(1,iX) .AND. ( D_old(iX) / ( Gram / Centimeter**3 ) >= Eos_MinD )
-          MuonTargetActive = ActiveMatter(2,iX) .AND. ( nS >= 4 )
-          TargetMu_e       = MERGE( Mu_e(iX), Zero, ElecTargetActive )
-          TargetMu_mu      = MERGE( Mu_mu(iX), Zero, MuonTargetActive )
+        ElecTargetActive = ActiveMatter(1,iX) .AND. ( D_old(iX) / ( Gram / Centimeter**3 ) >= Eos_MinD )
+        MuonTargetActive = ActiveMatter(2,iX) .AND. ( nS >= 4 )
+        TargetMu_e       = MERGE( Mu_e(iX), Zero, ElecTargetActive )
+        TargetMu_mu      = MERGE( Mu_mu(iX), Zero, MuonTargetActive )
 
-          iFamily = ( iS + 1 ) / 2
-          MuNu    = Zero
-          IF ( iFamily == 1 .AND. ElecTargetActive ) THEN
-            MuNu = TargetMu_e - ( Mu_n(iX) - Mu_p(iX) )
-          ELSE IF ( iFamily == 2 .AND. MuonTargetActive ) THEN
-            MuNu = TargetMu_mu - ( Mu_n(iX) - Mu_p(iX) )
-          END IF
-          Chirality = MERGE( One, -One, MOD( iS, 2 ) == 1 )
-          MuNu      = Chirality * MuNu
+        iFamily = ( iS + 1 ) / 2
+        MuNu    = Zero
+        IF ( iFamily == 1 .AND. ElecTargetActive ) THEN
+          MuNu = TargetMu_e - ( Mu_n(iX) - Mu_p(iX) )
+        ELSE IF ( iFamily == 2 .AND. MuonTargetActive ) THEN
+          MuNu = TargetMu_mu - ( Mu_n(iX) - Mu_p(iX) )
+        END IF
+        Chirality = MERGE( One, -One, MOD( iS, 2 ) == 1 )
+        MuNu      = Chirality * MuNu
 
-          iFirst = ( iS - 1 ) * nE_G + 1
-          DO iE = 1, nElems
-            DO iNodeE = 1, nNodes
-              Arg = ( EnergyDG_Op(iNodeE,iE) - MuNu ) / kT(iX)
-              IF ( Arg >= Zero ) THEN
-                Occupied   = FermiDirac_Scalar( EnergyDG_Op(iNodeE,iE), MuNu, kT(iX) )
-                OneMinusF0 = One - Occupied
+        iFirst = ( iS - 1 ) * nE_G + 1
+        DO iE = 1, nElems
+          DO iNodeE = 1, nNodes
+            Arg = ( EnergyDG_Op(iNodeE,iE) - MuNu ) / kT(iX)
+            IF ( Arg >= Zero ) THEN
+              Occupied   = FermiDirac_Scalar( EnergyDG_Op(iNodeE,iE), MuNu, kT(iX) )
+              OneMinusF0 = One - Occupied
+            ELSE
+              OneMinusF0 = FermiDirac_Scalar( -EnergyDG_Op(iNodeE,iE), -MuNu, kT(iX) )
+              Occupied   = One - OneMinusF0
+            END IF
+            Dnu_0_2D(iNodeE,iE,iS,iX)         = Occupied
+            OneMinusDnu_0_2D(iNodeE,iE,iS,iX) = OneMinusF0
+            IF ( BoundMuon(iX) ) THEN
+              iES = iFirst + ( iE - 1 ) * nNodes + iNodeE - 1
+              IF ( Occupied > Zero ) THEN
+                Log_F0(iES,iX) = LOG( Occupied )
               ELSE
-                OneMinusF0 = FermiDirac_Scalar( -EnergyDG_Op(iNodeE,iE), -MuNu, kT(iX) )
-                Occupied   = One - OneMinusF0
+                Log_F0(iES,iX) = -Arg
               END IF
-              Dnu_0_2D(iNodeE,iE,iS,iX)         = Occupied
-              OneMinusDnu_0_2D(iNodeE,iE,iS,iX) = OneMinusF0
-              IF ( BoundMuon(iX) ) THEN
-                iES = iFirst + ( iE - 1 ) * nNodes + iNodeE - 1
-                IF ( Occupied > Zero ) THEN
-                  Log_F0(iES,iX) = LOG( Occupied )
-                ELSE
-                  Log_F0(iES,iX) = -Arg
-                END IF
-                IF ( OneMinusF0 > Zero ) THEN
-                  Log_OneMinusF0(iES,iX) = LOG( OneMinusF0 )
-                ELSE
-                  Log_OneMinusF0(iES,iX) = Arg
-                END IF
+              IF ( OneMinusF0 > Zero ) THEN
+                Log_OneMinusF0(iES,iX) = LOG( OneMinusF0 )
+              ELSE
+                Log_OneMinusF0(iES,iX) = Arg
               END IF
-            END DO
+            END IF
           END DO
+        END DO
 
-          ErrLoc = 4
-          CALL LimitEquilibriumValues &
-            ( EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
-              Dnu_0_2D(:,:,iS,iX), f0_Max, ElementMeans_2D(:,iS,iX), ErrLoc, &
-              OneMinusDnu_0_Option = OneMinusDnu_0_2D(:,:,iS,iX) )
-          IF ( ErrLoc /= 0 ) THEN
-            SpeciesEquilibriumError(iS,iX) = ErrLoc
-            nEqErr                         = nEqErr + 1
-            CYCLE
-          END IF
+        ErrLoc = 4
+        CALL LimitEquilibriumValues &
+          ( EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
+            Dnu_0_2D(:,:,iS,iX), f0_Max, ElementMeans_2D(:,iS,iX), ErrLoc, &
+            OneMinusDnu_0_Option = OneMinusDnu_0_2D(:,:,iS,iX) )
+        IF ( ErrLoc /= 0 ) THEN
+          SpeciesEquilibriumError(iS,iX) = ErrLoc
+          CYCLE
+        END IF
 
-          DO iE = 1, nElems
-            DO iNodeE = 1, nNodes
-              iES                    = iFirst + ( iE - 1 ) * nNodes + iNodeE - 1
-              Dnu_0_Node(iES,iX)     = Dnu_0_2D(iNodeE,iE,iS,iX)
-              OneMinusDnu_0(iES,iX)  = OneMinusDnu_0_2D(iNodeE,iE,iS,iX)
-              EqIsZero(iES,iX)       = .FALSE.
-            END DO
+        DO iE = 1, nElems
+          DO iNodeE = 1, nNodes
+            iES                    = iFirst + ( iE - 1 ) * nNodes + iNodeE - 1
+            Dnu_0_Node(iES,iX)     = Dnu_0_2D(iNodeE,iE,iS,iX)
+            OneMinusDnu_0(iES,iX)  = OneMinusDnu_0_2D(iNodeE,iE,iS,iX)
+            EqIsZero(iES,iX)       = .FALSE.
           END DO
         END DO
       END DO
 
-      ! Mark Dnu_0_Ready on succeeded points (or record equilibrium failure on cold path).
-      IF ( nEqErr == 0 ) THEN
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End )
-#elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( iX_Start, iX_End )
-#endif
-        DO iX = iX_Start, iX_End
-          IF ( NeedEquilibriumFlag(iX) == 1 ) Dnu_0_Ready(iX) = .TRUE.
-        END DO
-      ELSE
-        nNeedEval = 0
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-        !$OMP PRIVATE( iS, ErrLoc ) FIRSTPRIVATE( iX_Start, iX_End, nS ) &
-        !$OMP REDUCTION( +: nNeedEval )
-#elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS, ErrLoc ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS ) REDUCTION( +: nNeedEval )
-#endif
-        DO iX = iX_Start, iX_End
-          IF ( NeedEquilibriumFlag(iX) == 1 ) THEN
-            ErrLoc = 0
-            DO iS = 1, nS
-              IF ( SpeciesEquilibriumError(iS,iX) /= 0 .AND. ErrLoc == 0 ) THEN
-                ErrLoc = SpeciesEquilibriumError(iS,iX)
-              END IF
-            END DO
-            IF ( ErrLoc /= 0 ) THEN
-              StatusCode(iX)  = ErrLoc
-              StageCode(iX)   = iStage_EvalCoefficients
-              ReasonCode(iX)  = iReason_Dnu0Failed
-              PointStatus(iX) = -1
-              NeedEval(iX)    = 0
-            ELSE
-              Dnu_0_Ready(iX) = .TRUE.
-            END IF
-          END IF
-          IF ( NeedEval(iX) == 1 ) nNeedEval = nNeedEval + 1
-        END DO
-      END IF
+      ! Mark Dnu_0_Ready on succeeded points and record any equilibrium failure.
+      CALL FinalizeMatterEquilibrium_Range( iX_Start, iX_End, nS, nNeedEval )
     END IF
   END SUBROUTINE ComputeMatterEquilibrium_Range
+
+
+  SUBROUTINE FinalizeMatterEquilibrium_Range( iX_Start, iX_End, nS, nNeedEval )
+    ! Finalize limited discrete equilibrium across spatial points iX_Start..iX_End:
+    ! inspect SpeciesEquilibriumError(1:nS,iX) for points with
+    ! NeedEquilibriumFlag(iX) == 1, mark Dnu_0_Ready(iX) = .TRUE. when all species
+    ! succeeded or record StatusCode/StageCode/ReasonCode/PointStatus failure and
+    ! clear NeedEval(iX), and recount active points with NeedEval(iX) == 1 into
+    ! nNeedEval.
+    !
+    ! Arguments:
+    !   iX_Start, iX_End (in): inclusive workspace spatial-point range.
+    !   nS               (in): number of neutrino species (2, 4, or 6).
+    !   nNeedEval       (out): count of points with NeedEval(iX) == 1 after
+    !                          equilibrium failure filtering.
+    !
+    ! Workspace mutation: reads NeedEquilibriumFlag, SpeciesEquilibriumError;
+    ! updates Dnu_0_Ready, StatusCode, StageCode, ReasonCode, PointStatus, NeedEval.
+    ! Callers: ComputeMatterEquilibrium_Range (kept in a separate host procedure
+    ! so the two per-point TARGET loops do not share one host CFG).
+    INTEGER, INTENT(in)  :: iX_Start, iX_End, nS
+    INTEGER, INTENT(out) :: nNeedEval
+
+    INTEGER :: iX, iS, ErrLoc, nRangePoints
+#if defined(THORNADO_OMP_OL)
+    INTEGER :: nTeamsPt
+#endif
+
+    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
+    nNeedEval    = 0
+#if defined(THORNADO_OMP_OL)
+    nTeamsPt = ComputePerPointTeamCount( nRangePoints )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+    !$OMP PRIVATE( iS, ErrLoc ) FIRSTPRIVATE( iX_Start, iX_End, nS ) &
+    !$OMP REDUCTION( +: nNeedEval )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS, ErrLoc ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS ) REDUCTION( +: nNeedEval )
+#endif
+    DO iX = iX_Start, iX_End
+      IF ( NeedEquilibriumFlag(iX) == 1 ) THEN
+        ErrLoc = 0
+        DO iS = 1, nS
+          IF ( SpeciesEquilibriumError(iS,iX) /= 0 .AND. ErrLoc == 0 ) THEN
+            ErrLoc = SpeciesEquilibriumError(iS,iX)
+          END IF
+        END DO
+        IF ( ErrLoc /= 0 ) THEN
+          StatusCode(iX)  = ErrLoc
+          StageCode(iX)   = iStage_EvalCoefficients
+          ReasonCode(iX)  = iReason_Dnu0Failed
+          PointStatus(iX) = -1
+          NeedEval(iX)    = 0
+        ELSE
+          Dnu_0_Ready(iX) = .TRUE.
+        END IF
+      END IF
+      IF ( NeedEval(iX) == 1 ) nNeedEval = nNeedEval + 1
+    END DO
+  END SUBROUTINE FinalizeMatterEquilibrium_Range
 
 
   SUBROUTINE ComputeNuclearCapture_Point( iX, Error )
@@ -1078,7 +1095,7 @@ CONTAINS
     INTEGER  :: iX, iS, iE1, iE2, iE3, iN_E, iES, iES_1, iES_2, iPair, iReaction
     INTEGER  :: iChiral, iFamily, iS1, iS2, iFlavor, iChannel
     INTEGER  :: iDiagnosticPoint, iMuonPoint, StageErr, ErrReduce, iRow, iCol
-    INTEGER  :: nPointFlavors, iPointFlavor, nOverflow
+    INTEGER  :: nPointFlavors, iPointFlavor, nOverflow, nMuonSub, nMuonItems, iMuonItem
     INTEGER(INT64) :: ValueFailure
     LOGICAL  :: NeedLogRatio, DoNNS, DoLegacyNES, DoGenNES, DoNMS
     LOGICAL  :: EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, LFC_IsTransposed
@@ -1116,13 +1133,16 @@ CONTAINS
     nES         = nE_G * nS
     nFamilies   = nS / 2
     nUpperPairs = nUpperPairs_Op
+    nMuonSub    = nE_G * 3
+    nMuonItems  = nRangePoints * nMuonSub
     KernelUnitScale = One / ( Centimeter * MeV**3 )
 
     ! =========================================================================
     ! Kernel 1: Per-point EmAb/EC/Iso + table-cell setup + muon 2D prep
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
-    nTeamsPt = ComputePerPointTeamCount( nRangePoints )
+    nTeamsPt     = ComputePerPointTeamCount( nRangePoints )
+    nTeamsMuon2D = ComputeBatchTeamCount( nMuonItems )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP PRIVATE( iDiagnosticPoint, StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
     !$OMP          Log10T_Loc, MuE_Loc, MuM_Loc, MuN_Loc, MuP_Loc, Mu_Table, MuMeV, Response, &
@@ -1674,48 +1694,46 @@ CONTAINS
     ! =========================================================================
     IF ( RunMuonEmAb2D ) THEN
 #if defined(THORNADO_OMP_OL)
-      nTeamsMuon2D = ComputeBatchTeamCount( nRangePoints * nE_G * 3 )
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) NUM_TEAMS(nTeamsMuon2D) &
-      !$OMP PRIVATE( InvT_MeV, Absorption, StageErr ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsMuon2D) &
+      !$OMP PRIVATE( iX, iN_E, iReaction, InvT_MeV, Absorption, StageErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonItems, nMuonSub )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( InvT_MeV, Absorption, StageErr ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, iN_E, iReaction, InvT_MeV, Absorption, StageErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonItems, nMuonSub )
 #endif
-      DO iX = iX_Start, iX_End
-        DO iN_E = 1, nE_G
-          DO iReaction = 1, 3
-            EnergyNodeError(iReaction,iN_E,iX) = 0
-            IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
-            IF ( .NOT. EmAbECIso(2,iX) .OR. ReuseMuon(iX) ) CYCLE
+      DO iMuonItem = 1, nMuonItems
+        iX        = iX_Start + ( iMuonItem - 1 ) / nMuonSub
+        iN_E      = ( iMuonItem - 1 - ( iX - iX_Start ) * nMuonSub ) / 3 + 1
+        iReaction = MOD( iMuonItem - 1, 3 ) + 1
+        EnergyNodeError(iReaction,iN_E,iX) = 0
+        IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+        IF ( .NOT. EmAbECIso(2,iX) .OR. ReuseMuon(iX) ) CYCLE
 
-            InvT_MeV = One / T_MeV(iX)
-            StageErr = 0
-            IF ( iReaction == 1 ) THEN
-              CALL OpacityCC2D_SingleReaction &
-                ( IncludeCorrections=MuonCCCorrections, ReactionIndex=1, Enu=EnergyMeV_G(iN_E), &
-                  T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
-                  MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
-                  UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs1(iX), &
-                  nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
-                  Absorption=Absorption, Error=StageErr )
-            ELSE
-              CALL OpacityCC2D_SingleReaction &
-                ( IncludeCorrections=MuonCCCorrections, ReactionIndex=iReaction, Enu=EnergyMeV_G(iN_E), &
-                  T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
-                  MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
-                  UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs23(iX), &
-                  nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
-                  Absorption=Absorption, Error=StageErr )
-            END IF
-            IF ( StageErr /= 0 ) THEN
-              EnergyNodeError(iReaction,iN_E,iX) = StageErr
-            ELSE
-              MuonAbs2D_Tmp(iReaction,iN_E,iX) = Absorption
-            END IF
-          END DO
-        END DO
+        InvT_MeV = One / T_MeV(iX)
+        StageErr = 0
+        IF ( iReaction == 1 ) THEN
+          CALL OpacityCC2D_SingleReaction &
+            ( IncludeCorrections=MuonCCCorrections, ReactionIndex=1, Enu=EnergyMeV_G(iN_E), &
+              T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
+              MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
+              UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs1(iX), &
+              nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
+              Absorption=Absorption, Error=StageErr )
+        ELSE
+          CALL OpacityCC2D_SingleReaction &
+            ( IncludeCorrections=MuonCCCorrections, ReactionIndex=iReaction, Enu=EnergyMeV_G(iN_E), &
+              T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
+              MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
+              UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs23(iX), &
+              nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
+              Absorption=Absorption, Error=StageErr )
+        END IF
+        IF ( StageErr /= 0 ) THEN
+          EnergyNodeError(iReaction,iN_E,iX) = StageErr
+        ELSE
+          MuonAbs2D_Tmp(iReaction,iN_E,iX) = Absorption
+        END IF
       END DO
     END IF
 
