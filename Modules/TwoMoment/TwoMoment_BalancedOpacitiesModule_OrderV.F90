@@ -1974,14 +1974,14 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
     !$OMP PRIVATE( iDiagnosticPoint, StageErr, iE_Lo, iE_Hi, SwapPair, wE2, &
-    !$OMP          K_Pair_A, K_Pair_B, K1_Pair, K2_Pair, KBrem, KernelScale, &
+    !$OMP          K_Pair_A, K_Pair_B, K1_Pair, K2_Pair, K_Val, KBrem, KernelScale, &
     !$OMP          iTab1, iTab2, iFamily, iS1, iS2, iES_1, iES_2, Coup_1, Coup_2, &
     !$OMP          InputLoss, EventRatio, GainVal, LossVal, TotG, TotL ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nFamilies, CollectProcessSources )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
     !$ACC PRIVATE( iDiagnosticPoint, StageErr, iE_Lo, iE_Hi, SwapPair, wE2, &
-    !$ACC          K_Pair_A, K_Pair_B, K1_Pair, K2_Pair, KBrem, KernelScale, &
+    !$ACC          K_Pair_A, K_Pair_B, K1_Pair, K2_Pair, K_Val, KBrem, KernelScale, &
     !$ACC          iTab1, iTab2, iFamily, iS1, iS2, iES_1, iES_2, Coup_1, Coup_2, &
     !$ACC          InputLoss, EventRatio, GainVal, LossVal, TotG, TotL ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nFamilies, CollectProcessSources )
