@@ -130,13 +130,11 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   INTEGER, PARAMETER :: nPairChannels       = 3
   INTEGER, PARAMETER :: nFlavorChannels     = 3
 
-  ! Threshold below which per-point OpenMP offload loops assign one point per
-  ! team (spreading 1D batches across compute units), minimum team count to
-  ! saturate multi-CU GPUs for medium 2D/3D batches, and default wavefront width
-  ! used to size team counts without runtime THREAD_LIMIT.
-  INTEGER, PARAMETER :: nSmallBatchTeamThreshold = 256
+  ! Minimum GPU team count to saturate multi-CU/SM GPUs across 1D/2D/3D batches
+  ! and default OpenMP team width used as the upper bound on DIST_SCHEDULE
+  ! chunk sizes (avoiding runtime THREAD_LIMIT, which caps VGPRs on CCE 21).
   INTEGER, PARAMETER :: nMinFullGPUTeams         = 256
-  INTEGER, PARAMETER :: nWavefrontWidth          = 64
+  INTEGER, PARAMETER :: nDefaultTeamThreads      = 256
 
   ! Module-level solver dimensions and read-only node charge sign.
   LOGICAL :: SolverInitialized = .FALSE.
@@ -213,7 +211,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   REAL(DP), ALLOCATABLE :: NodePartial(:,:,:), NodePartialSum(:,:)
   REAL(DP), ALLOCATABLE :: StepFraction(:), StepTempGuess(:), StepBetaNorm(:)
   REAL(DP), ALLOCATABLE :: StepRefLeptonRes(:,:), StepRefLeptonInv(:,:)
-  REAL(DP), ALLOCATABLE :: StepFamChg(:,:), StepGroupLam(:,:)
+  REAL(DP), ALLOCATABLE :: StepFamChg(:,:), FamilyLeptonMultiplier(:,:)
   REAL(DP), ALLOCATABLE :: StepMuonDestr1(:), StepMuonDestr2(:), StepMuonChgW(:), StepMuonMatW(:)
   REAL(DP), ALLOCATABLE :: StepFlavSrcW(:), StepMuonSrcW(:), StepScaledFlavW(:)
   REAL(DP), ALLOCATABLE :: FlavorBound_Cached(:,:,:)
@@ -273,7 +271,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$OMP   StepGroupActive, StepGroupFamCount, &
   !$OMP   StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
   !$OMP   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
-  !$OMP   StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+  !$OMP   StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
   !$OMP   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
   !$OMP   nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
   !$OMP   StatusCode, StageCode, ReasonCode, WorkCounts, &
@@ -323,7 +321,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$ACC   StepGroupActive, StepGroupFamCount, &
   !$ACC   StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
   !$ACC   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
-  !$ACC   StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+  !$ACC   StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
   !$ACC   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
   !$ACC   nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
   !$ACC   StatusCode, StageCode, ReasonCode, WorkCounts, &
@@ -346,42 +344,34 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
 
 CONTAINS
 
-  PURE INTEGER FUNCTION ComputePerPointTeamCount( nPoints )
-    ! Choose team count for flat per-point OpenMP offload loops WITHOUT passing
-    ! a runtime THREAD_LIMIT variable (passing a runtime THREAD_LIMIT on CCE 21
-    ! caps AMDGPU VGPR allocation at 128 and causes severe scratch spilling).
-    ! For small 1D batches (nPoints <= nSmallBatchTeamThreshold), assign one
-    ! point per team to spread work across compute units; for larger 2D/3D
-    ! batches, size teams by nWavefrontWidth = 64.
-    INTEGER, INTENT(in) :: nPoints
-
-    INTEGER :: nPos
-
-    nPos = MAX( 1, nPoints )
-    IF ( nPos <= nSmallBatchTeamThreshold ) THEN
-      ComputePerPointTeamCount = nPos
-    ELSE
-      ComputePerPointTeamCount = ( nPos + nWavefrontWidth - 1 ) / nWavefrontWidth
-    END IF
-  END FUNCTION ComputePerPointTeamCount
-
-
-  PURE INTEGER FUNCTION ComputeBatchTeamCount( nItems )
-    ! Choose team count for multi-item OpenMP offload loops (e.g. nPoints*nS or
-    ! nPoints*nE_G*3) WITHOUT passing THREAD_LIMIT, ensuring at least
-    ! nMinFullGPUTeams = 256 teams whenever nItems >= 256 so all GPU compute
-    ! units remain occupied instead of collapsing to 2..12 workgroups.
+  PURE INTEGER FUNCTION ComputeDistChunkSize( nItems )
+    ! Choose the OpenMP DIST_SCHEDULE(STATIC, nChunk) chunk size for flat
+    ! TARGET TEAMS DISTRIBUTE PARALLEL DO loops WITHOUT runtime THREAD_LIMIT.
+    ! For small 1D batches (nItems <= nMinFullGPUTeams = 256), nChunk = 1 puts
+    ! one item per team across compute units instead of collapsing onto team 0;
+    ! for medium 2D batches, nChunk keeps ~256 teams active; for large 3D
+    ! batches, nChunk caps at nDefaultTeamThreads = 256 for fine workgroup
+    ! scheduling across all compute units.
     INTEGER, INTENT(in) :: nItems
 
     INTEGER :: nPos
 
     nPos = MAX( 1, nItems )
-    IF ( nPos <= nMinFullGPUTeams ) THEN
-      ComputeBatchTeamCount = nPos
-    ELSE
-      ComputeBatchTeamCount = MAX( nMinFullGPUTeams, ( nPos + nWavefrontWidth - 1 ) / nWavefrontWidth )
-    END IF
-  END FUNCTION ComputeBatchTeamCount
+    ComputeDistChunkSize = MIN( nDefaultTeamThreads, &
+      MAX( 1, ( nPos + nMinFullGPUTeams - 1 ) / nMinFullGPUTeams ) )
+  END FUNCTION ComputeDistChunkSize
+
+
+  PURE INTEGER FUNCTION ComputeDistTeamCount( nItems, nChunk )
+    ! Choose the OpenMP NUM_TEAMS count matching DIST_SCHEDULE(STATIC, nChunk).
+    INTEGER, INTENT(in) :: nItems, nChunk
+
+    INTEGER :: nPos, nChunkPos
+
+    nPos      = MAX( 1, nItems )
+    nChunkPos = MAX( 1, nChunk )
+    ComputeDistTeamCount = ( nPos + nChunkPos - 1 ) / nChunkPos
+  END FUNCTION ComputeDistTeamCount
 
 
   INTEGER(INT64) FUNCTION EstimateBalancedWorkspaceBytesPerPoint &
@@ -475,7 +465,7 @@ CONTAINS
               StepWasInitialHistory(nX_P), FlavorOverflow_Cached(2,nFlavorChannels,nMuonPoints), &
               StepFraction(nX_P), StepTempGuess(nX_P), StepBetaNorm(nX_P), &
               StepRefLeptonRes(nTotalFamilies,nX_P), StepRefLeptonInv(nTotalFamilies,nX_P), &
-              StepFamChg(nTotalFamilies,nX_P), StepGroupLam(nTotalFamilies,nX_P), &
+              StepFamChg(nTotalFamilies,nX_P), FamilyLeptonMultiplier(nTotalFamilies,nX_P), &
               StepMuonDestr1(nX_P), StepMuonDestr2(nX_P), StepMuonChgW(nX_P), StepMuonMatW(nX_P), &
               StepFlavSrcW(nX_P), StepMuonSrcW(nX_P), StepScaledFlavW(nX_P), &
               FlavorBound_Cached(2,nFlavorChannels,nMuonPoints), STAT=iStat )
@@ -517,15 +507,17 @@ CONTAINS
       TotalFlavScatGain(nE_G,nE_G,2,nMuonPoints), TotalFlavScatLoss(nE_G,nE_G,2,nMuonPoints), &
       SigmaByProc(nDiagnosticNodes,nC,nDiagnosticPoints), &
       SpecSrcByProc(4,nDiagnosticNodes,nC,nDiagnosticPoints), &
-      FamilyNode(MaxFamNodes_Loc,nTotalFamilies,nX_P), BreakNode(nBreak,nTotalFamilies,nX_P), &
-      BreakAtCap(nBreak,nTotalFamilies,nX_P), InSterbenz(nES,nX_P), &
+      ! Leading spatial index (SoA) on hot per-point piecewise-affine scratch
+      ! arrays so adjacent GPU lanes coalesce HBM loads/stores in 1D/2D/3D.
+      FamilyNode(nX_P,MaxFamNodes_Loc,nTotalFamilies), BreakNode(nX_P,nBreak,nTotalFamilies), &
+      BreakAtCap(nX_P,nBreak,nTotalFamilies), InSterbenz(nES,nX_P), &
       NodeDir(nES,nX_P), NodeWeight(nES,nX_P), Dnu_Cap(nES,nX_P), dDnu_Eq_Cap(nES,nX_P), &
       PairWeight(nES,nX_P), Dnu_Work(nES,nX_P), dDnu_Work(nES,nX_P), &
-      Dnu_Lo(nES,nMuonPoints), Dnu_Hi(nES,nMuonPoints), dDnu_Seg(nES,nMuonPoints), &
-      dDnu_Eq_Flav(nES,nMuonPoints), OneMinusDnu_Flav(nES,nMuonPoints), &
+      Dnu_Lo(nMuonPoints,nES), Dnu_Hi(nMuonPoints,nES), dDnu_Seg(nMuonPoints,nES), &
+      dDnu_Eq_Flav(nMuonPoints,nES), OneMinusDnu_Flav(nMuonPoints,nES), &
       Dnu_0_Coeff(3,nES,nMuonPoints), CoeffCorr(3,nES,nMuonPoints), &
-      BreakPt(nBreak,nTotalFamilies,nX_P), ChargeVal(nBreak,nTotalFamilies,nX_P), &
-      ChargeSlope(nBreak+1,nTotalFamilies,nX_P), FlavBreakPt(2*nBreak+2,nMuonPoints), &
+      BreakPt(nX_P,nBreak,nTotalFamilies), ChargeVal(nX_P,nBreak,nTotalFamilies), &
+      ChargeSlope(nX_P,nBreak+1,nTotalFamilies), FlavBreakPt(nMuonPoints,2*nBreak+2), &
       PointStatus(nX_P), NeedEval(nX_P), StageError(nX_P), IterCount(nX_P), &
       nGroups(nX_P), SpeciesGroup(nMaxSpecies,nX_P), &
       GroupSpeciesCount(nMaxSpecies,nX_P), GroupSpecies(nMaxSpecies,nMaxSpecies,nX_P), &
@@ -561,7 +553,7 @@ CONTAINS
                   StepGroupActive, StepGroupFamCount, &
                   StepWasInitialHistory, FlavorOverflow_Cached, &
                   StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
-                  StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+                  StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
                   StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
                   FlavorBound_Cached )
       Error = 5
@@ -640,7 +632,7 @@ CONTAINS
     !$OMP             StepGroupActive, StepGroupFamCount, &
     !$OMP             StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
     !$OMP             StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
-    !$OMP             StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+    !$OMP             StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
     !$OMP             StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
     !$OMP             nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
     !$OMP             StatusCode, StageCode, ReasonCode, WorkCounts, &
@@ -691,7 +683,7 @@ CONTAINS
     !$ACC         StepGroupActive, StepGroupFamCount, &
     !$ACC         StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
     !$ACC         StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
-    !$ACC         StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+    !$ACC         StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
     !$ACC         StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
     !$ACC         nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
     !$ACC         StatusCode, StageCode, ReasonCode, WorkCounts, &
@@ -747,7 +739,7 @@ CONTAINS
       !$OMP               StepGroupActive, StepGroupFamCount, &
       !$OMP               StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
       !$OMP               StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
-      !$OMP               StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+      !$OMP               StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
       !$OMP               StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
       !$OMP               nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
       !$OMP               StatusCode, StageCode, ReasonCode, WorkCounts, &
@@ -794,7 +786,7 @@ CONTAINS
       !$ACC         StepGroupActive, StepGroupFamCount, &
       !$ACC         StepWasInitialHistory, FlavorOverflow_Cached, FlavorBound_Cached, &
       !$ACC         StepFraction, StepTempGuess, StepBetaNorm, StepRefLeptonRes, StepRefLeptonInv, &
-      !$ACC         StepFamChg, StepGroupLam, StepMuonDestr1, StepMuonDestr2, &
+      !$ACC         StepFamChg, FamilyLeptonMultiplier, StepMuonDestr1, StepMuonDestr2, &
       !$ACC         StepMuonChgW, StepMuonMatW, StepFlavSrcW, StepMuonSrcW, StepScaledFlavW, &
       !$ACC         nGroups, SpeciesGroup, GroupSpeciesCount, GroupSpecies, nHistPt, &
       !$ACC         StatusCode, StageCode, ReasonCode, WorkCounts, &
@@ -838,7 +830,7 @@ CONTAINS
     IF ( ALLOCATED(StepRefLeptonRes) )       DEALLOCATE( StepRefLeptonRes )
     IF ( ALLOCATED(StepRefLeptonInv) )       DEALLOCATE( StepRefLeptonInv )
     IF ( ALLOCATED(StepFamChg) )             DEALLOCATE( StepFamChg )
-    IF ( ALLOCATED(StepGroupLam) )           DEALLOCATE( StepGroupLam )
+    IF ( ALLOCATED(FamilyLeptonMultiplier) )           DEALLOCATE( FamilyLeptonMultiplier )
     IF ( ALLOCATED(StepMuonDestr1) )         DEALLOCATE( StepMuonDestr1 )
     IF ( ALLOCATED(StepMuonDestr2) )         DEALLOCATE( StepMuonDestr2 )
     IF ( ALLOCATED(StepMuonChgW) )           DEALLOCATE( StepMuonChgW )

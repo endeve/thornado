@@ -119,14 +119,15 @@ CONTAINS
 
     INTEGER :: iX
 #if defined(THORNADO_OMP_OL)
-    INTEGER :: nTeamsPt
+    INTEGER :: nChunkPt, nTeamsPt
 #endif
 
     IF ( .NOT. SolverInitialized .OR. nActive < 1 ) RETURN
 #if defined(THORNADO_OMP_OL)
-    nTeamsPt = ComputePerPointTeamCount( nActive )
+    nChunkPt = ComputeDistChunkSize( nActive )
+    nTeamsPt = ComputeDistTeamCount( nActive, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-    !$OMP FIRSTPRIVATE( nActive )
+    !$OMP DIST_SCHEDULE(STATIC, nChunkPt) FIRSTPRIVATE( nActive )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nActive )
 #endif

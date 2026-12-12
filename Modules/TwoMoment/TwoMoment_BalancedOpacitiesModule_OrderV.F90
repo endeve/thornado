@@ -682,7 +682,7 @@ CONTAINS
     LOGICAL  :: PrevHaveRates, NeedEq, NeedRates
     LOGICAL  :: ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP
 #if defined(THORNADO_OMP_OL)
-    INTEGER  :: nTeamsPt, nTeamsEq
+    INTEGER  :: nChunkPt, nTeamsPt, nChunkEq, nTeamsEq
 #endif
 
     nNeedEval    = 0
@@ -699,9 +699,12 @@ CONTAINS
     ! --- Kernel 1: Cache check, domain validation, and EOS chemical potentials ---
     nPointSpecies = nRangePoints * nS
 #if defined(THORNADO_OMP_OL)
-    nTeamsPt = ComputePerPointTeamCount( nRangePoints )
-    nTeamsEq = ComputeBatchTeamCount( nPointSpecies )
+    nChunkPt = ComputeDistChunkSize( nRangePoints )
+    nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
+    nChunkEq = ComputeDistChunkSize( nPointSpecies )
+    nTeamsEq = ComputeDistTeamCount( nPointSpecies, nChunkEq )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+    !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
     !$OMP          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nS ) &
@@ -863,6 +866,7 @@ CONTAINS
     IF ( nNeedEq > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsEq) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkEq) &
       !$OMP PRIVATE( iX, iS, iFamily, ElecTargetActive, MuonTargetActive, TargetMu_e, TargetMu_mu, &
       !$OMP          MuNu, Chirality, iFirst, iE, iNodeE, iES, Arg, Occupied, OneMinusF0, ErrLoc ) &
       !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nS, nE_G, nElems, nNodes, f0_Max )
@@ -971,14 +975,16 @@ CONTAINS
 
     INTEGER :: iX, iS, ErrLoc, nRangePoints
 #if defined(THORNADO_OMP_OL)
-    INTEGER :: nTeamsPt
+    INTEGER :: nChunkPt, nTeamsPt
 #endif
 
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
     nNeedEval    = 0
 #if defined(THORNADO_OMP_OL)
-    nTeamsPt = ComputePerPointTeamCount( nRangePoints )
+    nChunkPt = ComputeDistChunkSize( nRangePoints )
+    nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+    !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( iS, ErrLoc ) FIRSTPRIVATE( iX_Start, iX_End, nS ) &
     !$OMP REDUCTION( +: nNeedEval )
 #elif defined(THORNADO_OACC)
@@ -1122,7 +1128,7 @@ CONTAINS
     INTEGER  :: iHi, iLo, iE_Lo, iE_Hi, iTab1, iTab2
     LOGICAL  :: SwapPair, FlavEnabled
 #if defined(THORNADO_OMP_OL)
-    INTEGER  :: nTeamsPt, nTeamsMuon2D
+    INTEGER  :: nChunkPt, nTeamsPt, nChunkMuon2D, nTeamsMuon2D
 #endif
 
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
@@ -1141,9 +1147,12 @@ CONTAINS
     ! Kernel 1: Per-point EmAb/EC/Iso + table-cell setup + muon 2D prep
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
-    nTeamsPt     = ComputePerPointTeamCount( nRangePoints )
-    nTeamsMuon2D = ComputeBatchTeamCount( nMuonItems )
+    nChunkPt     = ComputeDistChunkSize( nRangePoints )
+    nTeamsPt     = ComputeDistTeamCount( nRangePoints, nChunkPt )
+    nChunkMuon2D = ComputeDistChunkSize( nMuonItems )
+    nTeamsMuon2D = ComputeDistTeamCount( nMuonItems, nChunkMuon2D )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+    !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( iDiagnosticPoint, StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
     !$OMP          Log10T_Loc, MuE_Loc, MuM_Loc, MuN_Loc, MuP_Loc, Mu_Table, MuMeV, Response, &
     !$OMP          FourPiE2, Coord1, Coord2, Xp, Xn, Xnp, MassN, MassP, SelfEnergyN, SelfEnergyP, &
@@ -1695,6 +1704,7 @@ CONTAINS
     IF ( RunMuonEmAb2D ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsMuon2D) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkMuon2D) &
       !$OMP PRIVATE( iX, iN_E, iReaction, InvT_MeV, Absorption, StageErr ) &
       !$OMP FIRSTPRIVATE( iX_Start, nMuonItems, nMuonSub )
 #elif defined(THORNADO_OACC)
@@ -2435,7 +2445,7 @@ CONTAINS
         BndScale = HUGE( One )
       END IF
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE NUM_TEAMS(nPointFlavors) &
+      !$OMP TARGET TEAMS DISTRIBUTE NUM_TEAMS(nPointFlavors) DIST_SCHEDULE(STATIC, 1) &
       !$OMP PRIVATE( iX, iFlavor, iChiral, iMuonPoint, FlavEnabled, iE1, iE2, &
       !$OMP          BndTerm, FlavorBoundLoc, nOverflow, RowOverflow ) &
       !$OMP FIRSTPRIVATE( iX_Start, nPointFlavors, nE_G, dt, BndScale )
@@ -2595,6 +2605,7 @@ CONTAINS
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+    !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( ErrReduce, iE1, iE3, iES ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nES, nS )
 #elif defined(THORNADO_OACC)
