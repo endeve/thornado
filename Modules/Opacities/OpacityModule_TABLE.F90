@@ -2784,6 +2784,7 @@ CONTAINS
 
       QueryOpacity_ECTable &
           = D  >  Ds_EC_T(1) .AND. D  <  Ds_EC_T(SIZE(Ds_EC_T)) &
+      .AND. D  >= EmAb_Nuclei_MinD .AND. D <= EmAb_Nuclei_MaxD &
       .AND. T  >  Ts_EC_T(1) .AND. T  <  Ts_EC_T(SIZE(Ts_EC_T)) &
       .AND. Y  >  Ys_EC_T(1) .AND. Y  <  Ys_EC_T(SIZE(Ys_EC_T)) &
       .AND. Ah >= 40.0d0

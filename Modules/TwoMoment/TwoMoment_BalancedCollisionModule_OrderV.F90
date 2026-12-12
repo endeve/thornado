@@ -705,8 +705,6 @@ CONTAINS
     REAL(DP) :: MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4
     REAL(DP) :: SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, SqrtW, DnuNorm, MomentumScale
     REAL(DP) :: Beta1, Beta2, Beta3, MoveE, MoveP1, MoveP2, MoveP3
-    REAL(DP) :: H1, H2, H3, H4, H5, H6, H7, HS1, HS2, HS3, HS4, HS5, HS6, HS7
-    REAL(DP) :: G1, G2, G4, G5, G6, G7, GS1, GS2, GS3, GS4, GS5, GS6, GS7
     REAL(DP) :: dNF_Fwd1, dNF_Fwd2, dNF_Fwd3, dNF_Fwd4
     REAL(DP) :: MaxDiff1, MaxDiff2, MaxDiff3, MaxDiff4, SumSq1, SumSq2, SumSq3, SumSq4
     REAL(DP) :: ScaleRatio, NormVal, Term
@@ -1469,8 +1467,6 @@ CONTAINS
     !$OMP PRIVATE( iS, iES, iField, iRow, iMuonPoint, nFamilies, &
     !$OMP          Error, ErrReduce, nAcceptBad, ResidualAccepted, &
     !$OMP          Beta1, Beta2, Beta3, MoveE, MoveP1, MoveP2, MoveP3, &
-    !$OMP          H1, H2, H3, H4, H5, H6, H7, HS1, HS2, HS3, HS4, HS5, HS6, HS7, &
-    !$OMP          G1, G2, G4, G5, G6, G7, GS1, GS2, GS3, GS4, GS5, GS6, GS7, &
     !$OMP          FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3, &
     !$OMP          Y_Cur_Row, Y_Old_Row, MomentumScale ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Rtol, SourceTolerance, MaxUpdates ) &
@@ -1480,8 +1476,6 @@ CONTAINS
     !$ACC PRIVATE( iS, iES, iField, iRow, iMuonPoint, nFamilies, &
     !$ACC          Error, ErrReduce, nAcceptBad, ResidualAccepted, &
     !$ACC          Beta1, Beta2, Beta3, MoveE, MoveP1, MoveP2, MoveP3, &
-    !$ACC          H1, H2, H3, H4, H5, H6, H7, HS1, HS2, HS3, HS4, HS5, HS6, HS7, &
-    !$ACC          G1, G2, G4, G5, G6, G7, GS1, GS2, GS3, GS4, GS5, GS6, GS7, &
     !$ACC          FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3, &
     !$ACC          Y_Cur_Row, Y_Old_Row, MomentumScale ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Rtol, SourceTolerance, MaxUpdates ) &
@@ -1554,44 +1548,6 @@ CONTAINS
       SourceInv(5:7,iX)    = NodePartialSum(17:19,iX)
       MuonDestr(1:2,iX)    = NodePartialSum(9:10,iX)
 
-      H1  = U_FP(FamilyOffset + 1, iX) - NodePartialSum(36,iX)
-      H2  = U_FP(FamilyOffset + 2, iX) - NodePartialSum(37,iX)
-      H3  = NodePartialSum(38,iX)
-      H4  = dMatter(3,iX) - NodePartialSum(20,iX)
-      H5  = dMatter(4,iX) - NodePartialSum(21,iX)
-      H6  = dMatter(5,iX) - NodePartialSum(22,iX)
-      H7  = dMatter(6,iX) - NodePartialSum(23,iX)
-
-      HS1 = ABS( U_FP(FamilyOffset + 1, iX) ) + NodePartialSum(39,iX)
-      HS2 = ABS( U_FP(FamilyOffset + 2, iX) ) + NodePartialSum(40,iX)
-      HS3 = NodePartialSum(41,iX)
-      HS4 = ABS( dMatter(3,iX) ) + NodePartialSum(28,iX)
-      HS5 = ABS( dMatter(4,iX) ) + NodePartialSum(29,iX)
-      HS6 = ABS( dMatter(5,iX) ) + NodePartialSum(30,iX)
-      HS7 = ABS( dMatter(6,iX) ) + NodePartialSum(31,iX)
-
-      MoveE  = ConservedSrc(4,iX) + ( Beta1 * ConservedSrc(5,iX) + Beta2 * ConservedSrc(6,iX) + Beta3 * ConservedSrc(7,iX) )
-      MoveP1 = ConservedSrc(5,iX) + Beta1 * ConservedSrc(4,iX)
-      MoveP2 = ConservedSrc(6,iX) + Beta2 * ConservedSrc(4,iX)
-      MoveP3 = ConservedSrc(7,iX) + Beta3 * ConservedSrc(4,iX)
-
-      G1  = dMatter(1,iX) - dt * FamilySource(1,iX)
-      G2  = dMatter(2,iX) - dt * FamilySource(2,iX)
-      G4  = ( dMatter(3,iX) - dt * MoveE  ) - NodePartialSum(24,iX)
-      G5  = ( dMatter(4,iX) - dt * MoveP1 ) - NodePartialSum(25,iX)
-      G6  = ( dMatter(5,iX) - dt * MoveP2 ) - NodePartialSum(26,iX)
-      G7  = ( dMatter(6,iX) - dt * MoveP3 ) - NodePartialSum(27,iX)
-
-      GS1 = ABS( dMatter(1,iX) ) + dt * SourceInv(1,iX)
-      GS2 = ABS( dMatter(2,iX) ) + dt * SourceInv(2,iX)
-      GS3 = Zero + dt * SourceInv(3,iX)
-      GS4 = ( ABS( dMatter(3,iX) ) + NodePartialSum(32,iX) ) &
-            + dt * ( SourceInv(4,iX) &
-                     + ( ABS( Beta1 ) * SourceInv(5,iX) + ABS( Beta2 ) * SourceInv(6,iX) + ABS( Beta3 ) * SourceInv(7,iX) ) )
-      GS5 = ( ABS( dMatter(4,iX) ) + NodePartialSum(33,iX) ) + dt * ( SourceInv(5,iX) + ABS( Beta1 ) * SourceInv(4,iX) )
-      GS6 = ( ABS( dMatter(5,iX) ) + NodePartialSum(34,iX) ) + dt * ( SourceInv(6,iX) + ABS( Beta2 ) * SourceInv(4,iX) )
-      GS7 = ( ABS( dMatter(6,iX) ) + NodePartialSum(35,iX) ) + dt * ( SourceInv(7,iX) + ABS( Beta3 ) * SourceInv(4,iX) )
-
       IF ( .NOT. AcceptReady(iX) ) THEN
         Error = 0
         IF ( nE_G < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) Error = 1
@@ -1616,48 +1572,75 @@ CONTAINS
       RadiationTest(:,:,iX)  = 0
       ConservationTest(:,iX) = 0
       SourceTest(:,iX)       = 0
-      H_Res(:,iX)            = Zero
-      H_Scale(:,iX)          = Zero
-      G_Res(:,iX)            = Zero
-      G_Scale(:,iX)          = Zero
       nFamilies              = nSpecies / 2
-      Error                  = 0
+
+      ! Store conservation and source residuals/scales directly into the per-point
+      ! workspace arrays H_Res, H_Scale, G_Res, G_Scale (no live scalar temporaries
+      ! across acceptance checks, preventing compiler shared-global temporary synthesis).
+      H_Res(1,iX)   = U_FP(FamilyOffset + 1, iX) - NodePartialSum(36,iX)
+      H_Res(2,iX)   = U_FP(FamilyOffset + 2, iX) - NodePartialSum(37,iX)
+      H_Res(3,iX)   = NodePartialSum(38,iX)
+      H_Res(4,iX)   = dMatter(3,iX) - NodePartialSum(20,iX)
+      H_Res(5,iX)   = dMatter(4,iX) - NodePartialSum(21,iX)
+      H_Res(6,iX)   = dMatter(5,iX) - NodePartialSum(22,iX)
+      H_Res(7,iX)   = dMatter(6,iX) - NodePartialSum(23,iX)
+
+      H_Scale(1,iX) = ABS( U_FP(FamilyOffset + 1, iX) ) + NodePartialSum(39,iX)
+      H_Scale(2,iX) = ABS( U_FP(FamilyOffset + 2, iX) ) + NodePartialSum(40,iX)
+      H_Scale(3,iX) = NodePartialSum(41,iX)
+      H_Scale(4,iX) = ABS( dMatter(3,iX) ) + NodePartialSum(28,iX)
+      H_Scale(5,iX) = ABS( dMatter(4,iX) ) + NodePartialSum(29,iX)
+      H_Scale(6,iX) = ABS( dMatter(5,iX) ) + NodePartialSum(30,iX)
+      H_Scale(7,iX) = ABS( dMatter(6,iX) ) + NodePartialSum(31,iX)
+
+      MoveE  = ConservedSrc(4,iX) + ( Beta1 * ConservedSrc(5,iX) + Beta2 * ConservedSrc(6,iX) + Beta3 * ConservedSrc(7,iX) )
+      MoveP1 = ConservedSrc(5,iX) + Beta1 * ConservedSrc(4,iX)
+      MoveP2 = ConservedSrc(6,iX) + Beta2 * ConservedSrc(4,iX)
+      MoveP3 = ConservedSrc(7,iX) + Beta3 * ConservedSrc(4,iX)
+
+      G_Res(1,iX)   = dMatter(1,iX) - dt * FamilySource(1,iX)
+      G_Res(2,iX)   = dMatter(2,iX) - dt * FamilySource(2,iX)
+      G_Res(3,iX)   = Zero
+      G_Res(4,iX)   = ( dMatter(3,iX) - dt * MoveE  ) - NodePartialSum(24,iX)
+      G_Res(5,iX)   = ( dMatter(4,iX) - dt * MoveP1 ) - NodePartialSum(25,iX)
+      G_Res(6,iX)   = ( dMatter(5,iX) - dt * MoveP2 ) - NodePartialSum(26,iX)
+      G_Res(7,iX)   = ( dMatter(6,iX) - dt * MoveP3 ) - NodePartialSum(27,iX)
+
+      G_Scale(1,iX) = ABS( dMatter(1,iX) ) + dt * SourceInv(1,iX)
+      G_Scale(2,iX) = ABS( dMatter(2,iX) ) + dt * SourceInv(2,iX)
+      G_Scale(3,iX) = Zero + dt * SourceInv(3,iX)
+      G_Scale(4,iX) = ( ABS( dMatter(3,iX) ) + NodePartialSum(32,iX) ) &
+                    + dt * ( SourceInv(4,iX) &
+                             + ( ABS( Beta1 ) * SourceInv(5,iX) + ABS( Beta2 ) * SourceInv(6,iX) &
+                                 + ABS( Beta3 ) * SourceInv(7,iX) ) )
+      G_Scale(5,iX) = ( ABS( dMatter(4,iX) ) + NodePartialSum(33,iX) ) + dt * ( SourceInv(5,iX) + ABS( Beta1 ) * SourceInv(4,iX) )
+      G_Scale(6,iX) = ( ABS( dMatter(5,iX) ) + NodePartialSum(34,iX) ) + dt * ( SourceInv(6,iX) + ABS( Beta2 ) * SourceInv(4,iX) )
+      G_Scale(7,iX) = ( ABS( dMatter(6,iX) ) + NodePartialSum(35,iX) ) + dt * ( SourceInv(7,iX) + ABS( Beta3 ) * SourceInv(4,iX) )
+
+      Error = 0
       IF ( nE_G < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 &
            .OR. Rtol <= Zero .OR. SourceTolerance <= Zero &
            .OR. .NOT. ( ComputeVectorNorm3_Scalar( Beta1, Beta2, Beta3 ) < One ) &
            .OR. ( ActiveMatter(2,iX) .AND. nFamilies < 2 ) &
-           .OR. nAcceptBad > 0 &
-           .OR. ANY( SpeciesScale(1:nSpecies,iX) < Zero ) &
-           .OR. HS1 < Zero .OR. HS2 < Zero .OR. HS3 < Zero .OR. HS4 < Zero .OR. HS5 < Zero .OR. HS6 < Zero .OR. HS7 < Zero &
-           .OR. GS1 < Zero .OR. GS2 < Zero .OR. GS3 < Zero .OR. GS4 < Zero .OR. GS5 < Zero .OR. GS6 < Zero .OR. GS7 < Zero ) THEN
-        Error              = 1
+           .OR. nAcceptBad > 0 ) THEN
+        Error = 1
+      END IF
+      DO iS = 1, nSpecies
+        IF ( SpeciesScale(iS,iX) < Zero ) Error = 1
+      END DO
+      DO iField = 1, 7
+        IF ( H_Scale(iField,iX) < Zero .OR. G_Scale(iField,iX) < Zero ) Error = 1
+      END DO
+      IF ( Error /= 0 ) THEN
+        H_Res(:,iX)        = Zero
+        H_Scale(:,iX)      = Zero
+        G_Res(:,iX)        = Zero
+        G_Scale(:,iX)      = Zero
         RadResNorm(:,:,iX) = Zero
         SpeciesScale(:,iX) = Zero
       END IF
 
       IF ( Error == 0 ) THEN
-        H_Res(1,iX)   = H1
-        H_Res(2,iX)   = H2
-        H_Res(3,iX)   = H3
-        H_Res(4,iX)   = H4
-        H_Res(5,iX)   = H5
-        H_Res(6,iX)   = H6
-        H_Res(7,iX)   = H7
-        H_Scale(1,iX) = HS1
-        H_Scale(2,iX) = HS2
-        H_Scale(3,iX) = HS3
-        H_Scale(4,iX) = HS4
-        H_Scale(5,iX) = HS5
-        H_Scale(6,iX) = HS6
-        H_Scale(7,iX) = HS7
-        G_Res(1,iX)   = G1
-        G_Res(2,iX)   = G2
-        G_Res(3,iX)   = Zero
-        G_Res(4,iX)   = G4
-        G_Res(5,iX)   = G5
-        G_Res(6,iX)   = G6
-        G_Res(7,iX)   = G7
-
         DO iS = nSpecies + 1, 6
           RadResNorm(:,iS,iX) = Zero
           SpeciesScale(iS,iX) = Zero
@@ -1681,13 +1664,6 @@ CONTAINS
       END IF
 
       IF ( Error == 0 ) THEN
-        G_Scale(1,iX) = GS1
-        G_Scale(2,iX) = GS2
-        G_Scale(3,iX) = GS3
-        G_Scale(4,iX) = GS4
-        G_Scale(5,iX) = GS5
-        G_Scale(6,iX) = GS6
-        G_Scale(7,iX) = GS7
         DO iRow = 1, MIN( 2, nFamilies )
           IF ( iRow == 1 ) THEN
             Y_Cur_Row = Ye(iX)
@@ -1709,6 +1685,8 @@ CONTAINS
                                   Zero, SourceTest(iRow,iX), Error )
           IF ( Error /= 0 ) EXIT
         END DO
+      ELSE
+        G_Scale(:,iX) = Zero
       END IF
 
       IF ( Error == 0 ) THEN
