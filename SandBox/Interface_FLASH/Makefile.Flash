@@ -4,8 +4,8 @@ LIBDIR = ../../../object
 INCDIR = ../../../include
 
 # what the makefile should do -- this is the default thing to do
-.PHONY: default
-default: $(LIBNAME)
+.PHONY: default sync-mods print-build-config clean
+default: $(LIBDIR)/$(LIBNAME) sync-mods
 
 # Import site specific information.
 # At setup time, this file will exist in the local library directory.
@@ -22,7 +22,6 @@ THORNADO_DIR = ../../
 include $(THORNADO_DIR)/Build/Makefile_GPU
 include $(THORNADO_DIR)/Build/Makefile_Defines
 include $(THORNADO_DIR)/Build/Makefile_Path
-include $(THORNADO_DIR)/Build/Makefile_Thornado_Dependencies
 
 # Flash-X only links Thornado for TwoMoment neutrino transport (plus the
 # non-relativistic Euler positivity/slope limiters on fluid patches).
@@ -177,14 +176,22 @@ OBJS += \
 endif
 
 $(LIBNAME): $(OBJS)
+	rm -f $(LIBNAME)
 	$(MKLIB) $(LIBNAME) $(OBJS)
-	cp $(LIBNAME) $(LIBDIR)
-	cp *.mod $(INCDIR)
+
+$(LIBDIR)/$(LIBNAME): $(LIBNAME)
+	@mkdir -p $(LIBDIR) $(INCDIR)
+	@if [ ! -f "$(LIBDIR)/$(LIBNAME)" ] || ! cmp -s "$(LIBNAME)" "$(LIBDIR)/$(LIBNAME)"; then \
+	  cp "$(LIBNAME)" "$(LIBDIR)/$(LIBNAME)"; \
+	fi
+
+sync-mods: $(LIBDIR)/$(LIBNAME)
+	@python3 gen_fortran_deps.py --sync-mods "$(INCDIR)" --srccache .srccache --vpath "$(VPATH)" --inc "$(FFLAGS)" --objs "$(OBJS)"
 
 .SUFFIXES: .f90 .F90
-%.o %.mod : %.f90
+%.o : %.f90
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS)) $(FLAGS) $(DEFINES) $< -o $@
-%.o %.mod : %.F90
+%.o : %.F90
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $< -o $@
 
 # The FLASH bridge does not include Makefile_TwoMoment_ObjectFiles, which
@@ -236,122 +243,33 @@ TwoMoment_BalancedStepModule_OrderV.o: private FLAGS += -h ipa1
 TwoMoment_BalancedSolverModule_OrderV.o: private FLAGS += -h ipa1
 endif
 
-.PHONY: clean
 clean:
-	rm -f $(LIBNAME) $(LIBDIR)/$(LIBNAME) *.mod $(INCDIR)/*.mod *.o *.mod *.i *.s *.lst *.a
+	rm -rf $(LIBNAME) $(LIBDIR)/$(LIBNAME) *.mod $(INCDIR)/*.mod *.o *.i *.s *.lst *.a .deps.mk .git_stamp .modcache .srccache
 
+DEFINES_NO_GIT := $(filter-out $(MDEFS)$(PP)THORNADO_GIT_HASH=% $(MDEFS)$(PP)THORNADO_GIT_DATE=% $(MDEFS)$(PP)THORNADO_GIT_BRANCH=% $(MDEFS)$(PP)THORNADO_GIT_URL=%,$(DEFINES))
 
-ifeq ($(TWOMOMENT_ORDER),ORDER_1)
-TimeSteppingModule_Flash.o: \
-  KindModule.o \
-  ProgramHeaderModule.o \
-  ReferenceElementModule.o \
-  UtilitiesModule.o \
-  TimersModule.o \
-  FluidFieldsModule.o \
-  RadiationFieldsModule.o \
-  TwoMoment_DiscretizationModule_Streaming.o \
-  TwoMoment_DiscretizationModule_Collisions_Neutrinos.o \
-  TwoMoment_PositivityLimiterModule.o \
-  PhysicalConstantsModule.o \
-  GeometryFieldsModuleE.o \
-  GeometryFieldsModule.o  \
-  TimeSteppingModule_Flash.F90
+print-build-config:
+	@echo "FCOMP=$(FCOMP)"
+	@echo "FCOMP_BIN=$(firstword $(FCOMP))"
+	@echo "FFLAGS=$(FFLAGS)"
+	@echo "f90FLAGS=$(f90FLAGS)"
+	@echo "F90FLAGS=$(F90FLAGS)"
+	@echo "FLAGS=$(FLAGS)"
+	@echo "COLLISION_FP_FLAGS=$(COLLISION_FP_FLAGS)"
+	@echo "DEFINES_NO_GIT=$(DEFINES_NO_GIT)"
+	@echo "OBJS=$(OBJS)"
+	@echo "VPATH=$(VPATH)"
 
-ThornadoInitializationModule.o: \
-  KindModule.o \
-  UnitsModule.o \
-  ProgramHeaderModule.o \
-  DeviceModule.o \
-  TimersModule.o \
-  QuadratureModule.o \
-  ReferenceElementModuleX.o \
-  ReferenceElementModuleE.o \
-  ReferenceElementModule.o \
-  PolynomialBasisModuleX_Lagrange.o \
-  PolynomialBasisModule_Lagrange.o \
-  ReferenceElementModuleX_Lagrange.o \
-  ReferenceElementModuleE_Lagrange.o \
-  ReferenceElementModule_Lagrange.o \
-  SubcellReconstructionModule.o \
-  EquationOfStateModule_TABLE.o \
-  EquationOfStateModule_IDEAL.o \
-  OpacityModule_TABLE.o \
-  MeshModule.o \
-  GeometryFieldsModule.o \
-  GeometryFieldsModuleE.o \
-  GeometryComputationModuleE.o \
-  FluidFieldsModule.o \
-  RadiationFieldsModule.o \
-  TwoMoment_ClosureModule.o \
-  TwoMoment_PositivityLimiterModule.o \
-  TwoMoment_MeshRefinementModule.o \
-  ThornadoInitializationModule.F90
-else
-TimeSteppingModule_Flash.o: \
-  KindModule.o \
-  ProgramHeaderModule.o \
-  ReferenceElementModule.o \
-  UtilitiesModule.o \
-  TimersModule.o \
-  FluidFieldsModule.o \
-  RadiationFieldsModule.o \
-  TwoMoment_UtilitiesModule.o \
-  TwoMoment_TroubledCellIndicatorModule.o \
-  PolynomialBasisMappingModule.o \
-  TwoMoment_SlopeLimiterModule.o \
-  TwoMoment_PositivityLimiterModule.o \
-  Euler_BoundaryConditionsModule.o \
-  TwoMoment_DiscretizationModule_Streaming.o \
-  Euler_SlopeLimiterModule_NonRelativistic_TABLE.o \
-  Euler_PositivityLimiterModule_NonRelativistic_TABLE.o \
-  TwoMoment_NeutrinoMatterSolverModule.o \
-  TwoMoment_DiscretizationModule_Collisions_Neutrinos.o \
-  PhysicalConstantsModule.o \
-  GeometryFieldsModuleE.o \
-  GeometryFieldsModule.o  \
-  TimeSteppingModule_Flash.F90
-
-ThornadoInitializationModule.o: \
-  KindModule.o \
-  UnitsModule.o \
-  ProgramHeaderModule.o \
-  DeviceModule.o \
-  TimersModule.o \
-  QuadratureModule.o \
-  ReferenceElementModuleX.o \
-  ReferenceElementModuleE.o \
-  ReferenceElementModule.o \
-  PolynomialBasisModuleX_Lagrange.o \
-  PolynomialBasisModule_Lagrange.o \
-  ReferenceElementModuleX_Lagrange.o \
-  ReferenceElementModuleE_Lagrange.o \
-  ReferenceElementModule_Lagrange.o \
-  SubcellReconstructionModule.o \
-  EquationOfStateModule_TABLE.o \
-  EquationOfStateModule_IDEAL.o \
-  OpacityModule_TABLE.o \
-  MeshModule.o \
-  GeometryFieldsModule.o \
-  GeometryFieldsModuleE.o \
-  GeometryComputationModuleE.o \
-  FluidFieldsModule.o \
-  RadiationFieldsModule.o \
-  TwoMoment_ClosureModule.o \
-  TwoMoment_TimersModule.o \
-  Euler_UtilitiesModule_NonRelativistic.o \
-  TwoMoment_UtilitiesModule.o \
-  TwoMoment_TroubledCellIndicatorModule.o \
-  PolynomialBasisMappingModule.o \
-  TwoMoment_SlopeLimiterModule.o \
-  TwoMoment_PositivityLimiterModule.o \
-  Euler_BoundaryConditionsModule.o \
-  TwoMoment_DiscretizationModule_Streaming.o \
-  Euler_SlopeLimiterModule_NonRelativistic_TABLE.o \
-  Euler_PositivityLimiterModule_NonRelativistic_TABLE.o \
-  TwoMoment_MeshRefinementModule.o \
-  TwoMoment_NeutrinoMatterSolverModule.o \
-  ThornadoInitializationModule.F90
+ifeq ($(filter clean print-build-config,$(MAKECMDGOALS)),)
+_GIT_STAMP_STATUS := $(shell python3 gen_fortran_deps.py --git-stamp .git_stamp --git-info "$(THORNADO_GIT_HASH)|$(THORNADO_GIT_DATE)|$(THORNADO_GIT_BRANCH)|$(THORNADO_GIT_URL)")
+ifneq ($(_GIT_STAMP_STATUS),OK)
+$(error Failed to update .git_stamp: $(_GIT_STAMP_STATUS))
+endif
+_DEPS_STATUS := $(shell python3 gen_fortran_deps.py --output .deps.mk --modcache .modcache --srccache .srccache --vpath "$(VPATH)" --inc "$(FFLAGS)" --objs "$(OBJS)" --git-stamp-obj ProgramHeaderModule.o --git-stamp-file .git_stamp)
+ifneq ($(_DEPS_STATUS),OK)
+$(error Failed to generate Fortran dependencies: $(_DEPS_STATUS))
+endif
+include .deps.mk
 endif
 
 ifeq ($(PE_ENV),CRAY)
