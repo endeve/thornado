@@ -232,6 +232,10 @@ TwoMoment_BalancedSolverModule_OrderV.o: %.o: %.F90
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $(COLLISION_FP_FLAGS) $< -o $@
 
 ifeq ($(PE_ENV),CRAY)
+# Prevent CCE -h modinline from embedding InitializeProgramHeader (and its
+# THORNADO_GIT_* string literals) into programheadermodule.mod, which would
+# otherwise cascade rebuilds across Thornado on every git commit or dirty edit.
+ProgramHeaderModule.o: private FLAGS += -h nomodinline
 EquationOfStateModule_TABLE.o: private FLAGS += -h ipa1
 TwoMoment_UtilitiesModule.o: private FLAGS += -h ipa1
 TwoMoment_PositivityLimiterModule.o: private FLAGS += -h ipa1

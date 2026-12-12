@@ -969,13 +969,14 @@ CONTAINS
             BreakNode(nBreakpoints,iFamily,iX)  = 0
             BreakAtCap(nBreakpoints,iFamily,iX) = .FALSE.
           END IF
+          NodeError(iES,iX) = Error
           IF ( Error /= 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-            !$OMP ATOMIC WRITE
+            !$OMP ATOMIC UPDATE
 #elif defined(THORNADO_OACC)
-            !$ACC ATOMIC WRITE
+            !$ACC ATOMIC UPDATE
 #endif
-            StepFamilyError(iFamily,iX) = Error
+            StepFamilyError(iFamily,iX) = StepFamilyError(iFamily,iX) + 1
           END IF
         END DO
       END IF
@@ -1158,17 +1159,26 @@ CONTAINS
         ! --- Kernel 2b-4b: Per-point family error check & flavor/non-flavor dispatch ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iFamily, Error ) FIRSTPRIVATE( iX_Start, iX_End ) &
+        !$OMP PRIVATE( iFamily, iLocal, iES, Error ) FIRSTPRIVATE( iX_Start, iX_End ) &
         !$OMP REDUCTION( +: nNeedFlavor, nNeedGroupFinish )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iFamily, Error ) FIRSTPRIVATE( iX_Start, iX_End ) &
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iFamily, iLocal, iES, Error ) FIRSTPRIVATE( iX_Start, iX_End ) &
         !$ACC REDUCTION( +: nNeedFlavor, nNeedGroupFinish )
 #endif
         DO iX = iX_Start, iX_End
           IF ( StepGroupActive(iX) /= 1 ) CYCLE
           Error = 0
           DO iFamily = 1, nTotalFamilies
-            IF ( StepFamilyError(iFamily,iX) /= 0 .AND. Error == 0 ) Error = StepFamilyError(iFamily,iX)
+            IF ( StepFamilyError(iFamily,iX) /= 0 .AND. Error == 0 ) THEN
+              DO iLocal = 1, StepGroupFamCount(iFamily,iX)
+                iES = FamilyNode(iLocal,iFamily,iX)
+                IF ( NodeError(iES,iX) /= 0 ) THEN
+                  Error = NodeError(iES,iX)
+                  EXIT
+                END IF
+              END DO
+              IF ( Error == 0 ) Error = StepFamilyError(iFamily,iX)
+            END IF
           END DO
           IF ( Error /= 0 ) THEN
             WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
@@ -3495,24 +3505,20 @@ CONTAINS
                  .OR. U_FP(iFP0 + 2, iX) /= U_Base(iFP0 + 2, iX) &
                  .OR. U_FP(iFP0 + 3, iX) /= U_Base(iFP0 + 3, iX) &
                  .OR. U_FP(iFP0 + 4, iX) /= U_Base(iFP0 + 4, iX) ) THEN
-              IF ( StepRadChanged(iX) == 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-                !$OMP ATOMIC WRITE
+              !$OMP ATOMIC UPDATE
 #elif defined(THORNADO_OACC)
-                !$ACC ATOMIC WRITE
+              !$ACC ATOMIC UPDATE
 #endif
-                StepRadChanged(iX) = 1
-              END IF
+              StepRadChanged(iX) = StepRadChanged(iX) + 1
             ELSE IF ( dU_Try(iFP0 + 1, iX) /= Zero .OR. dU_Try(iFP0 + 2, iX) /= Zero &
                       .OR. dU_Try(iFP0 + 3, iX) /= Zero .OR. dU_Try(iFP0 + 4, iX) /= Zero ) THEN
-              IF ( StepRadNonZero(iX) == 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-                !$OMP ATOMIC WRITE
+              !$OMP ATOMIC UPDATE
 #elif defined(THORNADO_OACC)
-                !$ACC ATOMIC WRITE
+              !$ACC ATOMIC UPDATE
 #endif
-                StepRadNonZero(iX) = 1
-              END IF
+              StepRadNonZero(iX) = StepRadNonZero(iX) + 1
             END IF
             CALL RecoverPrimitiveNode &
               ( iX, iES, DnuMax, V(1,iX), V(2,iX), V(3,iX), StepBetaNorm(iX), &

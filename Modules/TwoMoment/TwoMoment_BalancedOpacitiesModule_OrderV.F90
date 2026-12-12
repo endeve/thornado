@@ -907,14 +907,19 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
         !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iS ) FIRSTPRIVATE( iX_Start, iX_End, nS )
+        !$OMP PRIVATE( iS, iE, iES_Start ) FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS ) FIRSTPRIVATE( iX_Start, iX_End, nS )
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS, iE, iES_Start ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G )
 #endif
         DO iX = iX_Start, iX_End
           IF ( NeedEquilibriumFlag(iX) == 1 ) THEN
             DO iS = 1, nS
               SpeciesEquilibriumError(iS,iX) = 1
+              DO iE = 1, nElems
+                iES_Start = ( iS - 1 ) * nE_G + ( iE - 1 ) * nNodes + 1
+                NodeError(iES_Start,iX) = 0
+              END DO
             END DO
           END IF
         END DO
@@ -923,13 +928,13 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
         !$OMP PRIVATE( iPointSpec, iX, iS, iE, iFamily, ElecTargetActive, MuonTargetActive, &
-        !$OMP          TargetMu_e, TargetMu_mu, MuNu, Chirality, iFirst, iNodeE, iES, &
+        !$OMP          TargetMu_e, TargetMu_mu, MuNu, Chirality, iFirst, iES_Start, iNodeE, iES, &
         !$OMP          Arg, Occupied, OneMinusF0, ErrLoc ) &
         !$OMP FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, f0_Max )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
         !$ACC PRIVATE( iPointSpec, iX, iS, iE, iFamily, ElecTargetActive, MuonTargetActive, &
-        !$ACC          TargetMu_e, TargetMu_mu, MuNu, Chirality, iFirst, iNodeE, iES, &
+        !$ACC          TargetMu_e, TargetMu_mu, MuNu, Chirality, iFirst, iES_Start, iNodeE, iES, &
         !$ACC          Arg, Occupied, OneMinusF0, ErrLoc ) &
         !$ACC FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, f0_Max )
 #endif
@@ -982,17 +987,19 @@ CONTAINS
             END IF
           END DO
 
+          iES_Start = iFirst + ( iE - 1 ) * nNodes
           CALL ComputeEquilibriumElementMean &
             ( nNodes, EnergyDG_Op(:,iE), QuadWeights_Op, f0_Max, &
               Dnu_0_2D(:,iE,iS,iX), OneMinusDnu_0_2D(:,iE,iS,iX), &
               ElementMeans_2D(iE,iS,iX), OneMinusMean_2D(iE,iS,iX), ErrLoc )
+          NodeError(iES_Start,iX) = ErrLoc
           IF ( ErrLoc /= 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-            !$OMP ATOMIC WRITE
+            !$OMP ATOMIC UPDATE
 #elif defined(THORNADO_OACC)
-            !$ACC ATOMIC WRITE
+            !$ACC ATOMIC UPDATE
 #endif
-            SpeciesEquilibriumError(iS,iX) = ErrLoc
+            SpeciesEquilibriumError(iS,iX) = SpeciesEquilibriumError(iS,iX) + 1
           END IF
         END DO
 
@@ -1038,12 +1045,13 @@ CONTAINS
               Dnu_0_2D(:,iE,iS,iX), OneMinusDnu_0_2D(:,iE,iS,iX), &
               Dnu_0_Node(iES_Start:iES_End,iX), OneMinusDnu_0(iES_Start:iES_End,iX), ErrLoc )
           IF ( ErrLoc /= 0 ) THEN
+            NodeError(iES_Start,iX) = ErrLoc
 #if defined(THORNADO_OMP_OL)
-            !$OMP ATOMIC WRITE
+            !$OMP ATOMIC UPDATE
 #elif defined(THORNADO_OACC)
-            !$ACC ATOMIC WRITE
+            !$ACC ATOMIC UPDATE
 #endif
-            SpeciesEquilibriumError(iS,iX) = ErrLoc
+            SpeciesEquilibriumError(iS,iX) = SpeciesEquilibriumError(iS,iX) + 1
             CYCLE
           END IF
 
@@ -1080,30 +1088,42 @@ CONTAINS
     INTEGER, INTENT(in)  :: iX_Start, iX_End, nS
     INTEGER, INTENT(out) :: nNeedEval
 
-    INTEGER :: iX, iS, ErrLoc, nRangePoints
+    INTEGER :: iX, iS, iE, iES_Start, ErrLoc, nRangePoints, nElems, nNodes, nE_G
 #if defined(THORNADO_OMP_OL)
     INTEGER :: nChunkPt, nTeamsPt
 #endif
 
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
+    nElems       = nE_Op
+    nNodes       = nDOFE_Op
+    nE_G         = nE_G_Op
     nNeedEval    = 0
 #if defined(THORNADO_OMP_OL)
     nChunkPt = ComputeDistChunkSize( nRangePoints )
     nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( iS, ErrLoc ) FIRSTPRIVATE( iX_Start, iX_End, nS ) &
+    !$OMP PRIVATE( iS, iE, iES_Start, ErrLoc ) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G ) &
     !$OMP REDUCTION( +: nNeedEval )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS, ErrLoc ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS ) REDUCTION( +: nNeedEval )
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS, iE, iES_Start, ErrLoc ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G ) &
+    !$ACC REDUCTION( +: nNeedEval )
 #endif
     DO iX = iX_Start, iX_End
       IF ( NeedEquilibriumFlag(iX) == 1 ) THEN
         ErrLoc = 0
         DO iS = 1, nS
-          IF ( SpeciesEquilibriumError(iS,iX) /= 0 .AND. ErrLoc == 0 ) THEN
-            ErrLoc = SpeciesEquilibriumError(iS,iX)
+          IF ( SpeciesEquilibriumError(iS,iX) /= 0 ) THEN
+            DO iE = 1, nElems
+              iES_Start = ( iS - 1 ) * nE_G + ( iE - 1 ) * nNodes + 1
+              IF ( NodeError(iES_Start,iX) /= 0 ) THEN
+                IF ( ErrLoc == 0 ) ErrLoc = NodeError(iES_Start,iX)
+                NodeError(iES_Start,iX) = 0
+              END IF
+            END DO
+            IF ( ErrLoc == 0 ) ErrLoc = 1
           END IF
         END DO
         IF ( ErrLoc /= 0 ) THEN
@@ -1660,13 +1680,14 @@ CONTAINS
             LogDnu_0_Ratio(iES,iX) = Zero
           END IF
         END IF
+        NodeError(iES,iX) = StageErr
         IF ( StageErr /= 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-          !$OMP ATOMIC WRITE
+          !$OMP ATOMIC UPDATE
 #elif defined(THORNADO_OACC)
-          !$ACC ATOMIC WRITE
+          !$ACC ATOMIC UPDATE
 #endif
-          NodeErrorCount(iX) = StageErr
+          NodeErrorCount(iX) = NodeErrorCount(iX) + 1
         END IF
       END DO
     END DO
@@ -2735,7 +2756,7 @@ CONTAINS
     DO iX = iX_Start, iX_End
       DO iS = 1, nS
         DO iE1 = 1, nE_G
-          IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 .OR. NodeErrorCount(iX) /= 0 ) CYCLE
+          IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
           iES              = ( iS - 1 ) * nE_G + iE1
           iDiagnosticPoint = MERGE( iX, 1, HasDiagnostics )
           StageErr         = 0
@@ -2814,29 +2835,30 @@ CONTAINS
           END IF
 
           IF ( StageErr /= 0 ) THEN
+            NodeError(iES,iX) = StageErr
 #if defined(THORNADO_OMP_OL)
-            !$OMP ATOMIC WRITE
+            !$OMP ATOMIC UPDATE
 #elif defined(THORNADO_OACC)
-            !$ACC ATOMIC WRITE
+            !$ACC ATOMIC UPDATE
 #endif
-            NodeErrorCount(iX) = StageErr
+            NodeErrorCount(iX) = NodeErrorCount(iX) + 1
           END IF
         END DO
       END DO
     END DO
 
     ! =========================================================================
-    ! Kernel 10: Per-point error reduction (only scans pair errors when needed)
+    ! Kernel 10: Per-point error reduction (only scans pair/node errors when needed)
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( ErrReduce, iE1, iE3 ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS )
+    !$OMP PRIVATE( ErrReduce, iE1, iE3, iES ) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, nES )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( ErrReduce, iE1, iE3 ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS )
+    !$ACC PRIVATE( ErrReduce, iE1, iE3, iES ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, nES )
 #endif
     DO iX = iX_Start, iX_End
       IF ( NeedEval(iX) /= 1 ) CYCLE
@@ -2855,7 +2877,14 @@ CONTAINS
       END IF
 
       IF ( NodeErrorCount(iX) /= 0 ) THEN
-        IF ( StageError(iX) == 0 ) StageError(iX) = NodeErrorCount(iX)
+        ErrReduce = 0
+        DO iES = 1, nES
+          IF ( NodeError(iES,iX) /= 0 ) THEN
+            ErrReduce         = MAX( ErrReduce, NodeError(iES,iX) )
+            NodeError(iES,iX) = 0
+          END IF
+        END DO
+        IF ( StageError(iX) == 0 ) StageError(iX) = MAX( 1, ErrReduce )
         NodeErrorCount(iX) = 0
       END IF
 
