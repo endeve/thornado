@@ -7,7 +7,11 @@ MODULE NeutrinoOpacitiesComputationModule
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: ERROR_UNIT, INT64
   USE mpi, ONLY: MPI_COMM_WORLD, MPI_ABORT
 
-  USE DiscreteEquilibriumModule, ONLY: LimitEquilibriumValues
+  USE DiscreteEquilibriumModule, ONLY: &
+    LimitEquilibriumValues, &
+    ComputeEquilibriumElementMean, &
+    LimitEquilibriumElement
+  USE ArrayUtilitiesModule, ONLY: IsFiniteDP
   USE KindModule, ONLY: &
     DP, Zero, One, SqrtTiny, Pi, TwoPi, FourPi
   USE PhysicalConstantsModule, ONLY: &
@@ -579,6 +583,12 @@ CONTAINS
       Error_Option )
 
     ! --- Equilibrium Neutrino Distributions (Multiple D,T,Y) ---
+    ! Applies the shared value-only energy-DG equilibrium limiter directly on
+    ! the active execution space (GPU under THORNADO_OMP_OL / THORNADO_OACC,
+    ! CPU otherwise). When f0 is already mapped on the accelerator (e.g. inside
+    ! TwoMoment_NeutrinoMatterSolverModule nested-AA), TARGET ENTER/EXIT DATA
+    ! preserves device residency with zero host<->device transfers; host-only
+    ! callers copy f0 in and out transparently.
 
     INTEGER,  INTENT(in)  :: iE_B, iE_E
     INTEGER,  INTENT(in)  :: iS_B, iS_E
@@ -588,14 +598,15 @@ CONTAINS
     REAL(DP), INTENT(in),  OPTIONAL :: f0_Max_Option
 
     INTEGER, INTENT(out), OPTIONAL :: Error_Option
-    INTEGER :: LimiterError, AbortError
+    INTEGER :: LimiterError, AbortError, ErrLoc
 
-    REAL(DP), POINTER :: E_Q(:,:), f0_Q(:,:,:,:)
-
-    REAL(DP), ALLOCATABLE :: f0_K(:,:,:)
-
-    REAL(DP) :: EnergyScale, EnergyWeight, N_K, V_K, f0_Min, f0_Max, f0_P, Min_K, Max_K, Theta
-    INTEGER  :: iE, iS, iX, iNodeE, iP_E, nE, nS, nX
+    REAL(DP), ALLOCATABLE :: E_2D(:,:), f0_In(:,:,:,:), OneMinus_In(:,:,:,:)
+    REAL(DP), ALLOCATABLE :: f0_K(:,:,:), OneMinus_K(:,:,:)
+    REAL(DP) :: f0_Max, LowerBound, UpperOneMinusDnu
+    REAL(DP) :: OneMinus_Loc(nDOFE)
+    INTEGER  :: iE, iS, iX, iNodeE, iE_Start, iE_End, iS_Idx, iX_Idx
+    INTEGER  :: nE_Loc, nS, nX, nFaces, iFailX, iFailS
+    LOGICAL  :: GridValid
 
     LimiterError = 0
     IF( PRESENT(Error_Option) ) Error_Option = 0
@@ -606,46 +617,203 @@ CONTAINS
       f0_Max = One - EPSILON( One )
     ENDIF
 
-    nE = ( iE_E - iE_B + 1 ) / nDOFE
-    nS = ( iS_E - iS_B + 1 )
-    nX = ( iX_E - iX_B + 1 )
+    nE_Loc = ( iE_E - iE_B + 1 ) / nDOFE
+    nS     = ( iS_E - iS_B + 1 )
+    nX     = ( iX_E - iX_B + 1 )
+    nFaces = SIZE( InterpMat_E, 1 )
+    iFailX = 1
+    iFailS = 1
 
-      E_Q(1:nDOFE,1:nE)=>E(:)
-      f0_Q(1:nDOFE,1:nE,1:nS,1:nX)=>f0(:,:,:)
-      ALLOCATE(f0_K(nE,nS,nX))
-      DO iX=1,nX
-      DO iS=1,nS
-        CALL LimitEquilibriumValues(E_Q,WeightsE,InterpMat_E, &
-          f0_Q(:,:,iS,iX),f0_Max,f0_K(:,iS,iX),LimiterError)
-        IF( LimiterError/=0 )THEN
-          CALL CheckLimiterStatus
-          RETURN
+    GridValid = ( nDOFE >= 1 .AND. nE_Loc >= 1 .AND. nS >= 1 .AND. nX >= 1 &
+                  .AND. nFaces >= nDOFE .AND. IsFiniteDP( f0_Max ) &
+                  .AND. f0_Max > Zero .AND. f0_Max <= One - EPSILON( One ) &
+                  .AND. ALL( IsFiniteDP( WeightsE ) ) .AND. ALL( WeightsE > Zero ) &
+                  .AND. ALL( IsFiniteDP( InterpMat_E ) ) )
+
+    IF ( .NOT. GridValid ) THEN
+      LimiterError = 1
+      IF ( PRESENT(Error_Option) ) THEN
+        Error_Option = LimiterError
+      ELSE
+        WRITE(ERROR_UNIT,'(A,I6)') 'Equilibrium limiter failure, code: ', LimiterError
+        CALL MPI_ABORT( MPI_COMM_WORLD, LimiterError, AbortError )
+      END IF
+      RETURN
+    END IF
+
+    ALLOCATE( E_2D(nDOFE,nE_Loc), f0_In(nDOFE,nE_Loc,nS,nX), OneMinus_In(nDOFE,nE_Loc,nS,nX), &
+              f0_K(nE_Loc,nS,nX), OneMinus_K(nE_Loc,nS,nX) )
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA &
+    !$OMP MAP( to: E, f0 ) &
+    !$OMP MAP( alloc: E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA &
+    !$ACC COPYIN( E, f0 ) &
+    !$ACC CREATE( E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+#endif
+
+    ! Unpack 1D energy coordinates into contiguous (nDOFE, nE_Loc) elements
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+    !$OMP FIRSTPRIVATE( iE_B, nE_Loc ) &
+    !$OMP REDUCTION( MAX: LimiterError )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
+    !$ACC FIRSTPRIVATE( iE_B, nE_Loc ) &
+    !$ACC PRESENT( E, E_2D ) &
+    !$ACC REDUCTION( MAX: LimiterError )
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO COLLAPSE(2) REDUCTION( MAX: LimiterError )
+#endif
+    DO iE = 1, nE_Loc
+      DO iNodeE = 1, nDOFE
+        E_2D(iNodeE,iE) = E(iE_B + ( iE - 1 ) * nDOFE + iNodeE - 1)
+        IF ( .NOT. IsFiniteDP( E_2D(iNodeE,iE) ) .OR. E_2D(iNodeE,iE) <= Zero ) THEN
+          LimiterError = MAX( LimiterError, 1 )
         END IF
       END DO
-      END DO
-      CALL CheckLimiterStatus
-      RETURN
+    END DO
 
-  CONTAINS
-
-    SUBROUTINE CheckLimiterStatus
-
-      ! A mean outside its bounds cannot be repaired by mean-preserving
-      ! contraction. Return it to an evaluator that requested status.
-
-      IF( PRESENT(Error_Option) )THEN
-        Error_Option = LimiterError
-      ELSE IF( LimiterError /= 0 )THEN
-        WRITE(ERROR_UNIT,'(A,I6)') 'Equilibrium limiter failure, code: ',LimiterError
-        WRITE(ERROR_UNIT,*)'source spatial row,species: ',iX+iX_B-1,iS+iS_B-1
-        WRITE(ERROR_UNIT,*)'equilibrium cap: ',f0_Max
-        DO iE=1,nE
-          WRITE(ERROR_UNIT,'(A,I5,*(ES25.16E3,1X))')'cell,mean,nodal values: ',iE,f0_K(iE,iS,iX),f0_Q(:,iE,iS,iX)
+    ! Pass 1: Element-wise E**2-weighted means and DnuMax cap over (iX, iS, iE)
+    IF ( LimiterError == 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
+      !$OMP PRIVATE( iNodeE, iE_Start, iS_Idx, iX_Idx, ErrLoc ) &
+      !$OMP FIRSTPRIVATE( iE_B, iS_B, iX_B, nE_Loc, nS, nX, f0_Max ) &
+      !$OMP REDUCTION( MAX: LimiterError )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+      !$ACC PRIVATE( iNodeE, iE_Start, iS_Idx, iX_Idx, ErrLoc ) &
+      !$ACC FIRSTPRIVATE( iE_B, iS_B, iX_B, nE_Loc, nS, nX, f0_Max ) &
+      !$ACC PRESENT( E_2D, WeightsE, f0, f0_In, OneMinus_In, f0_K, OneMinus_K ) &
+      !$ACC REDUCTION( MAX: LimiterError )
+#elif defined(THORNADO_OMP)
+      !$OMP PARALLEL DO COLLAPSE(3) PRIVATE( iNodeE, iE_Start, iS_Idx, iX_Idx, ErrLoc ) &
+      !$OMP REDUCTION( MAX: LimiterError )
+#endif
+      DO iX = 1, nX
+        DO iS = 1, nS
+          DO iE = 1, nE_Loc
+            iE_Start = iE_B + ( iE - 1 ) * nDOFE
+            iS_Idx   = iS_B + iS - 1
+            iX_Idx   = iX_B + iX - 1
+            DO iNodeE = 1, nDOFE
+              f0_In(iNodeE,iE,iS,iX)       = f0(iE_Start + iNodeE - 1, iS_Idx, iX_Idx)
+              OneMinus_In(iNodeE,iE,iS,iX) = One - f0_In(iNodeE,iE,iS,iX)
+            END DO
+            CALL ComputeEquilibriumElementMean &
+              ( nDOFE, E_2D(:,iE), WeightsE, f0_Max, &
+                f0_In(:,iE,iS,iX), OneMinus_In(:,iE,iS,iX), &
+                f0_K(iE,iS,iX), OneMinus_K(iE,iS,iX), ErrLoc )
+            IF ( ErrLoc /= 0 ) LimiterError = MAX( LimiterError, ErrLoc )
+          END DO
         END DO
-        CALL MPI_ABORT(MPI_COMM_WORLD,LimiterError,AbortError)
-      END IF
+      END DO
+    END IF
 
-    END SUBROUTINE CheckLimiterStatus
+    ! Pass 2: Neighbor-bounded face limiting directly back into f0
+    IF ( LimiterError == 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
+      !$OMP PRIVATE( iE_Start, iE_End, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, OneMinus_Loc, ErrLoc ) &
+      !$OMP FIRSTPRIVATE( iE_B, iS_B, iX_B, nE_Loc, nS, nX, nFaces, f0_Max ) &
+      !$OMP REDUCTION( MAX: LimiterError )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+      !$ACC PRIVATE( iE_Start, iE_End, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, OneMinus_Loc, ErrLoc ) &
+      !$ACC FIRSTPRIVATE( iE_B, iS_B, iX_B, nE_Loc, nS, nX, nFaces, f0_Max ) &
+      !$ACC PRESENT( InterpMat_E, f0, f0_In, OneMinus_In, f0_K, OneMinus_K ) &
+      !$ACC REDUCTION( MAX: LimiterError )
+#elif defined(THORNADO_OMP)
+      !$OMP PARALLEL DO COLLAPSE(3) &
+      !$OMP PRIVATE( iE_Start, iE_End, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, OneMinus_Loc, ErrLoc ) &
+      !$OMP REDUCTION( MAX: LimiterError )
+#endif
+      DO iX = 1, nX
+        DO iS = 1, nS
+          DO iE = 1, nE_Loc
+            LowerBound = Zero
+            IF ( iE < nE_Loc ) THEN
+              LowerBound       = f0_K(iE+1,iS,iX)
+              UpperOneMinusDnu = OneMinus_K(iE+1,iS,iX)
+            ELSE IF ( nE_Loc > 1 ) THEN
+              IF ( f0_K(nE_Loc-1,iS,iX) > Zero ) &
+                LowerBound = f0_K(nE_Loc,iS,iX) * ( f0_K(nE_Loc,iS,iX) / f0_K(nE_Loc-1,iS,iX) )
+              UpperOneMinusDnu = One - LowerBound
+            ELSE
+              UpperOneMinusDnu = One
+            END IF
+            iE_Start = iE_B + ( iE - 1 ) * nDOFE
+            iE_End   = iE_Start + nDOFE - 1
+            iS_Idx   = iS_B + iS - 1
+            iX_Idx   = iX_B + iX - 1
+            CALL LimitEquilibriumElement &
+              ( nDOFE, nFaces, InterpMat_E, f0_Max, &
+                f0_K(iE,iS,iX), LowerBound, OneMinus_K(iE,iS,iX), UpperOneMinusDnu, &
+                f0_In(:,iE,iS,iX), OneMinus_In(:,iE,iS,iX), &
+                f0(iE_Start:iE_End,iS_Idx,iX_Idx), OneMinus_Loc, ErrLoc )
+            IF ( ErrLoc /= 0 ) LimiterError = MAX( LimiterError, ErrLoc )
+          END DO
+        END DO
+      END DO
+    END IF
+
+    IF ( LimiterError /= 0 .AND. .NOT. PRESENT( Error_Option ) ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE FROM( f0_K, f0_In )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE HOST( f0_K, f0_In )
+#endif
+      ! Identify first failing (iX, iS) on host for diagnostic reporting
+      iFailX = 1
+      iFailS = 1
+      outer_diag: DO iX = 1, nX
+        DO iS = 1, nS
+          DO iE = 1, nE_Loc
+            IF ( .NOT. IsFiniteDP( f0_K(iE,iS,iX) ) .OR. f0_K(iE,iS,iX) < Zero &
+                 .OR. f0_K(iE,iS,iX) > f0_Max ) THEN
+              iFailX = iX
+              iFailS = iS
+              EXIT outer_diag
+            END IF
+            IF ( iE < nE_Loc ) THEN
+              IF ( f0_K(iE,iS,iX) < f0_K(iE+1,iS,iX) ) THEN
+                iFailX = iX
+                iFailS = iS
+                EXIT outer_diag
+              END IF
+            END IF
+          END DO
+        END DO
+      END DO outer_diag
+    END IF
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA &
+    !$OMP MAP( from: f0 ) &
+    !$OMP MAP( release: E, E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA &
+    !$ACC COPYOUT( f0 ) &
+    !$ACC DELETE( E, E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+#endif
+
+    IF ( PRESENT(Error_Option) ) THEN
+      Error_Option = LimiterError
+    ELSE IF ( LimiterError /= 0 ) THEN
+      WRITE(ERROR_UNIT,'(A,I6)') 'Equilibrium limiter failure, code: ', LimiterError
+      WRITE(ERROR_UNIT,*) 'source spatial row,species: ', iFailX + iX_B - 1, iFailS + iS_B - 1
+      WRITE(ERROR_UNIT,*) 'equilibrium cap: ', f0_Max
+      DO iE = 1, nE_Loc
+        WRITE(ERROR_UNIT,'(A,I5,*(ES25.16E3,1X))') &
+          'cell,mean,nodal values: ', iE, f0_K(iE,iFailS,iFailX), f0_In(:,iE,iFailS,iFailX)
+      END DO
+      CALL MPI_ABORT( MPI_COMM_WORLD, LimiterError, AbortError )
+    END IF
+
+    DEALLOCATE( E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
 
   END SUBROUTINE LimitEquilibriumDistributions_DG
 

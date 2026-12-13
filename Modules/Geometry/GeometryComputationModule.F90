@@ -217,136 +217,86 @@ CONTAINS
     TYPE(MeshType), INTENT(in) :: &
       MeshX(3)
 
-    INTEGER  :: iX1, iX2, iX3, iNodeX
+    INTEGER  :: iX1, iX2, iX3, iNodeX, jNodeX
     INTEGER  :: iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1
-    INTEGER  :: nP_X, nX(3)
     REAL(DP) :: x1L_q, x2L_q, x1G_q, x2G_q
-    REAL(DP), ALLOCATABLE :: h_1_L  (:,:,:,:)
-    REAL(DP), ALLOCATABLE :: h_2_L  (:,:,:,:)
-    REAL(DP), ALLOCATABLE :: h_3_L  (:,:,:,:)
-    REAL(DP), ALLOCATABLE :: Alpha_L(:,:,:,:)
-    REAL(DP), ALLOCATABLE :: Psi_L  (:,:,:,:)
+    REAL(DP) :: WeightL2G, Alpha_j, Psi_j, PsiSq_j
+    REAL(DP) :: h1_G, h2_G, h3_G, Alpha_G, Psi_G
 
     iX1_B1 = iX_B1(1); iX1_E1 = iX_E1(1)
     iX2_B1 = iX_B1(2); iX2_E1 = iX_E1(2)
     iX3_B1 = iX_B1(3); iX3_E1 = iX_E1(3)
-
-    ALLOCATE( h_1_L  (nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-    ALLOCATE( h_2_L  (nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-    ALLOCATE( h_3_L  (nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-    ALLOCATE( Alpha_L(nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-    ALLOCATE( Psi_L  (nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-
-    nX   = iX_E1 - iX_B1 + 1
-    nP_X = PRODUCT( nX )
 
     ASSOCIATE ( CenterX1 => MeshX(1) % Center, &
                 CenterX2 => MeshX(2) % Center, &
                 WidthX1  => MeshX(1) % Width, &
                 WidthX2  => MeshX(2) % Width )
 
+    ! Fused Lobatto evaluation + LX_L2G Lobatto-to-Gaussian contraction +
+    ! spatial metric fill in a single kernel. Eliminates 5 temporary GPU
+    ! buffers and 5 tiny (nDOFX x nDOFX) BLAS GEMM + stream_sync calls per
+    ! geometry evaluation for any 1D/2D/3D nDOFX.
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to:    CenterX1, CenterX2, WidthX1, WidthX2 ) &
-    !$OMP MAP( alloc: h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
+    !$OMP MAP( to: CenterX1, CenterX2, WidthX1, WidthX2 )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
-    !$ACC COPYIN(     CenterX1, CenterX2, WidthX1, WidthX2 ) &
-    !$ACC CREATE(     h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
+    !$ACC COPYIN( CenterX1, CenterX2, WidthX1, WidthX2 )
 #endif
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP PRIVATE( x1L_q, x2L_q, x1G_q, x2G_q ) &
+    !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
+    !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
     !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, Mass )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRIVATE( x1L_q, x2L_q, x1G_q, x2G_q ) &
+    !$ACC PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
+    !$ACC          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
     !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, Mass ) &
-    !$ACC PRESENT( CenterX1, CenterX2, WidthX1, WidthX2, h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
+    !$ACC PRESENT( CenterX1, CenterX2, WidthX1, WidthX2, NodesLX_q, LX_L2G, G )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(4) &
-    !$OMP PRIVATE( x1L_q, x2L_q, x1G_q, x2G_q )
+    !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
+    !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G )
 #endif
     DO iX3    = iX3_B1, iX3_E1
     DO iX2    = iX2_B1, iX2_E1
     DO iX1    = iX1_B1, iX1_E1
     DO iNodeX = 1     , nDOFX
 
-      ! --- Compute Geometry Fields in Lobatto Points ---
+      h1_G    = Zero
+      h2_G    = Zero
+      h3_G    = Zero
+      Alpha_G = Zero
+      Psi_G   = Zero
 
-      ! --- Local Coordinates (Lobatto Points) ---
+      DO jNodeX = 1, nDOFX
 
-      x1L_q = NodesLX_q(1,iNodeX)
-      x2L_q = NodesLX_q(2,iNodeX)
+        x1L_q = NodesLX_q(1,jNodeX)
+        x2L_q = NodesLX_q(2,jNodeX)
 
-      ! --- Global Coordinates ---
+        x1G_q = CenterX1(iX1) + WidthX1(iX1) * x1L_q
+        x2G_q = CenterX2(iX2) + WidthX2(iX2) * x2L_q
 
-      x1G_q = CenterX1(iX1) + WidthX1(iX1) * x1L_q
-      x2G_q = CenterX2(iX2) + WidthX2(iX2) * x2L_q
+        Alpha_j   = LapseFunction  ( x1G_q, Mass )
+        Psi_j     = ConformalFactor( x1G_q, Mass )
+        PsiSq_j   = Psi_j * Psi_j
+        WeightL2G = LX_L2G(iNodeX,jNodeX)
 
-      ! --- Compute Lapse Function and Conformal Factor ---
+        h1_G    = h1_G    + WeightL2G * PsiSq_j
+        h2_G    = h2_G    + WeightL2G * ( PsiSq_j * x1G_q )
+        h3_G    = h3_G    + WeightL2G * ( PsiSq_j * x1G_q * SIN( x2G_q ) )
+        Alpha_G = Alpha_G + WeightL2G * Alpha_j
+        Psi_G   = Psi_G   + WeightL2G * Psi_j
 
-      Alpha_L(iNodeX,iX1,iX2,iX3) &
-        = LapseFunction  ( x1G_q, Mass )
-      Psi_L(iNodeX,iX1,iX2,iX3) &
-        = ConformalFactor( x1G_q, Mass )
+      END DO
 
-      ! --- Set Geometry in Lobatto Points ---
-
-      h_1_L(iNodeX,iX1,iX2,iX3) &
-        = Psi_L(iNodeX,iX1,iX2,iX3)**2
-      h_2_L(iNodeX,iX1,iX2,iX3) &
-        = Psi_L(iNodeX,iX1,iX2,iX3)**2 * x1G_q
-      h_3_L(iNodeX,iX1,iX2,iX3) &
-        = Psi_L(iNodeX,iX1,iX2,iX3)**2 * x1G_q * SIN( x2G_q )
-
-    END DO
-    END DO
-    END DO
-    END DO
-
-    ! --- Interpolate from Lobatto to Gaussian Points ---
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             h_1_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_h_1), nDOFX )
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             h_2_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_h_2), nDOFX )
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             h_3_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_h_3), nDOFX )
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             Alpha_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_Alpha), nDOFX )
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             Psi_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_Psi), nDOFX )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 ) &
-    !$ACC PRESENT( G )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
-#endif
-    DO iX3    = iX3_B1, iX3_E1
-    DO iX2    = iX2_B1, iX2_E1
-    DO iX1    = iX1_B1, iX1_E1
-    DO iNodeX = 1     , nDOFX
+      G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+      G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+      G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+      G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+      G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
 
       CALL ComputeGeometryX_SpatialMetric &
              ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
@@ -374,12 +324,10 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: CenterX1, CenterX2, WidthX1, WidthX2, &
-    !$OMP               h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
+    !$OMP MAP( release: CenterX1, CenterX2, WidthX1, WidthX2 )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
-    !$ACC DELETE( CenterX1, CenterX2, WidthX1, WidthX2, &
-    !$ACC         h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
+    !$ACC DELETE( CenterX1, CenterX2, WidthX1, WidthX2 )
 #endif
 
     END ASSOCIATE

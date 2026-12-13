@@ -1043,8 +1043,12 @@ CONTAINS
     END DO
     END DO
 
+#if !defined(THORNADO_FLASH_INTERFACE)
     CALL ComputeGlobalEnergyMomentum & ! --- For Global Tally ---
            ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, EnergyMomentum_0 )
+#else
+    EnergyMomentum_0 = Zero
+#endif
 
     CALL TimersStart( Timer_PL_Permute )
 
@@ -1480,8 +1484,12 @@ CONTAINS
            ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
              ApplyEnergyLimiter, dEnergy_K, V_u_1, V_u_2, V_u_3, W2_K, W3_K )
 
+#if !defined(THORNADO_FLASH_INTERFACE)
     CALL ComputeGlobalEnergyMomentum & ! --- For Global Tally ---
            ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, EnergyMomentum_1 )
+#else
+    EnergyMomentum_1 = Zero
+#endif
 
     IF( PRESENT( uDR_Option ) )THEN
 

@@ -127,8 +127,9 @@ CONTAINS
     REAL(DP) :: AlphaCol, BaseU1, BaseU2, BaseU3, BaseU4, du1, du2, du3, du4
     REAL(DP) :: nfB1, nfB2, nfB3, nfB4, nfE1, nfE2, nfE3, nfE4
     REAL(DP) :: FluxNorm, Margin, ScaleT, Off1, Off2, Chg1, Chg2, Outward
-    REAL(DP) :: LocalCoeffFrac, CoefficientFraction
-    INTEGER  :: iFirst, iLast
+    REAL(DP) :: LocalCoeffFrac, CoefficientFraction, ValB
+    INTEGER  :: iFirst, iLast, NodeB
+    LOGICAL  :: CapB, RanKernel4
 #if defined(THORNADO_OMP_OL)
     INTEGER  :: nChunkPt, nTeamsPt, nChunkSp, nTeamsSp, nChunkFam, nTeamsFam
 #endif
@@ -985,11 +986,13 @@ CONTAINS
       IF ( nNeedSort > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFam) DIST_SCHEDULE(STATIC, nChunkFam) &
-        !$OMP PRIVATE( iX, iFamily, nFamLoc, nBreakLoc, iGap, Gap, iBreak, iLocal, ValA, NodeA, CapA ) &
+        !$OMP PRIVATE( iX, iFamily, nFamLoc, nBreakLoc, iGap, Gap, iBreak, iLocal, &
+        !$OMP          ValA, ValB, NodeA, NodeB, CapA, CapB ) &
         !$OMP FIRSTPRIVATE( iX_Start, nPointFamilies )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iFamily, nFamLoc, nBreakLoc, iGap, Gap, iBreak, iLocal, ValA, NodeA, CapA ) &
+        !$ACC PRIVATE( iX, iFamily, nFamLoc, nBreakLoc, iGap, Gap, iBreak, iLocal, &
+        !$ACC          ValA, ValB, NodeA, NodeB, CapA, CapB ) &
         !$ACC FIRSTPRIVATE( iX_Start, nPointFamilies )
 #endif
         DO iPointFamily = 1, nPointFamilies
@@ -1018,19 +1021,38 @@ CONTAINS
             IF ( Gap >= nBreakLoc ) CYCLE
             DO iBreak = Gap + 1, nBreakLoc
               ValA   = BreakPt(iBreak,iFamily,iX)
+              iLocal = iBreak - Gap
+              ValB   = BreakPt(iLocal,iFamily,iX)
+              IF ( ValB < ValA ) CYCLE
               NodeA  = BreakNode(iBreak,iFamily,iX)
               CapA   = BreakAtCap(iBreak,iFamily,iX)
-              iLocal = iBreak - Gap
+              IF ( ValB == ValA ) THEN
+                NodeB = BreakNode(iLocal,iFamily,iX)
+                IF ( NodeB < NodeA ) CYCLE
+                CapB  = BreakAtCap(iLocal,iFamily,iX)
+                IF ( NodeB == NodeA .AND. ( .NOT. CapB .OR. CapA ) ) CYCLE
+              ELSE
+                NodeB = BreakNode(iLocal,iFamily,iX)
+                CapB  = BreakAtCap(iLocal,iFamily,iX)
+              END IF
+              BreakPt(iLocal+Gap,iFamily,iX)    = ValB
+              BreakNode(iLocal+Gap,iFamily,iX)  = NodeB
+              BreakAtCap(iLocal+Gap,iFamily,iX) = CapB
+              iLocal = iLocal - Gap
               DO WHILE ( iLocal >= 1 )
-                IF ( BreakPt(iLocal,iFamily,iX) < ValA ) EXIT
-                IF ( BreakPt(iLocal,iFamily,iX) == ValA ) THEN
-                  IF ( BreakNode(iLocal,iFamily,iX) < NodeA ) EXIT
-                  IF ( BreakNode(iLocal,iFamily,iX) == NodeA &
-                       .AND. ( .NOT. BreakAtCap(iLocal,iFamily,iX) .OR. CapA ) ) EXIT
+                ValB = BreakPt(iLocal,iFamily,iX)
+                IF ( ValB < ValA ) EXIT
+                NodeB = BreakNode(iLocal,iFamily,iX)
+                IF ( ValB == ValA ) THEN
+                  IF ( NodeB < NodeA ) EXIT
+                  CapB = BreakAtCap(iLocal,iFamily,iX)
+                  IF ( NodeB == NodeA .AND. ( .NOT. CapB .OR. CapA ) ) EXIT
+                ELSE
+                  CapB = BreakAtCap(iLocal,iFamily,iX)
                 END IF
-                BreakPt(iLocal+Gap,iFamily,iX)    = BreakPt(iLocal,iFamily,iX)
-                BreakNode(iLocal+Gap,iFamily,iX)  = BreakNode(iLocal,iFamily,iX)
-                BreakAtCap(iLocal+Gap,iFamily,iX) = BreakAtCap(iLocal,iFamily,iX)
+                BreakPt(iLocal+Gap,iFamily,iX)    = ValB
+                BreakNode(iLocal+Gap,iFamily,iX)  = NodeB
+                BreakAtCap(iLocal+Gap,iFamily,iX) = CapB
                 iLocal = iLocal - Gap
               END DO
               BreakPt(iLocal+Gap,iFamily,iX)    = ValA
@@ -3536,31 +3558,27 @@ CONTAINS
           END DO
         END IF
 
-        ! --- Kernel 5: Per-point energy/limiting sum, EOS T(E) & midpoint halving ---
-        nPhaseActive = 0
+        ! --- Kernel 5a: Per-point energy/limiting sum & E(iX) update (zero scratch) ---
+        ! Convention on StepPointError(iX) across 5a -> 5b -> 5c:
+        !   > 0 : Kernel 3c rejected before Kernel 4 (StepRadChanged not valid)
+        !   == 0: Kernel 4 + 5a succeeded; Kernel 5b evaluates EOS T(E)
+        !   < 0 : Kernel 4 ran, then 5a or 5b failed with code -StepPointError(iX)
+        IF ( nNeedNodeC2P > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( Error, NodeErrLoc, RecIters, iES, iS, iE, iFamily, iFP, NodeLimFam, &
-        !$OMP          EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, &
-        !$OMP          dB1, dB2, dB3, TempGuess, RecT, AnyChanged, AnyStepNonZero, &
-        !$OMP          StepFrac, NextFrac, CandVal ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, UseRawMap, AllowZeroStep ) &
-        !$OMP REDUCTION( +: nPhaseActive )
+          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
+          !$OMP PRIVATE( NodeErrLoc, RecIters, iES, iS, iE, iFamily, NodeLimFam, &
+          !$OMP          EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, &
+          !$OMP          dB1, dB2, dB3 ) &
+          !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( Error, NodeErrLoc, RecIters, iES, iS, iE, iFamily, iFP, NodeLimFam, &
-        !$ACC          EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, &
-        !$ACC          dB1, dB2, dB3, TempGuess, RecT, AnyChanged, AnyStepNonZero, &
-        !$ACC          StepFrac, NextFrac, CandVal ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, UseRawMap, AllowZeroStep ) &
-        !$ACC REDUCTION( +: nPhaseActive )
+          !$ACC PARALLEL LOOP GANG VECTOR &
+          !$ACC PRIVATE( NodeErrLoc, RecIters, iES, iS, iE, iFamily, NodeLimFam, &
+          !$ACC          EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, &
+          !$ACC          dB1, dB2, dB3 ) &
+          !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies )
 #endif
-        DO iX = iX_Start, iX_End
-          IF ( StepPhaseActive(iX) /= 1 ) CYCLE
-          Error     = StepPointError(iX)
-          TempGuess = StepTempGuess(iX)
-          StepFrac  = StepFraction(iX)
-          IF ( Error == 0 ) THEN
+          DO iX = iX_Start, iX_End
+            IF ( StepPhaseActive(iX) /= 1 .OR. StepPointError(iX) /= 0 ) CYCLE
             EnergyTransfer = Zero
             LimF1          = Zero
             LimF2          = Zero
@@ -3598,8 +3616,7 @@ CONTAINS
               END DO
             END DO
             WorkCounts(iWork_RecoverySteps,iX) = WorkCounts(iWork_RecoverySteps,iX) + RecIters
-            Error = NodeErrLoc
-            IF ( Error == 0 ) THEN
+            IF ( NodeErrLoc == 0 ) THEN
               dB1 = dMatter(4,iX)
               dB2 = dMatter(5,iX)
               dB3 = dMatter(6,iX)
@@ -3614,15 +3631,56 @@ CONTAINS
               E(iX)          = E_old(iX) - EnergyTransfer &
                              + ( V_old(1,iX) * dB1 + V_old(2,iX) * dB2 + V_old(3,iX) * dB3 ) &
                              - Half * ( dB1 * dB1 + dB2 * dB2 + dB3 * dB3 )
-              CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
-                ( D_old(iX), E(iX), Ye(iX), Ym(iX), T(iX), TempGuess, Error )
             ELSE
-              T(iX) = Zero
+              T(iX)              = Zero
+              StepPointError(iX) = -NodeErrLoc
             END IF
-          END IF
-          RecT = T(iX)
+          END DO
 
-          IF ( StepPointError(iX) == 0 ) THEN
+          ! --- Kernel 5b: Lean isolated EOS T(E) inversion (minimal live state) ---
+#if defined(THORNADO_OMP_OL)
+          !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
+          !$OMP PRIVATE( Error, TempGuess, RecT ) &
+          !$OMP FIRSTPRIVATE( iX_Start, iX_End )
+#elif defined(THORNADO_OACC)
+          !$ACC PARALLEL LOOP GANG VECTOR &
+          !$ACC PRIVATE( Error, TempGuess, RecT ) &
+          !$ACC FIRSTPRIVATE( iX_Start, iX_End )
+#endif
+          DO iX = iX_Start, iX_End
+            IF ( StepPhaseActive(iX) /= 1 .OR. StepPointError(iX) /= 0 ) CYCLE
+            TempGuess = StepTempGuess(iX)
+            Error     = 0
+            CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
+              ( D_old(iX), E(iX), Ye(iX), Ym(iX), RecT, TempGuess, Error )
+            T(iX) = RecT
+            IF ( Error /= 0 ) StepPointError(iX) = -Error
+          END DO
+        END IF
+
+        ! --- Kernel 5c: Per-point admissibility commit & midpoint halving ---
+        nPhaseActive = 0
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
+        !$OMP PRIVATE( Error, RanKernel4, iFP, RecT, AnyChanged, AnyStepNonZero, &
+        !$OMP          StepFrac, NextFrac, CandVal ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, UseRawMap, AllowZeroStep ) &
+        !$OMP REDUCTION( +: nPhaseActive )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( Error, RanKernel4, iFP, RecT, AnyChanged, AnyStepNonZero, &
+        !$ACC          StepFrac, NextFrac, CandVal ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, UseRawMap, AllowZeroStep ) &
+        !$ACC REDUCTION( +: nPhaseActive )
+#endif
+        DO iX = iX_Start, iX_End
+          IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+          RanKernel4 = ( StepPointError(iX) <= 0 )
+          Error      = ABS( StepPointError(iX) )
+          StepFrac   = StepFraction(iX)
+          RecT       = T(iX)
+
+          IF ( RanKernel4 ) THEN
             ! Kernel 4 evaluated all radiation coordinates; only the 5 matter
             ! coordinates remain to check when no radiation coordinate moved.
             AnyChanged = ( StepRadChanged(iX) /= 0 )

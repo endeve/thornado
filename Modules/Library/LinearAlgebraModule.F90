@@ -388,6 +388,14 @@ CONTAINS
     TYPE(C_PTR)                        :: da, db, dc
     INTEGER                            :: ka, kb
     LOGICAL                            :: data_on_device
+#if defined(THORNADO_OMP_OL)
+    ! Small-matrix contraction cutoff (m <= 16, k <= 16 covers DG nDOFX/nDOFZ
+    ! interpolation and differentiation in 1D/2D/3D). Running directly on the
+    ! OpenMP target stream avoids hipblasDgemm + stream_sync host stalls.
+    INTEGER, PARAMETER                 :: SmallGemmMaxDim = 16
+    INTEGER(C_SIZE_T)                  :: full_a, full_b, full_c
+    INTEGER                            :: transa_flag, transb_flag
+#endif
 
     data_on_device = .false.
     sizeof_a = m * k * c_sizeof(0.0_DP)
@@ -419,6 +427,24 @@ CONTAINS
                .AND. device_is_present( hc, mydevice, sizeof_c )
 
     IF ( data_on_device ) THEN
+
+#if defined(THORNADO_OMP_OL)
+      full_a = INT( lda, C_SIZE_T ) * INT( ka, C_SIZE_T ) * c_sizeof( 0.0_DP )
+      full_b = INT( ldb, C_SIZE_T ) * INT( kb, C_SIZE_T ) * c_sizeof( 0.0_DP )
+      full_c = INT( ldc, C_SIZE_T ) * INT( n , C_SIZE_T ) * c_sizeof( 0.0_DP )
+      IF ( m >= 1 .AND. n >= 1 .AND. k >= 1 &
+           .AND. m <= SmallGemmMaxDim .AND. k <= SmallGemmMaxDim &
+           .AND. device_is_present( ha, mydevice, full_a ) &
+           .AND. device_is_present( hb, mydevice, full_b ) &
+           .AND. device_is_present( hc, mydevice, full_c ) ) THEN
+        transa_flag = MERGE( 0, 1, transa == 'N' .OR. transa == 'n' )
+        transb_flag = MERGE( 0, 1, transb == 'N' .OR. transb == 'n' )
+        CALL SmallDGEMM_OMP_OL &
+               ( transa_flag, transb_flag, m, n, k, alpha, &
+                 a, lda, ka, b, ldb, kb, beta, c, ldc )
+        RETURN
+      END IF
+#endif
 
       itransa = itrans_from_char( transa )
       itransb = itrans_from_char( transb )
@@ -467,6 +493,57 @@ CONTAINS
     END IF
 
   END SUBROUTINE MatrixMatrixMultiply
+
+
+#if defined(THORNADO_OMP_OL)
+  SUBROUTINE SmallDGEMM_OMP_OL &
+    ( transa_flag, transb_flag, m, n, k, alpha, a, lda, ka, b, ldb, kb, beta, c, ldc )
+
+    ! Direct OpenMP-offload DGEMM for small device-resident matrices
+    ! (m <= 16, k <= 16). Executes on the OpenMP target stream without
+    ! hipblasDgemm dispatch or cross-stream hipStreamSynchronize stalls.
+    INTEGER,  INTENT(in)    :: transa_flag, transb_flag, m, n, k, lda, ka, ldb, kb, ldc
+    REAL(DP), INTENT(in)    :: alpha, beta
+    REAL(DP), INTENT(in)    :: a(lda,ka), b(ldb,kb)
+    REAL(DP), INTENT(inout) :: c(ldc,n)
+
+    INTEGER  :: i, j, p
+    REAL(DP) :: acc
+
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+    !$OMP MAP( alloc: a, b, c ) &
+    !$OMP PRIVATE( p, acc ) &
+    !$OMP FIRSTPRIVATE( transa_flag, transb_flag, m, n, k, alpha, beta )
+    DO j = 1, n
+      DO i = 1, m
+        acc = Zero
+        IF ( transa_flag == 0 .AND. transb_flag == 0 ) THEN
+          DO p = 1, k
+            acc = acc + a(i,p) * b(p,j)
+          END DO
+        ELSE IF ( transa_flag /= 0 .AND. transb_flag == 0 ) THEN
+          DO p = 1, k
+            acc = acc + a(p,i) * b(p,j)
+          END DO
+        ELSE IF ( transa_flag == 0 .AND. transb_flag /= 0 ) THEN
+          DO p = 1, k
+            acc = acc + a(i,p) * b(j,p)
+          END DO
+        ELSE
+          DO p = 1, k
+            acc = acc + a(p,i) * b(j,p)
+          END DO
+        END IF
+        IF ( beta == Zero ) THEN
+          c(i,j) = alpha * acc
+        ELSE
+          c(i,j) = alpha * acc + beta * c(i,j)
+        END IF
+      END DO
+    END DO
+
+  END SUBROUTINE SmallDGEMM_OMP_OL
+#endif
 
 
   SUBROUTINE MatrixMatrixMultiplyBatched( transa, transb, m, n, k, alpha, a, lda, stridea, &

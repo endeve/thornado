@@ -1225,10 +1225,10 @@ CONTAINS
     LOGICAL,  INTENT(in) :: CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
 
     INTEGER  :: nRangePoints, nE_G, nS, nES, nFamilies, nUpperPairs
-    INTEGER  :: iX, iS, iE1, iE2, iE3, iN_E, iES, iES_1, iES_2, iPair, iReaction
+    INTEGER  :: iX, iS, iE1, iE2, iE3, iN_E, iES, iES_1, iES_2, iPair
     INTEGER  :: iChiral, iFamily, iS1, iS2, iFlavor, iChannel
     INTEGER  :: iDiagnosticPoint, iMuonPoint, StageErr, ErrReduce, iRow, iCol
-    INTEGER  :: nPointFlavors, iPointFlavor, nOverflow, nMuonSub, nMuonItems, iMuonItem
+    INTEGER  :: nPointFlavors, iPointFlavor, nOverflow, nMuonSingle, iMuonItem
     INTEGER(INT64) :: ValueFailure
     LOGICAL  :: NeedLogRatio, DoNNS, DoLegacyNES, DoGenNES, DoNMS
     LOGICAL  :: EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, LFC_IsTransposed
@@ -1269,8 +1269,7 @@ CONTAINS
     nES         = nE_G * nS
     nFamilies   = nS / 2
     nUpperPairs = nUpperPairs_Op
-    nMuonSub    = nE_G * 3
-    nMuonItems  = nRangePoints * nMuonSub
+    nMuonSingle = nRangePoints * nE_G
     KernelUnitScale     = One / ( Centimeter * MeV**3 )
     RunMixedLeptonTable = RunLeptonTables .AND. ( UseLeptonTable_LFE .OR. UseLeptonTable_LFC .OR. UseLeptonTable_IMD )
 
@@ -1919,49 +1918,107 @@ CONTAINS
     END IF
 
     ! =========================================================================
-    ! Kernel 5 (optional): Method-2 2D muon EmAb reactions (NO THREAD_LIMIT!)
+    ! Kernel 5 (optional): Method-2 2D muon EmAb reactions split by reaction
+    !   (R1, R2, R3 in separate homogeneous kernels -> zero 3-way wavefront
+    !   divergence and separate Integral_2D_Core / Integral_2D_D_Core frames)
     ! =========================================================================
     IF ( RunMuonEmAb2D ) THEN
+      ! Kernel 5a: Reaction 1 (nu_mu + n -> mu^- + p)
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iX, iN_E, iReaction, InvT_MeV, Absorption, StageErr ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nMuonItems, nMuonSub )
+      !$OMP PRIVATE( iX, iN_E, InvT_MeV, Absorption, StageErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonSingle, nE_G )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iN_E, iReaction, InvT_MeV, Absorption, StageErr ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nMuonItems, nMuonSub )
+      !$ACC PRIVATE( iX, iN_E, InvT_MeV, Absorption, StageErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonSingle, nE_G )
 #endif
-      DO iMuonItem = 1, nMuonItems
-        iX        = iX_Start + ( iMuonItem - 1 ) / nMuonSub
-        iN_E      = ( iMuonItem - 1 - ( iX - iX_Start ) * nMuonSub ) / 3 + 1
-        iReaction = MOD( iMuonItem - 1, 3 ) + 1
-        EnergyNodeError(iReaction,iN_E,iX) = 0
+      DO iMuonItem = 1, nMuonSingle
+        iX   = iX_Start + ( iMuonItem - 1 ) / nE_G
+        iN_E = iMuonItem - ( iX - iX_Start ) * nE_G
+        EnergyNodeError(1,iN_E,iX) = 0
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         IF ( .NOT. EmAbECIso(2,iX) .OR. ReuseMuon(iX) ) CYCLE
 
         InvT_MeV = One / T_MeV(iX)
         StageErr = 0
-        IF ( iReaction == 1 ) THEN
-          CALL OpacityCC2D_SingleReaction &
-            ( IncludeCorrections=MuonCCCorrections, ReactionIndex=1, Enu=EnergyMeV_G(iN_E), &
-              T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
-              MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
-              UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs1(iX), &
-              nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
-              Absorption=Absorption, Error=StageErr )
-        ELSE
-          CALL OpacityCC2D_SingleReaction &
-            ( IncludeCorrections=MuonCCCorrections, ReactionIndex=iReaction, Enu=EnergyMeV_G(iN_E), &
-              T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
-              MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
-              UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs23(iX), &
-              nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
-              Absorption=Absorption, Error=StageErr )
-        END IF
+        CALL OpacityCC2D_SingleReaction &
+          ( IncludeCorrections=MuonCCCorrections, ReactionIndex=1, Enu=EnergyMeV_G(iN_E), &
+            T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
+            MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
+            UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs1(iX), &
+            nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
+            Absorption=Absorption, Error=StageErr )
         IF ( StageErr /= 0 ) THEN
-          EnergyNodeError(iReaction,iN_E,iX) = StageErr
+          EnergyNodeError(1,iN_E,iX) = StageErr
         ELSE
-          MuonAbs2D_Tmp(iReaction,iN_E,iX) = Absorption
+          MuonAbs2D_Tmp(1,iN_E,iX) = Absorption
+        END IF
+      END DO
+
+      ! Kernel 5b: Reaction 2 (nu_mu_bar + p -> mu^+ + n)
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iX, iN_E, InvT_MeV, Absorption, StageErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonSingle, nE_G )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, iN_E, InvT_MeV, Absorption, StageErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonSingle, nE_G )
+#endif
+      DO iMuonItem = 1, nMuonSingle
+        iX   = iX_Start + ( iMuonItem - 1 ) / nE_G
+        iN_E = iMuonItem - ( iX - iX_Start ) * nE_G
+        EnergyNodeError(2,iN_E,iX) = 0
+        IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+        IF ( .NOT. EmAbECIso(2,iX) .OR. ReuseMuon(iX) ) CYCLE
+
+        InvT_MeV = One / T_MeV(iX)
+        StageErr = 0
+        CALL OpacityCC2D_SingleReaction &
+          ( IncludeCorrections=MuonCCCorrections, ReactionIndex=2, Enu=EnergyMeV_G(iN_E), &
+            T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
+            MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
+            UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs23(iX), &
+            nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
+            Absorption=Absorption, Error=StageErr )
+        IF ( StageErr /= 0 ) THEN
+          EnergyNodeError(2,iN_E,iX) = StageErr
+        ELSE
+          MuonAbs2D_Tmp(2,iN_E,iX) = Absorption
+        END IF
+      END DO
+
+      ! Kernel 5c: Reaction 3 (nu_mu_bar + p + mu^- -> n)
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iX, iN_E, InvT_MeV, Absorption, StageErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonSingle, nE_G )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, iN_E, InvT_MeV, Absorption, StageErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonSingle, nE_G )
+#endif
+      DO iMuonItem = 1, nMuonSingle
+        iX   = iX_Start + ( iMuonItem - 1 ) / nE_G
+        iN_E = iMuonItem - ( iX - iX_Start ) * nE_G
+        EnergyNodeError(3,iN_E,iX) = 0
+        IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+        IF ( .NOT. EmAbECIso(2,iX) .OR. ReuseMuon(iX) ) CYCLE
+
+        InvT_MeV = One / T_MeV(iX)
+        StageErr = 0
+        CALL OpacityCC2D_SingleReaction &
+          ( IncludeCorrections=MuonCCCorrections, ReactionIndex=3, Enu=EnergyMeV_G(iN_E), &
+            T=T_MeV(iX), InvT=InvT_MeV, MuL=Mu_mu(iX) / MeV, MuN=Mu_n(iX) / MeV, MuP=Mu_p(iX) / MeV, &
+            MassL=mmu, MassN=Muon_MassN(iX), MassP=Muon_MassP(iX), &
+            UN=Muon_UN(iX), UP=Muon_UP(iX), Coeffs=Muon_Coeffs23(iX), &
+            nQuad=nE_Muon_2D, Nodes=MuonCC_QuadratureNodes, Weights=MuonCC_QuadratureWeights, &
+            Absorption=Absorption, Error=StageErr )
+        IF ( StageErr /= 0 ) THEN
+          EnergyNodeError(3,iN_E,iX) = StageErr
+        ELSE
+          MuonAbs2D_Tmp(3,iN_E,iX) = Absorption
         END IF
       END DO
     END IF
