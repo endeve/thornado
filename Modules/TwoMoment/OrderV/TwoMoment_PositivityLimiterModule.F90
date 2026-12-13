@@ -536,13 +536,13 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE &
-    !$OMP TO( Min_1, Max_1, Min_2, W_Factor, nPT_Z )
+    !$OMP TO( Min_1, Max_1, Min_2, W_Factor, nPT_Z, nPT_X )
 
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: InterpMat_Z, InterpMat_X, PointZ2X )
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE &
-    !$ACC DEVICE( Min_1, Max_1, Min_2, W_Factor, nPT_Z )
+    !$ACC DEVICE( Min_1, Max_1, Min_2, W_Factor, nPT_Z, nPT_X )
 
     !$ACC ENTER DATA &
     !$ACC COPYIN( InterpMat_Z, InterpMat_X, PointZ2X )
@@ -995,10 +995,12 @@ CONTAINS
       uDR_Option(iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nDR)
 
     INTEGER  :: iNodeZ, iNodeE, iNodeX, iZ1, iZ2, iZ3, iZ4, iS, iP_Z, iP_X
+    INTEGER  :: jNodeX, jNodeZ, nEnergyLimited
     INTEGER  :: iElementZS, nElementsZS, iRemZS
     INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nZ1, nZ2, nZ3, nZ4
     REAL(DP) :: Min_K, Max_K, Theta_1, Theta_2, Theta_P
     REAL(DP) :: Gamma_P, Gamma_Min, Gm_dd_11, Gm_dd_22, Gm_dd_33
+    REAL(DP) :: Val1, Val2, Val3, Val4, SumW, Sum1, Sum2, Sum3, Sum4, W_Tau, InterpVal
     REAL(DP) :: EnergyMomentum_0(nCR), EnergyMomentum_1(nCR)
 
     iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
@@ -1015,20 +1017,12 @@ CONTAINS
     !$OMP MAP( to: GE, GX, U_F, U_R )
 #if !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET ENTER DATA MAP( to: dZ1, dZ2, dZ3, dZ4 )
-#else
-    IF( UseEnergyLimiter )THEN
-      !$OMP TARGET ENTER DATA MAP( to: dZ1, dZ2, dZ3, dZ4 )
-    END IF
 #endif
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA ASYNC &
     !$ACC COPYIN( GE, GX, U_F, U_R )
 #if !defined(THORNADO_FLASH_INTERFACE)
     !$ACC ENTER DATA ASYNC COPYIN( dZ1, dZ2, dZ3, dZ4 )
-#else
-    IF( UseEnergyLimiter )THEN
-      !$ACC ENTER DATA ASYNC COPYIN( dZ1, dZ2, dZ3, dZ4 )
-    END IF
 #endif
 #endif
 
@@ -1064,39 +1058,47 @@ CONTAINS
     EnergyMomentum_0 = Zero
 #endif
 
-    CALL TimersStart( Timer_PL_Permute )
+    CALL TimersStart( Timer_PL_PointValues )
 
+    ! Fused spatial scale-factor interpolation to positivity points (replaces
+    ! h_d_1/2/3_Q permute + 3 MatrixMatrixMultiply calls; portable 1D/2D/3D).
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E )
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeX, InterpVal, Val1, Val2, Val3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) ASYNC &
     !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
-    !$ACC PRESENT( GX, h_d_1_Q, h_d_2_Q, h_d_3_Q )
+    !$ACC PRIVATE( jNodeX, InterpVal, Val1, Val2, Val3 ) &
+    !$ACC PRESENT( GX, InterpMat_X, h_d_1_P, h_d_2_P, h_d_3_P )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
+    !$OMP PARALLEL DO COLLAPSE(4) &
+    !$OMP PRIVATE( jNodeX, InterpVal, Val1, Val2, Val3 )
 #endif
     DO iZ4 = iZ4_B, iZ4_E
     DO iZ3 = iZ3_B, iZ3_E
     DO iZ2 = iZ2_B, iZ2_E
+    DO iP_X = 1, nPT_X
 
-      DO iNodeX = 1, nDOFX
-
-        h_d_1_Q(iNodeX,iZ2,iZ3,iZ4) = GX(iNodeX,iZ2,iZ3,iZ4,iGF_h_1)
-        h_d_2_Q(iNodeX,iZ2,iZ3,iZ4) = GX(iNodeX,iZ2,iZ3,iZ4,iGF_h_2)
-        h_d_3_Q(iNodeX,iZ2,iZ3,iZ4) = GX(iNodeX,iZ2,iZ3,iZ4,iGF_h_3)
-
+      Val1 = Zero
+      Val2 = Zero
+      Val3 = Zero
+      DO jNodeX = 1, nDOFX
+        InterpVal = InterpMat_X(iP_X,jNodeX)
+        Val1 = Val1 + InterpVal * GX(jNodeX,iZ2,iZ3,iZ4,iGF_h_1)
+        Val2 = Val2 + InterpVal * GX(jNodeX,iZ2,iZ3,iZ4,iGF_h_2)
+        Val3 = Val3 + InterpVal * GX(jNodeX,iZ2,iZ3,iZ4,iGF_h_3)
       END DO
+      h_d_1_P(iP_X,iZ2,iZ3,iZ4) = Val1
+      h_d_2_P(iP_X,iZ2,iZ3,iZ4) = Val2
+      h_d_3_P(iP_X,iZ2,iZ3,iZ4) = Val3
 
     END DO
     END DO
     END DO
+    END DO
 
-    CALL TimersStop( Timer_PL_Permute )
-
-    CALL ComputePointValuesX( iZ_B0, iZ_E0, h_d_1_Q, h_d_1_P )
-    CALL ComputePointValuesX( iZ_B0, iZ_E0, h_d_2_Q, h_d_2_P )
-    CALL ComputePointValuesX( iZ_B0, iZ_E0, h_d_3_Q, h_d_3_P )
+    CALL TimersStop( Timer_PL_PointValues )
 
     CALL TimersStart( Timer_PL_Permute )
 
@@ -1134,34 +1136,77 @@ CONTAINS
     END DO
     END DO
 
+    ! Fused unpack (U_R -> N_Q..G3_Q), interpolation to positivity points
+    ! (InterpMat_Z -> N_P..G3_P), and cell averages (N_K..G3_K) in a single
+    ! pass over phase-space elements (replaces 1 permute + 4 GEMMs + 4 CellAvg).
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( iNodeZ, iP_Z, jNodeZ, W_Tau, InterpVal, &
+    !$OMP          SumW, Sum1, Sum2, Sum3, Sum4, Val1, Val2, Val3, Val4 )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) ASYNC &
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) ASYNC &
     !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
-    !$ACC PRESENT( N_Q, G1_Q, G2_Q, G3_Q, U_R )
+    !$ACC PRIVATE( iNodeZ, iP_Z, jNodeZ, W_Tau, InterpVal, &
+    !$ACC          SumW, Sum1, Sum2, Sum3, Sum4, Val1, Val2, Val3, Val4 ) &
+    !$ACC PRESENT( U_R, Tau_Q, Weights_Q, InterpMat_Z, &
+    !$ACC          N_Q, G1_Q, G2_Q, G3_Q, N_P, G1_P, G2_P, G3_P, &
+    !$ACC          N_K, G1_K, G2_K, G3_K )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(6)
+    !$OMP PARALLEL DO COLLAPSE(5) &
+    !$OMP PRIVATE( iNodeZ, iP_Z, jNodeZ, W_Tau, InterpVal, &
+    !$OMP          SumW, Sum1, Sum2, Sum3, Sum4, Val1, Val2, Val3, Val4 )
 #endif
-    DO iS = 1, nSpecies
+    DO iS  = 1, nSpecies
     DO iZ4 = iZ4_B, iZ4_E
     DO iZ3 = iZ3_B, iZ3_E
     DO iZ2 = iZ2_B, iZ2_E
     DO iZ1 = iZ1_B, iZ1_E
 
+      SumW = Zero
+      Sum1 = Zero
+      Sum2 = Zero
+      Sum3 = Zero
+      Sum4 = Zero
       DO iNodeZ = 1, nDOFZ
+        Val1 = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_N ,iS)
+        Val2 = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G1,iS)
+        Val3 = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G2,iS)
+        Val4 = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G3,iS)
+        N_Q (iNodeZ,iZ1,iZ2,iZ3,iZ4,iS) = Val1
+        G1_Q(iNodeZ,iZ1,iZ2,iZ3,iZ4,iS) = Val2
+        G2_Q(iNodeZ,iZ1,iZ2,iZ3,iZ4,iS) = Val3
+        G3_Q(iNodeZ,iZ1,iZ2,iZ3,iZ4,iS) = Val4
+        W_Tau = Weights_Q(iNodeZ) * Tau_Q(iNodeZ,iZ1,iZ2,iZ3,iZ4)
+        SumW  = SumW + W_Tau
+        Sum1  = Sum1 + W_Tau * Val1
+        Sum2  = Sum2 + W_Tau * Val2
+        Sum3  = Sum3 + W_Tau * Val3
+        Sum4  = Sum4 + W_Tau * Val4
+      END DO
 
-        N_Q (iNodeZ,iZ1,iZ2,iZ3,iZ4,iS) &
-          = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_N ,iS)
-        G1_Q(iNodeZ,iZ1,iZ2,iZ3,iZ4,iS) &
-          = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G1,iS)
-        G2_Q(iNodeZ,iZ1,iZ2,iZ3,iZ4,iS) &
-          = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G2,iS)
-        G3_Q(iNodeZ,iZ1,iZ2,iZ3,iZ4,iS) &
-          = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR_G3,iS)
+      N_K (iZ1,iZ2,iZ3,iZ4,iS) = Sum1 / SumW
+      G1_K(iZ1,iZ2,iZ3,iZ4,iS) = Sum2 / SumW
+      G2_K(iZ1,iZ2,iZ3,iZ4,iS) = Sum3 / SumW
+      G3_K(iZ1,iZ2,iZ3,iZ4,iS) = Sum4 / SumW
 
-     END DO
+      DO iP_Z = 1, nPT_Z
+        Val1 = Zero
+        Val2 = Zero
+        Val3 = Zero
+        Val4 = Zero
+        DO jNodeZ = 1, nDOFZ
+          InterpVal = InterpMat_Z(iP_Z,jNodeZ)
+          Val1 = Val1 + InterpVal * N_Q (jNodeZ,iZ1,iZ2,iZ3,iZ4,iS)
+          Val2 = Val2 + InterpVal * G1_Q(jNodeZ,iZ1,iZ2,iZ3,iZ4,iS)
+          Val3 = Val3 + InterpVal * G2_Q(jNodeZ,iZ1,iZ2,iZ3,iZ4,iS)
+          Val4 = Val4 + InterpVal * G3_Q(jNodeZ,iZ1,iZ2,iZ3,iZ4,iS)
+        END DO
+        N_P (iP_Z,iZ1,iZ2,iZ3,iZ4,iS) = Val1
+        G1_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) = Val2
+        G2_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) = Val3
+        G3_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) = Val4
+      END DO
 
     END DO
     END DO
@@ -1170,16 +1215,6 @@ CONTAINS
     END DO
 
     CALL TimersStop( Timer_PL_Permute )
-
-    CALL ComputePointValuesZ( iZ_B0, iZ_E0, N_Q , N_P  )
-    CALL ComputePointValuesZ( iZ_B0, iZ_E0, G1_Q, G1_P )
-    CALL ComputePointValuesZ( iZ_B0, iZ_E0, G2_Q, G2_P )
-    CALL ComputePointValuesZ( iZ_B0, iZ_E0, G3_Q, G3_P )
-
-    CALL ComputeCellAverage( iZ_B0, iZ_E0, Tau_Q, N_Q , N_K  )
-    CALL ComputeCellAverage( iZ_B0, iZ_E0, Tau_Q, G1_Q, G1_K )
-    CALL ComputeCellAverage( iZ_B0, iZ_E0, Tau_Q, G2_Q, G2_K )
-    CALL ComputeCellAverage( iZ_B0, iZ_E0, Tau_Q, G3_Q, G3_K )
 
     CALL CheckCellAverageRealizability &
            ( iZ_B0, iZ_E0, N_K, G1_K, G2_K, G3_K, &
@@ -1395,15 +1430,18 @@ CONTAINS
 
     CALL TimersStart( Timer_PL_EnergyLimiter )
 
+    nEnergyLimited = 0
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E )
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP REDUCTION( +: nEnergyLimited )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) ASYNC &
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
     !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
-    !$ACC PRESENT( LimiterApplied, ApplyEnergyLimiter )
+    !$ACC PRESENT( LimiterApplied, ApplyEnergyLimiter ) &
+    !$ACC REDUCTION( +: nEnergyLimited )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
+    !$OMP PARALLEL DO COLLAPSE(4) REDUCTION( +: nEnergyLimited )
 #endif
     DO iS  = 1, nSpecies
     DO iZ4 = iZ4_B, iZ4_E
@@ -1412,15 +1450,26 @@ CONTAINS
 
       ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS) &
         = ANY( LimiterApplied(:,iZ2,iZ3,iZ4,iS) )
+      IF( ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS) ) &
+        nEnergyLimited = nEnergyLimited + 1
 
     END DO
     END DO
     END DO
     END DO
 
-    CALL ComputeLocalEnergy & ! --- For Energy Correction ---
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
-             ApplyEnergyLimiter, Energy_K )
+    IF( nEnergyLimited > 0 .AND. ( UseEnergyLimiter .OR. PRESENT( uDR_Option ) ) )THEN
+#if defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA MAP( to: dZ1, dZ2, dZ3, dZ4 )
+#elif defined(THORNADO_OACC)
+      !$ACC ENTER DATA ASYNC COPYIN( dZ1, dZ2, dZ3, dZ4 )
+#endif
+#endif
+      CALL ComputeLocalEnergy & ! --- For Energy Correction ---
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+               ApplyEnergyLimiter, Energy_K )
+    END IF
 
     CALL TimersStop( Timer_PL_EnergyLimiter )
 
@@ -1455,48 +1504,62 @@ CONTAINS
 
     CALL TimersStop( Timer_PL_Permute )
 
-    CALL TimersStart( Timer_PL_EnergyLimiter )
+    IF( nEnergyLimited > 0 .AND. ( UseEnergyLimiter .OR. PRESENT( uDR_Option ) ) )THEN
 
-    CALL ComputeLocalEnergy & ! --- For Energy Correction ---
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
-             ApplyEnergyLimiter, dEnergy_K )
+      CALL TimersStart( Timer_PL_EnergyLimiter )
 
-    ! --- Energy Change Due to Positivity Limiter ---
+      CALL ComputeLocalEnergy & ! --- For Energy Correction ---
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+               ApplyEnergyLimiter, dEnergy_K )
+
+      ! --- Energy Change Due to Positivity Limiter ---
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+      !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) ASYNC &
-    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
-    !$ACC PRESENT( ApplyEnergyLimiter, dEnergy_K, Energy_K )
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) ASYNC &
+      !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+      !$ACC PRESENT( ApplyEnergyLimiter, dEnergy_K, Energy_K )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(5)
+      !$OMP PARALLEL DO COLLAPSE(5)
 #endif
-    DO iS  = 1, nSpecies
-    DO iZ4 = iZ4_B, iZ4_E
-    DO iZ3 = iZ3_B, iZ3_E
-    DO iZ2 = iZ2_B, iZ2_E
-    DO iZ1 = iZ1_B, iZ1_E
+      DO iS  = 1, nSpecies
+      DO iZ4 = iZ4_B, iZ4_E
+      DO iZ3 = iZ3_B, iZ3_E
+      DO iZ2 = iZ2_B, iZ2_E
+      DO iZ1 = iZ1_B, iZ1_E
 
-      IF( ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS) )THEN
+        IF( ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS) )THEN
 
-        dEnergy_K(iZ1,iZ2,iZ3,iZ4,iS) &
-          = dEnergy_K(iZ1,iZ2,iZ3,iZ4,iS) - Energy_K(iZ1,iZ2,iZ3,iZ4,iS)
+          dEnergy_K(iZ1,iZ2,iZ3,iZ4,iS) &
+            = dEnergy_K(iZ1,iZ2,iZ3,iZ4,iS) - Energy_K(iZ1,iZ2,iZ3,iZ4,iS)
 
+        END IF
+
+      END DO
+      END DO
+      END DO
+      END DO
+      END DO
+
+      CALL TimersStop( Timer_PL_EnergyLimiter )
+
+      IF( UseEnergyLimiter )THEN
+        CALL ApplyEnergyLimiter_TwoMoment &
+               ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+                 ApplyEnergyLimiter, dEnergy_K, V_u_1, V_u_2, V_u_3, W2_K, W3_K )
       END IF
 
-    END DO
-    END DO
-    END DO
-    END DO
-    END DO
+#if defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET EXIT DATA MAP( release: dZ1, dZ2, dZ3, dZ4 )
+#elif defined(THORNADO_OACC)
+      !$ACC EXIT DATA ASYNC DELETE( dZ1, dZ2, dZ3, dZ4 )
+#endif
+#endif
 
-    CALL TimersStop( Timer_PL_EnergyLimiter )
-
-    CALL ApplyEnergyLimiter_TwoMoment &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
-             ApplyEnergyLimiter, dEnergy_K, V_u_1, V_u_2, V_u_3, W2_K, W3_K )
+    END IF
 
 #if !defined(THORNADO_FLASH_INTERFACE)
     CALL ComputeGlobalEnergyMomentum & ! --- For Global Tally ---
@@ -1550,10 +1613,6 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
 #if !defined(THORNADO_FLASH_INTERFACE)
     !$OMP TARGET EXIT DATA MAP( release: dZ1, dZ2, dZ3, dZ4 )
-#else
-    IF( UseEnergyLimiter )THEN
-      !$OMP TARGET EXIT DATA MAP( release: dZ1, dZ2, dZ3, dZ4 )
-    END IF
 #endif
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: GE, GX, U_F ) &
@@ -1561,10 +1620,6 @@ CONTAINS
 #elif defined(THORNADO_OACC)
 #if !defined(THORNADO_FLASH_INTERFACE)
     !$ACC EXIT DATA ASYNC DELETE( dZ1, dZ2, dZ3, dZ4 )
-#else
-    IF( UseEnergyLimiter )THEN
-      !$ACC EXIT DATA ASYNC DELETE( dZ1, dZ2, dZ3, dZ4 )
-    END IF
 #endif
     !$ACC EXIT DATA ASYNC &
     !$ACC DELETE( GE, GX, U_F ) &

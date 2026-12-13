@@ -980,10 +980,14 @@ CONTAINS
     CALL TimersStop( Timer_Collisions_PrimitiveTwoMoment )
 
     ! --- EOS Table Lookup ---
+    ! On IMEX Stage 2 (AccumulateMatterCoupling_Mask = .TRUE.), AF_N(:,iAF_T)
+    ! still holds the converged Stage-1 temperature of the exact same block on
+    ! device/host; use it as a warm bracket guess (2 vs ~10 Helmholtz evals).
 
     CALL ComputeThermodynamicStates_Auxiliary_TABLE &
            ( PF_N(1:nX_G,iPF_D), PF_N(1:nX_G,iPF_E), PF_N(1:nX_G,iPF_Ne), PF_N(1:nX_G,iPF_Nm), &
-             AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_E), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym) )
+             AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_E), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
+             UseWarmGuess_Option = AccumulateMatterCoupling_Mask )
 
 #if defined( TWOMOMENT_ORDER_V )
     IF( RetainSolverConvergenceDiagnostics ) &
@@ -1733,6 +1737,7 @@ CONTAINS
       ALLOCATE( CF_N(nX_G,nCF) )
       ALLOCATE( PF_N(nX_G,nPF) )
       ALLOCATE( AF_N(nX_G,nAF) )
+      AF_N(:,iAF_T) = Zero
 
       ALLOCATE( CR_N(nE_G,nSpecies,nX_G,nCR) )
       ALLOCATE( PR_N(nE_G,nSpecies,nX_G,nCR) )
@@ -1845,6 +1850,17 @@ CONTAINS
       Cached_nX                    = nX
       Cached_RetainDiag            = RetainSolverConvergenceDiagnostics
       CollisionsWorkspaceAllocated = .TRUE.
+#if   defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD FIRSTPRIVATE( nX_G )
+      DO iN_X = 1, nX_G
+        AF_N(iN_X,iAF_T) = Zero
+      END DO
+#elif defined(THORNADO_OACC  )
+      !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_G ) PRESENT( AF_N )
+      DO iN_X = 1, nX_G
+        AF_N(iN_X,iAF_T) = Zero
+      END DO
+#endif
     END IF
 
     N_P (1:nZ_G) => CR_N(:,:,1:nX_G,iCR_N )

@@ -638,7 +638,9 @@ CONTAINS
       VolumeTermFactor
 
     INTEGER  :: iNodeZ, iNodeE, iNodeX, iNodeZ_X1, iNodeX_X1
+    INTEGER  :: jNodeX, jNodeZ, jNodeF
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iCR, iS, iGF, iCF
+    INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX3, nX4
     INTEGER  :: iX_F, iZ_F, iX_K, iZ_K
     INTEGER  :: iZP_B0(4), iZP_E0(4)
 
@@ -647,8 +649,18 @@ CONTAINS
     REAL(DP) :: Flux_K(nCR)
     REAL(DP) :: uV1_L, uV2_L, uV3_L
     REAL(DP) :: uV1_R, uV2_R, uV3_R
+    REAL(DP) :: wUp, wDn, h1_F, h2_F, h3_F
+    REAL(DP) :: D_L, S1_L, S2_L, S3_L, D_R, S1_R, S2_R, S3_R
+    REAL(DP) :: AccL, AccR, Acc
 
     IF( iZ_E0(2) .EQ. iZ_B0(2) ) RETURN
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
+    nX3   = iZ3_E - iZ3_B + 1
+    nX4   = iZ4_E - iZ4_B + 1
 
     ! --- Permuted Phase Space Limits ---
 
@@ -711,72 +723,56 @@ CONTAINS
     ! --- Surface Term ---
     !---------------------
 
+    ! --- Fused Geometry Face Interpolation + Spatial Metric ---
+    ! Replaces 6 MatrixMatrixMultiply launches + separate metric kernel (portable 1D/2D/3D).
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Interpolate Geometry Fields on Shared Face ---
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F ) &
+    !$ACC PRESENT( uGF_K, uGF_F, LX_X1_Up, LX_X1_Dn )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(4) &
+    !$OMP PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F )
+#endif
+    DO iZ2    = iZ2_B, iZ2_E + 1
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iNodeX = 1, nDOFX_X1
 
-    DO iGF = iGF_h_1, iGF_h_3
+      h1_F = Zero
+      h2_F = Zero
+      h3_F = Zero
+      DO jNodeX = 1, nDOFX
+        wUp  = Half * LX_X1_Up(iNodeX,jNodeX)
+        wDn  = Half * LX_X1_Dn(iNodeX,jNodeX)
+        h1_F = h1_F + wUp * uGF_K(jNodeX,iZ3,iZ4,iZ2-1,iGF_h_1) + wDn * uGF_K(jNodeX,iZ3,iZ4,iZ2,iGF_h_1)
+        h2_F = h2_F + wUp * uGF_K(jNodeX,iZ3,iZ4,iZ2-1,iGF_h_2) + wDn * uGF_K(jNodeX,iZ3,iZ4,iZ2,iGF_h_2)
+        h3_F = h3_F + wUp * uGF_K(jNodeX,iZ3,iZ4,iZ2-1,iGF_h_3) + wDn * uGF_K(jNodeX,iZ3,iZ4,iZ2,iGF_h_3)
+      END DO
+      uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_h_1)      = h1_F
+      uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_h_2)      = h2_F
+      uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_h_3)      = h3_F
+      uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) = MAX( h1_F * h1_F, SqrtTiny )
+      uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) = MAX( h2_F * h2_F, SqrtTiny )
+      uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) = MAX( h3_F * h3_F, SqrtTiny )
+      uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_SqrtGm) &
+        = SQRT(   uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) &
+                * uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) &
+                * uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) )
 
-      ! --- Face States (Average of Left and Right States) ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One,  LX_X1_Up, nDOFX_X1, &
-                 uGF_K_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iGF), nDOFX, Zero, &
-                 uGF_F_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, Half, LX_X1_Dn, nDOFX_X1, &
-                 uGF_K_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX, Half, &
-                 uGF_F_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One,  LX_X1_Up, nDOFX_X1, &
-                 uGF_K_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iGF), nDOFX, Zero, &
-                 uGF_F_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, Half, LX_X1_Dn, nDOFX_X1, &
-                 uGF_K_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX, Half, &
-                 uGF_F_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iGF), nDOFX_X1 )
-      END IF
-
+    END DO
+    END DO
+    END DO
     END DO
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
-    ! --- Recompute Geometry from Scale Factors ---
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRESENT( uGF_F, iZ_B0, iZ_E0 )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
-#endif
-    DO iZ2  = iZ_B0(2), iZ_E0(2)+1
-    DO iZ4  = iZ_B0(4), iZ_E0(4)
-    DO iZ3  = iZ_B0(3), iZ_E0(3)
-
-      DO iNodeX = 1, nDOFX_X1
-
-        uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) &
-          = MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_h_1)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) &
-          = MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_h_2)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) &
-          = MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_h_3)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_SqrtGm) &
-          = SQRT(   uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) &
-                  * uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) &
-                  * uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) )
-
-      END DO
-
-    END DO
-    END DO
-    END DO
 
     ! --- Permute Fluid Fields ---
 
@@ -804,104 +800,97 @@ CONTAINS
     END DO
     END DO
 
+    ! --- Fused Fluid Face Interpolation + Face Velocity ---
+    ! Replaces 8 MatrixMatrixMultiply launches + separate FaceVelocity kernel.
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Interpolate Fluid Fields ---
-
-    DO iCF = iCF_D, iCF_S3
-
-      ! --- Interpolate Left State ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Up, nDOFX_X1, &
-                 uCF_K_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iCF), nDOFX, Zero, &
-                 uCF_L_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Dn, nDOFX_X1, &
-                 uCF_K_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX, Zero, &
-                 uCF_R_S1(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Up, nDOFX_X1, &
-                 uCF_K_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)-1,iCF), nDOFX, Zero, &
-                 uCF_L_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X1, nX1_X, nDOFX, One, LX_X1_Dn, nDOFX_X1, &
-                 uCF_K_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX, Zero, &
-                 uCF_R_S2(1,iZ_B0(3),iZ_B0(4),iZ_B0(2)  ,iCF), nDOFX_X1 )
-      END IF
-
-    END DO
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
-    ! --- Compute Face Velocity Components ---
-
 #if defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX3, nX4 ) &
+    !$OMP PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$OMP          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
 #elif defined( THORNADO_OACC )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R ) &
-    !$ACC PRESENT( Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
-    !$ACC          uFD_L, uS1_L, uS2_L, uS3_L, &
-    !$ACC          uFD_R, uS1_R, uS2_R, uS3_R, &
-    !$ACC          uV1_F, uV2_F, uV3_F)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX3, nX4 ) &
+    !$ACC PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$ACC          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R ) &
+    !$ACC PRESENT( uCF_K, uGF_F, LX_X1_Up, LX_X1_Dn, uV1_F, uV2_F, uV3_F )
 #elif defined( THORNADO_OMP )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
+    !$OMP PARALLEL DO COLLAPSE(4) &
+    !$OMP PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$OMP          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
 #endif
-    DO iX_F = 1, nNodesX_X1
+    DO iZ2    = iZ2_B, iZ2_E + 1
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iNodeX = 1, nDOFX_X1
 
-      ! --- Left State ---
+      D_L  = Zero; S1_L = Zero; S2_L = Zero; S3_L = Zero
+      D_R  = Zero; S1_R = Zero; S2_R = Zero; S3_R = Zero
+      DO jNodeX = 1, nDOFX
+        wUp  = LX_X1_Up(iNodeX,jNodeX)
+        wDn  = LX_X1_Dn(iNodeX,jNodeX)
+        D_L  = D_L  + wUp * uCF_K(jNodeX,iZ3,iZ4,iZ2-1,iCF_D )
+        S1_L = S1_L + wUp * uCF_K(jNodeX,iZ3,iZ4,iZ2-1,iCF_S1)
+        S2_L = S2_L + wUp * uCF_K(jNodeX,iZ3,iZ4,iZ2-1,iCF_S2)
+        S3_L = S3_L + wUp * uCF_K(jNodeX,iZ3,iZ4,iZ2-1,iCF_S3)
+        D_R  = D_R  + wDn * uCF_K(jNodeX,iZ3,iZ4,iZ2  ,iCF_D )
+        S1_R = S1_R + wDn * uCF_K(jNodeX,iZ3,iZ4,iZ2  ,iCF_S1)
+        S2_R = S2_R + wDn * uCF_K(jNodeX,iZ3,iZ4,iZ2  ,iCF_S2)
+        S3_R = S3_R + wDn * uCF_K(jNodeX,iZ3,iZ4,iZ2  ,iCF_S3)
+      END DO
 
-      uV1_L = uS1_L(iX_F) / ( Gm_dd_11_F(iX_F) * uFD_L(iX_F) )
-      uV2_L = uS2_L(iX_F) / ( Gm_dd_22_F(iX_F) * uFD_L(iX_F) )
-      uV3_L = uS3_L(iX_F) / ( Gm_dd_33_F(iX_F) * uFD_L(iX_F) )
+      uV1_L = S1_L / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) * D_L )
+      uV2_L = S2_L / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) * D_L )
+      uV3_L = S3_L / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) * D_L )
 
-      ! --- Right State ---
+      uV1_R = S1_R / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) * D_R )
+      uV2_R = S2_R / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) * D_R )
+      uV3_R = S3_R / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) * D_R )
 
-      uV1_R = uS1_R(iX_F) / ( Gm_dd_11_F(iX_F) * uFD_R(iX_F) )
-      uV2_R = uS2_R(iX_F) / ( Gm_dd_22_F(iX_F) * uFD_R(iX_F) )
-      uV3_R = uS3_R(iX_F) / ( Gm_dd_33_F(iX_F) * uFD_R(iX_F) )
-
+      iX_F = iNodeX + nDOFX_X1 * ( ( iZ3 - iZ3_B ) + nX3 * ( ( iZ4 - iZ4_B ) + nX4 * ( iZ2 - iZ2_B ) ) )
       CALL FaceVelocity_X1 &
              ( uV1_L, uV2_L, uV3_L, &
                uV1_R, uV2_R, uV3_R, &
                uV1_F(iX_F), uV2_F(iX_F), uV3_F(iX_F) )
 
     END DO
+    END DO
+    END DO
+    END DO
 
-    ! --- Permute Radiation Fields ---
+    ! --- Fused Radiation Face Interpolation (direct from U_R, replaces permute + 8 GEMMs) ---
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeZ, AccL, AccR )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( uCR_K, U_R, iZ_B0, iZ_E0, iZ_B1, iZ_E1 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeZ, AccL, AccR ) &
+    !$ACC PRESENT( U_R, uCR_L, uCR_R, L_X1_Up, L_X1_Dn )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeZ, AccL, AccR )
 #endif
-    DO iCR = 1, nCR
-    DO iZ2 = iZ_B0(2)-1, iZ_E0(2)+1
-    DO iS  = 1, nSpecies
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iCR       = 1, nCR
+    DO iZ2       = iZ2_B, iZ2_E + 1
+    DO iS        = 1, nSpecies
+    DO iZ4       = iZ4_B, iZ4_E
+    DO iZ3       = iZ3_B, iZ3_E
+    DO iZ1       = iZ1_B, iZ1_E
+    DO iNodeZ_X1 = 1, nDOF_X1
 
-      DO iNodeZ = 1, nDOFZ
-
-        uCR_K(iNodeZ,iZ1,iZ3,iZ4,iS,iZ2,iCR) &
-          = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
-
+      AccL = Zero
+      AccR = Zero
+      DO jNodeZ = 1, nDOFZ
+        AccL = AccL + L_X1_Up(iNodeZ_X1,jNodeZ) * U_R(jNodeZ,iZ1,iZ2-1,iZ3,iZ4,iCR,iS)
+        AccR = AccR + L_X1_Dn(iNodeZ_X1,jNodeZ) * U_R(jNodeZ,iZ1,iZ2  ,iZ3,iZ4,iCR,iS)
       END DO
+      uCR_L(iNodeZ_X1,iZ1,iZ3,iZ4,iS,iZ2,iCR) = AccL
+      uCR_R(iNodeZ_X1,iZ1,iZ3,iZ4,iS,iZ2,iCR) = AccR
 
     END DO
     END DO
@@ -909,41 +898,6 @@ CONTAINS
     END DO
     END DO
     END DO
-
-    CALL TimersStart( Timer_Streaming_LinearAlgebra )
-
-    ! --- Interpolate Radiation Fields ---
-
-    DO iCR = 1, nCR
-
-      ! --- Interpolate Left State ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Up, nDOF_X1, &
-                 uCR_K_S1(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)-1,iCR), nDOFZ, Zero, &
-                 uCR_L_S1(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Dn, nDOF_X1, &
-                 uCR_K_S1(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOFZ, Zero, &
-                 uCR_R_S1(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Up, nDOF_X1, &
-                 uCR_K_S2(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)-1,iCR), nDOFZ, Zero, &
-                 uCR_L_S2(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X1, nX1_Z, nDOFZ, One, L_X1_Dn, nDOF_X1, &
-                 uCR_K_S2(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOFZ, Zero, &
-                 uCR_R_S2(1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ,iCR), nDOF_X1 )
-      END IF
-
     END DO
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
@@ -1100,44 +1054,6 @@ CONTAINS
 
     CALL TimersStop( Timer_Streaming_NumericalFlux )
 
-    CALL TimersStart( Timer_Streaming_LinearAlgebra )
-
-    ! --- Surface Contributions ---
-
-    ! --- Contribution from Left Face ---
-
-    IF ( DivXActiveSlot == 1 ) THEN
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, + SurfaceTermFactor_Dn, &
-               L_X1_Dn, nDOF_X1, &
-               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ), &
-               nDOF_X1, Zero, dU_Z_S1, nDOFZ )
-
-      ! --- Contribution from Right Face ---
-
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, - SurfaceTermFactor_Up, &
-               L_X1_Up, nDOF_X1, &
-               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)+1), &
-               nDOF_X1, One,  dU_Z_S1, nDOFZ )
-    ELSE
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, + SurfaceTermFactor_Dn, &
-               L_X1_Dn, nDOF_X1, &
-               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)  ), &
-               nDOF_X1, Zero, dU_Z_S2, nDOFZ )
-
-      ! --- Contribution from Right Face ---
-
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X1, - SurfaceTermFactor_Up, &
-               L_X1_Up, nDOF_X1, &
-               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(3),iZ_B0(4),1,iZ_B0(2)+1), &
-               nDOF_X1, One,  dU_Z_S2, nDOFZ )
-    END IF
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
     ! --- Off-Grid Fluxes for Conservation Tally ---
 
     CALL ComputeOffGridFlux( iZP_B0, iZP_E0, nDOF_X1, NumericalFlux, NumericalFlux2 )
@@ -1218,46 +1134,43 @@ CONTAINS
 
     CALL TimersStop( Timer_Streaming_NumericalFlux )
 
+    ! --- Fused Surface + Volume Contributions directly into dU_R ---
+    ! Replaces 3 MatrixMatrixMultiply launches + dU_Z write/read kernel.
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Volume Contributions ---
-
-    IF ( DivXActiveSlot == 1 ) THEN
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-               dLdX1_q, nDOFZ, &
-               Flux_q_S1, nDOFZ, One, dU_Z_S1, nDOFZ )
-    ELSE
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-               dLdX1_q, nDOFZ, &
-               Flux_q_S2, nDOFZ, One, dU_Z_S2, nDOFZ )
-    END IF
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, &
+    !$OMP               SurfaceTermFactor_Dn, SurfaceTermFactor_Up, VolumeTermFactor ) &
+    !$OMP PRIVATE( jNodeF, jNodeZ, Acc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( dU_R, dU_Z, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, &
+    !$ACC               SurfaceTermFactor_Dn, SurfaceTermFactor_Up, VolumeTermFactor ) &
+    !$ACC PRIVATE( jNodeF, jNodeZ, Acc ) &
+    !$ACC PRESENT( dU_R, NumericalFlux, Flux_q, L_X1_Dn, L_X1_Up, dLdX1_q )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeF, jNodeZ, Acc )
 #endif
-    DO iS  = 1, nSpecies
-    DO iCR = 1, nCR
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iS     = 1, nSpecies
+    DO iCR    = 1, nCR
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iZ1    = iZ1_B, iZ1_E
+    DO iNodeZ = 1, nDOFZ
 
-      DO iNodeZ = 1, nDOFZ
-
-        dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-          = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            + dU_Z(iNodeZ,iCR,iZ1,iZ3,iZ4,iS,iZ2)
-
+      Acc = Zero
+      DO jNodeF = 1, nDOF_X1
+        Acc = Acc + SurfaceTermFactor_Dn * L_X1_Dn(jNodeF,iNodeZ) * NumericalFlux(jNodeF,iCR,iZ1,iZ3,iZ4,iS,iZ2  ) &
+                  - SurfaceTermFactor_Up * L_X1_Up(jNodeF,iNodeZ) * NumericalFlux(jNodeF,iCR,iZ1,iZ3,iZ4,iS,iZ2+1)
       END DO
+      DO jNodeZ = 1, nDOFZ
+        Acc = Acc + VolumeTermFactor * dLdX1_q(jNodeZ,iNodeZ) * Flux_q(jNodeZ,iCR,iZ1,iZ3,iZ4,iS,iZ2)
+      END DO
+      dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) + Acc
 
     END DO
     END DO
@@ -1265,6 +1178,9 @@ CONTAINS
     END DO
     END DO
     END DO
+    END DO
+
+    CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
 
     CALL FinalizeIncrement_Divergence_X
@@ -1326,7 +1242,9 @@ CONTAINS
       LLFPenaltyFactor, SurfaceTermFactor, VolumeTermFactor
 
     INTEGER  :: iNodeZ, iNodeE, iNodeX, iNodeZ_X2, iNodeX_X2
+    INTEGER  :: jNodeX, jNodeZ, jNodeF
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iCR, iS, iGF, iCF
+    INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX2, nX4
     INTEGER  :: iX_F, iZ_F, iX_K, iZ_K
     INTEGER  :: iZP_B0(4), iZP_E0(4)
 
@@ -1335,9 +1253,19 @@ CONTAINS
     REAL(DP) :: Flux_K(nCR)
     REAL(DP) :: uV1_L, uV2_L, uV3_L
     REAL(DP) :: uV1_R, uV2_R, uV3_R
+    REAL(DP) :: wUp, wDn, h1_F, h2_F, h3_F
+    REAL(DP) :: D_L, S1_L, S2_L, S3_L, D_R, S1_R, S2_R, S3_R
+    REAL(DP) :: AccL, AccR, Acc
     REAL(DP) :: SUM_N, SUM_G1, SUM_G2, SUM_G3
 
     IF( iZ_E0(3) .EQ. iZ_B0(3) ) RETURN
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
+    nX2   = iZ2_E - iZ2_B + 1
+    nX4   = iZ4_E - iZ4_B + 1
 
     ! --- Permuted Phase Space Limits ---
 
@@ -1400,72 +1328,55 @@ CONTAINS
     ! --- Surface Term ---
     !---------------------
 
+    ! --- Fused Geometry Face Interpolation + Spatial Metric ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Interpolate Geometry Fields on Shared Face ---
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F ) &
+    !$ACC PRESENT( uGF_K, uGF_F, LX_X2_Up, LX_X2_Dn )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(4) &
+    !$OMP PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F )
+#endif
+    DO iZ3    = iZ3_B, iZ3_E + 1
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iNodeX = 1, nDOFX_X2
 
-    DO iGF = iGF_h_1, iGF_h_3
+      h1_F = Zero
+      h2_F = Zero
+      h3_F = Zero
+      DO jNodeX = 1, nDOFX
+        wUp  = Half * LX_X2_Up(iNodeX,jNodeX)
+        wDn  = Half * LX_X2_Dn(iNodeX,jNodeX)
+        h1_F = h1_F + wUp * uGF_K(jNodeX,iZ2,iZ4,iZ3-1,iGF_h_1) + wDn * uGF_K(jNodeX,iZ2,iZ4,iZ3,iGF_h_1)
+        h2_F = h2_F + wUp * uGF_K(jNodeX,iZ2,iZ4,iZ3-1,iGF_h_2) + wDn * uGF_K(jNodeX,iZ2,iZ4,iZ3,iGF_h_2)
+        h3_F = h3_F + wUp * uGF_K(jNodeX,iZ2,iZ4,iZ3-1,iGF_h_3) + wDn * uGF_K(jNodeX,iZ2,iZ4,iZ3,iGF_h_3)
+      END DO
+      uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_h_1)      = h1_F
+      uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_h_2)      = h2_F
+      uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_h_3)      = h3_F
+      uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) = MAX( h1_F * h1_F, SqrtTiny )
+      uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) = MAX( h2_F * h2_F, SqrtTiny )
+      uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) = MAX( h3_F * h3_F, SqrtTiny )
+      uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_SqrtGm) &
+        = SQRT(   uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) &
+                * uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) &
+                * uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) )
 
-      ! --- Face States (Average of Left and Right States) ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One,  LX_X2_Up, nDOFX_X2, &
-                 uGF_K_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iGF), nDOFX, Zero, &
-                 uGF_F_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, Half, LX_X2_Dn, nDOFX_X2, &
-                 uGF_K_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX, Half, &
-                 uGF_F_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One,  LX_X2_Up, nDOFX_X2, &
-                 uGF_K_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iGF), nDOFX, Zero, &
-                 uGF_F_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, Half, LX_X2_Dn, nDOFX_X2, &
-                 uGF_K_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX, Half, &
-                 uGF_F_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iGF), nDOFX_X2 )
-      END IF
-
+    END DO
+    END DO
+    END DO
     END DO
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
-    ! --- Recompute Geometry from Scale Factors ---
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRESENT( uGF_F, iZ_B0, iZ_E0, iZ_E1 )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
-#endif
-    DO iZ3  = iZ_B0(3), iZ_E0(3)+1
-    DO iZ4  = iZ_B0(4), iZ_E0(4)
-    DO iZ2  = iZ_B0(2), iZ_E0(2)
-
-      DO iNodeX = 1, nDOFX_X2
-
-        uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) &
-          = MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_h_1)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) &
-          = MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_h_2)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) &
-          = MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_h_3)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_SqrtGm) &
-          = SQRT(   uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) &
-                  * uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) &
-                  * uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) )
-
-      END DO
-
-    END DO
-    END DO
-    END DO
 
     ! --- Permute Fluid Fields ---
 
@@ -1493,104 +1404,96 @@ CONTAINS
     END DO
     END DO
 
+    ! --- Fused Fluid Face Interpolation + Face Velocity ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Interpolate Fluid Fields ---
-
-    DO iCF = iCF_D, iCF_S3
-
-      ! --- Interpolate Left State ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Up, nDOFX_X2, &
-                 uCF_K_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iCF), nDOFX, Zero, &
-                 uCF_L_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Dn, nDOFX_X2, &
-                 uCF_K_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX, Zero, &
-                 uCF_R_S1(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Up, nDOFX_X2, &
-                 uCF_K_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)-1,iCF), nDOFX, Zero, &
-                 uCF_L_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X2, nX2_X, nDOFX, One, LX_X2_Dn, nDOFX_X2, &
-                 uCF_K_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX, Zero, &
-                 uCF_R_S2(1,iZ_B0(2),iZ_B0(4),iZ_B0(3)  ,iCF), nDOFX_X2 )
-      END IF
-
-    END DO
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
-    ! --- Compute Face Velocity Components ---
-
 #if defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX2, nX4 ) &
+    !$OMP PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$OMP          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
 #elif defined( THORNADO_OACC )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R ) &
-    !$ACC PRESENT( Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
-    !$ACC          uFD_L, uS1_L, uS2_L, uS3_L, &
-    !$ACC          uFD_R, uS1_R, uS2_R, uS3_R, &
-    !$ACC          uV1_F, uV2_F, uV3_F)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX2, nX4 ) &
+    !$ACC PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$ACC          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R ) &
+    !$ACC PRESENT( uCF_K, uGF_F, LX_X2_Up, LX_X2_Dn, uV1_F, uV2_F, uV3_F )
 #elif defined( THORNADO_OMP )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
+    !$OMP PARALLEL DO COLLAPSE(4) &
+    !$OMP PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$OMP          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
 #endif
-    DO iX_F = 1, nNodesX_X2
+    DO iZ3    = iZ3_B, iZ3_E + 1
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iNodeX = 1, nDOFX_X2
 
-      ! --- Left State ---
+      D_L  = Zero; S1_L = Zero; S2_L = Zero; S3_L = Zero
+      D_R  = Zero; S1_R = Zero; S2_R = Zero; S3_R = Zero
+      DO jNodeX = 1, nDOFX
+        wUp  = LX_X2_Up(iNodeX,jNodeX)
+        wDn  = LX_X2_Dn(iNodeX,jNodeX)
+        D_L  = D_L  + wUp * uCF_K(jNodeX,iZ2,iZ4,iZ3-1,iCF_D )
+        S1_L = S1_L + wUp * uCF_K(jNodeX,iZ2,iZ4,iZ3-1,iCF_S1)
+        S2_L = S2_L + wUp * uCF_K(jNodeX,iZ2,iZ4,iZ3-1,iCF_S2)
+        S3_L = S3_L + wUp * uCF_K(jNodeX,iZ2,iZ4,iZ3-1,iCF_S3)
+        D_R  = D_R  + wDn * uCF_K(jNodeX,iZ2,iZ4,iZ3  ,iCF_D )
+        S1_R = S1_R + wDn * uCF_K(jNodeX,iZ2,iZ4,iZ3  ,iCF_S1)
+        S2_R = S2_R + wDn * uCF_K(jNodeX,iZ2,iZ4,iZ3  ,iCF_S2)
+        S3_R = S3_R + wDn * uCF_K(jNodeX,iZ2,iZ4,iZ3  ,iCF_S3)
+      END DO
 
-      uV1_L = uS1_L(iX_F) / ( Gm_dd_11_F(iX_F) * uFD_L(iX_F) )
-      uV2_L = uS2_L(iX_F) / ( Gm_dd_22_F(iX_F) * uFD_L(iX_F) )
-      uV3_L = uS3_L(iX_F) / ( Gm_dd_33_F(iX_F) * uFD_L(iX_F) )
+      uV1_L = S1_L / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) * D_L )
+      uV2_L = S2_L / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) * D_L )
+      uV3_L = S3_L / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) * D_L )
 
-      ! --- Right State ---
+      uV1_R = S1_R / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) * D_R )
+      uV2_R = S2_R / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) * D_R )
+      uV3_R = S3_R / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) * D_R )
 
-      uV1_R = uS1_R(iX_F) / ( Gm_dd_11_F(iX_F) * uFD_R(iX_F) )
-      uV2_R = uS2_R(iX_F) / ( Gm_dd_22_F(iX_F) * uFD_R(iX_F) )
-      uV3_R = uS3_R(iX_F) / ( Gm_dd_33_F(iX_F) * uFD_R(iX_F) )
-
+      iX_F = iNodeX + nDOFX_X2 * ( ( iZ2 - iZ2_B ) + nX2 * ( ( iZ4 - iZ4_B ) + nX4 * ( iZ3 - iZ3_B ) ) )
       CALL FaceVelocity_X2 &
              ( uV1_L, uV2_L, uV3_L, &
                uV1_R, uV2_R, uV3_R, &
                uV1_F(iX_F), uV2_F(iX_F), uV3_F(iX_F) )
 
     END DO
+    END DO
+    END DO
+    END DO
 
-    ! --- Permute Radiation Fields ---
+    ! --- Fused Radiation Face Interpolation (direct from U_R) ---
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeZ, AccL, AccR )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( uCR_K, U_R, iZ_B0, iZ_E0, iZ_B1, iZ_E1 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeZ, AccL, AccR ) &
+    !$ACC PRESENT( U_R, uCR_L, uCR_R, L_X2_Up, L_X2_Dn )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeZ, AccL, AccR )
 #endif
-    DO iCR = 1, nCR
-    DO iZ3 = iZ_B0(3)-1, iZ_E0(3)+1
-    DO iS  = 1, nSpecies
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iCR       = 1, nCR
+    DO iZ3       = iZ3_B, iZ3_E + 1
+    DO iS        = 1, nSpecies
+    DO iZ4       = iZ4_B, iZ4_E
+    DO iZ2       = iZ2_B, iZ2_E
+    DO iZ1       = iZ1_B, iZ1_E
+    DO iNodeZ_X2 = 1, nDOF_X2
 
-      DO iNodeZ = 1, nDOFZ
-
-        uCR_K(iNodeZ,iZ1,iZ2,iZ4,iS,iZ3,iCR) &
-          = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
-
+      AccL = Zero
+      AccR = Zero
+      DO jNodeZ = 1, nDOFZ
+        AccL = AccL + L_X2_Up(iNodeZ_X2,jNodeZ) * U_R(jNodeZ,iZ1,iZ2,iZ3-1,iZ4,iCR,iS)
+        AccR = AccR + L_X2_Dn(iNodeZ_X2,jNodeZ) * U_R(jNodeZ,iZ1,iZ2,iZ3  ,iZ4,iCR,iS)
       END DO
+      uCR_L(iNodeZ_X2,iZ1,iZ2,iZ4,iS,iZ3,iCR) = AccL
+      uCR_R(iNodeZ_X2,iZ1,iZ2,iZ4,iS,iZ3,iCR) = AccR
 
     END DO
     END DO
@@ -1598,41 +1501,6 @@ CONTAINS
     END DO
     END DO
     END DO
-
-    CALL TimersStart( Timer_Streaming_LinearAlgebra )
-
-    ! --- Interpolate Radiation Fields ---
-
-    DO iCR = 1, nCR
-
-      ! --- Interpolate Left State ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Up, nDOF_X2, &
-                 uCR_K_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)-1,iCR), nDOFZ, Zero, &
-                 uCR_L_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Dn, nDOF_X2, &
-                 uCR_K_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOFZ, Zero, &
-                 uCR_R_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Up, nDOF_X2, &
-                 uCR_K_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)-1,iCR), nDOFZ, Zero, &
-                 uCR_L_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X2, nX2_Z, nDOFZ, One, L_X2_Dn, nDOF_X2, &
-                 uCR_K_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOFZ, Zero, &
-                 uCR_R_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ,iCR), nDOF_X2 )
-      END IF
-
     END DO
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
@@ -1790,44 +1658,6 @@ CONTAINS
 
     CALL TimersStop( Timer_Streaming_NumericalFlux )
 
-    CALL TimersStart( Timer_Streaming_LinearAlgebra )
-
-    ! --- Surface Contributions ---
-
-    ! --- Contribution from Left Face ---
-
-    IF ( DivXActiveSlot == 1 ) THEN
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, + SurfaceTermFactor, &
-               L_X2_Dn, nDOF_X2, &
-               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ), &
-               nDOF_X2, Zero, dU_Z_S1, nDOFZ )
-
-      ! --- Contribution from Right Face ---
-
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, - SurfaceTermFactor, &
-               L_X2_Up, nDOF_X2, &
-               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)+1), &
-               nDOF_X2, One,  dU_Z_S1, nDOFZ )
-    ELSE
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, + SurfaceTermFactor, &
-               L_X2_Dn, nDOF_X2, &
-               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)  ), &
-               nDOF_X2, Zero, dU_Z_S2, nDOFZ )
-
-      ! --- Contribution from Right Face ---
-
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X2, - SurfaceTermFactor, &
-               L_X2_Up, nDOF_X2, &
-               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(4),1,iZ_B0(3)+1), &
-               nDOF_X2, One,  dU_Z_S2, nDOFZ )
-    END IF
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
     ! --- Off-Grid Fluxes for Conservation Tally ---
 
     CALL ComputeOffGridFlux( iZP_B0, iZP_E0, nDOF_X2, NumericalFlux, NumericalFlux2 )
@@ -1908,46 +1738,42 @@ CONTAINS
 
     CALL TimersStop( Timer_Streaming_NumericalFlux )
 
+    ! --- Fused Surface + Volume Contributions directly into dU_R ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Volume Contributions ---
-
-    IF ( DivXActiveSlot == 1 ) THEN
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-               dLdX2_q, nDOFZ, &
-               Flux_q_S1, nDOFZ, One, dU_Z_S1, nDOFZ )
-    ELSE
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-               dLdX2_q, nDOFZ, &
-               Flux_q_S2, nDOFZ, One, dU_Z_S2, nDOFZ )
-    END IF
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, &
+    !$OMP               SurfaceTermFactor, VolumeTermFactor ) &
+    !$OMP PRIVATE( jNodeF, jNodeZ, Acc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( dU_R, dU_Z, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, &
+    !$ACC               SurfaceTermFactor, VolumeTermFactor ) &
+    !$ACC PRIVATE( jNodeF, jNodeZ, Acc ) &
+    !$ACC PRESENT( dU_R, NumericalFlux, Flux_q, L_X2_Dn, L_X2_Up, dLdX2_q )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeF, jNodeZ, Acc )
 #endif
-    DO iS  = 1, nSpecies
-    DO iCR = 1, nCR
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iS     = 1, nSpecies
+    DO iCR    = 1, nCR
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iZ1    = iZ1_B, iZ1_E
+    DO iNodeZ = 1, nDOFZ
 
-      DO iNodeZ = 1, nDOFZ
-
-        dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-          = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            + dU_Z(iNodeZ,iCR,iZ1,iZ2,iZ4,iS,iZ3)
-
+      Acc = Zero
+      DO jNodeF = 1, nDOF_X2
+        Acc = Acc + SurfaceTermFactor * ( L_X2_Dn(jNodeF,iNodeZ) * NumericalFlux(jNodeF,iCR,iZ1,iZ2,iZ4,iS,iZ3  ) &
+                                        - L_X2_Up(jNodeF,iNodeZ) * NumericalFlux(jNodeF,iCR,iZ1,iZ2,iZ4,iS,iZ3+1) )
       END DO
+      DO jNodeZ = 1, nDOFZ
+        Acc = Acc + VolumeTermFactor * dLdX2_q(jNodeZ,iNodeZ) * Flux_q(jNodeZ,iCR,iZ1,iZ2,iZ4,iS,iZ3)
+      END DO
+      dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) + Acc
 
     END DO
     END DO
@@ -1955,6 +1781,9 @@ CONTAINS
     END DO
     END DO
     END DO
+    END DO
+
+    CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
 
     CALL FinalizeIncrement_Divergence_X
@@ -2016,7 +1845,9 @@ CONTAINS
       LLFPenaltyFactor, SurfaceTermFactor, VolumeTermFactor
 
     INTEGER  :: iNodeZ, iNodeE, iNodeX, iNodeZ_X3, iNodeX_X3
+    INTEGER  :: jNodeX, jNodeZ, jNodeF
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iCR, iS, iGF, iCF
+    INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX2, nX3
     INTEGER  :: iX_F, iZ_F, iX_K, iZ_K
     INTEGER  :: iZP_B0(4), iZP_E0(4)
 
@@ -2025,9 +1856,19 @@ CONTAINS
     REAL(DP) :: Flux_K(nCR)
     REAL(DP) :: uV1_L, uV2_L, uV3_L
     REAL(DP) :: uV1_R, uV2_R, uV3_R
+    REAL(DP) :: wUp, wDn, h1_F, h2_F, h3_F
+    REAL(DP) :: D_L, S1_L, S2_L, S3_L, D_R, S1_R, S2_R, S3_R
+    REAL(DP) :: AccL, AccR, Acc
     REAL(DP) :: SUM_N, SUM_G1, SUM_G2, SUM_G3
 
     IF( iZ_E0(4) .EQ. iZ_B0(4) ) RETURN
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
+    nX2   = iZ2_E - iZ2_B + 1
+    nX3   = iZ3_E - iZ3_B + 1
 
     ! --- Permuted Phase Space Limits ---
 
@@ -2090,72 +1931,55 @@ CONTAINS
     ! --- Surface Term ---
     !---------------------
 
+    ! --- Fused Geometry Face Interpolation + Spatial Metric ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Interpolate Geometry Fields on Shared Face ---
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F ) &
+    !$ACC PRESENT( uGF_K, uGF_F, LX_X3_Up, LX_X3_Dn )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(4) &
+    !$OMP PRIVATE( jNodeX, wUp, wDn, h1_F, h2_F, h3_F )
+#endif
+    DO iZ4    = iZ4_B, iZ4_E + 1
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iNodeX = 1, nDOFX_X3
 
-    DO iGF = iGF_h_1, iGF_h_3
+      h1_F = Zero
+      h2_F = Zero
+      h3_F = Zero
+      DO jNodeX = 1, nDOFX
+        wUp  = Half * LX_X3_Up(iNodeX,jNodeX)
+        wDn  = Half * LX_X3_Dn(iNodeX,jNodeX)
+        h1_F = h1_F + wUp * uGF_K(jNodeX,iZ2,iZ3,iZ4-1,iGF_h_1) + wDn * uGF_K(jNodeX,iZ2,iZ3,iZ4,iGF_h_1)
+        h2_F = h2_F + wUp * uGF_K(jNodeX,iZ2,iZ3,iZ4-1,iGF_h_2) + wDn * uGF_K(jNodeX,iZ2,iZ3,iZ4,iGF_h_2)
+        h3_F = h3_F + wUp * uGF_K(jNodeX,iZ2,iZ3,iZ4-1,iGF_h_3) + wDn * uGF_K(jNodeX,iZ2,iZ3,iZ4,iGF_h_3)
+      END DO
+      uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_h_1)      = h1_F
+      uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_h_2)      = h2_F
+      uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_h_3)      = h3_F
+      uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) = MAX( h1_F * h1_F, SqrtTiny )
+      uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) = MAX( h2_F * h2_F, SqrtTiny )
+      uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) = MAX( h3_F * h3_F, SqrtTiny )
+      uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_SqrtGm) &
+        = SQRT(   uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) &
+                * uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) &
+                * uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
 
-      ! --- Face States (Average of Left and Right States) ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One,  LX_X3_Up, nDOFX_X3, &
-                 uGF_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iGF), nDOFX, Zero, &
-                 uGF_F_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, Half, LX_X3_Dn, nDOFX_X3, &
-                 uGF_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX, Half, &
-                 uGF_F_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One,  LX_X3_Up, nDOFX_X3, &
-                 uGF_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iGF), nDOFX, Zero, &
-                 uGF_F_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, Half, LX_X3_Dn, nDOFX_X3, &
-                 uGF_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX, Half, &
-                 uGF_F_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iGF), nDOFX_X3 )
-      END IF
-
+    END DO
+    END DO
+    END DO
     END DO
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
-    ! --- Recompute Geometry from Scale Factors ---
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRESENT( uGF_F, iZ_B0, iZ_E0, iZ_E1 )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
-#endif
-    DO iZ4  = iZ_B0(4), iZ_E0(4)+1
-    DO iZ3  = iZ_B0(3), iZ_E0(3)
-    DO iZ2  = iZ_B0(2), iZ_E0(2)
-
-      DO iNodeX = 1, nDOFX_X3
-
-        uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) &
-          = MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_h_1)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) &
-          = MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_h_2)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) &
-          = MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_h_3)**2, SqrtTiny )
-        uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_SqrtGm) &
-          = SQRT(   uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) &
-                  * uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) &
-                  * uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
-
-      END DO
-
-    END DO
-    END DO
-    END DO
 
     ! --- Permute Fluid Fields ---
 
@@ -2183,104 +2007,96 @@ CONTAINS
     END DO
     END DO
 
+    ! --- Fused Fluid Face Interpolation + Face Velocity ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Interpolate Fluid Fields ---
-
-    DO iCF = iCF_D, iCF_S3
-
-      ! --- Interpolate Left State ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Up, nDOFX_X3, &
-                 uCF_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iCF), nDOFX, Zero, &
-                 uCF_L_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Dn, nDOFX_X3, &
-                 uCF_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX, Zero, &
-                 uCF_R_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Up, nDOFX_X3, &
-                 uCF_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)-1,iCF), nDOFX, Zero, &
-                 uCF_L_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOFX_X3, nX3_X, nDOFX, One, LX_X3_Dn, nDOFX_X3, &
-                 uCF_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX, Zero, &
-                 uCF_R_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4)  ,iCF), nDOFX_X3 )
-      END IF
-
-    END DO
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
-    ! --- Compute Face Velocity Components ---
-
 #if defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX2, nX3 ) &
+    !$OMP PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$OMP          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
 #elif defined( THORNADO_OACC )
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R ) &
-    !$ACC PRESENT( Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
-    !$ACC          uFD_L, uS1_L, uS2_L, uS3_L, &
-    !$ACC          uFD_R, uS1_R, uS2_R, uS3_R, &
-    !$ACC          uV1_F, uV2_F, uV3_F)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC FIRSTPRIVATE( iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nX2, nX3 ) &
+    !$ACC PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$ACC          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R ) &
+    !$ACC PRESENT( uCF_K, uGF_F, LX_X3_Up, LX_X3_Dn, uV1_F, uV2_F, uV3_F )
 #elif defined( THORNADO_OMP )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
+    !$OMP PARALLEL DO COLLAPSE(4) &
+    !$OMP PRIVATE( jNodeX, iX_F, wUp, wDn, D_L, S1_L, S2_L, S3_L, &
+    !$OMP          D_R, S1_R, S2_R, S3_R, uV1_L, uV2_L, uV3_L, uV1_R, uV2_R, uV3_R )
 #endif
-    DO iX_F = 1, nNodesX_X3
+    DO iZ4    = iZ4_B, iZ4_E + 1
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iNodeX = 1, nDOFX_X3
 
-      ! --- Left State ---
+      D_L  = Zero; S1_L = Zero; S2_L = Zero; S3_L = Zero
+      D_R  = Zero; S1_R = Zero; S2_R = Zero; S3_R = Zero
+      DO jNodeX = 1, nDOFX
+        wUp  = LX_X3_Up(iNodeX,jNodeX)
+        wDn  = LX_X3_Dn(iNodeX,jNodeX)
+        D_L  = D_L  + wUp * uCF_K(jNodeX,iZ2,iZ3,iZ4-1,iCF_D )
+        S1_L = S1_L + wUp * uCF_K(jNodeX,iZ2,iZ3,iZ4-1,iCF_S1)
+        S2_L = S2_L + wUp * uCF_K(jNodeX,iZ2,iZ3,iZ4-1,iCF_S2)
+        S3_L = S3_L + wUp * uCF_K(jNodeX,iZ2,iZ3,iZ4-1,iCF_S3)
+        D_R  = D_R  + wDn * uCF_K(jNodeX,iZ2,iZ3,iZ4  ,iCF_D )
+        S1_R = S1_R + wDn * uCF_K(jNodeX,iZ2,iZ3,iZ4  ,iCF_S1)
+        S2_R = S2_R + wDn * uCF_K(jNodeX,iZ2,iZ3,iZ4  ,iCF_S2)
+        S3_R = S3_R + wDn * uCF_K(jNodeX,iZ2,iZ3,iZ4  ,iCF_S3)
+      END DO
 
-      uV1_L = uS1_L(iX_F) / ( Gm_dd_11_F(iX_F) * uFD_L(iX_F) )
-      uV2_L = uS2_L(iX_F) / ( Gm_dd_22_F(iX_F) * uFD_L(iX_F) )
-      uV3_L = uS3_L(iX_F) / ( Gm_dd_33_F(iX_F) * uFD_L(iX_F) )
+      uV1_L = S1_L / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) * D_L )
+      uV2_L = S2_L / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) * D_L )
+      uV3_L = S3_L / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) * D_L )
 
-      ! --- Right State ---
+      uV1_R = S1_R / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) * D_R )
+      uV2_R = S2_R / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) * D_R )
+      uV3_R = S3_R / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) * D_R )
 
-      uV1_R = uS1_R(iX_F) / ( Gm_dd_11_F(iX_F) * uFD_R(iX_F) )
-      uV2_R = uS2_R(iX_F) / ( Gm_dd_22_F(iX_F) * uFD_R(iX_F) )
-      uV3_R = uS3_R(iX_F) / ( Gm_dd_33_F(iX_F) * uFD_R(iX_F) )
-
+      iX_F = iNodeX + nDOFX_X3 * ( ( iZ2 - iZ2_B ) + nX2 * ( ( iZ3 - iZ3_B ) + nX3 * ( iZ4 - iZ4_B ) ) )
       CALL FaceVelocity_X3 &
              ( uV1_L, uV2_L, uV3_L, &
                uV1_R, uV2_R, uV3_R, &
                uV1_F(iX_F), uV2_F(iX_F), uV3_F(iX_F) )
 
     END DO
+    END DO
+    END DO
+    END DO
 
-    ! --- Permute Radiation Fields ---
+    ! --- Fused Radiation Face Interpolation (direct from U_R) ---
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeZ, AccL, AccR )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( uCR_K, U_R, iZ_B0, iZ_E0, iZ_B1, iZ_E1 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeZ, AccL, AccR ) &
+    !$ACC PRESENT( U_R, uCR_L, uCR_R, L_X3_Up, L_X3_Dn )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeZ, AccL, AccR )
 #endif
-    DO iCR = 1, nCR
-    DO iZ4 = iZ_B0(4)-1, iZ_E0(4)+1
-    DO iS  = 1, nSpecies
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iCR       = 1, nCR
+    DO iZ4       = iZ4_B, iZ4_E + 1
+    DO iS        = 1, nSpecies
+    DO iZ3       = iZ3_B, iZ3_E
+    DO iZ2       = iZ2_B, iZ2_E
+    DO iZ1       = iZ1_B, iZ1_E
+    DO iNodeZ_X3 = 1, nDOF_X3
 
-      DO iNodeZ = 1, nDOFZ
-
-        uCR_K(iNodeZ,iZ1,iZ2,iZ3,iS,iZ4,iCR) &
-          = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
-
+      AccL = Zero
+      AccR = Zero
+      DO jNodeZ = 1, nDOFZ
+        AccL = AccL + L_X3_Up(iNodeZ_X3,jNodeZ) * U_R(jNodeZ,iZ1,iZ2,iZ3,iZ4-1,iCR,iS)
+        AccR = AccR + L_X3_Dn(iNodeZ_X3,jNodeZ) * U_R(jNodeZ,iZ1,iZ2,iZ3,iZ4  ,iCR,iS)
       END DO
+      uCR_L(iNodeZ_X3,iZ1,iZ2,iZ3,iS,iZ4,iCR) = AccL
+      uCR_R(iNodeZ_X3,iZ1,iZ2,iZ3,iS,iZ4,iCR) = AccR
 
     END DO
     END DO
@@ -2288,41 +2104,6 @@ CONTAINS
     END DO
     END DO
     END DO
-
-    CALL TimersStart( Timer_Streaming_LinearAlgebra )
-
-    ! --- Interpolate Radiation Fields ---
-
-    DO iCR = 1, nCR
-
-      ! --- Interpolate Left State ---
-
-      IF ( DivXActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Up, nDOF_X3, &
-                 uCR_K_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)-1,iCR), nDOFZ, Zero, &
-                 uCR_L_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Dn, nDOF_X3, &
-                 uCR_K_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOFZ, Zero, &
-                 uCR_R_S1(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Up, nDOF_X3, &
-                 uCR_K_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)-1,iCR), nDOFZ, Zero, &
-                 uCR_L_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_X3, nX3_Z, nDOFZ, One, L_X3_Dn, nDOF_X3, &
-                 uCR_K_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOFZ, Zero, &
-                 uCR_R_S2(1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ,iCR), nDOF_X3 )
-      END IF
-
     END DO
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
@@ -2480,44 +2261,6 @@ CONTAINS
 
     CALL TimersStop( Timer_Streaming_NumericalFlux )
 
-    CALL TimersStart( Timer_Streaming_LinearAlgebra )
-
-    ! --- Surface Contributions ---
-
-    ! --- Contribution from Left Face ---
-
-    IF ( DivXActiveSlot == 1 ) THEN
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, + SurfaceTermFactor, &
-               L_X3_Dn, nDOF_X3, &
-               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ), &
-               nDOF_X3, Zero, dU_Z_S1, nDOFZ )
-
-      ! --- Contribution from Right Face ---
-
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, - SurfaceTermFactor, &
-               L_X3_Up, nDOF_X3, &
-               NumericalFlux_S1(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)+1), &
-               nDOF_X3, One,  dU_Z_S1, nDOFZ )
-    ELSE
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, + SurfaceTermFactor, &
-               L_X3_Dn, nDOF_X3, &
-               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)  ), &
-               nDOF_X3, Zero, dU_Z_S2, nDOFZ )
-
-      ! --- Contribution from Right Face ---
-
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_X3, - SurfaceTermFactor, &
-               L_X3_Up, nDOF_X3, &
-               NumericalFlux_S2(1,1,iZ_B0(1),iZ_B0(2),iZ_B0(3),1,iZ_B0(4)+1), &
-               nDOF_X3, One,  dU_Z_S2, nDOFZ )
-    END IF
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
     ! --- Off-Grid Fluxes for Conservation Tally ---
 
     CALL ComputeOffGridFlux( iZP_B0, iZP_E0, nDOF_X3, NumericalFlux, NumericalFlux2 )
@@ -2598,46 +2341,42 @@ CONTAINS
 
     CALL TimersStop( Timer_Streaming_NumericalFlux )
 
+    ! --- Fused Surface + Volume Contributions directly into dU_R ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Volume Contributions ---
-
-    IF ( DivXActiveSlot == 1 ) THEN
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-               dLdX3_q, nDOFZ, &
-               Flux_q_S1, nDOFZ, One, dU_Z_S1, nDOFZ )
-    ELSE
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, VolumeTermFactor, &
-               dLdX3_q, nDOFZ, &
-               Flux_q_S2, nDOFZ, One, dU_Z_S2, nDOFZ )
-    END IF
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, &
+    !$OMP               SurfaceTermFactor, VolumeTermFactor ) &
+    !$OMP PRIVATE( jNodeF, jNodeZ, Acc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( dU_R, dU_Z, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, &
+    !$ACC               SurfaceTermFactor, VolumeTermFactor ) &
+    !$ACC PRIVATE( jNodeF, jNodeZ, Acc ) &
+    !$ACC PRESENT( dU_R, NumericalFlux, Flux_q, L_X3_Dn, L_X3_Up, dLdX3_q )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeF, jNodeZ, Acc )
 #endif
-    DO iS  = 1, nSpecies
-    DO iCR = 1, nCR
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iS     = 1, nSpecies
+    DO iCR    = 1, nCR
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iZ1    = iZ1_B, iZ1_E
+    DO iNodeZ = 1, nDOFZ
 
-      DO iNodeZ = 1, nDOFZ
-
-        dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-          = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            + dU_Z(iNodeZ,iCR,iZ1,iZ2,iZ3,iS,iZ4)
-
+      Acc = Zero
+      DO jNodeF = 1, nDOF_X3
+        Acc = Acc + SurfaceTermFactor * ( L_X3_Dn(jNodeF,iNodeZ) * NumericalFlux(jNodeF,iCR,iZ1,iZ2,iZ3,iS,iZ4  ) &
+                                        - L_X3_Up(jNodeF,iNodeZ) * NumericalFlux(jNodeF,iCR,iZ1,iZ2,iZ3,iS,iZ4+1) )
       END DO
+      DO jNodeZ = 1, nDOFZ
+        Acc = Acc + VolumeTermFactor * dLdX3_q(jNodeZ,iNodeZ) * Flux_q(jNodeZ,iCR,iZ1,iZ2,iZ3,iS,iZ4)
+      END DO
+      dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) + Acc
 
     END DO
     END DO
@@ -2645,6 +2384,9 @@ CONTAINS
     END DO
     END DO
     END DO
+    END DO
+
+    CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
 
     CALL FinalizeIncrement_Divergence_X
@@ -2702,8 +2444,9 @@ CONTAINS
            1:nCR, &
            1:nSpecies)
 
-    INTEGER  :: iNodeZ, iNodeE, iNodeX, iNodeZ_E
+    INTEGER  :: iNodeZ, iNodeE, iNodeX, iNodeZ_E, jNodeZ, jNodeF
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iCR, iS, iGF, iCF
+    INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E
     INTEGER  :: iX_F, iZ_F, iX_K, iZ_K
     INTEGER  :: iZP_B0(4), iZP_E0(4)
 
@@ -2714,7 +2457,13 @@ CONTAINS
     REAL(DP) :: Flux_K(nCR), dFlux_K(nPR)
     REAL(DP) :: Flux_L(nCR), uPR_L(nPR)
     REAL(DP) :: Flux_R(nCR), uPR_R(nPR)
+    REAL(DP) :: AccL, AccR, Acc
     REAL(DP) :: SUM_N, SUM_G1, SUM_G2, SUM_G3
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
 
     ! --- Permuted Phase Space Limits ---
 
@@ -2817,37 +2566,6 @@ CONTAINS
     END DO
     END DO
 
-    ! --- Permute Radiation Fields ---
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( Obs_uCR_K, U_R, iZ_B0, iZ_E0 )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(7)
-#endif
-    DO iCR = 1, nCR
-    DO iZ1 = iZ_B0(1)-1, iZ_E0(1)+1
-    DO iS  = 1, nSpecies
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-
-      DO iNodeZ = 1, nDOFZ
-
-        Obs_uCR_K(iNodeZ,iZ2,iZ3,iZ4,iS,iZ1,iCR) &
-          = U_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS)
-
-      END DO
-
-    END DO
-    END DO
-    END DO
-    END DO
-    END DO
-    END DO
-
     ! --- Compute Primitive Fluid ---
 
 #if defined( THORNADO_OMP_OL )
@@ -2867,40 +2585,46 @@ CONTAINS
 
     END DO
 
+    ! --- Fused Radiation Energy-Face Interpolation (direct from U_R, replaces permute + 8 GEMMs) ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Interpolate Radiation Fields ---
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeZ, AccL, AccR )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeZ, AccL, AccR ) &
+    !$ACC PRESENT( U_R, Obs_uCR_L, Obs_uCR_R, L_E_Up, L_E_Dn )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeZ, AccL, AccR )
+#endif
+    DO iCR      = 1, nCR
+    DO iZ1      = iZ1_B, iZ1_E + 1
+    DO iS       = 1, nSpecies
+    DO iZ4      = iZ4_B, iZ4_E
+    DO iZ3      = iZ3_B, iZ3_E
+    DO iZ2      = iZ2_B, iZ2_E
+    DO iNodeZ_E = 1, nDOF_E
 
-    DO iCR = 1, nCR
+      AccL = Zero
+      AccR = Zero
+      DO jNodeZ = 1, nDOFZ
+        AccL = AccL + L_E_Up(iNodeZ_E,jNodeZ) * U_R(jNodeZ,iZ1-1,iZ2,iZ3,iZ4,iCR,iS)
+        AccR = AccR + L_E_Dn(iNodeZ_E,jNodeZ) * U_R(jNodeZ,iZ1  ,iZ2,iZ3,iZ4,iCR,iS)
+      END DO
+      Obs_uCR_L(iNodeZ_E,iZ2,iZ3,iZ4,iS,iZ1,iCR) = AccL
+      Obs_uCR_R(iNodeZ_E,iZ2,iZ3,iZ4,iS,iZ1,iCR) = AccR
 
-      ! --- Interpolate Left State ---
-
-      IF ( ObsActiveSlot == 1 ) THEN
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Up, nDOF_E, &
-                 Obs_uCR_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)-1,iCR), nDOFZ, Zero, &
-                 Obs_uCR_L_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Dn, nDOF_E, &
-                 Obs_uCR_K_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOFZ, Zero, &
-                 Obs_uCR_R_S1(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
-      ELSE
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Up, nDOF_E, &
-                 Obs_uCR_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)-1,iCR), nDOFZ, Zero, &
-                 Obs_uCR_L_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
-
-        ! --- Interpolate Right State ---
-
-        CALL MatrixMatrixMultiply &
-               ( 'N', 'N', nDOF_E, nE_Z, nDOFZ, One, L_E_Dn, nDOF_E, &
-                 Obs_uCR_K_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOFZ, Zero, &
-                 Obs_uCR_R_S2(1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ,iCR), nDOF_E )
-      END IF
-
+    END DO
+    END DO
+    END DO
+    END DO
+    END DO
+    END DO
     END DO
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
@@ -3131,37 +2855,45 @@ CONTAINS
 
     CALL TimersStop( Timer_Streaming_NumericalFlux )
 
+    ! --- Fused Energy-Face Surface Contributions into Obs_dU_Z ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Surface Contributions ---
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeF, Acc )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeF, Acc ) &
+    !$ACC PRESENT( Obs_dU_Z, Obs_NumericalFlux, L_E_Dn, L_E_Up )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeF, Acc )
+#endif
+    DO iZ1    = iZ1_B, iZ1_E
+    DO iS     = 1, nSpecies
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iCR    = 1, nCR
+    DO iNodeZ = 1, nDOFZ
 
-    ! --- Contributions from Left Face ---
+      Acc = Zero
+      DO jNodeF = 1, nDOF_E
+        Acc = Acc + L_E_Dn(jNodeF,iNodeZ) * Obs_NumericalFlux(jNodeF,iCR,iZ2,iZ3,iZ4,iS,iZ1  ) &
+                  - L_E_Up(jNodeF,iNodeZ) * Obs_NumericalFlux(jNodeF,iCR,iZ2,iZ3,iZ4,iS,iZ1+1)
+      END DO
+      Obs_dU_Z(iNodeZ,iCR,iZ2,iZ3,iZ4,iS,iZ1) = Acc
 
-    IF ( ObsActiveSlot == 1 ) THEN
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, + One, L_E_Dn, nDOF_E, &
-               Obs_NumericalFlux_S1(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ), &
-               nDOF_E, Zero, Obs_dU_Z_S1, nDOFZ )
-
-      ! --- Contribution from Right Face ---
-
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, - One, L_E_Up, nDOF_E, &
-               Obs_NumericalFlux_S1(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)+1), &
-               nDOF_E, One,  Obs_dU_Z_S1, nDOFZ )
-    ELSE
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, + One, L_E_Dn, nDOF_E, &
-               Obs_NumericalFlux_S2(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)  ), &
-               nDOF_E, Zero, Obs_dU_Z_S2, nDOFZ )
-
-      ! --- Contribution from Right Face ---
-
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOF_E, - One, L_E_Up, nDOF_E, &
-               Obs_NumericalFlux_S2(1,1,iZ_B0(2),iZ_B0(3),iZ_B0(4),1,iZ_B0(1)+1), &
-               nDOF_E, One,  Obs_dU_Z_S2, nDOFZ )
-    END IF
+    END DO
+    END DO
+    END DO
+    END DO
+    END DO
+    END DO
+    END DO
 
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
@@ -3302,44 +3034,36 @@ CONTAINS
 
     CALL TimersStop( Timer_Streaming_NumericalFlux )
 
+    ! --- Fused Energy Volume Contributions + Accumulate directly into dU_R ---
+
     CALL TimersStart( Timer_Streaming_LinearAlgebra )
 
-    ! --- Volume Contributions ---
-
-    IF ( ObsActiveSlot == 1 ) THEN
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, One, dLdE_q, nDOFZ, &
-               Obs_Flux_q_S1, nDOFZ, One, Obs_dU_Z_S1, nDOFZ )
-    ELSE
-      CALL MatrixMatrixMultiply &
-             ( 'T', 'N', nDOFZ, nK_Z*nCR, nDOFZ, One, dLdE_q, nDOFZ, &
-               Obs_Flux_q_S2, nDOFZ, One, Obs_dU_Z_S2, nDOFZ )
-    END IF
-
-    CALL TimersStop( Timer_Streaming_LinearAlgebra )
-
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$OMP PRIVATE( jNodeZ, Acc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( dU_R, Obs_dU_Z, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRIVATE( jNodeZ, Acc ) &
+    !$ACC PRESENT( dU_R, Obs_dU_Z, Obs_Flux_q, dLdE_q )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(7)
+    !$OMP PARALLEL DO COLLAPSE(7) &
+    !$OMP PRIVATE( jNodeZ, Acc )
 #endif
-    DO iS  = 1, nSpecies
-    DO iCR = 1, nCR
-    DO iZ4 = iZ_B0(4), iZ_E0(4)
-    DO iZ3 = iZ_B0(3), iZ_E0(3)
-    DO iZ2 = iZ_B0(2), iZ_E0(2)
-    DO iZ1 = iZ_B0(1), iZ_E0(1)
+    DO iS     = 1, nSpecies
+    DO iCR    = 1, nCR
+    DO iZ4    = iZ4_B, iZ4_E
+    DO iZ3    = iZ3_B, iZ3_E
+    DO iZ2    = iZ2_B, iZ2_E
+    DO iZ1    = iZ1_B, iZ1_E
+    DO iNodeZ = 1, nDOFZ
 
-      DO iNodeZ = 1, nDOFZ
-
-        dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-          = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            + Obs_dU_Z(iNodeZ,iCR,iZ2,iZ3,iZ4,iS,iZ1)
-
+      Acc = Obs_dU_Z(iNodeZ,iCR,iZ2,iZ3,iZ4,iS,iZ1)
+      DO jNodeZ = 1, nDOFZ
+        Acc = Acc + dLdE_q(jNodeZ,iNodeZ) * Obs_Flux_q(jNodeZ,iCR,iZ2,iZ3,iZ4,iS,iZ1)
       END DO
+      dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) + Acc
 
     END DO
     END DO
@@ -3347,6 +3071,9 @@ CONTAINS
     END DO
     END DO
     END DO
+    END DO
+
+    CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
     CALL FinalizeIncrement_ObserverCorrections
 

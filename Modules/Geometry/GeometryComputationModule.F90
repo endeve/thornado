@@ -130,17 +130,11 @@ CONTAINS
     END SELECT
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET UPDATE FROM( G )
-#elif defined( THORNADO_OACC   )
-    !$ACC UPDATE HOST       ( G )
-#endif
-
-#if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: G )
+    !$OMP MAP( from: G )
 #elif defined( THORNADO_OACC   )
     !$ACC EXIT DATA &
-    !$ACC DELETE(       G )
+    !$ACC COPYOUT(   G )
 #endif
 
   END SUBROUTINE ComputeGeometryX
@@ -231,6 +225,7 @@ CONTAINS
     REAL(DP) :: WeightL2G, Alpha_j, Psi_j, PsiSq_j
     REAL(DP) :: h1_G, h2_G, h3_G, Alpha_G, Psi_G
     REAL(DP) :: x1_C0, dx1, x2_C0, dx2, x1_C, x2_C
+    REAL(DP) :: TolX1, TolX2
     LOGICAL  :: IsUniformMesh
 
     iX1_B1 = iX_B1(1); iX1_E1 = iX_E1(1)
@@ -242,17 +237,22 @@ CONTAINS
                 WidthX1  => MeshX(1) % Width, &
                 WidthX2  => MeshX(2) % Width )
 
-    ! Check exact uniformity on host: uniform Flash-X AMR blocks can evaluate
-    ! cell centers/widths from 4 FIRSTPRIVATE scalars with zero GPU map/copy.
+    ! Check mesh uniformity on host within roundoff (16 ULP) so uniform
+    ! Flash-X AMR blocks evaluate cell centers/widths from 4 FIRSTPRIVATE
+    ! scalars with zero GPU map/copy of CenterX/WidthX arrays.
     x1_C0 = CenterX1(iX1_B1)
     dx1   = WidthX1 (iX1_B1)
     x2_C0 = CenterX2(iX2_B1)
     dx2   = WidthX2 (iX2_B1)
-    IsUniformMesh = ALL( WidthX1(iX1_B1:iX1_E1) == dx1 ) &
-              .AND. ALL( WidthX2(iX2_B1:iX2_E1) == dx2 )
+    TolX1 = 16.0_DP * EPSILON( One ) * MAX( One, ABS( dx1 ) )
+    TolX2 = 16.0_DP * EPSILON( One ) * MAX( One, ABS( dx2 ) )
+    IsUniformMesh = ALL( ABS( WidthX1(iX1_B1:iX1_E1) - dx1 ) <= TolX1 ) &
+              .AND. ALL( ABS( WidthX2(iX2_B1:iX2_E1) - dx2 ) <= TolX2 )
     IF ( IsUniformMesh ) THEN
       DO iX1 = iX1_B1, iX1_E1
-        IF ( CenterX1(iX1) /= x1_C0 + REAL( iX1 - iX1_B1, DP ) * dx1 ) THEN
+        TolX1 = 16.0_DP * EPSILON( One ) &
+                  * MAX( One, ABS( x1_C0 ), ABS( CenterX1(iX1) ), ABS( dx1 ) )
+        IF ( ABS( CenterX1(iX1) - ( x1_C0 + REAL( iX1 - iX1_B1, DP ) * dx1 ) ) > TolX1 ) THEN
           IsUniformMesh = .FALSE.
           EXIT
         END IF
@@ -260,7 +260,9 @@ CONTAINS
     END IF
     IF ( IsUniformMesh ) THEN
       DO iX2 = iX2_B1, iX2_E1
-        IF ( CenterX2(iX2) /= x2_C0 + REAL( iX2 - iX2_B1, DP ) * dx2 ) THEN
+        TolX2 = 16.0_DP * EPSILON( One ) &
+                  * MAX( One, ABS( x2_C0 ), ABS( CenterX2(iX2) ), ABS( dx2 ) )
+        IF ( ABS( CenterX2(iX2) - ( x2_C0 + REAL( iX2 - iX2_B1, DP ) * dx2 ) ) > TolX2 ) THEN
           IsUniformMesh = .FALSE.
           EXIT
         END IF
@@ -474,7 +476,7 @@ CONTAINS
     INTEGER  :: iX1, iX2, iX3, iNodeX, jNodeX
     INTEGER  :: iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1
     REAL(DP) :: x1L_q, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G
-    REAL(DP) :: x1_C0, dx1, x1_C
+    REAL(DP) :: x1_C0, dx1, x1_C, TolX1
     LOGICAL  :: IsUniformMesh
 
     iX1_B1 = iX_B1(1); iX1_E1 = iX_E1(1)
@@ -486,10 +488,13 @@ CONTAINS
 
     x1_C0 = CenterX1(iX1_B1)
     dx1   = WidthX1 (iX1_B1)
-    IsUniformMesh = ALL( WidthX1(iX1_B1:iX1_E1) == dx1 )
+    TolX1 = 16.0_DP * EPSILON( One ) * MAX( One, ABS( dx1 ) )
+    IsUniformMesh = ALL( ABS( WidthX1(iX1_B1:iX1_E1) - dx1 ) <= TolX1 )
     IF ( IsUniformMesh ) THEN
       DO iX1 = iX1_B1, iX1_E1
-        IF ( CenterX1(iX1) /= x1_C0 + REAL( iX1 - iX1_B1, DP ) * dx1 ) THEN
+        TolX1 = 16.0_DP * EPSILON( One ) &
+                  * MAX( One, ABS( x1_C0 ), ABS( CenterX1(iX1) ), ABS( dx1 ) )
+        IF ( ABS( CenterX1(iX1) - ( x1_C0 + REAL( iX1 - iX1_B1, DP ) * dx1 ) ) > TolX1 ) THEN
           IsUniformMesh = .FALSE.
           EXIT
         END IF

@@ -1321,12 +1321,12 @@ CONTAINS
 
     IF( PRESENT( Guess_Option ) )THEN
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
     !$OMP MAP( to: D, E, Ye, Ym, Guess_Option ) &
     !$OMP MAP( from: T, Error )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
     !$ACC COPYIN( D, E, Ye, Ym, Guess_Option ) &
@@ -1896,66 +1896,120 @@ CONTAINS
   END SUBROUTINE ComputeThermodynamicStates_Auxiliary_TABLE_Scalar
 
   SUBROUTINE ComputeThermodynamicStates_Auxiliary_TABLE_Vector &
-    ( D, Ev, Ne, Nm, T, Em, Ye, Ym )
+    ( D, Ev, Ne, Nm, T, Em, Ye, Ym, UseWarmGuess_Option )
 
-    REAL(DP), DIMENSION(1:), INTENT(in)  :: D, Ev, Ne, Nm
-    REAL(DP), DIMENSION(1:), INTENT(out) :: T, Em, Ye, Ym
+    REAL(DP), DIMENSION(1:), INTENT(in)    :: D, Ev, Ne, Nm
+    REAL(DP), DIMENSION(1:), INTENT(inout) :: T
+    REAL(DP), DIMENSION(1:), INTENT(out)   :: Em, Ye, Ym
+    LOGICAL,  INTENT(in),    OPTIONAL      :: UseWarmGuess_Option
 
     INTEGER :: nP
+    LOGICAL :: UseWarmGuess
+
+    UseWarmGuess = .FALSE.
+    IF ( PRESENT( UseWarmGuess_Option ) ) UseWarmGuess = UseWarmGuess_Option
 
     nP = SIZE( D )
     CALL ComputeThermodynamicStates_Auxiliary_TABLE_Vector_Explicit &
-           ( nP, D, Ev, Ne, Nm, T, Em, Ye, Ym )
+           ( nP, D, Ev, Ne, Nm, T, Em, Ye, Ym, UseWarmGuess_Option = UseWarmGuess )
 
   END SUBROUTINE ComputeThermodynamicStates_Auxiliary_TABLE_Vector
 
 
   SUBROUTINE ComputeThermodynamicStates_Auxiliary_TABLE_Vector_Explicit &
-    ( nP, D, Ev, Ne, Nm, T, Em, Ye, Ym )
+    ( nP, D, Ev, Ne, Nm, T, Em, Ye, Ym, UseWarmGuess_Option )
 
-    INTEGER,  INTENT(in)  :: nP
-    REAL(DP), INTENT(in)  :: D(nP), Ev(nP), Ne(nP), Nm(nP)
-    REAL(DP), INTENT(out) :: T(nP), Em(nP), Ye(nP), Ym(nP)
+    INTEGER,  INTENT(in)            :: nP
+    REAL(DP), INTENT(in)            :: D(nP), Ev(nP), Ne(nP), Nm(nP)
+    REAL(DP), INTENT(inout)         :: T(nP)
+    REAL(DP), INTENT(out)           :: Em(nP), Ye(nP), Ym(nP)
+    LOGICAL,  INTENT(in), OPTIONAL  :: UseWarmGuess_Option
 
     INTEGER  :: iP, ErrLoc, MaxError
-    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P, T_Guess
+    LOGICAL  :: UseWarmGuess
 #if defined(THORNADO_OMP_OL)
     INTEGER  :: nChunk, nTeams
 #endif
 
 #ifdef MICROPHYSICS_WEAKLIB
 
+    UseWarmGuess = .FALSE.
+    IF ( PRESENT( UseWarmGuess_Option ) ) UseWarmGuess = UseWarmGuess_Option
+
     MaxError = 0
+    IF ( UseWarmGuess ) THEN
 #if defined(THORNADO_OMP_OL)
-    nChunk = MERGE( 1, 64, nP <= 256 )
-    nTeams = ( MAX( 1, nP ) + nChunk - 1 ) / nChunk
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) DIST_SCHEDULE(STATIC, nChunk) &
-    !$OMP PRIVATE( ErrLoc ) &
-    !$OMP FIRSTPRIVATE( nP ) &
-    !$OMP MAP( to: D, Ev, Ne, Nm ) &
-    !$OMP MAP( from: T, Em, Ye, Ym ) &
-    !$OMP REDUCTION( MAX: MaxError )
+      nChunk = MERGE( 1, 64, nP <= 256 )
+      nTeams = ( MAX( 1, nP ) + nChunk - 1 ) / nChunk
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) DIST_SCHEDULE(STATIC, nChunk) &
+      !$OMP PRIVATE( ErrLoc, T_P, T_Guess ) &
+      !$OMP FIRSTPRIVATE( nP ) &
+      !$OMP MAP( to: D, Ev, Ne, Nm ) &
+      !$OMP MAP( tofrom: T ) &
+      !$OMP MAP( from: Em, Ye, Ym ) &
+      !$OMP REDUCTION( MAX: MaxError )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( ErrLoc ) &
-    !$ACC FIRSTPRIVATE( nP ) &
-    !$ACC COPYIN( D, Ev, Ne, Nm ) &
-    !$ACC COPYOUT( T, Em, Ye, Ym ) &
-    !$ACC REDUCTION( MAX: MaxError )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( ErrLoc, T_P, T_Guess ) &
+      !$ACC FIRSTPRIVATE( nP ) &
+      !$ACC COPYIN( D, Ev, Ne, Nm ) &
+      !$ACC COPY( T ) &
+      !$ACC COPYOUT( Em, Ye, Ym ) &
+      !$ACC REDUCTION( MAX: MaxError )
 #elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO PRIVATE( ErrLoc ) REDUCTION( MAX: MaxError )
+      !$OMP PARALLEL DO PRIVATE( ErrLoc, T_P, T_Guess ) REDUCTION( MAX: MaxError )
 #endif
-    DO iP = 1, nP
+      DO iP = 1, nP
 
-      Em(iP) = Ev(iP) / D(iP)              ! --- Internal Energy per Mass
-      Ye(iP) = Ne(iP) / D(iP) * BaryonMass ! --- Electron Fraction
-      Ym(iP) = Nm(iP) / D(iP) * BaryonMass ! --- Muon Fraction
+        Em(iP)  = Ev(iP) / D(iP)              ! --- Internal Energy per Mass
+        Ye(iP)  = Ne(iP) / D(iP) * BaryonMass ! --- Electron Fraction
+        Ym(iP)  = Nm(iP) / D(iP) * BaryonMass ! --- Muon Fraction
+        T_Guess = T(iP)
 
-      CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
-             ( D(iP), Em(iP), Ye(iP), Ym(iP), T(iP), ErrLoc )
-      MaxError = MAX( MaxError, ErrLoc )
+        IF ( T_Guess >= Min_T .AND. T_Guess <= Max_T .AND. D(iP) >= Eos_MinD * UnitD ) THEN
+          CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
+                 ( D(iP), Em(iP), Ye(iP), Ym(iP), T_P, T_Guess, ErrLoc )
+        ELSE
+          CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
+                 ( D(iP), Em(iP), Ye(iP), Ym(iP), T_P, ErrLoc )
+        END IF
+        T(iP)    = T_P
+        MaxError = MAX( MaxError, ErrLoc )
 
-    END DO
+      END DO
+    ELSE
+#if defined(THORNADO_OMP_OL)
+      nChunk = MERGE( 1, 64, nP <= 256 )
+      nTeams = ( MAX( 1, nP ) + nChunk - 1 ) / nChunk
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) DIST_SCHEDULE(STATIC, nChunk) &
+      !$OMP PRIVATE( ErrLoc ) &
+      !$OMP FIRSTPRIVATE( nP ) &
+      !$OMP MAP( to: D, Ev, Ne, Nm ) &
+      !$OMP MAP( from: T, Em, Ye, Ym ) &
+      !$OMP REDUCTION( MAX: MaxError )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( ErrLoc ) &
+      !$ACC FIRSTPRIVATE( nP ) &
+      !$ACC COPYIN( D, Ev, Ne, Nm ) &
+      !$ACC COPYOUT( T, Em, Ye, Ym ) &
+      !$ACC REDUCTION( MAX: MaxError )
+#elif defined(THORNADO_OMP)
+      !$OMP PARALLEL DO PRIVATE( ErrLoc ) REDUCTION( MAX: MaxError )
+#endif
+      DO iP = 1, nP
+
+        Em(iP) = Ev(iP) / D(iP)              ! --- Internal Energy per Mass
+        Ye(iP) = Ne(iP) / D(iP) * BaryonMass ! --- Electron Fraction
+        Ym(iP) = Nm(iP) / D(iP) * BaryonMass ! --- Muon Fraction
+
+        CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
+               ( D(iP), Em(iP), Ye(iP), Ym(iP), T(iP), ErrLoc )
+        MaxError = MAX( MaxError, ErrLoc )
+
+      END DO
+    END IF
 
     IF ( MaxError > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
@@ -2447,12 +2501,34 @@ CONTAINS
       ALLOCATE( dMdD_Local(nP), dMdT_Local(nP), dMdYe_Local(nP), dMdYm_Local(nP) )
 
       IF( PRESENT(Error_Option) )THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+        !$OMP MAP( to: D, T, Ye, Ym ) &
+        !$OMP MAP( from: M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, Error_Option )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC COPYIN( D, T, Ye, Ym ) &
+        !$ACC COPYOUT( M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local, Error_Option )
+#elif defined(THORNADO_OMP)
+        !$OMP PARALLEL DO
+#endif
         DO iP = 1, nP
           CALL ComputeElectronChemicalPotential_TABLE_Scalar &
             ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
               dMdD_Local(iP), dMdT_Local(iP), dMdYe_Local(iP), dMdYm_Local(iP), Error_Option(iP) )
         END DO
       ELSE
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+        !$OMP MAP( to: D, T, Ye, Ym ) &
+        !$OMP MAP( from: M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC COPYIN( D, T, Ye, Ym ) &
+        !$ACC COPYOUT( M, dMdD_Local, dMdT_Local, dMdYe_Local, dMdYm_Local )
+#elif defined(THORNADO_OMP)
+        !$OMP PARALLEL DO
+#endif
         DO iP = 1, nP
           CALL ComputeElectronChemicalPotential_TABLE_Scalar &
             ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP), &
@@ -2469,9 +2545,20 @@ CONTAINS
 
     ELSE
 
-      DO iP=1,nP
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+      !$OMP MAP( to: D, T, Ye, Ym ) &
+      !$OMP MAP( from: M )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC COPYIN( D, T, Ye, Ym ) &
+      !$ACC COPYOUT( M )
+#elif defined(THORNADO_OMP)
+      !$OMP PARALLEL DO
+#endif
+      DO iP = 1, nP
         CALL ComputeElectronChemicalPotential_TABLE_Scalar &
-                (D(iP), T(iP), Ye(iP), Ym(iP), M(iP))
+               ( D(iP), T(iP), Ye(iP), Ym(iP), M(iP) )
       END DO
 
     END IF
@@ -2835,11 +2922,11 @@ CONTAINS
 
     INTEGER :: iP
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Eta ) MAP( tofrom: Ym ) &
     !$OMP MAP( from: dYmdEta, Error )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Eta ) COPY( Ym ) COPYOUT( dYmdEta, Error )
 #elif defined(THORNADO_OMP)
@@ -4074,12 +4161,12 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P ) &
     !$OMP MAP( to: D, T, Ye, Ym, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T ) &
     !$OMP MAP( from: V )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P ) &
     !$ACC COPYIN( D, T, Ye, Ym, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T ) &
@@ -4109,10 +4196,10 @@ CONTAINS
 
 #else
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( from: V )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYOUT( V )
 #elif defined(THORNADO_OMP)
@@ -4434,16 +4521,16 @@ CONTAINS
     SizeTs  = SIZE( EOS_T_T )
     SizeYps = SIZE( EOS_Yp_T )
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
+    !$OMP PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, iL_D, iL_T, iL_Y, &
     !$OMP Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
     !$OMP P_LP, E_LP, S_LP, Vtot ) &
     !$OMP MAP( to: D, T, Ye, Ym, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T ) &
     !$OMP MAP( from: V )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, &
+    !$ACC PRIVATE( D_P, T_P, Yp_P, Ye_P, Ym_P, V_P, iD, iT, iYp, iL_D, iL_T, iL_Y, &
     !$ACC Ye_over_Yp, Ym_over_Yp, D_Cube, T_cube, Ye_Cube, Ym_Cube, &
     !$ACC P_LP, E_LP, S_LP, Vtot ) &
     !$ACC COPYIN( D, T, Ye, Ym, EOS_D_T, EOS_T_T, EOS_Yp_T, OS_V, V_T ) &
@@ -4515,10 +4602,10 @@ CONTAINS
 
 #else
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( from: V )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYOUT( V )
 #elif defined(THORNADO_OMP)
@@ -4593,10 +4680,10 @@ CONTAINS
 
     nP = SIZE( D )
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Ym ) MAP( from: P, E, S )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Ym ) COPYOUT( P, E, S )
 #elif defined(THORNADO_OMP)
@@ -4799,11 +4886,11 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Ym, OS_V, V_T ) &
     !$OMP MAP( from: V, dVdD, dVdT, dVdYe, dVdYm )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Ym, OS_V, V_T ) &
     !$ACC COPYOUT( V, dVdD, dVdT, dVdYe, dVdYm )
@@ -4820,10 +4907,10 @@ CONTAINS
 
 #else
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( from: V, dVdD, dVdT, dVdYe, dVdYm )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYOUT( V, dVdD, dVdT, dVdYe, dVdYm )
 #elif defined(THORNADO_OMP)
@@ -4916,11 +5003,11 @@ CONTAINS
 
 #ifdef MICROPHYSICS_WEAKLIB
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( to: D, T, Ye, Ym, OS_V, V_T ) &
     !$OMP MAP( from: V, dVdD, dVdT, dVdYe, dVdYm )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYIN( D, T, Ye, Ym, OS_V, V_T ) &
     !$ACC COPYOUT( V, dVdD, dVdT, dVdYe, dVdYm )
@@ -4937,10 +5024,10 @@ CONTAINS
 
 #else
 
-#if defined(THORNADO_OMP_OL) && !defined(THORNADO_FLASH_INTERFACE)
+#if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP MAP( from: V, dVdD, dVdT, dVdYe, dVdYm )
-#elif defined(THORNADO_OACC) && !defined(THORNADO_FLASH_INTERFACE)
+#elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC COPYOUT( V, dVdD, dVdT, dVdYe, dVdYm )
 #elif defined(THORNADO_OMP)

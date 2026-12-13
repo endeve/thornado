@@ -3480,7 +3480,7 @@ CONTAINS
     ! CPU allocates one cache-resident point per OpenMP thread in a single dynamic loop.
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
     BytesPerPoint = EstimateBalancedWorkspaceBytesPerPoint &
-                      ( nE_G, nSpecies, M_History, .FALSE. ) &
+                      ( nE_G, nSpecies, M_History, ComputeCollisionChecks ) &
                   + EstimateBalancedOpacitiesBytesPerPoint &
                       ( nE_G, nSpecies, nE, UseGeneralNES, UseTables )
     nX_P_Max = MIN( nX_G, MAX( MIN( nX_G, BalancedPoolMinPoints ), &
@@ -3665,6 +3665,23 @@ CONTAINS
       END DO
     END IF
 
+    IF ( Loc_CollectChecks ) THEN
+      AcceptedCollisionSource       = Zero
+      AcceptedCollisionLeptonSource = Zero
+      MatterResidual                = Zero
+      FlavorCheck                   = Zero
+      IF ( AllActiveSingleChunk ) THEN
+        DO iN_X = 1, Loc_nX_G
+          Balanced_ChunkGlobal(iN_X) = iN_X
+        END DO
+      END IF
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE FROM( D, G1, G2, G3 )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE HOST( D, G1, G2, G3 )
+#endif
+    END IF
+
     CALL SYSTEM_CLOCK( StartTick, TickRate )
     DO iChunkStart = 1, nPending, nX_P
       nChunk       = MIN( nX_P, nPending - iChunkStart + 1 )
@@ -3802,13 +3819,13 @@ CONTAINS
 
       ! --- Initialize chunk 1:nChunk and iterate on device with zero array transfers ---
       CALL BalancedBatch_InitializeAll &
-        ( nChunk, Loc_dt, Loc_DnuMax, .TRUE., .FALSE., MaxUpdates, MaxRecoveryIters )
+        ( nChunk, Loc_dt, Loc_DnuMax, .TRUE., Loc_CollectChecks, MaxUpdates, MaxRecoveryIters )
 
       DO iIter = 0, MaxUpdates
         CALL BalancedBatch_StepIteration &
           ( nChunk, Loc_dt, Loc_DnuMax, Loc_Rtol, Loc_SrcTol, &
             Zero, One, -One, One, Loc_YpMin, Loc_YpMax, Loc_VMax, &
-            .FALSE., RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
+            Loc_CollectChecks, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
             MaxUpdates, MaxCoeffEvals, MaxRecoveryIters, nStillActive )
         IF ( nStillActive == 0 ) EXIT
 
@@ -3821,7 +3838,7 @@ CONTAINS
         END IF
       END DO
 
-      CALL BalancedBatch_FinalizeAll( nChunk, .FALSE. )
+      CALL BalancedBatch_FinalizeAll( nChunk, Loc_CollectChecks )
 
       ! --- Unpack finished chunk 1:nChunk back to global Thornado arrays ---
       ! Keep accepted unpack lean (~20 private scalars/small vectors) to avoid
@@ -3940,6 +3957,80 @@ CONTAINS
         F3(iN_E,iS,iN_X)  = Roots(3) * ( NF_In(4) + dNF_Tot(4) )
       END DO
 
+      ! Cold-path per-process / Qxxx / residual diagnostics collection on host
+      ! when ComputeCollisionChecks is enabled (zero overhead on normal steps).
+      IF ( Loc_CollectChecks ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET UPDATE FROM( Balanced_FailedFlag(1:Loc_nX_G), V1, V2, V3, &
+        !$OMP                     FlavorCheck(:,iLFC_EntryProjection,:) )
+#elif defined(THORNADO_OACC)
+        !$ACC UPDATE HOST( Balanced_FailedFlag(1:Loc_nX_G), V1, V2, V3, &
+        !$ACC              FlavorCheck(:,iLFC_EntryProjection,:) )
+#endif
+        DO iX = 1, nChunk
+          iN_X = Balanced_ChunkGlobal(iX)
+          IF ( Balanced_FailedFlag(iN_X) /= 0 ) CYCLE
+          CALL GetBalancedPointResult &
+            ( iX, Accepted, StatusCode, StageCode, ReasonCode, WorkCounts, &
+              T_Out, Ye_Out, Ym_Out, E_Out, V_Out, dMatter, &
+              dLim_Moments, InitRadNorm, FirstRadScale, FamilySource, &
+              SpeciesScale, RadResNorm, RadTest, H_Res, H_Scale, ConsTest, &
+              G_Res, G_Scale, SrcTest )
+          IF ( StatusCode /= 0 .OR. .NOT. Accepted ) CYCLE
+          Roots(1) = SQRT( G1(iN_X) )
+          Roots(2) = SQRT( G2(iN_X) )
+          Roots(3) = SQRT( G3(iN_X) )
+          CALL GetBalancedPointProcessMoments( iX, SourceByProcess )
+          Beta = V_Out
+          Vel  = SpeedOfLight * Beta / Roots
+          AcceptedCollisionLeptonSource(:,:,iN_X) = D(iN_X) / AtomicMassUnit * SourceByProcess(1:3,:)
+          DO iProcess = 1, nC
+            DO iS = 1, Loc_nSpecies
+              MatterRate = Zero
+              Charge  = REAL( Loc_LeptonNumber(iS), DP )
+              iFamily = ( iS + 1 ) / 2
+              DO iN_E = 1, Loc_nE_G
+                iES = ( iS - 1 ) * Loc_nE_G + iN_E
+                CALL GetBalancedPointProcessSource( iX, iES, iProcess, RadSrc )
+                IF ( iFamily == 1 ) MatterRate(iQ_Le) = MatterRate(iQ_Le) - Charge * W2_S(iN_E) * RadSrc(1)
+                IF ( iFamily == 2 ) MatterRate(iQ_Lm) = MatterRate(iQ_Lm) - Charge * W2_S(iN_E) * RadSrc(1)
+                MatterRate(iQ_E) = MatterRate(iQ_E) - W3_S(iN_E) * ( RadSrc(1) + DOT_PRODUCT( Beta, RadSrc(2:4) ) )
+                MatterRate(iQ_M1:iQ_M3) = MatterRate(iQ_M1:iQ_M3) &
+                  - ( W3_S(iN_E) * Roots ) * ( RadSrc(2:4) + Beta * RadSrc(1) )
+              END DO
+              MatterRate(iQ_H) = MatterRate(iQ_E) - DOT_PRODUCT( Vel, MatterRate(iQ_M1:iQ_M3) )
+              AcceptedCollisionSource(:,1+iS,iN_X) = AcceptedCollisionSource(:,1+iS,iN_X) + MatterRate
+              AcceptedCollisionSource(:,1+Loc_nSpecies+iProcess,iN_X) = &
+                AcceptedCollisionSource(:,1+Loc_nSpecies+iProcess,iN_X) + MatterRate
+            END DO
+            AcceptedCollisionSource(iQ_Le,1+Loc_nSpecies+iProcess,iN_X) = -AcceptedCollisionLeptonSource(1,iProcess,iN_X)
+            AcceptedCollisionSource(iQ_Lm,1+Loc_nSpecies+iProcess,iN_X) = -AcceptedCollisionLeptonSource(2,iProcess,iN_X)
+          END DO
+          DO iGroup = 2, 1 + Loc_nSpecies
+            AcceptedCollisionSource(:,1,iN_X) = AcceptedCollisionSource(:,1,iN_X) + AcceptedCollisionSource(:,iGroup,iN_X)
+          END DO
+          AcceptedCollisionSource(iQ_Le,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamilySource(1)
+          AcceptedCollisionSource(iQ_Lm,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamilySource(2)
+
+          MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(1) / Loc_dt
+          MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(2) / Loc_dt
+          MatterResidual(iQ_E, iN_X) = -D(iN_X) * G_Res(4) / Loc_dt
+          MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * G_Res(5) / Loc_dt
+          MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * G_Res(6) / Loc_dt
+          MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * G_Res(7) / Loc_dt
+          MatterResidual(iQ_H, iN_X) = MatterResidual(iQ_E,iN_X) - V1(iN_X) * MatterResidual(iQ_M1,iN_X) &
+                                         - V2(iN_X) * MatterResidual(iQ_M2,iN_X) &
+                                         - V3(iN_X) * MatterResidual(iQ_M3,iN_X)
+          DO iRow = 1, Loc_nSpecies / 2
+            FlavorCheck(iRow,iLFC_CollisionSource,iN_X) = D(iN_X) / AtomicMassUnit * FamilySource(iRow)
+            IF ( iRow > 2 ) CYCLE
+            FlavorCheck(iRow,iLFC_FixedPointMap,iN_X) = D(iN_X) / AtomicMassUnit * ( dMatter(iRow) - G_Res(iRow) ) / Loc_dt
+            FlavorCheck(iRow,iLFC_EquationResidual,iN_X) = D(iN_X) / AtomicMassUnit * ( H_Res(iRow) + G_Res(iRow) ) / Loc_dt
+            FlavorCheck(iRow,iLFC_FixedPointResidual,iN_X) = -FlavorCheck(iRow,iLFC_EquationResidual,iN_X)
+          END DO
+        END DO
+      END IF
+
       ! Cold-path failure-diagnostic copy: only launched when nChunkFailed > 0.
       nTotalFailed = nTotalFailed + nChunkFailed
       IF ( nChunkFailed > 0 ) THEN
@@ -3980,6 +4071,15 @@ CONTAINS
         END DO
       END IF
     END DO
+    IF ( Loc_CollectChecks ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE TO( AcceptedCollisionSource, AcceptedCollisionLeptonSource, &
+      !$OMP                   MatterResidual, FlavorCheck )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE DEVICE( AcceptedCollisionSource, AcceptedCollisionLeptonSource, &
+      !$ACC                MatterResidual, FlavorCheck )
+#endif
+    END IF
 #else
     Balanced_FailedFlag(1:Loc_nX_G) = 0
     ! --- CPU single-parallel-region execution: 1 thread-local point per OpenMP thread ---
@@ -6850,7 +6950,6 @@ CONTAINS
     REAL(DP) :: V2
 
     ComputeRadiationCollisionRHS = PRESENT( RadiationCollisionRHS_Option )
-    IF ( .NOT. NestedSolverStorageAllocated ) CALL AllocateNestedSolverStorage()
     ! Only the immediate post-solve caller may use the retained accepted
     ! source. Arbitrary-state diagnostics initialize their own collision
     ! storage and must evaluate the source of the state they supply.
@@ -6889,6 +6988,8 @@ CONTAINS
       END DO
       RETURN
     END IF
+
+    IF ( .NOT. NestedSolverStorageAllocated ) CALL AllocateNestedSolverStorage()
 
     InvalidShape = SIZE(MASK) /= nX_G .OR. &
                    SIZE(Q_Matter,1) /= nQ .OR. &

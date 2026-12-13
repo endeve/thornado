@@ -102,14 +102,49 @@ CONTAINS
         END IF
       END DO
     END DO
-#if !defined(THORNADO_OMP_OL) && !defined(THORNADO_OACC)
     IF ( CollectProcessSources .AND. HasDiagnostics ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE FROM( PointStatus(1:nActive), StatusCode(1:nActive), StageCode(1:nActive), &
+      !$OMP                     ReasonCode(1:nActive), WorkCounts(:,1:nActive), &
+      !$OMP                     RatesReady(1:nActive), ValuesReady(1:nActive), &
+      !$OMP                     Enabled(:,1:nActive), W2_Node(:,1:nActive), W3_Node(:,1:nActive), &
+      !$OMP                     Dnu_0_Node(:,1:nActive), OneMinusDnu_0(:,1:nActive), dDnu_Eq(:,1:nActive), &
+      !$OMP                     Inu(:,:,1:nActive), Dnu(:,1:nActive), OneMinusDnu(:,1:nActive), &
+      !$OMP                     Chi(:,1:nActive), Sigma(:,1:nActive), &
+      !$OMP                     ScatGain(:,:,:,:,1:nActive), ScatLoss(:,:,:,:,1:nActive), &
+      !$OMP                     PairGain(:,:,:,:,1:nActive), PairLoss(:,:,:,:,1:nActive), &
+      !$OMP                     FlavorGain, FlavorLoss, SigmaByProc(:,:,1:nActive), &
+      !$OMP                     T(1:nActive), Ye(1:nActive), Ym(1:nActive), E(1:nActive), &
+      !$OMP                     V(:,1:nActive), dMatter(:,1:nActive), dLim_Moments(:,1:nActive), &
+      !$OMP                     InitRadNorm(:,1:nActive), FirstRadScale(:,1:nActive), &
+      !$OMP                     FamilySource(:,1:nActive), SpeciesScale(:,1:nActive), &
+      !$OMP                     RadResNorm(:,:,1:nActive), RadiationTest(:,:,1:nActive), &
+      !$OMP                     H_Res(:,1:nActive), H_Scale(:,1:nActive), ConservationTest(:,1:nActive), &
+      !$OMP                     G_Res(:,1:nActive), G_Scale(:,1:nActive), SourceTest(:,1:nActive) )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE HOST( PointStatus(1:nActive), StatusCode(1:nActive), StageCode(1:nActive), &
+      !$ACC              ReasonCode(1:nActive), WorkCounts(:,1:nActive), &
+      !$ACC              RatesReady(1:nActive), ValuesReady(1:nActive), &
+      !$ACC              Enabled(:,1:nActive), W2_Node(:,1:nActive), W3_Node(:,1:nActive), &
+      !$ACC              Dnu_0_Node(:,1:nActive), OneMinusDnu_0(:,1:nActive), dDnu_Eq(:,1:nActive), &
+      !$ACC              Inu(:,:,1:nActive), Dnu(:,1:nActive), OneMinusDnu(:,1:nActive), &
+      !$ACC              Chi(:,1:nActive), Sigma(:,1:nActive), &
+      !$ACC              ScatGain(:,:,:,:,1:nActive), ScatLoss(:,:,:,:,1:nActive), &
+      !$ACC              PairGain(:,:,:,:,1:nActive), PairLoss(:,:,:,:,1:nActive), &
+      !$ACC              FlavorGain, FlavorLoss, SigmaByProc(:,:,1:nActive), &
+      !$ACC              T(1:nActive), Ye(1:nActive), Ym(1:nActive), E(1:nActive), &
+      !$ACC              V(:,1:nActive), dMatter(:,1:nActive), dLim_Moments(:,1:nActive), &
+      !$ACC              InitRadNorm(:,1:nActive), FirstRadScale(:,1:nActive), &
+      !$ACC              FamilySource(:,1:nActive), SpeciesScale(:,1:nActive), &
+      !$ACC              RadResNorm(:,:,1:nActive), RadiationTest(:,:,1:nActive), &
+      !$ACC              H_Res(:,1:nActive), H_Scale(:,1:nActive), ConservationTest(:,1:nActive), &
+      !$ACC              G_Res(:,1:nActive), G_Scale(:,1:nActive), SourceTest(:,1:nActive) )
+#endif
       DO iX = 1, nActive
         IF ( PointStatus(iX) == 0 ) CYCLE
         CALL CollectProcessDiagnostics_Host( iX, nE_G, nS )
       END DO
     END IF
-#endif
   END SUBROUTINE BalancedBatch_FinalizeAll
 
 

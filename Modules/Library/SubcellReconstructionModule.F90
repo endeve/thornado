@@ -171,6 +171,15 @@ CONTAINS
     ALLOCATE( ProjectionMatrix    (nDOFX,nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3)) )
     ALLOCATE( ReconstructionMatrix(nDOFX,nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3)) )
 
+    ! ComputeGeometryX computes uGF on the device and keeps it GPU-resident
+    ! when already mapped. Sync uGF to host before assembling the host-side
+    ! subcell projection and reconstruction matrices.
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM( uGF )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE HOST( uGF )
+#endif
+
     !CALL MatrixMatrixMultiply &
     !       ( 'T', 'N', nDOFX, nDOFX*nDOFX, nX_P, One, ProjectionMatrix0, nDOFX,
     !         SqrtGm, nDOFX, &
