@@ -46,6 +46,23 @@ MODULE TwoMoment_MeshRefinementModule
   REAL(DP), ALLOCATABLE, PUBLIC :: MassTensorRestriction (:,:,:,:,:,:)
   REAL(DP), ALLOCATABLE, PUBLIC :: MassTensorProlongation(:,:,:,:,:)
 
+  ! Persistent GPU-mapped scratch workspaces for curvilinear refinement and
+  ! coarsening (grown on demand by nCrse = PRODUCT(nX_Crse), reused across
+  ! arbitrary 1D/2D/3D guard-cell and full-block AMR calls).
+  INTEGER :: Refine_CapCrse  = 0
+  INTEGER :: Refine_CapVar   = 0
+  REAL(DP), ALLOCATABLE :: Refine_ProlongationMatrix(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Refine_MassMatrix        (:,:,:,:)
+  INTEGER,  ALLOCATABLE :: Refine_IPIV              (:,:,:)
+  INTEGER,  ALLOCATABLE :: Refine_INFO              (:,:)
+  REAL(DP), ALLOCATABLE :: Refine_RHS               (:,:,:,:)
+
+  INTEGER :: Coarsen_CapCrse = 0
+  REAL(DP), ALLOCATABLE :: Coarsen_RestrictionMatrix(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Coarsen_MassMatrix       (:,:,:)
+  INTEGER,  ALLOCATABLE :: Coarsen_IPIV             (:,:)
+  INTEGER,  ALLOCATABLE :: Coarsen_INFO             (:)
+
   INTERFACE RefineX_TwoMoment
     MODULE PROCEDURE RefineX_TwoMoment_SIMPLE
     MODULE PROCEDURE RefineX_TwoMoment_CURVILINEAR
@@ -537,6 +554,37 @@ CONTAINS
 
   SUBROUTINE DestroyMeshRefinement_TwoMoment_CURVILINEAR
 
+    IF( ALLOCATED( Refine_ProlongationMatrix ) )THEN
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( release: Refine_ProlongationMatrix, Refine_MassMatrix, &
+      !$OMP               Refine_IPIV, Refine_INFO, Refine_RHS )
+#elif defined( THORNADO_OACC   )
+      !$ACC EXIT DATA &
+      !$ACC DELETE(       Refine_ProlongationMatrix, Refine_MassMatrix, &
+      !$ACC               Refine_IPIV, Refine_INFO, Refine_RHS )
+#endif
+      DEALLOCATE( Refine_ProlongationMatrix, Refine_MassMatrix, &
+                  Refine_IPIV, Refine_INFO, Refine_RHS )
+      Refine_CapCrse = 0
+      Refine_CapVar  = 0
+    END IF
+
+    IF( ALLOCATED( Coarsen_RestrictionMatrix ) )THEN
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( release: Coarsen_RestrictionMatrix, Coarsen_MassMatrix, &
+      !$OMP               Coarsen_IPIV, Coarsen_INFO )
+#elif defined( THORNADO_OACC   )
+      !$ACC EXIT DATA &
+      !$ACC DELETE(       Coarsen_RestrictionMatrix, Coarsen_MassMatrix, &
+      !$ACC               Coarsen_IPIV, Coarsen_INFO )
+#endif
+      DEALLOCATE( Coarsen_RestrictionMatrix, Coarsen_MassMatrix, &
+                  Coarsen_IPIV, Coarsen_INFO )
+      Coarsen_CapCrse = 0
+    END IF
+
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( release: RestrictionTensor0, ProlongationTensor0, MassTensorRestriction, MassTensorProlongation )
@@ -631,72 +679,117 @@ CONTAINS
   END SUBROUTINE CoarsenX_TwoMoment_SIMPLE
 
 
-  SUBROUTINE RefineX_TwoMoment_CURVILINEAR( nX_Crse, nX_Fine, nVar, G_Crse, U_Crse, G_Fine, U_Fine )
+  SUBROUTINE RefineX_TwoMoment_CURVILINEAR &
+    ( nX_Crse, nX_Fine, nVar, G_Crse, U_Crse, G_Fine, U_Fine, &
+      DeviceResident_Option )
 
     INTEGER,  INTENT(in)  :: nX_Crse(3), nX_Fine(3), nVar
     REAL(DP), INTENT(in)  :: G_Crse(nDOFX,           nX_Crse(1),nX_Crse(2),nX_Crse(3),nGF)
     REAL(DP), INTENT(in)  :: U_Crse(nDOFX,      nVar,nX_Crse(1),nX_Crse(2),nX_Crse(3))
     REAL(DP), INTENT(in)  :: G_Fine(nDOFX,           nX_Fine(1),nX_Fine(2),nX_Fine(3),nGF)
     REAL(DP), INTENT(out) :: U_Fine(nDOFX,nFine,nVar,nX_Crse(1),nX_Crse(2),nX_Crse(3))
-
-    REAL(DP) :: ProlongationMatrix(nDOFX,nFine,nDOFX,nX_Crse(1),nX_Crse(2),nX_Crse(3))
-    REAL(DP) :: MassMatrix        (nDOFX,nDOFX,nFine,nX_Crse(1),nX_Crse(2),nX_Crse(3))
-    INTEGER  :: IPIV              (nDOFX,      nFine,nX_Crse(1),nX_Crse(2),nX_Crse(3))
-    INTEGER  :: INFO              (            nFine,nX_Crse(1),nX_Crse(2),nX_Crse(3))
-
-    REAL(DP) :: RHS               (nDOFX,nVar, nFine,nX_Crse(1),nX_Crse(2),nX_Crse(3))
+    LOGICAL,  INTENT(in), OPTIONAL :: DeviceResident_Option
 
     REAL(DP) :: Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm
     REAL(DP) :: SUM_M, SUM_P
 
     INTEGER  :: iX1, iX2, iX3
     INTEGER  :: iFineX1, iFineX2, iFineX3, iFineX
-    INTEGER  :: jX1, jX2, jX3
+    INTEGER  :: jX1, jX2, jX3, jCrse
     INTEGER  :: iNodeX, jNodeX, kNodeX, lNodeX, mNodeX
     INTEGER  :: iVar
-    INTEGER  :: nCrse
+    INTEGER  :: nCrse, nX_Crse1, nX_Crse2, nX_Crse3
+    INTEGER  :: nFineX1, nFineX2, nFineX3
+    LOGICAL  :: DeviceResident
 
-    nCrse = PRODUCT( nX_Crse )
+    DeviceResident = .FALSE.
+    IF( PRESENT( DeviceResident_Option ) ) DeviceResident = DeviceResident_Option
 
+    nX_Crse1 = nX_Crse(1)
+    nX_Crse2 = nX_Crse(2)
+    nX_Crse3 = nX_Crse(3)
+    nFineX1  = nFineX(1)
+    nFineX2  = nFineX(2)
+    nFineX3  = nFineX(3)
+    nCrse    = PRODUCT( nX_Crse )
+
+    IF( .NOT. ALLOCATED( Refine_ProlongationMatrix ) &
+        .OR. nCrse > Refine_CapCrse .OR. nVar /= Refine_CapVar )THEN
+      IF( ALLOCATED( Refine_ProlongationMatrix ) )THEN
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to:    nX_Crse, nX_Fine, G_Crse, U_Crse, G_Fine ) &
-    !$OMP MAP( alloc: U_Fine, ProlongationMatrix, MassMatrix, IPIV, INFO, RHS )
+        !$OMP TARGET EXIT DATA &
+        !$OMP MAP( release: Refine_ProlongationMatrix, Refine_MassMatrix, &
+        !$OMP               Refine_IPIV, Refine_INFO, Refine_RHS )
 #elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC COPYIN(     nX_Crse, nX_Fine, G_Crse, U_Crse, G_Fine ) &
-    !$ACC CREATE(     U_Fine, ProlongationMatrix, MassMatrix, IPIV, INFO, RHS )
+        !$ACC EXIT DATA &
+        !$ACC DELETE(       Refine_ProlongationMatrix, Refine_MassMatrix, &
+        !$ACC               Refine_IPIV, Refine_INFO, Refine_RHS )
 #endif
+        DEALLOCATE( Refine_ProlongationMatrix, Refine_MassMatrix, &
+                    Refine_IPIV, Refine_INFO, Refine_RHS )
+      END IF
+      Refine_CapCrse = MAX( Refine_CapCrse, nCrse )
+      Refine_CapVar  = nVar
+      ALLOCATE( Refine_ProlongationMatrix(nDOFX,nFine,nDOFX,Refine_CapCrse) )
+      ALLOCATE( Refine_MassMatrix        (nDOFX,nDOFX,nFine,Refine_CapCrse) )
+      ALLOCATE( Refine_IPIV              (nDOFX,      nFine,Refine_CapCrse) )
+      ALLOCATE( Refine_INFO              (            nFine,Refine_CapCrse) )
+      ALLOCATE( Refine_RHS               (nDOFX,Refine_CapVar,nFine,Refine_CapCrse) )
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( alloc: Refine_ProlongationMatrix, Refine_MassMatrix, &
+      !$OMP             Refine_IPIV, Refine_INFO, Refine_RHS )
+#elif defined( THORNADO_OACC   )
+      !$ACC ENTER DATA &
+      !$ACC CREATE(     Refine_ProlongationMatrix, Refine_MassMatrix, &
+      !$ACC             Refine_IPIV, Refine_INFO, Refine_RHS )
+#endif
+    END IF
+
+    IF( .NOT. DeviceResident )THEN
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to:    G_Crse, U_Crse, G_Fine ) &
+      !$OMP MAP( alloc: U_Fine )
+#elif defined( THORNADO_OACC   )
+      !$ACC ENTER DATA &
+      !$ACC COPYIN(     G_Crse, U_Crse, G_Fine ) &
+      !$ACC CREATE(     U_Fine )
+#endif
+    END IF
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_M, SUM_P, &
+    !$OMP FIRSTPRIVATE( nX_Crse1, nX_Crse2, nX_Crse3, nFineX1, nFineX2, nFineX3 ) &
+    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_M, SUM_P, &
     !$OMP          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-    !$ACC PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_M, SUM_P, &
+    !$ACC PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_M, SUM_P, &
     !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(6) &
-    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_M, SUM_P, &
+    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_M, SUM_P, &
     !$OMP          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #endif
-    DO jX3 = 1, nX_Crse(3)
-    DO jX2 = 1, nX_Crse(2)
-    DO jX1 = 1, nX_Crse(1)
+    DO jX3 = 1, nX_Crse3
+    DO jX2 = 1, nX_Crse2
+    DO jX1 = 1, nX_Crse1
 
       DO iFineX = 1, nFine
 
         DO jNodeX = 1, nDOFX
         DO iNodeX = 1, nDOFX
 
-          iFineX3 = MOD( (iFineX-1) / ( nFineX(1) * nFineX(2) ), nFineX(3) ) + 1
-          iFineX2 = MOD( (iFineX-1) / ( nFineX(1)             ), nFineX(2) ) + 1
-          iFineX1 = MOD( (iFineX-1)                            , nFineX(1) ) + 1
+          jCrse = ( jX3 - 1 ) * nX_Crse1 * nX_Crse2 + ( jX2 - 1 ) * nX_Crse1 + jX1
 
-          iX1 = ( jX1 - 1 ) * nFineX(1) + iFineX1
-          iX2 = ( jX2 - 1 ) * nFineX(2) + iFineX2
-          iX3 = ( jX3 - 1 ) * nFineX(3) + iFineX3
+          iFineX3 = MOD( (iFineX-1) / ( nFineX1 * nFineX2 ), nFineX3 ) + 1
+          iFineX2 = MOD( (iFineX-1) / ( nFineX1           ), nFineX2 ) + 1
+          iFineX1 = MOD( (iFineX-1)                          , nFineX1 ) + 1
+
+          iX1 = ( jX1 - 1 ) * nFineX1 + iFineX1
+          iX2 = ( jX2 - 1 ) * nFineX2 + iFineX2
+          iX3 = ( jX3 - 1 ) * nFineX3 + iFineX3
 
           SUM_M = Zero
           SUM_P = Zero
@@ -717,8 +810,8 @@ CONTAINS
           END DO
           END DO
 
-          MassMatrix        (iNodeX,jNodeX,iFineX,jX1,jX2,jX3) = SUM_M
-          ProlongationMatrix(iNodeX,iFineX,jNodeX,jX1,jX2,jX3) = SUM_P
+          Refine_MassMatrix        (iNodeX,jNodeX,iFineX,jCrse) = SUM_M
+          Refine_ProlongationMatrix(iNodeX,iFineX,jNodeX,jCrse) = SUM_P
 
         END DO
         END DO
@@ -731,28 +824,33 @@ CONTAINS
 
     CALL MatrixMatrixMultiplyBatched &
            ( 'N', 'N', nDOFX*nFine, nVar, nDOFX, &
-             One, ProlongationMatrix, nDOFX*nFine, nDOFX*nFine*nDOFX, &
+             One, Refine_ProlongationMatrix, nDOFX*nFine, nDOFX*nFine*nDOFX, &
              U_Crse, nDOFX, nDOFX*nVar, &
              Zero, U_Fine, nDOFX*nFine, nDOFX*nFine*nVar, &
              nCrse )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( nX_Crse1, nX_Crse2, nX_Crse3, nVar ) &
+    !$OMP PRIVATE( jCrse )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( jCrse )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(6)
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( jCrse )
 #endif
-    DO jX3 = 1, nX_Crse(3)
-    DO jX2 = 1, nX_Crse(2)
-    DO jX1 = 1, nX_Crse(1)
+    DO jX3 = 1, nX_Crse3
+    DO jX2 = 1, nX_Crse2
+    DO jX1 = 1, nX_Crse1
 
       DO iFineX = 1, nFine
 
         DO iVar = 1, nVar
         DO iNodeX = 1, nDOFX
 
-          RHS(iNodeX,iVar,iFineX,jX1,jX2,jX3) = U_Fine(iNodeX,iFineX,iVar,jX1,jX2,jX3)
+          jCrse = ( jX3 - 1 ) * nX_Crse1 * nX_Crse2 + ( jX2 - 1 ) * nX_Crse1 + jX1
+          Refine_RHS(iNodeX,iVar,iFineX,jCrse) = U_Fine(iNodeX,iFineX,iVar,jX1,jX2,jX3)
 
         END DO
         END DO
@@ -765,26 +863,31 @@ CONTAINS
 
     CALL LinearSolveBatched &
            ( 'N', nDOFX, nVar, &
-             MassMatrix, nDOFX, IPIV, &
-             RHS, nDOFX, INFO, nFine*nCrse )
+             Refine_MassMatrix, nDOFX, Refine_IPIV, &
+             Refine_RHS, nDOFX, Refine_INFO, nFine*nCrse )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( nX_Crse1, nX_Crse2, nX_Crse3, nVar ) &
+    !$OMP PRIVATE( jCrse )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
+    !$ACC PRIVATE( jCrse )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(6)
+    !$OMP PARALLEL DO COLLAPSE(6) &
+    !$OMP PRIVATE( jCrse )
 #endif
-    DO jX3 = 1, nX_Crse(3)
-    DO jX2 = 1, nX_Crse(2)
-    DO jX1 = 1, nX_Crse(1)
+    DO jX3 = 1, nX_Crse3
+    DO jX2 = 1, nX_Crse2
+    DO jX1 = 1, nX_Crse1
 
       DO iFineX = 1, nFine
 
         DO iVar = 1, nVar
         DO iNodeX = 1, nDOFX
 
-          U_Fine(iNodeX,iFineX,iVar,jX1,jX2,jX3) = RHS(iNodeX,iVar,iFineX,jX1,jX2,jX3)
+          jCrse = ( jX3 - 1 ) * nX_Crse1 * nX_Crse2 + ( jX2 - 1 ) * nX_Crse1 + jX1
+          U_Fine(iNodeX,iFineX,iVar,jX1,jX2,jX3) = Refine_RHS(iNodeX,iVar,iFineX,jCrse)
 
         END DO
         END DO
@@ -795,84 +898,129 @@ CONTAINS
     END DO
     END DO
 
+    IF( .NOT. DeviceResident )THEN
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from:    U_Fine ) &
-    !$OMP MAP( release: nX_Crse, nX_Fine, G_Crse, U_Crse, G_Fine, &
-    !$OMP               ProlongationMatrix, MassMatrix, IPIV, INFO, RHS )
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( from:    U_Fine ) &
+      !$OMP MAP( release: G_Crse, U_Crse, G_Fine )
 #elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA &
-    !$ACC COPYOUT(      U_Fine ) &
-    !$ACC DELETE(       nX_Crse, nX_Fine, G_Crse, U_Crse, G_Fine, &
-    !$ACC               ProlongationMatrix, MassMatrix, IPIV, INFO, RHS )
+      !$ACC EXIT DATA &
+      !$ACC COPYOUT(      U_Fine ) &
+      !$ACC DELETE(       G_Crse, U_Crse, G_Fine )
 #endif
+    END IF
 
   END SUBROUTINE RefineX_TwoMoment_CURVILINEAR
 
 
-  SUBROUTINE CoarsenX_TwoMoment_CURVILINEAR( nX_Fine, nX_Crse, nVar, G_Fine, U_Fine, G_Crse, U_Crse )
+  SUBROUTINE CoarsenX_TwoMoment_CURVILINEAR &
+    ( nX_Fine, nX_Crse, nVar, G_Fine, U_Fine, G_Crse, U_Crse, &
+      DeviceResident_Option )
 
     INTEGER,  INTENT(in)  :: nX_Fine(3), nX_Crse(3), nVar
     REAL(DP), INTENT(in)  :: G_Fine(nDOFX,           nX_Fine(1),nX_Fine(2),nX_Fine(3),nGF)
     REAL(DP), INTENT(in)  :: U_Fine(nDOFX,nFine,nVar,nX_Crse(1),nX_Crse(2),nX_Crse(3))
     REAL(DP), INTENT(in)  :: G_Crse(nDOFX,           nX_Crse(1),nX_Crse(2),nX_Crse(3),nGF)
     REAL(DP), INTENT(out) :: U_Crse(nDOFX,      nVar,nX_Crse(1),nX_Crse(2),nX_Crse(3))
-
-    REAL(DP) :: RestrictionMatrix(nDOFX,nDOFX,nFine,nX_Crse(1),nX_Crse(2),nX_Crse(3))
-    REAL(DP) :: MassMatrix       (nDOFX,nDOFX,      nX_Crse(1),nX_Crse(2),nX_Crse(3))
-    INTEGER  :: IPIV             (nDOFX,            nX_Crse(1),nX_Crse(2),nX_Crse(3))
-    INTEGER  :: INFO             (                  nX_Crse(1),nX_Crse(2),nX_Crse(3))
+    LOGICAL,  INTENT(in), OPTIONAL :: DeviceResident_Option
 
     REAL(DP) :: Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm
     REAL(DP) :: SUM_M, SUM_R
 
     INTEGER  :: iX1, iX2, iX3
     INTEGER  :: iFineX1, iFineX2, iFineX3, iFineX
-    INTEGER  :: jX1, jX2, jX3
+    INTEGER  :: jX1, jX2, jX3, jCrse
     INTEGER  :: iNodeX, jNodeX, kNodeX, lNodeX, mNodeX
-    INTEGER  :: nCrse
+    INTEGER  :: nCrse, nX_Crse1, nX_Crse2, nX_Crse3
+    INTEGER  :: nFineX1, nFineX2, nFineX3
+    LOGICAL  :: DeviceResident
 
-    nCrse = PRODUCT( nX_Crse )
+    DeviceResident = .FALSE.
+    IF( PRESENT( DeviceResident_Option ) ) DeviceResident = DeviceResident_Option
 
+    nX_Crse1 = nX_Crse(1)
+    nX_Crse2 = nX_Crse(2)
+    nX_Crse3 = nX_Crse(3)
+    nFineX1  = nFineX(1)
+    nFineX2  = nFineX(2)
+    nFineX3  = nFineX(3)
+    nCrse    = PRODUCT( nX_Crse )
+
+    IF( .NOT. ALLOCATED( Coarsen_RestrictionMatrix ) &
+        .OR. nCrse > Coarsen_CapCrse )THEN
+      IF( ALLOCATED( Coarsen_RestrictionMatrix ) )THEN
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to:    nX_Fine, nX_Crse, G_Fine, U_Fine, G_Crse ) &
-    !$OMP MAP( alloc: U_Crse, RestrictionMatrix, MassMatrix, IPIV, INFO )
+        !$OMP TARGET EXIT DATA &
+        !$OMP MAP( release: Coarsen_RestrictionMatrix, Coarsen_MassMatrix, &
+        !$OMP               Coarsen_IPIV, Coarsen_INFO )
 #elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC COPYIN(     nX_Fine, nX_Crse, G_Fine, U_Fine, G_Crse ) &
-    !$ACC CREATE(     U_Crse, RestrictionMatrix, MassMatrix, IPIV, INFO )
+        !$ACC EXIT DATA &
+        !$ACC DELETE(       Coarsen_RestrictionMatrix, Coarsen_MassMatrix, &
+        !$ACC               Coarsen_IPIV, Coarsen_INFO )
 #endif
+        DEALLOCATE( Coarsen_RestrictionMatrix, Coarsen_MassMatrix, &
+                    Coarsen_IPIV, Coarsen_INFO )
+      END IF
+      Coarsen_CapCrse = MAX( Coarsen_CapCrse, nCrse )
+      ALLOCATE( Coarsen_RestrictionMatrix(nDOFX,nDOFX,nFine,Coarsen_CapCrse) )
+      ALLOCATE( Coarsen_MassMatrix       (nDOFX,nDOFX,      Coarsen_CapCrse) )
+      ALLOCATE( Coarsen_IPIV             (nDOFX,            Coarsen_CapCrse) )
+      ALLOCATE( Coarsen_INFO             (                  Coarsen_CapCrse) )
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( alloc: Coarsen_RestrictionMatrix, Coarsen_MassMatrix, &
+      !$OMP             Coarsen_IPIV, Coarsen_INFO )
+#elif defined( THORNADO_OACC   )
+      !$ACC ENTER DATA &
+      !$ACC CREATE(     Coarsen_RestrictionMatrix, Coarsen_MassMatrix, &
+      !$ACC             Coarsen_IPIV, Coarsen_INFO )
+#endif
+    END IF
+
+    IF( .NOT. DeviceResident )THEN
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to:    G_Fine, U_Fine, G_Crse ) &
+      !$OMP MAP( alloc: U_Crse )
+#elif defined( THORNADO_OACC   )
+      !$ACC ENTER DATA &
+      !$ACC COPYIN(     G_Fine, U_Fine, G_Crse ) &
+      !$ACC CREATE(     U_Crse )
+#endif
+    END IF
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
-    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_R, &
+    !$OMP FIRSTPRIVATE( nX_Crse1, nX_Crse2, nX_Crse3, nFineX1, nFineX2, nFineX3 ) &
+    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_R, &
     !$OMP          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
-    !$ACC PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_R, &
+    !$ACC PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_R, &
     !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(6) &
-    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_R, &
+    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_R, &
     !$OMP          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #endif
-    DO jX3 = 1, nX_Crse(3)
-    DO jX2 = 1, nX_Crse(2)
-    DO jX1 = 1, nX_Crse(1)
+    DO jX3 = 1, nX_Crse3
+    DO jX2 = 1, nX_Crse2
+    DO jX1 = 1, nX_Crse1
 
       DO iFineX = 1, nFine
 
         DO jNodeX = 1, nDOFX
         DO iNodeX = 1, nDOFX
 
-          iFineX3 = MOD( (iFineX-1) / ( nFineX(1) * nFineX(2) ), nFineX(3) ) + 1
-          iFineX2 = MOD( (iFineX-1) / ( nFineX(1)             ), nFineX(2) ) + 1
-          iFineX1 = MOD( (iFineX-1)                            , nFineX(1) ) + 1
+          jCrse = ( jX3 - 1 ) * nX_Crse1 * nX_Crse2 + ( jX2 - 1 ) * nX_Crse1 + jX1
 
-          iX1 = ( jX1 - 1 ) * nFineX(1) + iFineX1
-          iX2 = ( jX2 - 1 ) * nFineX(2) + iFineX2
-          iX3 = ( jX3 - 1 ) * nFineX(3) + iFineX3
+          iFineX3 = MOD( (iFineX-1) / ( nFineX1 * nFineX2 ), nFineX3 ) + 1
+          iFineX2 = MOD( (iFineX-1) / ( nFineX1           ), nFineX2 ) + 1
+          iFineX1 = MOD( (iFineX-1)                          , nFineX1 ) + 1
+
+          iX1 = ( jX1 - 1 ) * nFineX1 + iFineX1
+          iX2 = ( jX2 - 1 ) * nFineX2 + iFineX2
+          iX3 = ( jX3 - 1 ) * nFineX3 + iFineX3
 
           SUM_R = Zero
           DO mNodeX = 1, nDOFX
@@ -891,7 +1039,7 @@ CONTAINS
           END DO
           END DO
 
-          RestrictionMatrix(iNodeX,jNodeX,iFineX,jX1,jX2,jX3) = SUM_R
+          Coarsen_RestrictionMatrix(iNodeX,jNodeX,iFineX,jCrse) = SUM_R
 
         END DO
         END DO
@@ -904,23 +1052,26 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_M, &
+    !$OMP FIRSTPRIVATE( nX_Crse1, nX_Crse2, nX_Crse3, nFineX1, nFineX2, nFineX3 ) &
+    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_M, &
     !$OMP          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_M, &
+    !$ACC PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_M, &
     !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(5) &
-    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, SUM_M, &
+    !$OMP PRIVATE( iFineX1, iFineX2, iFineX3, iX1, iX2, iX3, jCrse, SUM_M, &
     !$OMP          Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
 #endif
-    DO jX3 = 1, nX_Crse(3)
-    DO jX2 = 1, nX_Crse(2)
-    DO jX1 = 1, nX_Crse(1)
+    DO jX3 = 1, nX_Crse3
+    DO jX2 = 1, nX_Crse2
+    DO jX1 = 1, nX_Crse1
 
       DO jNodeX = 1, nDOFX
       DO iNodeX = 1, nDOFX
+
+        jCrse = ( jX3 - 1 ) * nX_Crse1 * nX_Crse2 + ( jX2 - 1 ) * nX_Crse1 + jX1
 
         SUM_M = Zero
         DO iFineX = 1, nFine
@@ -928,13 +1079,13 @@ CONTAINS
         DO lNodeX = 1, nDOFX
         DO kNodeX = 1, nDOFX
 
-          iFineX3 = MOD( (iFineX-1) / ( nFineX(1) * nFineX(2) ), nFineX(3) ) + 1
-          iFineX2 = MOD( (iFineX-1) / ( nFineX(1)             ), nFineX(2) ) + 1
-          iFineX1 = MOD( (iFineX-1)                            , nFineX(1) ) + 1
+          iFineX3 = MOD( (iFineX-1) / ( nFineX1 * nFineX2 ), nFineX3 ) + 1
+          iFineX2 = MOD( (iFineX-1) / ( nFineX1           ), nFineX2 ) + 1
+          iFineX1 = MOD( (iFineX-1)                          , nFineX1 ) + 1
 
-          iX1 = ( jX1 - 1 ) * nFineX(1) + iFineX1
-          iX2 = ( jX2 - 1 ) * nFineX(2) + iFineX2
-          iX3 = ( jX3 - 1 ) * nFineX(3) + iFineX3
+          iX1 = ( jX1 - 1 ) * nFineX1 + iFineX1
+          iX2 = ( jX2 - 1 ) * nFineX2 + iFineX2
+          iX3 = ( jX3 - 1 ) * nFineX3 + iFineX3
 
           CALL ComputeGeometryX_SpatialMetric &
                  ( G_Fine(kNodeX,iX1,iX2,iX3,iGF_h_1), &
@@ -949,7 +1100,7 @@ CONTAINS
         END DO
         END DO
 
-        MassMatrix(iNodeX,jNodeX,jX1,jX2,jX3) = SUM_M
+        Coarsen_MassMatrix(iNodeX,jNodeX,jCrse) = SUM_M
 
       END DO
       END DO
@@ -960,25 +1111,27 @@ CONTAINS
 
     CALL MatrixMatrixMultiplyBatched &
            ( 'N', 'N', nDOFX, nVar, nDOFX*nFine, &
-             One, RestrictionMatrix, nDOFX, nDOFX*nDOFX*nFine, &
+             One, Coarsen_RestrictionMatrix, nDOFX, nDOFX*nDOFX*nFine, &
              U_Fine, nDOFX*nFine, nDOFX*nFine*nVar, &
              Zero, U_Crse, nDOFX, nDOFX*nVar, &
              nCrse )
 
     CALL LinearSolveBatched &
            ( 'N', nDOFX, nVar, &
-             MassMatrix, nDOFX, IPIV, &
-             U_Crse, nDOFX, INFO, nCrse )
+             Coarsen_MassMatrix, nDOFX, Coarsen_IPIV, &
+             U_Crse, nDOFX, Coarsen_INFO, nCrse )
 
+    IF( .NOT. DeviceResident )THEN
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from:    U_Crse ) &
-    !$OMP MAP( release: nX_Fine, nX_Crse, G_Fine, U_Fine, G_Crse, RestrictionMatrix, MassMatrix, IPIV, INFO )
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( from:    U_Crse ) &
+      !$OMP MAP( release: G_Fine, U_Fine, G_Crse )
 #elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA &
-    !$ACC COPYOUT(      U_Crse ) &
-    !$ACC DELETE(       nX_Fine, nX_Crse, G_Fine, U_Fine, G_Crse, RestrictionMatrix, MassMatrix, IPIV, INFO )
+      !$ACC EXIT DATA &
+      !$ACC COPYOUT(      U_Crse ) &
+      !$ACC DELETE(       G_Fine, U_Fine, G_Crse )
 #endif
+    END IF
 
   END SUBROUTINE CoarsenX_TwoMoment_CURVILINEAR
 

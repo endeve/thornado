@@ -56,7 +56,7 @@ MODULE OpacityModule_TABLE
     iNuM, iNuM_Bar
 
 #if defined(MICROPHYSICS_WEAKLIB)
-  USE wlInterpolationUtilitiesModule, ONLY: Index1D,LinearInterp4D_4DArray_Point,LinearInterpDeriv4D_4DArray_Point, &
+  USE wlInterpolationUtilitiesModule, ONLY: Index1D,TriLinear,LinearInterp4D_4DArray_Point,LinearInterpDeriv4D_4DArray_Point, &
     LinearInterp2D_4DArray_2DAligned_Point,LinearInterpDeriv2D_4DArray_2DAligned_Point, &
     LinearInterp3D_3DArray_Point,LinearInterpDeriv3D_3DArray_Point
 #endif
@@ -201,6 +201,7 @@ MODULE OpacityModule_TABLE
   PUBLIC :: LocateEmAbIsoTableCell, EvaluateEmAbIsoTableEnergy, FermiScalingInRange
   PUBLIC :: LocateAlignedOpacityCell, EvaluateAlignedOpacityEntry
   PUBLIC :: ComputeNuclearCaptureSpectrum
+  PUBLIC :: LocateNuclearCaptureCell, EvaluateNuclearCaptureFine, ProjectNuclearCaptureSpectrum
 #endif
   PUBLIC :: InitializeOpacities_TABLE
   PUBLIC :: FinalizeOpacities_TABLE
@@ -810,44 +811,137 @@ CONTAINS
 
 
 #if defined(MICROPHYSICS_WEAKLIB)
-  SUBROUTINE ComputeNuclearCaptureSpectrum &
-    ( D, T, Ye, RefT, RefYe, UseIncomingRef, Enabled, &
-      NodeEnergies, ElementWidths, NodeWeights, &
-      FineValues, NodeValues, CaptureRate, Error )
+  SUBROUTINE LocateNuclearCaptureCell &
+    ( D, T, Ye, RefT, RefYe, UseIncomingRef, &
+      iD, iT, iYe, dD, dT, dYe, CaptureRate, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    ! Existing EC table and native-DG spectrum projection. D, T, RefT use Thornado
-    ! units; NodeEnergies/ElementWidths use MeV and NodeWeights sum to one.
-    ! NodeValues receives the normalized spectral density divided by E**2 with
-    ! the existing elementwise integral correction. FineValues(1:EC_nE) is
-    ! caller-supplied scratch; LogDs_EC_T and LogTs_EC_T are precomputed once
-    ! at InitializeOpacities_TABLE.
-    REAL(DP), INTENT(in)    :: D, T, Ye, RefT, RefYe
-    LOGICAL,  INTENT(in)    :: UseIncomingRef, Enabled
-    REAL(DP), INTENT(in)    :: NodeEnergies(:), ElementWidths(:), NodeWeights(:)
-    REAL(DP), INTENT(inout) :: FineValues(:)
-    REAL(DP), INTENT(out)   :: NodeValues(:), CaptureRate
-    INTEGER,  INTENT(out)   :: Error
+    ! Locate the nuclear electron-capture table cell (iD, iT, iYe) and fractions
+    ! (dD, dT, dYe) and evaluate the total nuclear capture rate.
+    REAL(DP), INTENT(in)  :: D, T, Ye, RefT, RefYe
+    LOGICAL,  INTENT(in)  :: UseIncomingRef
+    INTEGER,  INTENT(out) :: iD, iT, iYe, Error
+    REAL(DP), INTENT(out) :: dD, dT, dYe, CaptureRate
 
-    INTEGER  :: Primary(3), iFine, iElement, iNode, iE, nEnergy, nNodes
-    REAL(DP) :: Fractions(3), ReferenceTemperature, ReferenceElectronFraction
+    REAL(DP) :: ReferenceTemperature, ReferenceElectronFraction
     REAL(DP) :: TemperatureInterval, CompositionInterval
-    REAL(DP) :: SpectrumIntegral, NodeIntegral, ElementValue, WeightValue, InterpVal
+    REAL(DP) :: p000, p100, p010, p110, p001, p101, p011, p111
 
+    iD          = 1
+    iT          = 1
+    iYe         = 1
+    dD          = 0.0_DP
+    dT          = 0.0_DP
+    dYe         = 0.0_DP
     CaptureRate = 0.0_DP
-    NodeValues  = 0.0_DP
     Error       = 1
-    IF ( .NOT. Enabled ) THEN
-      Error = 0
-      RETURN
-    END IF
+
     IF ( .NOT. ALLOCATED(Ds_EC_T) .OR. .NOT. ALLOCATED(Ts_EC_T) .OR. .NOT. ALLOCATED(Ys_EC_T) ) RETURN
     IF ( .NOT. ALLOCATED(LogDs_EC_T) .OR. .NOT. ALLOCATED(LogTs_EC_T) ) RETURN
     IF ( .NOT. ALLOCATED(EmAb_EC_rate_T) .OR. .NOT. ALLOCATED(EmAb_EC_spec_T) ) RETURN
     IF ( .NOT. ALLOCATED(OS_EmAb_EC_rate) .OR. .NOT. ALLOCATED(OS_EmAb_EC_spec) .OR. .NOT. ALLOCATED(Es_EC_T) ) RETURN
+    IF ( D <= 0.0_DP .OR. T <= 0.0_DP .OR. EC_dE <= 0.0_DP .OR. EC_nE < 2 ) RETURN
+
+    CALL LocateOpacityCoordinate &
+      ( Coordinate=LOG10(D / (Gram / Centimeter**3)), Grid=LogDs_EC_T, &
+        Primary=iD, FractionValue=dD, Error=Error )
+    IF ( Error /= 0 ) RETURN
+
+    ReferenceTemperature      = T
+    ReferenceElectronFraction = Ye
+    IF ( UseIncomingRef ) THEN
+      ReferenceTemperature      = RefT
+      ReferenceElectronFraction = RefYe
+    END IF
+    IF ( ReferenceTemperature <= 0.0_DP ) THEN
+      Error = 1
+      RETURN
+    END IF
+
+    CALL LocateOpacityCoordinate &
+      ( Coordinate=LOG10(ReferenceTemperature / Kelvin), Grid=LogTs_EC_T, &
+        Primary=iT, FractionValue=dT, Error=Error )
+    IF ( Error /= 0 ) RETURN
+
+    CALL LocateOpacityCoordinate &
+      ( Coordinate=ReferenceElectronFraction, Grid=Ys_EC_T, &
+        Primary=iYe, FractionValue=dYe, Error=Error )
+    IF ( Error /= 0 ) RETURN
+
+    TemperatureInterval = LOG10(Ts_EC_T(iT+1) / Ts_EC_T(iT))
+    CompositionInterval = Ys_EC_T(iYe+1) - Ys_EC_T(iYe)
+    dT                  = LOG10((T / Kelvin) / Ts_EC_T(iT)) / TemperatureInterval
+    dYe                 = (Ye - Ys_EC_T(iYe)) / CompositionInterval
+
+    p000 = EmAb_EC_rate_T(iD  , iT  , iYe  )
+    p100 = EmAb_EC_rate_T(iD+1, iT  , iYe  )
+    p010 = EmAb_EC_rate_T(iD  , iT+1, iYe  )
+    p110 = EmAb_EC_rate_T(iD+1, iT+1, iYe  )
+    p001 = EmAb_EC_rate_T(iD  , iT  , iYe+1)
+    p101 = EmAb_EC_rate_T(iD+1, iT  , iYe+1)
+    p011 = EmAb_EC_rate_T(iD  , iT+1, iYe+1)
+    p111 = EmAb_EC_rate_T(iD+1, iT+1, iYe+1)
+    CaptureRate = 10.0_DP**TriLinear( p000, p100, p010, p110, &
+                                      p001, p101, p011, p111, &
+                                      dD, dT, dYe ) - OS_EmAb_EC_rate(1)
+    IF ( CaptureRate < 0.0_DP ) THEN
+      Error = 4
+      RETURN
+    END IF
+    Error = 0
+  END SUBROUTINE LocateNuclearCaptureCell
+
+
+  SUBROUTINE EvaluateNuclearCaptureFine( iD, iT, iYe, dD, dT, dYe, iFine, OutVal )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Evaluate one fine-grid bin iFine of the nuclear electron-capture spectrum
+    ! using exact TriLinear log-interpolation directly on EmAb_EC_spec_T.
+    INTEGER,  INTENT(in)  :: iD, iT, iYe, iFine
+    REAL(DP), INTENT(in)  :: dD, dT, dYe
+    REAL(DP), INTENT(out) :: OutVal
+
+    REAL(DP) :: p000, p100, p010, p110, p001, p101, p011, p111
+
+    p000 = EmAb_EC_spec_T(iD  , iT  , iYe  , iFine)
+    p100 = EmAb_EC_spec_T(iD+1, iT  , iYe  , iFine)
+    p010 = EmAb_EC_spec_T(iD  , iT+1, iYe  , iFine)
+    p110 = EmAb_EC_spec_T(iD+1, iT+1, iYe  , iFine)
+    p001 = EmAb_EC_spec_T(iD  , iT  , iYe+1, iFine)
+    p101 = EmAb_EC_spec_T(iD+1, iT  , iYe+1, iFine)
+    p011 = EmAb_EC_spec_T(iD  , iT+1, iYe+1, iFine)
+    p111 = EmAb_EC_spec_T(iD+1, iT+1, iYe+1, iFine)
+    OutVal = 10.0_DP**TriLinear( p000, p100, p010, p110, &
+                                 p001, p101, p011, p111, &
+                                 dD, dT, dYe ) - OS_EmAb_EC_spec(1)
+  END SUBROUTINE EvaluateNuclearCaptureFine
+
+
+  SUBROUTINE ProjectNuclearCaptureSpectrum &
+    ( NodeEnergies, ElementWidths, NodeWeights, FineValues, NodeValues, Error )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Normalize FineValues(1:EC_nE) and project onto DG energy nodes with the
+    ! elementwise integral correction.
+    REAL(DP), INTENT(in)    :: NodeEnergies(:), ElementWidths(:), NodeWeights(:)
+    REAL(DP), INTENT(inout) :: FineValues(:)
+    REAL(DP), INTENT(out)   :: NodeValues(:)
+    INTEGER,  INTENT(out)   :: Error
+
+    INTEGER  :: iFine, iElement, iNode, iE, nEnergy, nNodes
+    REAL(DP) :: SpectrumIntegral, NodeIntegral, ElementValue, WeightValue, InterpVal
+
+    NodeValues = 0.0_DP
+    Error      = 1
     IF ( .NOT. ALLOCATED(EC_kfmin) .OR. .NOT. ALLOCATED(EC_kfmax) ) RETURN
     IF ( .NOT. ALLOCATED(EC_a) .OR. .NOT. ALLOCATED(EC_b) .OR. .NOT. ALLOCATED(EC_ak) .OR. .NOT. ALLOCATED(EC_bk) ) RETURN
 
@@ -857,49 +951,6 @@ CONTAINS
     IF ( SIZE(NodeValues) /= nEnergy .OR. SIZE(FineValues) < EC_nE .OR. EC_nE < 2 ) RETURN
     IF ( EC_iNodeE_max < 1 .OR. EC_iNodeE_max > nEnergy .OR. EC_iE_max < 1 .OR. EC_iE_max > SIZE(ElementWidths) ) RETURN
     IF ( ANY(NodeEnergies <= 0.0_DP) .OR. ANY(ElementWidths <= 0.0_DP) .OR. ANY(NodeWeights <= 0.0_DP) ) RETURN
-    IF ( D <= 0.0_DP .OR. T <= 0.0_DP .OR. EC_dE <= 0.0_DP ) RETURN
-
-    CALL LocateOpacityCoordinate &
-      ( Coordinate=LOG10(D / (Gram / Centimeter**3)), Grid=LogDs_EC_T, &
-        Primary=Primary(1), FractionValue=Fractions(1), Error=Error )
-    IF ( Error /= 0 ) RETURN
-
-    ReferenceTemperature      = T
-    ReferenceElectronFraction = Ye
-    IF ( UseIncomingRef ) THEN
-      ReferenceTemperature      = RefT
-      ReferenceElectronFraction = RefYe
-    END IF
-    IF ( ReferenceTemperature <= 0.0_DP ) RETURN
-
-    CALL LocateOpacityCoordinate &
-      ( Coordinate=LOG10(ReferenceTemperature / Kelvin), Grid=LogTs_EC_T, &
-        Primary=Primary(2), FractionValue=Fractions(2), Error=Error )
-    IF ( Error /= 0 ) RETURN
-
-    CALL LocateOpacityCoordinate &
-      ( Coordinate=ReferenceElectronFraction, Grid=Ys_EC_T, &
-        Primary=Primary(3), FractionValue=Fractions(3), Error=Error )
-    IF ( Error /= 0 ) RETURN
-
-    TemperatureInterval = LOG10(Ts_EC_T(Primary(2)+1) / Ts_EC_T(Primary(2)))
-    CompositionInterval = Ys_EC_T(Primary(3)+1) - Ys_EC_T(Primary(3))
-    Fractions(2)        = LOG10((T / Kelvin) / Ts_EC_T(Primary(2))) / TemperatureInterval
-    Fractions(3)        = (Ye - Ys_EC_T(Primary(3))) / CompositionInterval
-
-    CALL CaptureTableInterpolation &
-      ( Primary=Primary, Fractions=Fractions, OffsetValue=OS_EmAb_EC_rate(1), &
-        Table=EmAb_EC_rate_T, OutVal=CaptureRate )
-    IF ( CaptureRate < 0.0_DP ) THEN
-      Error = 4
-      RETURN
-    END IF
-
-    DO iFine = 1, EC_nE
-      CALL CaptureTableInterpolation &
-        ( Primary=Primary, Fractions=Fractions, OffsetValue=OS_EmAb_EC_spec(1), &
-          Table=EmAb_EC_spec_T(:,:,:,iFine), OutVal=FineValues(iFine) )
-    END DO
 
     SpectrumIntegral = EC_dE * SUM(FineValues(1:EC_nE))
     IF ( SpectrumIntegral <= 0.0_DP ) THEN
@@ -939,20 +990,55 @@ CONTAINS
       END DO
     END DO
     Error = 0
-  END SUBROUTINE ComputeNuclearCaptureSpectrum
+  END SUBROUTINE ProjectNuclearCaptureSpectrum
 
-  SUBROUTINE CaptureTableInterpolation( Primary, Fractions, OffsetValue, Table, OutVal )
+
+  SUBROUTINE ComputeNuclearCaptureSpectrum &
+    ( D, T, Ye, RefT, RefYe, UseIncomingRef, Enabled, &
+      NodeEnergies, ElementWidths, NodeWeights, &
+      FineValues, NodeValues, CaptureRate, Error )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
     !$ACC ROUTINE SEQ
 #endif
-    INTEGER,  INTENT(in)  :: Primary(3)
-    REAL(DP), INTENT(in)  :: Fractions(3), OffsetValue, Table(:,:,:)
-    REAL(DP), INTENT(out) :: OutVal
-    CALL LinearInterp3D_3DArray_Point( Primary(1), Primary(2), Primary(3), &
-                                       Fractions(1), Fractions(2), Fractions(3), OffsetValue, Table, OutVal )
-  END SUBROUTINE CaptureTableInterpolation
+    ! Existing EC table and native-DG spectrum projection. D, T, RefT use Thornado
+    ! units; NodeEnergies/ElementWidths use MeV and NodeWeights sum to one.
+    ! NodeValues receives the normalized spectral density divided by E**2 with
+    ! the existing elementwise integral correction. FineValues(1:EC_nE) is
+    ! caller-supplied scratch; LogDs_EC_T and LogTs_EC_T are precomputed once
+    ! at InitializeOpacities_TABLE.
+    REAL(DP), INTENT(in)    :: D, T, Ye, RefT, RefYe
+    LOGICAL,  INTENT(in)    :: UseIncomingRef, Enabled
+    REAL(DP), INTENT(in)    :: NodeEnergies(:), ElementWidths(:), NodeWeights(:)
+    REAL(DP), INTENT(inout) :: FineValues(:)
+    REAL(DP), INTENT(out)   :: NodeValues(:), CaptureRate
+    INTEGER,  INTENT(out)   :: Error
+
+    INTEGER  :: iD, iT, iYe, iFine
+    REAL(DP) :: dD, dT, dYe
+
+    CaptureRate = 0.0_DP
+    NodeValues  = 0.0_DP
+    Error       = 1
+    IF ( .NOT. Enabled ) THEN
+      Error = 0
+      RETURN
+    END IF
+    IF ( SIZE(FineValues) < EC_nE ) RETURN
+
+    CALL LocateNuclearCaptureCell &
+      ( D, T, Ye, RefT, RefYe, UseIncomingRef, &
+        iD, iT, iYe, dD, dT, dYe, CaptureRate, Error )
+    IF ( Error /= 0 ) RETURN
+
+    DO iFine = 1, EC_nE
+      CALL EvaluateNuclearCaptureFine( iD, iT, iYe, dD, dT, dYe, iFine, FineValues(iFine) )
+    END DO
+
+    CALL ProjectNuclearCaptureSpectrum &
+      ( NodeEnergies, ElementWidths, NodeWeights, FineValues, NodeValues, Error )
+  END SUBROUTINE ComputeNuclearCaptureSpectrum
 
   SUBROUTINE CaptureFineBoundary( Energy, iCellLo, iCellHi, FineValues, OutVal )
 #if defined(THORNADO_OMP_OL)

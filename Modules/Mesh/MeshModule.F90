@@ -22,6 +22,7 @@ MODULE MeshModule
 
   PUBLIC :: CreateMesh
   PUBLIC :: CreateMesh_Custom
+  PUBLIC :: UpdateMesh_Equidistant
   PUBLIC :: DestroyMesh
   PUBLIC :: NodeCoordinate
 
@@ -33,17 +34,19 @@ MODULE MeshModule
 CONTAINS
 
 
-  SUBROUTINE CreateMesh( Mesh, N, nN, SW, xL, xR, ZoomOption, iOS_Option )
+  SUBROUTINE CreateMesh( Mesh, N, nN, SW, xL, xR, ZoomOption, iOS_Option, MapToDevice_Option )
 
     TYPE(MeshType)                 :: Mesh
     INTEGER,  INTENT(in)           :: N, nN, SW
     REAL(DP), INTENT(in)           :: xL, xR
     REAL(DP), INTENT(in), OPTIONAL :: ZoomOption
     INTEGER,  INTENT(in), OPTIONAL :: iOS_Option
+    LOGICAL,  INTENT(in), OPTIONAL :: MapToDevice_Option
 
     REAL(DP) :: Zoom
     REAL(DP) :: xQ(nN), wQ(nN)
     INTEGER  :: iOS
+    LOGICAL  :: MapToDevice
 
     iOS = 0
     IF( PRESENT( iOS_Option ) ) &
@@ -54,6 +57,10 @@ CONTAINS
     ELSE
       Zoom = 1.0_DP
     END IF
+
+    MapToDevice = .TRUE.
+    IF( PRESENT( MapToDevice_Option ) ) &
+      MapToDevice = MapToDevice_Option
 
     Mesh % Length = xR - xL
 
@@ -78,15 +85,54 @@ CONTAINS
     Mesh % Nodes = xQ
 
 ! Requires deep copy (not supported on all compilers)
+    IF( MapToDevice )THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: Mesh % Center, Mesh % Width, Mesh % Nodes )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to: Mesh % Center, Mesh % Width, Mesh % Nodes )
 #elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA &
-    !$ACC COPYIN( Mesh % Center, Mesh % Width, Mesh % Nodes )
+      !$ACC ENTER DATA &
+      !$ACC COPYIN( Mesh % Center, Mesh % Width, Mesh % Nodes )
 #endif
+    END IF
 
   END SUBROUTINE CreateMesh
+
+
+  SUBROUTINE UpdateMesh_Equidistant( Mesh, N, SW, xL, xR, iOS_Option, UpdateDevice_Option )
+
+    ! Update an already-allocated equidistant Mesh in-place (preserving device
+    ! mappings and reference quadrature nodes) to avoid per-block GPU map/unmap.
+    TYPE(MeshType), INTENT(inout)        :: Mesh
+    INTEGER,        INTENT(in)           :: N, SW
+    REAL(DP),       INTENT(in)           :: xL, xR
+    INTEGER,        INTENT(in), OPTIONAL :: iOS_Option
+    LOGICAL,        INTENT(in), OPTIONAL :: UpdateDevice_Option
+
+    INTEGER :: iOS
+    LOGICAL :: UpdateDevice
+
+    iOS = 0
+    IF( PRESENT( iOS_Option ) ) &
+      iOS = iOS_Option
+
+    UpdateDevice = .TRUE.
+    IF( PRESENT( UpdateDevice_Option ) ) &
+      UpdateDevice = UpdateDevice_Option
+
+    Mesh % Length = xR - xL
+
+    CALL CreateMesh_Equidistant &
+           ( N, SW, xL, xR, Mesh % Center, Mesh % Width, iOS )
+
+    IF( UpdateDevice )THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE TO( Mesh % Center, Mesh % Width )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE DEVICE( Mesh % Center, Mesh % Width )
+#endif
+    END IF
+
+  END SUBROUTINE UpdateMesh_Equidistant
 
 
   SUBROUTINE CreateMesh_Equidistant( N, SW, xL, xR, Center, Width, iOS )
@@ -278,18 +324,27 @@ CONTAINS
   END SUBROUTINE CreateMesh_Custom
 
 
-  SUBROUTINE DestroyMesh( Mesh )
+  SUBROUTINE DestroyMesh( Mesh, MapToDevice_Option )
 
     TYPE(MeshType) :: Mesh
+    LOGICAL, INTENT(in), OPTIONAL :: MapToDevice_Option
+
+    LOGICAL :: MapToDevice
+
+    MapToDevice = .TRUE.
+    IF( PRESENT( MapToDevice_Option ) ) &
+      MapToDevice = MapToDevice_Option
 
 ! Requires deep copy (not supported on all compilers)
+    IF( MapToDevice )THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: Mesh % Center, Mesh % Width, Mesh % Nodes)
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( release: Mesh % Center, Mesh % Width, Mesh % Nodes)
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA &
-    !$ACC DELETE( Mesh % Center, Mesh % Width, Mesh % Nodes)
+      !$ACC EXIT DATA &
+      !$ACC DELETE( Mesh % Center, Mesh % Width, Mesh % Nodes)
 #endif
+    END IF
 
     IF (ALLOCATED( Mesh % Center )) THEN
        DEALLOCATE( Mesh % Center )

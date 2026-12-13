@@ -47,7 +47,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
     ComputeProtonMassFraction_TABLE, ComputeNeutronMassFraction_TABLE, &
     Eos_MinD, Min_D, Max_D, Min_T, Max_T, Min_Y, Max_Y
   USE OpacityModule_TABLE, ONLY: &
-    ComputeNuclearCaptureSpectrum, EC_nE, &
+    LocateNuclearCaptureCell, EvaluateNuclearCaptureFine, ProjectNuclearCaptureSpectrum, EC_nE, &
     FermiDirac_Scalar, DivideByFermiDirac, FermiScalingInRange, &
     GetCollisionKernelScale, LocateEmAbIsoTableCell, EvaluateEmAbIsoTableEnergy, &
     EmAb_Muon_Method, MuonCCCorrections, MuonCC_QuadratureNodes, &
@@ -130,6 +130,8 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   REAL(DP), ALLOCATABLE :: FlavorRowBound(:,:,:,:)
   INTEGER,  ALLOCATABLE :: FlavorRowOverflow(:,:,:,:)
   REAL(DP), ALLOCATABLE :: Phi_Iso(:,:,:,:), Chi_EC(:,:), CaptureFine(:,:)
+  INTEGER,  ALLOCATABLE :: EC_CellI(:,:), EC_NeedSpec(:)
+  REAL(DP), ALLOCATABLE :: EC_CellD(:,:), EC_Prefactor(:)
   REAL(DP), ALLOCATABLE :: LeptonScat_Tmp(:,:,:,:,:), Flavor_Tmp(:,:,:,:,:)
   REAL(DP), ALLOCATABLE :: FlavorRev_Tmp(:,:,:,:,:)
   REAL(DP), ALLOCATABLE :: LeptonDiag_Tmp(:,:,:,:)
@@ -161,6 +163,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$OMP   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
   !$OMP   EmAbIsoCellI, EmAbIsoCellD, &
   !$OMP   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
+  !$OMP   EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
   !$OMP   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
   !$OMP   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
   !$OMP   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
@@ -184,6 +187,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$ACC   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
   !$ACC   EmAbIsoCellI, EmAbIsoCellD, &
   !$ACC   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
+  !$ACC   EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
   !$ACC   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
   !$ACC   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
   !$ACC   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
@@ -294,6 +298,7 @@ CONTAINS
                 FlavorRowBound(nE_G,2,nFlavorChannels,nMuonPoints), &
                 FlavorRowOverflow(nE_G,2,nFlavorChannels,nMuonPoints), &
                 Phi_Iso(nE_G,2,2,nX_P), Chi_EC(nE_G,nX_P), CaptureFine(nECFine,nX_P), &
+                EC_CellI(3,nX_P), EC_NeedSpec(nX_P), EC_CellD(3,nX_P), EC_Prefactor(nX_P), &
                 LeptonScat_Tmp(nE_G,nE_G,nSpecies,2,nLeptonScatPoints), &
                 Flavor_Tmp(nE_G,nE_G,2,3,nMuonPoints), &
                 FlavorRev_Tmp(nE_G,nE_G,2,2,nMuonPoints), &
@@ -441,6 +446,7 @@ CONTAINS
       !$OMP             Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
       !$OMP             EmAbIsoCellI, EmAbIsoCellD, &
       !$OMP             Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
+      !$OMP             EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
       !$OMP             LeptonScat_Tmp, Flavor_Tmp, LeptonDiag_Tmp, &
       !$OMP             Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
       !$OMP             Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
@@ -464,6 +470,7 @@ CONTAINS
       !$ACC         Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
       !$ACC         EmAbIsoCellI, EmAbIsoCellD, &
       !$ACC         Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
+      !$ACC         EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
       !$ACC         LeptonScat_Tmp, Flavor_Tmp, LeptonDiag_Tmp, &
       !$ACC         Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
       !$ACC         Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
@@ -512,6 +519,7 @@ CONTAINS
       !$OMP               Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
       !$OMP               EmAbIsoCellI, EmAbIsoCellD, &
       !$OMP               Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
+      !$OMP               EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
       !$OMP               LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
       !$OMP               Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
       !$OMP               Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
@@ -527,6 +535,7 @@ CONTAINS
       !$ACC                   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
       !$ACC                   EmAbIsoCellI, EmAbIsoCellD, &
       !$ACC                   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
+      !$ACC                   EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
       !$ACC                   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
       !$ACC                   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
       !$ACC                   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
@@ -571,6 +580,10 @@ CONTAINS
     IF ( ALLOCATED(Phi_Iso) )                 DEALLOCATE( Phi_Iso )
     IF ( ALLOCATED(Chi_EC) )                  DEALLOCATE( Chi_EC )
     IF ( ALLOCATED(CaptureFine) )             DEALLOCATE( CaptureFine )
+    IF ( ALLOCATED(EC_CellI) )                DEALLOCATE( EC_CellI )
+    IF ( ALLOCATED(EC_NeedSpec) )             DEALLOCATE( EC_NeedSpec )
+    IF ( ALLOCATED(EC_CellD) )                DEALLOCATE( EC_CellD )
+    IF ( ALLOCATED(EC_Prefactor) )            DEALLOCATE( EC_Prefactor )
     IF ( ALLOCATED(LeptonScat_Tmp) )          DEALLOCATE( LeptonScat_Tmp )
     IF ( ALLOCATED(Flavor_Tmp) )              DEALLOCATE( Flavor_Tmp )
     IF ( ALLOCATED(FlavorRev_Tmp) )           DEALLOCATE( FlavorRev_Tmp )
@@ -1203,81 +1216,6 @@ CONTAINS
   END SUBROUTINE FinalizeMatterEquilibrium_Range
 
 
-  SUBROUTINE ComputeNuclearCapture_Point( iX, Error )
-    ! Evaluate nuclear electron-capture spectrum and balance emission directly
-    ! against Dnu_0_Node(1:nE_G_Op,iX) using scalar arithmetic (zero local
-    ! Factors(6) array passed across DECLARE TARGET).
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    INTEGER, INTENT(in)  :: iX
-    INTEGER, INTENT(out) :: Error
-
-    REAL(DP) :: D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh, Ah, CaptureRate
-    REAL(DP) :: Rho_CGS, InvAh, SpecVal, Dnu_0_Val, Emissivity
-    INTEGER  :: nE_G, iN_E
-
-    nE_G = nE_G_Op
-    DO iN_E = 1, nE_G
-      Chi_EC(iN_E,iX) = Zero
-    END DO
-
-    D_Loc  = D_old(iX)
-    T_Loc  = T(iX)
-    Ye_Loc = Ye(iX)
-    Ym_Loc = Ym(iX)
-
-    CALL ComputeHeavyMassFraction_TABLE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh )
-    IF ( Xh == Zero ) THEN
-      Error = 0
-      RETURN
-    END IF
-    CALL ComputeHeavyMassNumber_TABLE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, Ah )
-    IF ( Xh < Zero .OR. Ah <= Zero ) THEN
-      Error = 4
-      RETURN
-    END IF
-
-    CALL ComputeNuclearCaptureSpectrum &
-      ( D=D_Loc, T=T_Loc, Ye=Ye_Loc, RefT=T_old(iX), RefYe=Ye_old(iX), &
-        UseIncomingRef=.TRUE., Enabled=.TRUE., &
-        NodeEnergies=EnergyMeV_G, ElementWidths=ElementWidthsMeV_Op, &
-        NodeWeights=QuadWeights_Op, FineValues=CaptureFine(:,iX), &
-        NodeValues=Chi_EC(1:nE_G,iX), CaptureRate=CaptureRate, Error=Error )
-    IF ( Error /= 0 ) RETURN
-
-    Rho_CGS = D_Loc / ( Gram / Centimeter**3 )
-    InvAh   = One / Ah
-    IF ( .NOT. IsFiniteDP( Rho_CGS ) .OR. Rho_CGS < Zero &
-         .OR. .NOT. IsFiniteDP( Xh ) .OR. .NOT. IsFiniteDP( InvAh ) &
-         .OR. .NOT. IsFiniteDP( CaptureRate ) .OR. CaptureRate < Zero ) THEN
-      Error = 1
-      RETURN
-    END IF
-
-    DO iN_E = 1, nE_G
-      SpecVal        = Chi_EC(iN_E,iX)
-      Chi_EC(iN_E,iX) = Zero
-      IF ( SpecVal == Zero ) CYCLE
-      Dnu_0_Val = Dnu_0_Node(iN_E,iX)
-      IF ( .NOT. IsFiniteDP( SpecVal ) .OR. SpecVal < Zero &
-           .OR. .NOT. IsFiniteDP( Dnu_0_Val ) .OR. Dnu_0_Val < Zero .OR. Dnu_0_Val > One ) THEN
-        Error = 1
-        RETURN
-      END IF
-      IF ( Dnu_0_Val == Zero ) THEN
-        Error = 4
-        RETURN
-      END IF
-      Emissivity     = ( ( ( ( ( Rho_CGS * Xh ) * InvAh ) * CaptureRate ) * SpecVal ) * NuclearCapturePrefactor )
-      Chi_EC(iN_E,iX) = Emissivity / Dnu_0_Val
-    END DO
-    Error = 0
-  END SUBROUTINE ComputeNuclearCapture_Point
-
-
   SUBROUTINE ComputeCollisionOpacities_Range &
     ( iX_Start, iX_End, dt, CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D )
     ! Unified GPU/CPU evaluation and assembly of all enabled collision opacities
@@ -1292,6 +1230,9 @@ CONTAINS
     INTEGER  :: iDiagnosticPoint, iMuonPoint, StageErr, ErrReduce, iRow, iCol
     INTEGER  :: nPointFlavors, iPointFlavor, nPointFlavorRows, iPointFlavorRow
     INTEGER  :: nOverflow, nMuonSingle, nMuonQuad, iQ1, iQ2, iReaction, NodeErr
+    INTEGER  :: nECActive, nECPresent, iFine, EC_iD, EC_iT, EC_iYe, nECFineLoc
+    REAL(DP) :: EC_dD, EC_dT, EC_dYe, Xh_Loc, Ah_Loc, CaptureRate_Loc
+    REAL(DP) :: Rho_CGS_Loc, InvAh_Loc, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc
     INTEGER(INT64) :: ValueFailure
     LOGICAL  :: NeedLogRatio, DoNNS, DoLegacyNES, DoGenNES, DoNMS
     LOGICAL  :: EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, LFC_IsTransposed
@@ -1653,31 +1594,144 @@ CONTAINS
 
     ! =========================================================================
     ! Kernel 1c (optional): Nuclear electron-capture table evaluation
+    ! Split into 3 lightweight kernels so the fine-energy table lookup runs
+    ! in parallel over (iFine, iX) with coalesced EmAb_EC_spec_T reads across
+    ! all CUs in 1D, 2D, and 3D instead of serially per spatial point.
     ! =========================================================================
     IF ( EC_nE > 0 ) THEN
+      nECFineLoc = EC_nE
+      nECActive  = 0
+      nECPresent = 0
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
       !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( StageErr, iN_E ) FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$OMP PRIVATE( StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
+      !$OMP          EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, &
+      !$OMP          Rho_CGS_Loc, InvAh_Loc ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G ) &
+      !$OMP REDUCTION( +: nECActive, nECPresent )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( StageErr, iN_E ) FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$ACC PRIVATE( StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
+      !$ACC          EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, &
+      !$ACC          Rho_CGS_Loc, InvAh_Loc ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G ) &
+      !$ACC REDUCTION( +: nECActive, nECPresent )
 #endif
       DO iX = iX_Start, iX_End
+        EC_NeedSpec(iX) = 0
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
-        StageErr = 0
-        IF ( .NOT. ReuseNonMuon(iX) ) THEN
-          CALL ComputeNuclearCapture_Point( iX, StageErr )
+        nECPresent = nECPresent + 1
+        IF ( ReuseNonMuon(iX) ) CYCLE
+
+        DO iN_E = 1, nE_G
+          Chi_EC(iN_E,iX) = Zero
+        END DO
+        D_Loc  = D_old(iX)
+        T_Loc  = T(iX)
+        Ye_Loc = Ye(iX)
+        Ym_Loc = Ym(iX)
+        CALL ComputeHeavyMassFraction_TABLE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc )
+        IF ( Xh_Loc == Zero ) CYCLE
+        CALL ComputeHeavyMassNumber_TABLE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, Ah_Loc )
+        IF ( Xh_Loc < Zero .OR. Ah_Loc <= Zero ) THEN
+          StageError(iX) = 4
+          CYCLE
         END IF
+        CALL LocateNuclearCaptureCell &
+          ( D_Loc, T_Loc, Ye_Loc, T_old(iX), Ye_old(iX), .TRUE., &
+            EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, StageErr )
         IF ( StageErr /= 0 ) THEN
           StageError(iX) = StageErr
-        ELSE
-          DO iN_E = 1, nE_G
-            Chi(iN_E,iX) = Chi(iN_E,iX) + Chi_EC(iN_E,iX)
-          END DO
+          CYCLE
         END IF
+        Rho_CGS_Loc = D_Loc / ( Gram / Centimeter**3 )
+        InvAh_Loc   = One / Ah_Loc
+        IF ( .NOT. IsFiniteDP( Rho_CGS_Loc ) .OR. Rho_CGS_Loc < Zero &
+             .OR. .NOT. IsFiniteDP( Xh_Loc ) .OR. .NOT. IsFiniteDP( InvAh_Loc ) &
+             .OR. .NOT. IsFiniteDP( CaptureRate_Loc ) .OR. CaptureRate_Loc < Zero ) THEN
+          StageError(iX) = 1
+          CYCLE
+        END IF
+        EC_CellI(1,iX)   = EC_iD
+        EC_CellI(2,iX)   = EC_iT
+        EC_CellI(3,iX)   = EC_iYe
+        EC_CellD(1,iX)   = EC_dD
+        EC_CellD(2,iX)   = EC_dT
+        EC_CellD(3,iX)   = EC_dYe
+        EC_Prefactor(iX) = ( ( Rho_CGS_Loc * Xh_Loc ) * InvAh_Loc ) * CaptureRate_Loc
+        EC_NeedSpec(iX)  = 1
+        nECActive        = nECActive + 1
       END DO
+
+      IF ( nECActive > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nECFineLoc )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nECFineLoc )
+#endif
+        DO iFine = 1, nECFineLoc
+          DO iX = iX_Start, iX_End
+            IF ( EC_NeedSpec(iX) /= 1 ) CYCLE
+            CALL EvaluateNuclearCaptureFine &
+              ( EC_CellI(1,iX), EC_CellI(2,iX), EC_CellI(3,iX), &
+                EC_CellD(1,iX), EC_CellD(2,iX), EC_CellD(3,iX), &
+                iFine, CaptureFine(iFine,iX) )
+          END DO
+        END DO
+      END IF
+
+      IF ( nECPresent > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+        !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+        !$OMP PRIVATE( StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+#endif
+        DO iX = iX_Start, iX_End
+          IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+          IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
+          StageErr = 0
+          IF ( EC_NeedSpec(iX) == 1 ) THEN
+            CALL ProjectNuclearCaptureSpectrum &
+              ( EnergyMeV_G, ElementWidthsMeV_Op, QuadWeights_Op, &
+                CaptureFine(:,iX), Chi_EC(1:nE_G,iX), StageErr )
+            IF ( StageErr == 0 ) THEN
+              DO iN_E = 1, nE_G
+                SpecVal_Loc     = Chi_EC(iN_E,iX)
+                Chi_EC(iN_E,iX) = Zero
+                IF ( SpecVal_Loc == Zero ) CYCLE
+                Dnu0_EC_Loc = Dnu_0_Node(iN_E,iX)
+                IF ( .NOT. IsFiniteDP( SpecVal_Loc ) .OR. SpecVal_Loc < Zero &
+                     .OR. .NOT. IsFiniteDP( Dnu0_EC_Loc ) .OR. Dnu0_EC_Loc < Zero .OR. Dnu0_EC_Loc > One ) THEN
+                  StageErr = 1
+                  EXIT
+                END IF
+                IF ( Dnu0_EC_Loc == Zero ) THEN
+                  StageErr = 4
+                  EXIT
+                END IF
+                Emissivity_Loc  = ( EC_Prefactor(iX) * SpecVal_Loc ) * NuclearCapturePrefactor
+                Chi_EC(iN_E,iX) = Emissivity_Loc / Dnu0_EC_Loc
+              END DO
+            END IF
+          END IF
+          IF ( StageErr /= 0 ) THEN
+            StageError(iX) = StageErr
+          ELSE
+            DO iN_E = 1, nE_G
+              Chi(iN_E,iX) = Chi(iN_E,iX) + Chi_EC(iN_E,iX)
+            END DO
+          END IF
+        END DO
+      END IF
     END IF
 
     ! =========================================================================

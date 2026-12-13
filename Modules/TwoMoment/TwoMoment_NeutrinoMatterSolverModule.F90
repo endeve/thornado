@@ -142,6 +142,16 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   LOGICAL, PUBLIC :: UseCoupledAndersonSolve = .FALSE.
   LOGICAL :: BoundMuonCoefficients = .FALSE.
   LOGICAL :: NestedSolverStorageAllocated = .FALSE.
+  ! Persistent solver-storage cache reused across blocks of identical energy/
+  ! spatial/species layout to eliminate per-block GPU allocation and transfer churn.
+  LOGICAL :: SolverStorageAllocated     = .FALSE.
+  INTEGER :: Solver_iE_B                = -1
+  INTEGER :: Solver_iE_E                = -1
+  INTEGER :: Solver_nE_G                = -1
+  INTEGER :: Solver_nX_G                = -1
+  INTEGER :: Solver_nSpecies            = -1
+  LOGICAL :: Solver_UseFirstMomentRates = .FALSE.
+  LOGICAL :: Solver_UseCoupledAnderson  = .FALSE.
   ! Accepted conserved collision increments from balanced-aa.
   LOGICAL, PUBLIC :: UseConservedCollisionIncrements = .FALSE.
 
@@ -497,6 +507,7 @@ CONTAINS
     LOGICAL, INTENT(in), OPTIONAL :: ComputeFirstMomentRates_Option
 
     LOGICAL :: RequestedLeptonTables(5)
+    LOGICAL :: SameSolverLayout
 
     iE_B = iZ_B(1)
     iE_E = iZ_E(1)
@@ -510,6 +521,22 @@ CONTAINS
 
     UseFirstMomentRates = Include_LinCorr
     IF(PRESENT( ComputeFirstMomentRates_Option ))UseFirstMomentRates = UseFirstMomentRates .OR. ComputeFirstMomentRates_Option
+
+    SameSolverLayout = SolverStorageAllocated &
+      .AND. ( Solver_iE_B     == iE_B     ) &
+      .AND. ( Solver_iE_E     == iE_E     ) &
+      .AND. ( Solver_nE_G     == nE_G     ) &
+      .AND. ( Solver_nX_G     == nX_G     ) &
+      .AND. ( Solver_nSpecies == nSpecies ) &
+      .AND. ( Solver_UseFirstMomentRates .EQV. UseFirstMomentRates     ) &
+      .AND. ( Solver_UseCoupledAnderson  .EQV. UseCoupledAndersonSolve )
+
+    IF ( SameSolverLayout ) THEN
+      IF ( E_N(1)    == NodeCoordinate( MeshE, iE_B, 1     ) .AND. &
+           E_N(nE_G) == NodeCoordinate( MeshE, iE_E, nDOFE ) ) RETURN
+    END IF
+
+    IF ( SolverStorageAllocated ) CALL ReleaseNeutrinoMatterSolverStorage()
 
     ALLOCATE( E_N (nE_G) )
     ALLOCATE( W2_N(nE_G) )
@@ -529,12 +556,12 @@ CONTAINS
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2, wMatrRHS ) &
+    !$OMP MAP( to: E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2 ) &
     !$OMP MAP( alloc: Opacity_Mask, MatterSource_Mask )
     !$OMP TARGET UPDATE TO( wMatrRHS )
 #elif defined(THORNADO_OACC  )
     !$ACC ENTER DATA &
-    !$ACC COPYIN( E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2, wMatrRHS ) &
+    !$ACC COPYIN( E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2 ) &
     !$ACC CREATE( Opacity_Mask, MatterSource_Mask )
     !$ACC UPDATE DEVICE( wMatrRHS )
 #endif
@@ -555,6 +582,15 @@ CONTAINS
     ELSE
       CALL AllocateNestedSolverStorage()
     END IF
+
+    SolverStorageAllocated     = .TRUE.
+    Solver_iE_B                = iE_B
+    Solver_iE_E                = iE_E
+    Solver_nE_G                = nE_G
+    Solver_nX_G                = nX_G
+    Solver_nSpecies            = nSpecies
+    Solver_UseFirstMomentRates = UseFirstMomentRates
+    Solver_UseCoupledAnderson  = UseCoupledAndersonSolve
 
   END SUBROUTINE InitializeNeutrinoMatterSolver
 
@@ -1578,6 +1614,7 @@ CONTAINS
       FinalizeBalancedWorkspace
 #endif
 
+    CALL ReleaseNeutrinoMatterSolverStorage()
     CALL FinalizeNeutrinoLeptonInteractionKernels
 #if defined(TWOMOMENT_ORDER_V)
     CALL FinalizeBalancedWorkspace()
@@ -1625,23 +1662,28 @@ CONTAINS
 
   SUBROUTINE FinalizeNeutrinoMatterSolver
 
+    ! Keep GPU-mapped solver storage (both shared E_N..MatterSource_Mask and
+    ! nested-AA arrays) persistent across blocks of identical layout. Storage
+    ! is released on layout change in InitializeNeutrinoMatterSolver and at
+    ! shutdown in FinalizeNeutrinoMatterSolverParameters.
+
+  END SUBROUTINE FinalizeNeutrinoMatterSolver
+
+
+  SUBROUTINE ReleaseNeutrinoMatterSolverStorage
+
+    IF ( .NOT. SolverStorageAllocated ) RETURN
+
     CALL FinalizeGeneralNES
     CALL FinalizeNeutrinoLeptonInteractions
 
-#if defined(TWOMOMENT_ORDER_V)
-    ! Keep DirectLepton tables, BalancedWorkspace, BalancedOpacities,
-    ! CollisionRadiationIncrement/FluidIncrement/AcceptedEmAbRate, and
-    ! Balanced_* scratch persistent across blocks (reused in-place when
-    ! dimensions fit; torn down in FinalizeNeutrinoMatterSolverParameters).
-#endif
-
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2, wMatrRHS, &
+    !$OMP MAP( release: E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2, &
     !$OMP               Opacity_Mask, MatterSource_Mask )
 #elif defined(THORNADO_OACC  )
     !$ACC EXIT DATA &
-    !$ACC DELETE( E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2, wMatrRHS, &
+    !$ACC DELETE( E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2, &
     !$ACC         Opacity_Mask, MatterSource_Mask )
 #endif
 
@@ -1892,8 +1934,16 @@ CONTAINS
     DEALLOCATE( E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2 )
     DEALLOCATE( Opacity_Mask, MatterSource_Mask )
 
+    SolverStorageAllocated     = .FALSE.
+    Solver_iE_B                = -1
+    Solver_iE_E                = -1
+    Solver_nE_G                = -1
+    Solver_nX_G                = -1
+    Solver_nSpecies            = -1
+    Solver_UseFirstMomentRates = .FALSE.
+    Solver_UseCoupledAnderson  = .FALSE.
 
-  END SUBROUTINE FinalizeNeutrinoMatterSolver
+  END SUBROUTINE ReleaseNeutrinoMatterSolverStorage
 
 
   SUBROUTINE ComputePointsAndWeightsE( E, W2, W3 )

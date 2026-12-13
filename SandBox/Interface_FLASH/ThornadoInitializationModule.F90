@@ -48,6 +48,7 @@ module ThornadoInitializationModule
     InitializeSubcellReconstruction, &
     FinalizeSubcellReconstruction, &
     CreateSubcellReconstruction, &
+    UpdateSubcellReconstruction, &
     DestroySubcellReconstruction
   use PolynomialBasisModuleX_Legendre, only: &
     InitializePolynomialBasisX_Legendre
@@ -81,6 +82,7 @@ module ThornadoInitializationModule
   use MeshModule, only: &
     MeshX, MeshE, &
     CreateMesh, &
+    UpdateMesh_Equidistant, &
     DestroyMesh
   use GeometryFieldsModule, only: &
     CreateGeometryFields, &
@@ -96,11 +98,14 @@ module ThornadoInitializationModule
     ComputeGeometryE
   use FluidFieldsModule, only: &
     CreateFluidFields, &
-    DestroyFluidFields
+    DestroyFluidFields, &
+    ResetFluidFields_Diagnostic, &
+    uDF
   use RadiationFieldsModule, only: &
     SetNumberOfSpecies, &
     CreateRadiationFields, &
-    DestroyRadiationFields
+    DestroyRadiationFields, &
+    uDR
   use TwoMoment_ClosureModule, only: &
     InitializeClosure_TwoMoment
   use TwoMoment_MeshRefinementModule, only : &
@@ -137,6 +142,20 @@ module ThornadoInitializationModule
   public :: FreeThornado
   public :: InitThornado_Patch
   public :: FreeThornado_Patch
+
+  ! Persistent patch-storage cache reused across Flash-X blocks of identical
+  ! shape (nX, swX, nE, swE, nSpecies, CoordinateSystem) to eliminate per-block
+  ! host/GPU allocation and TARGET ENTER/EXIT DATA churn in 1D/2D/3D.
+  logical       :: PatchStorageAllocated   = .FALSE.
+  logical       :: BasisMappingInitialized = .FALSE.
+  integer       :: Patch_nX(3)             = -1
+  integer       :: Patch_swX(3)            = -1
+  integer       :: Patch_nE                = -1
+  integer       :: Patch_swE               = -1
+  integer       :: Patch_nSpecies          = -1
+  real(dp)      :: Patch_xL(3)             = Zero
+  real(dp)      :: Patch_xR(3)             = Zero
+  character(24) :: Patch_CoordinateSystem  = ''
 
 contains
 
@@ -733,6 +752,13 @@ contains
 
     logical, intent(in) :: write_timers
 
+    call ReleaseThornado_Patch()
+
+    if ( BasisMappingInitialized ) then
+      call FinalizePolynomialBasisMapping
+      BasisMappingInitialized = .FALSE.
+    end if
+
     call FinalizeNeutrinoMatterSolverParameters
 
     call DestroyMesh( MeshE )
@@ -797,6 +823,7 @@ contains
 
     integer :: iDim, bcX(3)
     character(24) :: CoordinateSystem
+    logical :: SamePatchLayout
 
     IF( PRESENT(CoordinateSystem_Option) )THEN
 
@@ -825,42 +852,114 @@ contains
              xL_Option = xL, xR_Option  = xR,  &
              reinitializeZ_Option = .TRUE. )
 
-    DO iDim = 1, 3
+    SamePatchLayout = PatchStorageAllocated &
+      .AND. ALL( Patch_nX  == nX  ) &
+      .AND. ALL( Patch_swX == swX ) &
+      .AND. ( Patch_nE       == nE       ) &
+      .AND. ( Patch_swE      == swE      ) &
+      .AND. ( Patch_nSpecies == nSpecies ) &
+      .AND. ( TRIM( Patch_CoordinateSystem ) == TRIM( CoordinateSystem ) )
 
-      call CreateMesh &
-             ( MeshX(iDim), nX(iDim), nNodesX(iDim), &
-               swX(iDim), xL(iDim), xR(iDim) )
+    IF( SamePatchLayout )THEN
 
-    END DO
+      DO iDim = 1, 3
+        IF( xL(iDim) /= Patch_xL(iDim) .OR. xR(iDim) /= Patch_xR(iDim) )THEN
+          call UpdateMesh_Equidistant &
+                 ( MeshX(iDim), nX(iDim), swX(iDim), xL(iDim), xR(iDim) )
+          Patch_xL(iDim) = xL(iDim)
+          Patch_xR(iDim) = xR(iDim)
+        END IF
+      END DO
 
-    call CreateGeometryFields &
-           ( nX, swX, CoordinateSystem_Option = CoordinateSystem, &
-             Verbose_Option = .FALSE. )
+      CALL ComputeGeometryX &
+           ( iX_B0, iX_E0, iX_B1, iX_E1, uGF, DeviceResident_Option = .TRUE. )
 
-    CALL ComputeGeometryX &
-         ( iX_B0, iX_E0, iX_B1, iX_E1, uGF )
+      call UpdateSubcellReconstruction
 
-    call CreateSubcellReconstruction
+      call ResetFluidFields_Diagnostic( nX, swX, uDF )
 
-    call CreateFluidFields &
-           ( nX, swX, Verbose_Option = .FALSE. )
+      ! RadTrans exits uDR to host at the end of each block (refcount 1 -> 0);
+      ! re-enter zeroed uDR on device so its refcount is always exactly 1.
+      uDR = Zero
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA MAP( to: uDR )
+#elif defined(THORNADO_OACC)
+      !$ACC ENTER DATA COPYIN( uDR )
+#endif
 
-    call CreateRadiationFields &
-           ( nX, swX, nE, swE, nSpecies_Option = nSpecies, &
-             Verbose_Option = .FALSE. )
+    ELSE
 
-    ! --- For Mapping Between Nodal and Modal Representations ---
+      IF( PatchStorageAllocated ) call ReleaseThornado_Patch()
 
-    call InitializePolynomialBasisMapping &
-           ( MeshE    % Nodes, MeshX(1) % Nodes, &
-             MeshX(2) % Nodes, MeshX(3) % Nodes )
+      DO iDim = 1, 3
+
+        call CreateMesh &
+               ( MeshX(iDim), nX(iDim), nNodesX(iDim), &
+                 swX(iDim), xL(iDim), xR(iDim) )
+
+      END DO
+
+      call CreateGeometryFields &
+             ( nX, swX, CoordinateSystem_Option = CoordinateSystem, &
+               Verbose_Option = .FALSE. )
+
+      CALL ComputeGeometryX &
+           ( iX_B0, iX_E0, iX_B1, iX_E1, uGF, DeviceResident_Option = .TRUE. )
+
+      call CreateSubcellReconstruction
+
+      call CreateFluidFields &
+             ( nX, swX, Verbose_Option = .FALSE. )
+
+      call CreateRadiationFields &
+             ( nX, swX, nE, swE, nSpecies_Option = nSpecies, &
+               Verbose_Option = .FALSE. )
+
+      ! --- For Mapping Between Nodal and Modal Representations ---
+      ! Depends only on reference quadrature nodes; initialize once per run.
+      IF( .NOT. BasisMappingInitialized )THEN
+        call InitializePolynomialBasisMapping &
+               ( MeshE    % Nodes, MeshX(1) % Nodes, &
+                 MeshX(2) % Nodes, MeshX(3) % Nodes )
+        BasisMappingInitialized = .TRUE.
+      END IF
+
+      PatchStorageAllocated  = .TRUE.
+      Patch_nX               = nX
+      Patch_swX              = swX
+      Patch_nE               = nE
+      Patch_swE              = swE
+      Patch_nSpecies         = nSpecies
+      Patch_xL               = xL
+      Patch_xR               = xR
+      Patch_CoordinateSystem = CoordinateSystem
+
+    END IF
 
   end subroutine InitThornado_Patch
 
 
   subroutine FreeThornado_Patch()
 
+    ! Keep GPU-mapped patch fields resident across blocks of identical shape;
+    ! release only uDR (matching RadTrans's per-block copyout) so uDR's device
+    ! refcount always returns to 0 between blocks for every caller.
+    IF( PatchStorageAllocated .AND. ALLOCATED( uDR ) )THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET EXIT DATA MAP( release: uDR )
+#elif defined(THORNADO_OACC)
+      !$ACC EXIT DATA DELETE( uDR )
+#endif
+    END IF
+
+  end subroutine FreeThornado_Patch
+
+
+  subroutine ReleaseThornado_Patch()
+
     integer :: iDim
+
+    IF( .NOT. PatchStorageAllocated ) RETURN
 
     DO iDim = 1, 3
 
@@ -875,9 +974,15 @@ contains
     call DestroyFluidFields
 
     call DestroyRadiationFields
- 
-    call FinalizePolynomialBasisMapping
 
-  end subroutine FreeThornado_Patch
+    PatchStorageAllocated  = .FALSE.
+    Patch_nX               = -1
+    Patch_swX              = -1
+    Patch_nE               = -1
+    Patch_swE              = -1
+    Patch_nSpecies         = -1
+    Patch_CoordinateSystem = ''
+
+  end subroutine ReleaseThornado_Patch
 
 end module ThornadoInitializationModule

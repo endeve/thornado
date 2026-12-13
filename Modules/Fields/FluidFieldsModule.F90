@@ -243,7 +243,7 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: uCF )
+    !$OMP MAP( alloc: uCF )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
     !$ACC CREATE(     uCF )
@@ -288,7 +288,7 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: uPF )
+    !$OMP MAP( alloc: uPF )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
     !$ACC CREATE(     uPF )
@@ -333,7 +333,7 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: uAF )
+    !$OMP MAP( alloc: uAF )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
     !$ACC CREATE(     uAF )
@@ -378,7 +378,7 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: uDF )
+    !$OMP MAP( alloc: uDF )
 #elif defined( THORNADO_OACC   )
     !$ACC ENTER DATA &
     !$ACC CREATE(     uDF )
@@ -434,19 +434,38 @@ CONTAINS
                                    1-swX(3):nX(3)+swX(3), &
                                    1:nDF)
 
-    uDF(:,:,:,:,iDF_TCI)   = Zero
-    uDF(:,:,:,:,iDF_Sh_X1) = Zero
-    uDF(:,:,:,:,iDF_Sh_X2) = Zero
-    uDF(:,:,:,:,iDF_Sh_X3) = Zero
-    uDF(:,:,:,:,iDF_T1)    = One
-    uDF(:,:,:,:,iDF_T2)    = One
-    uDF(:,:,:,:,iDF_T3)    = One
+    INTEGER :: iNodeX, iX1, iX2, iX3
+    INTEGER :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
+
+    iX1_B = 1 - swX(1); iX1_E = nX(1) + swX(1)
+    iX2_B = 1 - swX(2); iX2_E = nX(2) + swX(2)
+    iX3_B = 1 - swX(3); iX3_E = nX(3) + swX(3)
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE TO( uDF )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
 #elif defined(THORNADO_OACC)
-    !$ACC UPDATE DEVICE( uDF )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
+    !$ACC PRESENT( uDF )
 #endif
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
+    DO iNodeX = 1, nDOFX
+      uDF(iNodeX,iX1,iX2,iX3,iDF_TCI)   = Zero
+      uDF(iNodeX,iX1,iX2,iX3,iDF_Sh_X1) = Zero
+      uDF(iNodeX,iX1,iX2,iX3,iDF_Sh_X2) = Zero
+      uDF(iNodeX,iX1,iX2,iX3,iDF_Sh_X3) = Zero
+      uDF(iNodeX,iX1,iX2,iX3,iDF_T1)    = One
+      uDF(iNodeX,iX1,iX2,iX3,iDF_T2)    = One
+      uDF(iNodeX,iX1,iX2,iX3,iDF_T3)    = One
+      uDF(iNodeX,iX1,iX2,iX3,iDF_MinE)  = Zero
+      uDF(iNodeX,iX1,iX2,iX3,iDF_MaxE)  = Zero
+    END DO
+    END DO
+    END DO
+    END DO
 
   END SUBROUTINE ResetFluidFields_Diagnostic
 

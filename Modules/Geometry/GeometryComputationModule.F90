@@ -41,7 +41,7 @@ CONTAINS
 
   SUBROUTINE ComputeGeometryX &
     ( iX_B0, iX_E0, iX_B1, iX_E1, G, &
-      Mass_Option, MeshX_Option, CoordinateSystem_Option )
+      Mass_Option, MeshX_Option, CoordinateSystem_Option, DeviceResident_Option )
 
     INTEGER, INTENT(in)            :: &
       iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
@@ -53,9 +53,16 @@ CONTAINS
       MeshX_Option(3)
     CHARACTER(LEN=*), INTENT(in), OPTIONAL :: &
       CoordinateSystem_Option
+    LOGICAL, INTENT(in), OPTIONAL  :: &
+      DeviceResident_Option
 
     REAL(DP) :: Mass
     CHARACTER(24) :: CoordinateSystem
+    LOGICAL :: DeviceResident
+
+    DeviceResident = .FALSE.
+    IF( PRESENT( DeviceResident_Option ) ) &
+      DeviceResident = DeviceResident_Option
 
     IF( PRESENT( Mass_Option ) )THEN
       Mass = Mass_Option
@@ -80,13 +87,15 @@ CONTAINS
       CoordinateSystem = CoordinateSystem_mod
     END IF
 
+    IF( .NOT. DeviceResident )THEN
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: G )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to: G )
 #elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC COPYIN(  G )
+      !$ACC ENTER DATA &
+      !$ACC COPYIN(  G )
 #endif
+    END IF
 
     SELECT CASE ( TRIM( CoordinateSystem ) )
 
@@ -129,13 +138,15 @@ CONTAINS
 
     END SELECT
 
+    IF( .NOT. DeviceResident )THEN
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from: G )
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( from: G )
 #elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA &
-    !$ACC COPYOUT(   G )
+      !$ACC EXIT DATA &
+      !$ACC COPYOUT(   G )
 #endif
+    END IF
 
   END SUBROUTINE ComputeGeometryX
 

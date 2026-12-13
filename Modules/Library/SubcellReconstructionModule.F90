@@ -26,6 +26,7 @@ MODULE SubcellReconstructionModule
   PUBLIC :: InitializeSubcellReconstruction
   PUBLIC :: FinalizeSubcellReconstruction
   PUBLIC :: CreateSubcellReconstruction
+  PUBLIC :: UpdateSubcellReconstruction
   PUBLIC :: DestroySubcellReconstruction
 
   REAL(DP), ALLOCATABLE, PUBLIC :: ProjectionMatrix0(:,:,:,:,:)
@@ -161,15 +162,45 @@ CONTAINS
 
   SUBROUTINE CreateSubcellReconstruction
 
+    ALLOCATE( ProjectionMatrix    (nDOFX,nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3)) )
+    ALLOCATE( ReconstructionMatrix(nDOFX,nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3)) )
+
+    CALL ComputeSubcellReconstructionMatrices()
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA &
+    !$OMP MAP( to: ProjectionMatrix, ReconstructionMatrix )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA &
+    !$ACC COPYIN( ProjectionMatrix, ReconstructionMatrix )
+#endif
+
+  END SUBROUTINE CreateSubcellReconstruction
+
+
+  SUBROUTINE UpdateSubcellReconstruction
+
+    ! Update already-allocated, device-mapped ProjectionMatrix and
+    ! ReconstructionMatrix in-place for the next patch of identical shape.
+    CALL ComputeSubcellReconstructionMatrices()
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE TO( ProjectionMatrix, ReconstructionMatrix )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE DEVICE( ProjectionMatrix, ReconstructionMatrix )
+#endif
+
+  END SUBROUTINE UpdateSubcellReconstruction
+
+
+  SUBROUTINE ComputeSubcellReconstructionMatrices
+
     INTEGER  :: INFO
     INTEGER  :: IPIV(nDOFX)
     REAL(DP) :: WORK(nDOFX)
 
     INTEGER  :: iX1, iX2, iX3, iDOFX, jDOFX, kDOFX, lDOFX, mDOFX, iS
     REAL(DP) :: SUM1, SqrtGm, Gm_dd_11, Gm_dd_22, Gm_dd_33
-
-    ALLOCATE( ProjectionMatrix    (nDOFX,nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3)) )
-    ALLOCATE( ReconstructionMatrix(nDOFX,nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3)) )
 
     ! ComputeGeometryX computes uGF on the device and keeps it GPU-resident
     ! when already mapped. Sync uGF to host before assembling the host-side
@@ -180,15 +211,9 @@ CONTAINS
     !$ACC UPDATE HOST( uGF )
 #endif
 
-    !CALL MatrixMatrixMultiply &
-    !       ( 'T', 'N', nDOFX, nDOFX*nDOFX, nX_P, One, ProjectionMatrix0, nDOFX,
-    !         SqrtGm, nDOFX, &
-    !         Zero, ProjectionMatrix_T, nDOFX*nDOFX )
-
     DO iX3 = iX_B1(3), iX_E1(3)
     DO iX2 = iX_B1(2), iX_E1(2)
     DO iX1 = iX_B1(1), iX_E1(1)
-
 
       DO iS = 1, nDOFX
       DO jDOFX = 1, nDOFX
@@ -214,19 +239,6 @@ CONTAINS
 
       END DO
       END DO
-
-      !CALL MatrixVectorMultiply &
-      !       ( 'T', nDOFX, nDOFX*nDOFX, One, ProjectionMatrix0, &
-      !         nDOFX, uGF(1,iX1,iX2,iX3,iGF_SqrtGm), 1, &
-      !         Zero, ProjectionMatrix_T(1,1,iX1,iX2,iX3), 1 )
-
-      !DO iS = 1, nDOFX
-
-      !  CALL MatrixVectorMultiply &
-      !         ( 'N', nDOFX, nDOFX, One, ProjectionMatrix0(1,1,iS), &
-      !           nDOFX, SqrtGm, 1, Zero, ProjectionMatrix_T(1,iS), 1 )
-
-      !END DO
 
       ReconstructionMatrix(:,:,iX1,iX2,iX3) = ProjectionMatrix(:,:,iX1,iX2,iX3)
 
@@ -256,15 +268,7 @@ CONTAINS
     END DO
     END DO
 
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: ProjectionMatrix, ReconstructionMatrix )
-#elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA &
-    !$ACC COPYIN( ProjectionMatrix, ReconstructionMatrix )
-#endif
-
-  END SUBROUTINE CreateSubcellReconstruction
+  END SUBROUTINE ComputeSubcellReconstructionMatrices
 
 
   SUBROUTINE DestroySubcellReconstruction
