@@ -76,6 +76,7 @@ OBJS = \
        KindModule.o \
        UnitsModule.o \
        PhysicalConstantsModule.o \
+       ThornadoGitVersion.o \
        ProgramHeaderModule.o \
        ArrayUtilitiesModule.o \
        SubcellReconstructionModule.o \
@@ -188,10 +189,17 @@ $(LIBDIR)/$(LIBNAME): $(LIBNAME)
 sync-mods: $(LIBDIR)/$(LIBNAME)
 	@python3 gen_fortran_deps.py --sync-mods "$(INCDIR)" --srccache .srccache --vpath "$(VPATH)" --inc "$(FFLAGS)" --objs "$(OBJS)"
 
+DEFINES_NO_GIT := $(filter-out $(MDEFS)$(PP)THORNADO_GIT_HASH=% $(MDEFS)$(PP)THORNADO_GIT_DATE=% $(MDEFS)$(PP)THORNADO_GIT_BRANCH=% $(MDEFS)$(PP)THORNADO_GIT_URL=%,$(DEFINES))
+
 .SUFFIXES: .f90 .F90
 %.o : %.f90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS)) $(FLAGS) $(DEFINES) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS)) $(FLAGS) $(DEFINES_NO_GIT) $< -o $@
 %.o : %.F90
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES_NO_GIT) $< -o $@
+
+# Only the zero-dependency leaf object ThornadoGitVersion.o receives
+# THORNADO_GIT_* macros so git hash updates never alter any .mod file.
+ThornadoGitVersion.o : ThornadoGitVersion.F90
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $< -o $@
 
 # The FLASH bridge does not include Makefile_TwoMoment_ObjectFiles, which
@@ -229,13 +237,9 @@ TwoMoment_BalancedOpacitiesModule_OrderV.o \
 TwoMoment_BalancedCollisionModule_OrderV.o \
 TwoMoment_BalancedStepModule_OrderV.o \
 TwoMoment_BalancedSolverModule_OrderV.o: %.o: %.F90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES) $(COLLISION_FP_FLAGS) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES_NO_GIT) $(COLLISION_FP_FLAGS) $< -o $@
 
 ifeq ($(PE_ENV),CRAY)
-# Prevent CCE -h modinline from embedding InitializeProgramHeader (and its
-# THORNADO_GIT_* string literals) into programheadermodule.mod, which would
-# otherwise cascade rebuilds across Thornado on every git commit or dirty edit.
-ProgramHeaderModule.o: private FLAGS += -h nomodinline
 EquationOfStateModule_TABLE.o: private FLAGS += -h ipa1
 TwoMoment_UtilitiesModule.o: private FLAGS += -h ipa1
 TwoMoment_PositivityLimiterModule.o: private FLAGS += -h ipa1
@@ -249,8 +253,6 @@ endif
 
 clean:
 	rm -rf $(LIBNAME) $(LIBDIR)/$(LIBNAME) *.mod $(INCDIR)/*.mod *.o *.i *.s *.lst *.a .deps.mk .git_stamp .modcache .srccache
-
-DEFINES_NO_GIT := $(filter-out $(MDEFS)$(PP)THORNADO_GIT_HASH=% $(MDEFS)$(PP)THORNADO_GIT_DATE=% $(MDEFS)$(PP)THORNADO_GIT_BRANCH=% $(MDEFS)$(PP)THORNADO_GIT_URL=%,$(DEFINES))
 
 print-build-config:
 	@echo "FCOMP=$(FCOMP)"
@@ -269,7 +271,7 @@ _GIT_STAMP_STATUS := $(shell python3 gen_fortran_deps.py --git-stamp .git_stamp 
 ifneq ($(_GIT_STAMP_STATUS),OK)
 $(error Failed to update .git_stamp: $(_GIT_STAMP_STATUS))
 endif
-_DEPS_STATUS := $(shell python3 gen_fortran_deps.py --output .deps.mk --modcache .modcache --srccache .srccache --vpath "$(VPATH)" --inc "$(FFLAGS)" --objs "$(OBJS)" --git-stamp-obj ProgramHeaderModule.o --git-stamp-file .git_stamp)
+_DEPS_STATUS := $(shell python3 gen_fortran_deps.py --output .deps.mk --modcache .modcache --srccache .srccache --vpath "$(VPATH)" --inc "$(FFLAGS)" --objs "$(OBJS)" --git-stamp-obj ThornadoGitVersion.o --git-stamp-file .git_stamp)
 ifneq ($(_DEPS_STATUS),OK)
 $(error Failed to generate Fortran dependencies: $(_DEPS_STATUS))
 endif
@@ -278,5 +280,5 @@ endif
 
 ifeq ($(PE_ENV),CRAY)
 TwoMoment_PositivityLimiterModule.o : TwoMoment_PositivityLimiterModule.F90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS) $(F90FLAGS)) -h ipa1 $(DEFINES) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS) $(F90FLAGS)) -h ipa1 $(DEFINES_NO_GIT) $< -o $@
 endif

@@ -115,6 +115,13 @@ CONTAINS
     REAL(DP),         INTENT(in), OPTIONAL :: zoomE_Option
     LOGICAL,          INTENT(in), OPTIONAL :: Verbose_Option
 
+#if defined( THORNADO_FLASH_INTERFACE )
+    INTERFACE
+      SUBROUTINE PrintThornadoGitVersion()
+      END SUBROUTINE PrintThornadoGitVersion
+    END INTERFACE
+#endif
+
     IF( PRESENT( ProgramName_Option ) )THEN
       ProgramName = TRIM( ProgramName_Option )
     ELSE
@@ -129,7 +136,9 @@ CONTAINS
 
     IF( Verbose )THEN
 
-#if defined( THORNADO_GIT_HASH )
+#if defined( THORNADO_FLASH_INTERFACE )
+      CALL PrintThornadoGitVersion()
+#elif defined( THORNADO_GIT_HASH )
 
       WRITE(*,*)
 

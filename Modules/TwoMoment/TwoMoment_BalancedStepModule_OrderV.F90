@@ -2976,14 +2976,14 @@ CONTAINS
           END IF
         END DO
 
-        ! --- Kernel 7c: Team-parallel row-scaled Anderson LS solve (Alpha_FP) ---
+        ! --- Kernel 7c: Flat per-point row-scaled Anderson LS solve (Alpha_FP, zero barriers) ---
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE NUM_TEAMS(nRangePoints) DIST_SCHEDULE(STATIC, 1) &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
         !$OMP PRIVATE( HistoryIndex, nCol, iFP, iM, jM, kM, &
         !$OMP          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
         !$OMP FIRSTPRIVATE( iX_Start, iX_End, nVar_FP )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG &
+        !$ACC PARALLEL LOOP GANG VECTOR &
         !$ACC PRIVATE( HistoryIndex, nCol, iFP, iM, jM, kM, &
         !$ACC          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
         !$ACC FIRSTPRIVATE( iX_Start, iX_End, nVar_FP )
@@ -2996,11 +2996,6 @@ CONTAINS
           IF ( HistoryIndex == 2 ) THEN
             AA11 = Zero
             AB1  = Zero
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO REDUCTION( +: AA11, AB1 )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR REDUCTION( +: AA11, AB1 )
-#endif
             DO iFP = 1, nVar_FP
               AA11 = AA11 + LS_A(iFP,1,iX) * LS_A(iFP,1,iX)
               AB1  = AB1  + LS_A(iFP,1,iX) * LS_B(iFP,iX)
@@ -3013,11 +3008,6 @@ CONTAINS
           ELSE IF ( HistoryIndex == 3 ) THEN
             AA11 = Zero; AA12 = Zero; AA22 = Zero
             AB1  = Zero; AB2  = Zero
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
-#endif
             DO iFP = 1, nVar_FP
               AA11 = AA11 + LS_A(iFP,1,iX) * LS_A(iFP,1,iX)
               AA12 = AA12 + LS_A(iFP,1,iX) * LS_A(iFP,2,iX)
@@ -3036,11 +3026,6 @@ CONTAINS
           ELSE
             DO kM = 1, nCol
               NormSq = Zero
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO REDUCTION( +: NormSq )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR REDUCTION( +: NormSq )
-#endif
               DO iFP = kM, nVar_FP
                 NormSq = NormSq + LS_A(iFP,kM,iX) * LS_A(iFP,kM,iX)
               END DO
@@ -3056,39 +3041,19 @@ CONTAINS
               BetaVal        = -One / ( DiagVal * LS_A(kM,kM,iX) )
               DO jM = kM + 1, nCol
                 DotVal = Zero
-#if defined(THORNADO_OMP_OL)
-                !$OMP PARALLEL DO REDUCTION( +: DotVal )
-#elif defined(THORNADO_OACC)
-                !$ACC LOOP VECTOR REDUCTION( +: DotVal )
-#endif
                 DO iFP = kM, nVar_FP
                   DotVal = DotVal + LS_A(iFP,kM,iX) * LS_A(iFP,jM,iX)
                 END DO
                 DotVal = BetaVal * DotVal
-#if defined(THORNADO_OMP_OL)
-                !$OMP PARALLEL DO
-#elif defined(THORNADO_OACC)
-                !$ACC LOOP VECTOR
-#endif
                 DO iFP = kM, nVar_FP
                   LS_A(iFP,jM,iX) = LS_A(iFP,jM,iX) - DotVal * LS_A(iFP,kM,iX)
                 END DO
               END DO
               DotVal = Zero
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO REDUCTION( +: DotVal )
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR REDUCTION( +: DotVal )
-#endif
               DO iFP = kM, nVar_FP
                 DotVal = DotVal + LS_A(iFP,kM,iX) * LS_B(iFP,iX)
               END DO
               DotVal = BetaVal * DotVal
-#if defined(THORNADO_OMP_OL)
-              !$OMP PARALLEL DO
-#elif defined(THORNADO_OACC)
-              !$ACC LOOP VECTOR
-#endif
               DO iFP = kM, nVar_FP
                 LS_B(iFP,iX) = LS_B(iFP,iX) - DotVal * LS_A(iFP,kM,iX)
               END DO
@@ -3214,17 +3179,17 @@ CONTAINS
           NodeError(iES,iX)     = ConeErr
         END DO
 
-        ! --- Kernel 9: Team-parallel matter ray, common-ray bound & reference lepton check ---
+        ! --- Kernel 9: Flat per-point matter ray, common-ray bound & reference lepton check (zero barriers) ---
         nPhaseActive = nNeedRay
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE NUM_TEAMS(nRangePoints) DIST_SCHEDULE(STATIC, 1) &
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
         !$OMP PRIVATE( iES, iFP, iS, iE, iFamily, iCol, HistoryIndex, AlphaCol, ConeErr, Error, &
         !$OMP          nChanged, CoefficientFraction, AnyChanged, &
         !$OMP          dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, &
         !$OMP          LepInv1, LepInv2, LepInv3, RefTest1, RefTest2, RefTest3 ) &
         !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, nVar_FP )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG &
+        !$ACC PARALLEL LOOP GANG VECTOR &
         !$ACC PRIVATE( iES, iFP, iS, iE, iFamily, iCol, HistoryIndex, AlphaCol, ConeErr, Error, &
         !$ACC          nChanged, CoefficientFraction, AnyChanged, &
         !$ACC          dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, &
@@ -3262,11 +3227,6 @@ CONTAINS
             CoefficientFraction = NEAREST( CoefficientFraction, -One )
 
           IF ( CoefficientFraction == Zero ) THEN
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR
-#endif
             DO iFP = 1, nVar_FP
               U_FP(iFP,iX) = G_FP(iFP,iX)
             END DO
@@ -3275,22 +3235,12 @@ CONTAINS
           END IF
 
           nChanged = 0
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO REDUCTION( +: nChanged )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR REDUCTION( +: nChanged )
-#endif
           DO iFP = 1, nVar_FP
             dU_Try(iFP,iX) = CoefficientFraction * dU_Try(iFP,iX)
             IF ( U_Base(iFP,iX) + dU_Try(iFP,iX) /= U_Base(iFP,iX) ) nChanged = nChanged + 1
           END DO
           AnyChanged = ( nChanged > 0 )
           IF ( .NOT. AnyChanged ) THEN
-#if defined(THORNADO_OMP_OL)
-            !$OMP PARALLEL DO
-#elif defined(THORNADO_OACC)
-            !$ACC LOOP VECTOR
-#endif
             DO iFP = 1, nVar_FP
               U_FP(iFP,iX)   = G_FP(iFP,iX)
               dU_Try(iFP,iX) = Zero

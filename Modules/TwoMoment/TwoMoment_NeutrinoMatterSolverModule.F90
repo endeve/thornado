@@ -4784,84 +4784,6 @@ CONTAINS
 
 
 
-  SUBROUTINE ComputeRadiationResidualRelative &
-    ( MASK, Fm, RelativeResidual, ContinueIteration_Option )
-
-    LOGICAL,  DIMENSION(:),   INTENT(in)  :: MASK
-    REAL(DP), DIMENSION(:,:), INTENT(in)  :: Fm
-    REAL(DP), DIMENSION(:),   INTENT(inout) :: RelativeResidual
-    LOGICAL,  DIMENSION(:),   INTENT(inout), OPTIONAL :: &
-      ContinueIteration_Option
-
-    LOGICAL  :: Converged
-    INTEGER  :: iN_E, iN_X, iOS, iS
-    REAL(DP) :: Fnorm, Fnorm_G1, Fnorm_G2, Fnorm_G3, Fnorm_N
-    REAL(DP) :: SpeciesRelativeResidual
-
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( Converged, iN_E, iOS, iS, Fnorm, Fnorm_G1, Fnorm_G2, &
-    !$OMP          Fnorm_G3, Fnorm_N, SpeciesRelativeResidual )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( Converged, iN_E, iOS, iS, Fnorm, Fnorm_G1, Fnorm_G2, &
-    !$ACC          Fnorm_G3, Fnorm_N, SpeciesRelativeResidual )
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( Converged, iN_E, iOS, iS, Fnorm, Fnorm_G1, Fnorm_G2, &
-    !$OMP          Fnorm_G3, Fnorm_N, SpeciesRelativeResidual )
-#endif
-    DO iN_X = 1, nX_G
-
-      IF(MASK(iN_X))THEN
-
-        RelativeResidual(iN_X) = Zero
-        Converged = .TRUE.
-
-        DO iS = 1, nSpecies
-
-          Fnorm_N  = Zero
-          Fnorm_G1 = Zero
-          Fnorm_G2 = Zero
-          Fnorm_G3 = Zero
-
-          DO iN_E = 1, nE_G
-
-            iOS = ( (iN_E-1) + (iS-1) * nE_G ) * nCR
-
-            Fnorm_N  = Fnorm_N  + W2_S(iN_E) * Fm(iOS+iCR_N ,iN_X)**2
-            Fnorm_G1 = Fnorm_G1 + W2_S(iN_E) * Fm(iOS+iCR_G1,iN_X)**2
-            Fnorm_G2 = Fnorm_G2 + W2_S(iN_E) * Fm(iOS+iCR_G2,iN_X)**2
-            Fnorm_G3 = Fnorm_G3 + W2_S(iN_E) * Fm(iOS+iCR_G3,iN_X)**2
-
-          END DO
-
-          Fnorm = SQRT( MAX( Fnorm_N, Fnorm_G1, Fnorm_G2, Fnorm_G3 ) )
-
-          IF(DnuNorm(iS,iN_X) > Zero)THEN
-            SpeciesRelativeResidual = Fnorm / DnuNorm(iS,iN_X)
-          ELSE IF(Fnorm == Zero)THEN
-            SpeciesRelativeResidual = Zero
-          ELSE
-            SpeciesRelativeResidual = HUGE(One)
-          END IF
-
-          RelativeResidual(iN_X) &
-            = MAX( RelativeResidual(iN_X), SpeciesRelativeResidual )
-
-          Converged = Converged .AND. &
-            ( ( Fnorm <= Rtol_inner * DnuNorm(iS,iN_X) ) .OR. &
-              ( Fnorm <= Atol_inner * Fnorm0(iS,iN_X) ) )
-
-        END DO
-
-        IF(PRESENT( ContinueIteration_Option ))ContinueIteration_Option(iN_X) = .NOT. Converged
-
-      END IF
-
-    END DO
-
-  END SUBROUTINE ComputeRadiationResidualRelative
 #endif
 
 
@@ -7922,35 +7844,6 @@ CONTAINS
 #endif
 
 
-  PURE SUBROUTINE ComputeChargedCurrentLeptonSource_Point &
-    (Weights,Chi,Equilibrium,Distribution,Active,Source,AbsoluteSource)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-
-    REAL(DP), INTENT(in) :: Weights(:),Chi(:,:),Equilibrium(:,:),Distribution(:,:)
-    LOGICAL, INTENT(in) :: Active
-    REAL(DP), INTENT(out) :: Source,AbsoluteSource
-    REAL(DP) :: Rate,SignedWeight
-    INTEGER :: iE,iS
-
-    Source=Zero
-    AbsoluteSource=Zero
-    IF(.NOT.(Active))RETURN
-    DO iE=1,SIZE(Weights)
-    DO iS=1,2
-      SignedWeight=REAL(2*iS-3,DP)*Weights(iE)
-      Rate=(SignedWeight*Chi(iE,iS))*(Equilibrium(iE,iS)-Distribution(iE,iS))
-      Source=Source+Rate
-      AbsoluteSource=AbsoluteSource+ABS(Rate)
-    END DO
-    END DO
-
-  END SUBROUTINE ComputeChargedCurrentLeptonSource_Point
-
-
   PURE SUBROUTINE ComputeMuonLeptonSource_Point &
     ( Weights, Chi, Equilibrium, Distribution, MatterTransfer, &
       ActiveCC, ActiveTransfer, Source, AbsoluteSource )
@@ -8046,37 +7939,6 @@ CONTAINS
 
   END SUBROUTINE ComputeMuonLeptonSource_OrderV_Point
 
-
-  SUBROUTINE ComputeMuonLeptonSource_OrderV &
-    ( MASK, Dnu, Source, AbsoluteSource )
-
-    LOGICAL,  DIMENSION(:),     INTENT(in)  :: MASK
-    REAL(DP), DIMENSION(:,:,:), INTENT(in)  :: Dnu
-    REAL(DP), DIMENSION(:),     INTENT(out) :: Source, AbsoluteSource
-
-    INTEGER :: iN_X
-    LOGICAL, DIMENSION(3) :: TransferRequested
-
-    TransferRequested = [ Include_LFE, Include_LFC, Include_IMD ]
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( TransferRequested )
-#elif defined( THORNADO_OACC )
-    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( TransferRequested ) &
-    !$ACC PRESENT( MASK, Dnu, Source, AbsoluteSource )
-#elif defined( THORNADO_OMP )
-    !$OMP PARALLEL DO
-#endif
-    DO iN_X = 1, nX_G
-      Source(iN_X)         = Zero
-      AbsoluteSource(iN_X) = Zero
-      IF ( MASK(iN_X) ) THEN
-        CALL ComputeMuonLeptonSource_OrderV_Point &
-               ( iN_X, Dnu, TransferRequested, Source(iN_X), AbsoluteSource(iN_X) )
-      END IF
-    END DO
-
-  END SUBROUTINE ComputeMuonLeptonSource_OrderV
 
 #if defined( TWOMOMENT_ORDER_V )
   SUBROUTINE ComputeMatterRHS_OrderV &
@@ -8805,8 +8667,7 @@ CONTAINS
   SUBROUTINE ComputeNeutrinoRHS_OrderV &
     ( MASK, Fm, Gm, dt, &
       Dnu, Inu_u_1, Inu_u_2, Inu_u_3, V_u_1, V_u_2, V_u_3, &
-      Gm_dd_11, Gm_dd_22, Gm_dd_33, NumberSource_Option, NumberFactor_Option, &
-      NumberFraction_Option )
+      Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
     LOGICAL,  DIMENSION(:)    , INTENT(in)    :: MASK
     REAL(DP), DIMENSION(:,:)  , INTENT(inout) :: Fm, Gm
@@ -8814,8 +8675,6 @@ CONTAINS
     REAL(DP), DIMENSION(:,:,:), INTENT(in)    :: Dnu, Inu_u_1, Inu_u_2, Inu_u_3
     REAL(DP), DIMENSION(:)    , INTENT(in)    :: V_u_1, V_u_2, V_u_3
     REAL(DP), DIMENSION(:)    , INTENT(in)    :: Gm_dd_11, Gm_dd_22, Gm_dd_33
-    REAL(DP), DIMENSION(:,:,:), INTENT(out), OPTIONAL :: NumberSource_Option, NumberFactor_Option
-    REAL(DP), DIMENSION(:,:,:), INTENT(out), OPTIONAL :: NumberFraction_Option
 
     INTEGER  :: iN_E, iN_X, iS, iOS, iC
     REAL(DP) :: vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3
@@ -8993,10 +8852,6 @@ CONTAINS
               + R_GL(iN_E,iS,iN_X,iGL_LFC) &
               + R_GL(iN_E,iS,iN_X,iGL_IMD) &
               + L_N
-
-        IF(PRESENT(NumberSource_Option))NumberSource_Option(iN_E,iS,iN_X) = R_N
-        IF(PRESENT(NumberFactor_Option))NumberFactor_Option(iN_E,iS,iN_X) = One/Omega(iN_X)+dt*Chi_T
-        IF(PRESENT(NumberFraction_Option))NumberFraction_Option(iN_E,iS,iN_X) = Omega(iN_X)*dt*Chi_T/(One+Omega(iN_X)*dt*Chi_T)
 
         I_d_1 = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X)
         I_d_2 = Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X)

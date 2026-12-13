@@ -2733,7 +2733,7 @@ CONTAINS
         END DO
       END DO
 
-      ! Cached per-(iChiral, iFlavor, iX) flavor exchange upper bound
+      ! Cached per-(iChiral, iFlavor, iX) flavor exchange upper bound (flat, zero barriers)
       nPointFlavors = nRangePoints * nFlavorChannels * 2
       IF ( dt > One ) THEN
         BndScale = HUGE( One ) / dt
@@ -2741,12 +2741,12 @@ CONTAINS
         BndScale = HUGE( One )
       END IF
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE NUM_TEAMS(nPointFlavors) DIST_SCHEDULE(STATIC, 1) &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
       !$OMP PRIVATE( iX, iFlavor, iChiral, iMuonPoint, FlavEnabled, iE1, iE2, &
       !$OMP          BndTerm, FlavorBoundLoc, nOverflow, RowOverflow ) &
       !$OMP FIRSTPRIVATE( iX_Start, nPointFlavors, nE_G, dt, BndScale )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG &
+      !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC PRIVATE( iX, iFlavor, iChiral, iMuonPoint, FlavEnabled, iE1, iE2, &
       !$ACC          BndTerm, FlavorBoundLoc, nOverflow, RowOverflow ) &
       !$ACC FIRSTPRIVATE( iX_Start, nPointFlavors, nE_G, dt, BndScale )
@@ -2767,13 +2767,6 @@ CONTAINS
           FlavEnabled = Enabled(iProc_IMD,iX)
         END IF
         IF ( FlavEnabled ) THEN
-#if defined(THORNADO_OMP_OL)
-          !$OMP PARALLEL DO COLLAPSE(2) PRIVATE( BndTerm ) &
-          !$OMP REDUCTION( +: FlavorBoundLoc, nOverflow )
-#elif defined(THORNADO_OACC)
-          !$ACC LOOP VECTOR COLLAPSE(2) PRIVATE( BndTerm ) &
-          !$ACC REDUCTION( +: FlavorBoundLoc, nOverflow )
-#endif
           DO iE2 = 1, nE_G
             DO iE1 = 1, nE_G
               BndTerm = MAX( FlavorGain(iE1,iE2,iChiral,iFlavor,iMuonPoint), &
