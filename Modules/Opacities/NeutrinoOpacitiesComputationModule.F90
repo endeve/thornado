@@ -507,28 +507,46 @@ CONTAINS
 
     ! --- Compute Chemical Potentials ---
 
-    ElectronChargedCurrentMask = .TRUE.
-    MuonChargedCurrentMask     = .TRUE.
-
     IF( PRESENT( OpacityMask_Option ) )THEN
-      ElectronChargedCurrentMask &
-        = OpacityMask_Option(iOp_EmAb_Electron,iX_B:iX_E) .OR. &
-          OpacityMask_Option(iOp_ECTable,       iX_B:iX_E)
-      MuonChargedCurrentMask &
-        = OpacityMask_Option(iOp_EmAb_Muon,iX_B:iX_E)
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+      !$OMP MAP( to: OpacityMask_Option )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC COPYIN( OpacityMask_Option )
+#elif defined(THORNADO_OMP)
+      !$OMP PARALLEL DO
+#endif
+      DO iX = iX_B, iX_E
+        IF( OpacityMask_Option(iOp_EmAb_Electron,iX) .OR. &
+            OpacityMask_Option(iOp_ECTable,       iX) )THEN
+          CALL ComputeElectronNeutrinoChemicalPotential_TABLE &
+                 ( D(iX), T(iX), Ye(iX), Ym(iX), Mnue(iX) )
+        ELSE
+          Mnue(iX) = Zero
+        END IF
+        IF( OpacityMask_Option(iOp_EmAb_Muon,iX) )THEN
+          CALL ComputeMuonNeutrinoChemicalPotential_TABLE &
+                 ( D(iX), T(iX), Ye(iX), Ym(iX), Mnum(iX) )
+        ELSE
+          Mnum(iX) = Zero
+        END IF
+      END DO
     ELSE
+      ElectronChargedCurrentMask = .TRUE.
+      MuonChargedCurrentMask     = .TRUE.
       IF( PRESENT( ElectronChargedCurrentMask_Option ) ) &
         ElectronChargedCurrentMask = ElectronChargedCurrentMask_Option
       IF( PRESENT( MuonChargedCurrentMask_Option ) ) &
         MuonChargedCurrentMask = MuonChargedCurrentMask_Option
-    END IF
 
-    CALL ComputeElectronNeutrinoChemicalPotential_TABLE &
-           ( D, T, Ye, Ym, Mnue, &
-             ChargedCurrentMask_Option = ElectronChargedCurrentMask )
-    CALL ComputeMuonNeutrinoChemicalPotential_TABLE &
-           ( D, T, Ye, Ym, Mnum, &
-             ChargedCurrentMask_Option = MuonChargedCurrentMask )
+      CALL ComputeElectronNeutrinoChemicalPotential_TABLE &
+             ( D, T, Ye, Ym, Mnue, &
+               ChargedCurrentMask_Option = ElectronChargedCurrentMask )
+      CALL ComputeMuonNeutrinoChemicalPotential_TABLE &
+             ( D, T, Ye, Ym, Mnum, &
+               ChargedCurrentMask_Option = MuonChargedCurrentMask )
+    END IF
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
@@ -1764,7 +1782,7 @@ CONTAINS
     REAL(DP), INTENT(inout) :: opEC(iE_B:iE_E,iS_B:iS_E,iX_B:iX_E)
 
     INTEGER, INTENT(in), OPTIONAL :: MuonMethod_Option
-    INTEGER :: LocalMethod
+    INTEGER :: LocalMethod, nActiveMuon
     INTEGER  :: iE, iS, iX
 
     REAL(DP), ALLOCATABLE :: Mumu(:)
@@ -1789,7 +1807,21 @@ CONTAINS
     RETURN
 #endif
 
-    IF( .NOT. ANY( Opacity_Mask(iOp_EmAb_Muon,iX_B:iX_E) ) )THEN
+    nActiveMuon = 0
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD REDUCTION(+:nActiveMuon) &
+    !$OMP MAP( to: Opacity_Mask )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR REDUCTION(+:nActiveMuon) &
+    !$ACC COPYIN( Opacity_Mask )
+#elif defined(THORNADO_OMP)
+    !$OMP PARALLEL DO REDUCTION(+:nActiveMuon)
+#endif
+    DO iX = iX_B, iX_E
+      IF( Opacity_Mask(iOp_EmAb_Muon,iX) ) nActiveMuon = nActiveMuon + 1
+    END DO
+
+    IF( nActiveMuon == 0 )THEN
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3)
 #elif defined(THORNADO_OACC)
@@ -2063,7 +2095,7 @@ CONTAINS
     EvaluationError = 0
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE COLLAPSE(2) REDUCTION(MAX:EvaluationError) &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) REDUCTION(MAX:EvaluationError) &
     !$OMP PRIVATE( Mun_P, Mn_eff_P, Un_P, Mup_P, Mp_eff_P, Up_P, Mumu_P, &
     !$OMP          E_P, T_P, ReactionOpacity, NodeContribution, &
     !$OMP          iReaction, iQ1, iQ2, CallData, RowData, &
@@ -2112,10 +2144,7 @@ CONTAINS
           IF( .NOT. CallData % HasPhaseSpace ) CYCLE
 
           ReactionOpacity = Zero
-#if defined(THORNADO_OMP_OL)
-    !$OMP PARALLEL DO SIMD REDUCTION(+:ReactionOpacity) REDUCTION(MAX:PointError) &
-    !$OMP PRIVATE( RowData, iQ2, NodeContribution, NodeError )
-#elif defined(THORNADO_OACC)
+#if defined(THORNADO_OACC)
     !$ACC LOOP VECTOR REDUCTION(+:ReactionOpacity) REDUCTION(MAX:PointError) &
     !$ACC PRIVATE( RowData, iQ2, NodeContribution, NodeError )
 #endif
@@ -2863,6 +2892,7 @@ CONTAINS
     REAL(DP) :: SUM1, SUM2, SUMR, SUMQ, Event
     INTEGER  :: iE1, iE2, iS, iX, iC
 
+    IF( PRESENT(EnergyTransfer_Option) )THEN
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_In, Phi_Out, iC ) &
@@ -2915,8 +2945,7 @@ CONTAINS
                              * ( One - J(iE2,iS,iX) ) &
                          - Phi_Out * ( One - J(iE1,iS,iX) ) &
                              * J(iE2,iS,iX)
-          SUMR = SUMR + W2(iE1) * Event
-          IF( PRESENT(EnergyTransfer_Option) ) &
+            SUMR = SUMR + W2(iE1) * Event
             SUMQ = SUMQ - 0.5_DP * ( E(iE2) - E(iE1) ) &
               * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
 
@@ -2947,8 +2976,7 @@ CONTAINS
                              * ( One - J(iE2,iS,iX) ) &
                          - Phi_Out * ( One - J(iE1,iS,iX) ) &
                              * J(iE2,iS,iX)
-          SUMR = SUMR + W2(iE1) * Event
-          IF( PRESENT(EnergyTransfer_Option) ) &
+            SUMR = SUMR + W2(iE1) * Event
             SUMQ = SUMQ - 0.5_DP * ( E(iE2) - E(iE1) ) &
               * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
 
@@ -2961,12 +2989,108 @@ CONTAINS
       Eta(iE2,iS,iX) = SUM1
       Chi(iE2,iS,iX) = SUM1 + SUM2
       R  (iE2,iS,iX) = SUMR
-      IF( PRESENT(EnergyTransfer_Option) ) &
-        EnergyTransfer_Option(iE2,iS,iX) = SUMQ
+      EnergyTransfer_Option(iE2,iS,iX) = SUMQ
 
     END DO
     END DO
     END DO
+    ELSE
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP PRIVATE( SUM1, SUM2, SUMR, Event, DetBal, Phi_In, Phi_Out, iC ) &
+    !$OMP MAP( to: Phi_NNS_0, Phi_NbNS_0, T, E, W2, J, J0, D, &
+    !$OMP          Opacity_Mask ) &
+    !$OMP MAP( from: Eta, Chi, R )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC PRIVATE( SUM1, SUM2, SUMR, Event, DetBal, Phi_In, Phi_Out, iC ) &
+    !$ACC COPYIN( Phi_NNS_0, Phi_NbNS_0, T, E, W2, J, J0, D, &
+    !$ACC         Opacity_Mask ) &
+    !$ACC COPYOUT( Eta, Chi, R )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE( SUM1, SUM2, SUMR, Event, DetBal, Phi_In, Phi_Out, iC )
+#endif
+    DO iX  = iX_B, iX_E
+    DO iS  = iS_B, iS_E
+    DO iE2 = iE_B, iE_E
+
+      SUM1 = Zero
+      SUM2 = Zero
+      SUMR = Zero
+      iC   = nChirals - (LeptonNumber(iS) + 1) / nChirals
+
+      IF ( Opacity_Mask(iOp_NNS,iX) ) THEN
+
+        IF ( iC == iNu ) THEN !neutrino-nucleon scattering
+
+          DO iE1 = iE_B, iE_E
+
+            IF ( iE1 <= iE2 ) THEN
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
+              Phi_Out = Phi_NNS_0(iE1,iE2,iX) * UnitNNS
+              Phi_In  = Phi_Out * DetBal
+            ELSE
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
+              Phi_In  = Phi_NNS_0(iE2,iE1,iX) * UnitNNS
+              Phi_Out = Phi_In * DetBal
+            END IF
+
+            SUM1 = SUM1 + Phi_In  * W2(iE1) * J(iE1,iS,iX)
+            SUM2 = SUM2 + Phi_Out * W2(iE1) * ( One - J(iE1,iS,iX) )
+            Event =   Phi_In * J(iE1,iS,iX) &
+                             * ( One - J(iE2,iS,iX) ) &
+                         - Phi_Out * ( One - J(iE1,iS,iX) ) &
+                             * J(iE2,iS,iX)
+            SUMR = SUMR + W2(iE1) * Event
+
+          END DO
+
+        ELSE !antineutrino-nucleon scattering
+
+          DO iE1 = iE_B, iE_E
+
+            IF ( iE1 <= iE2 ) THEN
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
+              Phi_Out = Phi_NbNS_0(iE1,iE2,iX) * UnitNNS
+              Phi_In  = Phi_Out * DetBal
+            ELSE
+              DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
+              Phi_In  = Phi_NbNS_0(iE2,iE1,iX) * UnitNNS
+              Phi_Out = Phi_In * DetBal
+            END IF
+
+            SUM1 = SUM1 + Phi_In  * W2(iE1) * J(iE1,iS,iX)
+            SUM2 = SUM2 + Phi_Out * W2(iE1) * ( One - J(iE1,iS,iX) )
+
+            Event =   Phi_In * J(iE1,iS,iX) &
+                             * ( One - J(iE2,iS,iX) ) &
+                         - Phi_Out * ( One - J(iE1,iS,iX) ) &
+                             * J(iE2,iS,iX)
+            SUMR = SUMR + W2(iE1) * Event
+
+          END DO
+
+        END IF
+
+      END IF
+
+      Eta(iE2,iS,iX) = SUM1
+      Chi(iE2,iS,iX) = SUM1 + SUM2
+      R  (iE2,iS,iX) = SUMR
+
+    END DO
+    END DO
+    END DO
+    END IF
 
   END SUBROUTINE ComputeNeutrinoOpacityRates_NNS
 
@@ -3232,6 +3356,7 @@ CONTAINS
     REAL(DP) :: SUM1, SUM2, SUMR, SUMQ, Event
     INTEGER  :: iE1, iE2, iS, iX
 
+    IF( PRESENT(EnergyTransfer_Option) )THEN
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_In, Phi_Out ) &
@@ -3284,9 +3409,8 @@ CONTAINS
                        - Phi_Out * ( One - J(iE1,iS,iX) ) &
                            * J(iE2,iS,iX)
           SUMR = SUMR + W2(iE1) * Event
-          IF( PRESENT(EnergyTransfer_Option) ) &
-            SUMQ = SUMQ - 0.5_DP * ( E(iE2) - E(iE1) ) &
-              * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
+          SUMQ = SUMQ - 0.5_DP * ( E(iE2) - E(iE1) ) &
+            * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
 
         END DO
 
@@ -3295,12 +3419,76 @@ CONTAINS
       Eta(iE2,iS,iX) = SUM1
       Chi(iE2,iS,iX) = SUM1 + SUM2
       R  (iE2,iS,iX) = SUMR
-      IF( PRESENT(EnergyTransfer_Option) ) &
-        EnergyTransfer_Option(iE2,iS,iX) = SUMQ
+      EnergyTransfer_Option(iE2,iS,iX) = SUMQ
 
     END DO
     END DO
     END DO
+    ELSE
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP PRIVATE( SUM1, SUM2, SUMR, Event, DetBal, Phi_In, Phi_Out ) &
+    !$OMP MAP( to: H_I, H_II, T, E, W2, J, J0, D, Opacity_Mask ) &
+    !$OMP MAP( from: Eta, Chi, R )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC PRIVATE( SUM1, SUM2, SUMR, Event, DetBal, Phi_In, Phi_Out ) &
+    !$ACC COPYIN( H_I, H_II, T, E, W2, J, J0, D, Opacity_Mask ) &
+    !$ACC COPYOUT( Eta, Chi, R ) &
+    !$ACC PRESENT( C1, C2 )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE( SUM1, SUM2, SUMR, Event, DetBal, Phi_In, Phi_Out )
+#endif
+    DO iX  = iX_B, iX_E
+    DO iS  = iS_B, iS_E
+    DO iE2 = iE_B, iE_E
+
+      SUM1 = Zero
+      SUM2 = Zero
+      SUMR = Zero
+
+      IF ( Opacity_Mask(iOp_NES,iX) ) THEN
+
+        DO iE1 = iE_B, iE_E
+
+          IF ( iE1 <= iE2 ) THEN
+            DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
+            Phi_Out = (   C1(iS) * H_I (iE1,iE2,iX) &
+                        + C2(iS) * H_II(iE1,iE2,iX) ) * UnitNES
+            Phi_In  = Phi_Out * DetBal
+          ELSE
+            DetBal = DiscreteScatteringBalance &
+                ( J0(MIN(iE1,iE2),iS,iX), J0(MAX(iE1,iE2),iS,iX), &
+                  MIN(E(iE1),E(iE2)), MAX(E(iE1),E(iE2)), T(iX) )
+            Phi_In  = (   C1(iS) * H_I (iE2,iE1,iX) &
+                        + C2(iS) * H_II(iE2,iE1,iX) ) * UnitNES
+            Phi_Out = Phi_In * DetBal
+          END IF
+
+          SUM1 = SUM1 + Phi_In  * W2(iE1) * J(iE1,iS,iX)
+          SUM2 = SUM2 + Phi_Out * W2(iE1) * ( One - J(iE1,iS,iX) )
+
+          Event =   Phi_In * J(iE1,iS,iX) &
+                           * ( One - J(iE2,iS,iX) ) &
+                       - Phi_Out * ( One - J(iE1,iS,iX) ) &
+                           * J(iE2,iS,iX)
+          SUMR = SUMR + W2(iE1) * Event
+
+        END DO
+
+      END IF
+
+      Eta(iE2,iS,iX) = SUM1
+      Chi(iE2,iS,iX) = SUM1 + SUM2
+      R  (iE2,iS,iX) = SUMR
+
+    END DO
+    END DO
+    END DO
+    END IF
 
   END SUBROUTINE ComputeNeutrinoOpacityRates_NES
 
@@ -3554,6 +3742,7 @@ CONTAINS
     REAL(DP) :: SUM1, SUM2, SUMR, SUMQ, Event
     INTEGER  :: iX, iE1, iE2, iS, iS_A
 
+    IF( PRESENT(EnergyTransfer_Option) )THEN
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Pro, &
@@ -3608,9 +3797,8 @@ CONTAINS
                        - Phi_0_Ann * J(iE1,iS_A,iX) &
                            * J(iE2,iS,iX)
           SUMR = SUMR + W2(iE1) * Event
-          IF( PRESENT(EnergyTransfer_Option) ) &
-            SUMQ = SUMQ - 0.5_DP * ( E(iE2) + E(iE1) ) &
-              * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
+          SUMQ = SUMQ - 0.5_DP * ( E(iE2) + E(iE1) ) &
+            * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
 
         END DO
 
@@ -3619,12 +3807,78 @@ CONTAINS
       Eta(iE2,iS,iX) = SUM1
       Chi(iE2,iS,iX) = SUM1 + SUM2
       R  (iE2,iS,iX) = SUMR
-      IF( PRESENT(EnergyTransfer_Option) ) &
-        EnergyTransfer_Option(iE2,iS,iX) = SUMQ
+      EnergyTransfer_Option(iE2,iS,iX) = SUMQ
 
     END DO
     END DO
     END DO
+    ELSE
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Pro, &
+    !$OMP          Phi_0_Ann ) &
+    !$OMP MAP( to: J_I, J_II, T, E, W2, J, J0, D, Opacity_Mask ) &
+    !$OMP MAP( from: Eta, Chi, R )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Pro, &
+    !$ACC          Phi_0_Ann ) &
+    !$ACC COPYIN( J_I, J_II, T, E, W2, J, J0, D, Opacity_Mask ) &
+    !$ACC COPYOUT( Eta, Chi, R ) &
+    !$ACC PRESENT( C1, C2 )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Pro, &
+    !$OMP          Phi_0_Ann )
+#endif
+    DO iX  = iX_B, iX_E
+    DO iS  = iS_B, iS_E
+    DO iE2 = iE_B, iE_E
+
+      ! Get index for corresponding anti-neutrino
+      iS_A = iS + 2*MOD(iS,2) - 1
+
+      SUM1 = Zero
+      SUM2 = Zero
+      SUMR = Zero
+
+      IF ( Opacity_Mask(iOp_Pair,iX) ) THEN
+
+        DO iE1 = iE_B, iE_E
+
+          DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
+
+          IF ( iE1 <= iE2 ) THEN
+            Phi_0_Ann = (   C1(iS) * J_I (iE1,iE2,iX) &
+                          + C2(iS) * J_II(iE1,iE2,iX) ) * UnitPair
+          ELSE
+            Phi_0_Ann = (   C1(iS) * J_II(iE2,iE1,iX) &
+                          + C2(iS) * J_I (iE2,iE1,iX) ) * UnitPair
+          END IF
+          Phi_0_Pro = Phi_0_Ann * DetBal
+
+          SUM1 = SUM1 + Phi_0_Pro * W2(iE1) * ( One - J(iE1,iS_A,iX) )
+          SUM2 = SUM2 + Phi_0_Ann * W2(iE1) * J(iE1,iS_A,iX)
+
+          Event =   Phi_0_Pro * ( One - J(iE1,iS_A,iX) ) &
+                           * ( One - J(iE2,iS,iX) ) &
+                       - Phi_0_Ann * J(iE1,iS_A,iX) &
+                           * J(iE2,iS,iX)
+          SUMR = SUMR + W2(iE1) * Event
+
+        END DO
+
+      END IF
+
+      Eta(iE2,iS,iX) = SUM1
+      Chi(iE2,iS,iX) = SUM1 + SUM2
+      R  (iE2,iS,iX) = SUMR
+
+    END DO
+    END DO
+    END DO
+    END IF
 
   END SUBROUTINE ComputeNeutrinoOpacityRates_Pair
 
@@ -3903,6 +4157,7 @@ CONTAINS
     REAL(DP) :: SUM1, SUM2, SUMR, SUMQ, Event
     INTEGER  :: iX, iE1, iE2, iS, iS_A
 
+    IF( PRESENT(EnergyTransfer_Option) )THEN
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Pro, &
@@ -3956,8 +4211,7 @@ CONTAINS
                              * ( One - J(iE2,iS,iX) ) &
                          - Phi_0_Ann * J(iE1,iS_A,iX) &
                              * J(iE2,iS,iX)
-          SUMR = SUMR + W2(iE1) * Event
-          IF( PRESENT(EnergyTransfer_Option) ) &
+            SUMR = SUMR + W2(iE1) * Event
             SUMQ = SUMQ - 0.5_DP * ( E(iE2) + E(iE1) ) &
               * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
 
@@ -3968,12 +4222,78 @@ CONTAINS
         Eta(iE2,iS,iX) = SUM1
         Chi(iE2,iS,iX) = SUM1 + SUM2
         R  (iE2,iS,iX) = SUMR
-      IF( PRESENT(EnergyTransfer_Option) ) &
         EnergyTransfer_Option(iE2,iS,iX) = SUMQ
 
       END DO
       END DO
       END DO
+    ELSE
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Pro, &
+    !$OMP          Phi_0_Ann ) &
+    !$OMP MAP( to: J_I, J_II, T, E, W2, J, J0, D, Opacity_Mask ) &
+    !$OMP MAP( from: Eta, Chi, R )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Pro, &
+    !$ACC          Phi_0_Ann ) &
+    !$ACC COPYIN( J_I, J_II, T, E, W2, J, J0, D, Opacity_Mask ) &
+    !$ACC COPYOUT( Eta, Chi, R ) &
+    !$ACC PRESENT( C1_NuPair, C2_NuPair )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Pro, &
+    !$OMP          Phi_0_Ann )
+#endif
+      DO iX  = iX_B, iX_E
+      DO iS  = iS_B, iS_E
+      DO iE2 = iE_B, iE_E
+
+        ! Get index for corresponding anti-neutrino
+        iS_A = iS + 2*MOD(iS,2) - 1
+
+        SUM1 = Zero
+        SUM2 = Zero
+        SUMR = Zero
+
+        IF ( Opacity_Mask(iOp_NuPair,iX) ) THEN
+
+          DO iE1 = iE_B, iE_E
+
+            DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
+
+            IF ( iE1 <= iE2 ) THEN
+              Phi_0_Ann = (   C1_NuPair(iS) * J_I (iE1,iE2,iX) &
+                            + C2_NuPair(iS) * J_II(iE1,iE2,iX) ) * UnitPair
+            ELSE
+              Phi_0_Ann = (   C1_NuPair(iS) * J_II(iE2,iE1,iX) &
+                            + C2_NuPair(iS) * J_I (iE2,iE1,iX) ) * UnitPair
+            END IF
+            Phi_0_Pro = Phi_0_Ann * DetBal
+
+            SUM1 = SUM1 + Phi_0_Pro * W2(iE1) * ( One - J(iE1,iS_A,iX) )
+            SUM2 = SUM2 + Phi_0_Ann * W2(iE1) * J(iE1,iS_A,iX)
+
+            Event =   Phi_0_Pro * ( One - J(iE1,iS_A,iX) ) &
+                             * ( One - J(iE2,iS,iX) ) &
+                         - Phi_0_Ann * J(iE1,iS_A,iX) &
+                             * J(iE2,iS,iX)
+            SUMR = SUMR + W2(iE1) * Event
+
+          END DO
+
+        END IF
+
+        Eta(iE2,iS,iX) = SUM1
+        Chi(iE2,iS,iX) = SUM1 + SUM2
+        R  (iE2,iS,iX) = SUMR
+
+      END DO
+      END DO
+      END DO
+    END IF
 
   END SUBROUTINE ComputeNeutrinoOpacityRates_NuPair
 
@@ -4221,6 +4541,7 @@ CONTAINS
     REAL(DP), PARAMETER :: D_0 = 2.656862401594383d14
     REAL(DP)            :: medium_fac
 
+    IF( PRESENT(EnergyTransfer_Option) )THEN
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
     !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, SUMQ, Event, DetBal, Phi_0_Ann, &
@@ -4277,9 +4598,8 @@ CONTAINS
                        - Phi_0_Ann * J(iE1,iS_A,iX) &
                            * J(iE2,iS,iX)
           SUMR = SUMR + W2(iE1) * Event
-          IF( PRESENT(EnergyTransfer_Option) ) &
-            SUMQ = SUMQ - 0.5_DP * ( E(iE2) + E(iE1) ) &
-              * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
+          SUMQ = SUMQ - 0.5_DP * ( E(iE2) + E(iE1) ) &
+            * (W2(iE2)/(PlanckConstant*SpeedOfLight)**3) * W2(iE1) * Event
 
         END DO
 
@@ -4288,12 +4608,77 @@ CONTAINS
       Eta(iE2,iS,iX) = SUM1
       Chi(iE2,iS,iX) = SUM1 + SUM2
       R  (iE2,iS,iX) = SUMR
-      IF( PRESENT(EnergyTransfer_Option) ) &
-        EnergyTransfer_Option(iE2,iS,iX) = SUMQ
+      EnergyTransfer_Option(iE2,iS,iX) = SUMQ
 
     END DO
     END DO
     END DO
+    ELSE
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Ann, &
+    !$OMP          Phi_0_Pro, medium_fac ) &
+    !$OMP MAP( to: S_Sigma, T, E, W2, J, J0, D, Opacity_Mask ) &
+    !$OMP MAP( from: Eta, Chi, R )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Ann, &
+    !$ACC          Phi_0_Pro, medium_fac ) &
+    !$ACC COPYIN( S_Sigma, T, E, W2, J, J0, D, Opacity_Mask ) &
+    !$ACC COPYOUT( Eta, Chi, R )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE( iS_A, SUM1, SUM2, SUMR, Event, DetBal, Phi_0_Ann, &
+    !$OMP          Phi_0_Pro, medium_fac )
+#endif
+    DO iX  = iX_B, iX_E
+    DO iS  = iS_B, iS_E
+    DO iE2 = iE_B, iE_E
+
+      ! Get index for corresponding anti-neutrino
+      iS_A = iS + 2*MOD(iS,2) - 1
+
+      SUM1 = Zero
+      SUM2 = Zero
+      SUMR = Zero
+
+      medium_fac = 1.0d0
+
+      IF ( Opacity_Mask(iOp_Brem,iX) ) THEN
+
+        DO iE1 = iE_B, iE_E
+
+          DetBal = DiscretePairBalance &
+            ( J0(iE1,iS_A,iX), J0(iE2,iS,iX) )
+
+          IF ( iE1 <= iE2 ) THEN
+            Phi_0_Ann = S_Sigma(iE1,iE2,iX) * 3.0d0 * Brem_const * medium_fac
+          ELSE
+            Phi_0_Ann = S_Sigma(iE2,iE1,iX) * 3.0d0 * Brem_const * medium_fac
+          END IF
+          Phi_0_Pro = Phi_0_Ann * DetBal
+
+          SUM1 = SUM1 + Phi_0_Pro * W2(iE1) * ( One - J(iE1,iS_A,iX) )
+          SUM2 = SUM2 + Phi_0_Ann * W2(iE1) * J(iE1,iS_A,iX)
+
+          Event =   Phi_0_Pro * ( One - J(iE1,iS_A,iX) ) &
+                           * ( One - J(iE2,iS,iX) ) &
+                       - Phi_0_Ann * J(iE1,iS_A,iX) &
+                           * J(iE2,iS,iX)
+          SUMR = SUMR + W2(iE1) * Event
+
+        END DO
+
+      END IF
+
+      Eta(iE2,iS,iX) = SUM1
+      Chi(iE2,iS,iX) = SUM1 + SUM2
+      R  (iE2,iS,iX) = SUMR
+
+    END DO
+    END DO
+    END DO
+    END IF
 
   END SUBROUTINE ComputeNeutrinoOpacityRates_Brem
 

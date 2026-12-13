@@ -1917,23 +1917,33 @@ CONTAINS
     REAL(DP), INTENT(in)  :: D(nP), Ev(nP), Ne(nP), Nm(nP)
     REAL(DP), INTENT(out) :: T(nP), Em(nP), Ye(nP), Ym(nP)
 
-    INTEGER  :: iP, Error(nP)
-    REAL(DP) :: D_P, E_P, Ye_P, Ym_P
+    INTEGER  :: iP, ErrLoc, MaxError
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_P
+#if defined(THORNADO_OMP_OL)
+    INTEGER  :: nChunk, nTeams
+#endif
 
 #ifdef MICROPHYSICS_WEAKLIB
 
+    MaxError = 0
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    nChunk = MERGE( 1, 64, nP <= 256 )
+    nTeams = ( MAX( 1, nP ) + nChunk - 1 ) / nChunk
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) DIST_SCHEDULE(STATIC, nChunk) &
+    !$OMP PRIVATE( ErrLoc ) &
     !$OMP FIRSTPRIVATE( nP ) &
     !$OMP MAP( to: D, Ev, Ne, Nm ) &
-    !$OMP MAP( from: T, Em, Ye, Ym, Error )
+    !$OMP MAP( from: T, Em, Ye, Ym ) &
+    !$OMP REDUCTION( MAX: MaxError )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( ErrLoc ) &
     !$ACC FIRSTPRIVATE( nP ) &
     !$ACC COPYIN( D, Ev, Ne, Nm ) &
-    !$ACC COPYOUT( T, Em, Ye, Ym, Error )
+    !$ACC COPYOUT( T, Em, Ye, Ym ) &
+    !$ACC REDUCTION( MAX: MaxError )
 #elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
+    !$OMP PARALLEL DO PRIVATE( ErrLoc ) REDUCTION( MAX: MaxError )
 #endif
     DO iP = 1, nP
 
@@ -1942,21 +1952,22 @@ CONTAINS
       Ym(iP) = Nm(iP) / D(iP) * BaryonMass ! --- Muon Fraction
 
       CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
-             ( D(iP), Em(iP), Ye(iP), Ym(iP), T(iP), Error(iP) )
+             ( D(iP), Em(iP), Ye(iP), Ym(iP), T(iP), ErrLoc )
+      MaxError = MAX( MaxError, ErrLoc )
 
     END DO
 
-    IF ( ANY( Error > 0 ) ) THEN
-      DO iP = 1, nP
-        IF ( Error(iP) > 0 ) THEN
-          CALL DescribeEOSComponentsInversionError( Error(iP) )
+    IF ( MaxError > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE FROM &
-    !$OMP ( D(iP), Em(iP), Ye(iP), Ym(iP) )
+      !$OMP TARGET UPDATE FROM( D, Em, Ye, Ym )
 #elif defined(THORNADO_OACC)
-    !$ACC UPDATE HOST &
-    !$ACC ( D(iP), Em(iP), Ye(iP), Ym(iP) )
+      !$ACC UPDATE HOST( D, Em, Ye, Ym )
 #endif
+      DO iP = 1, nP
+        CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar &
+               ( D(iP), Em(iP), Ye(iP), Ym(iP), T_P, ErrLoc )
+        IF ( ErrLoc > 0 ) THEN
+          CALL DescribeEOSComponentsInversionError( ErrLoc )
           D_P  = D(iP)  / ( Gram / Centimeter**3 )
           E_P  = Em(iP) / ( Erg / Gram )
           Ye_P = Ye(iP)

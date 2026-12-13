@@ -4475,18 +4475,87 @@ CONTAINS
 
     INTEGER :: iZP1, iZP2, iZP3, iZP4, iS, iCR
     INTEGER :: iNodeZ_X
+    INTEGER :: iB1, iE1, iB2, iE2, iB3, iE3, iB4, iE4
 
     REAL(DP) :: FluxIn1, FluxIn2, FluxOt1, FluxOt2
     REAL(DP) :: FluxInLe, FluxInLmu, FluxInLtau
     REAL(DP) :: FluxOtLe, FluxOtLmu, FluxOtLtau
 
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP PRIVATE( FluxIn1, FluxIn2, FluxOt1, FluxOt2, &
-    !$OMP          FluxInLe, FluxInLmu, FluxInLtau, &
-    !$OMP          FluxOtLe, FluxOtLmu, FluxOtLtau ) &
-    !$OMP MAP( tofrom: OffGridFlux_TwoMoment, OffGridLeptonFlux_TwoMoment )
-#elif defined( THORNADO_OACC   )
+    iB1 = iZP_B0(1); iE1 = iZP_E0(1)
+    iB2 = iZP_B0(2); iE2 = iZP_E0(2)
+    iB3 = iZP_B0(3); iE3 = iZP_E0(3)
+    iB4 = iZP_B0(4); iE4 = iZP_E0(4) + 1
+
+#if defined( THORNADO_OMP_OL )
+    DO iCR = 1, nCR
+
+      FluxIn1   = Zero
+      FluxIn2   = Zero
+      FluxInLe  = Zero
+      FluxInLmu = Zero
+      FluxInLtau = Zero
+      FluxOt1   = Zero
+      FluxOt2   = Zero
+      FluxOtLe  = Zero
+      FluxOtLmu = Zero
+      FluxOtLtau = Zero
+
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+      !$OMP FIRSTPRIVATE( iCR, iB1, iE1, iB2, iE2, iB3, iE3, iB4, iE4 ) &
+      !$OMP REDUCTION( + : FluxIn1, FluxIn2, FluxInLe, FluxInLmu, FluxInLtau, &
+      !$OMP                 FluxOt1, FluxOt2, FluxOtLe, FluxOtLmu, FluxOtLtau )
+      DO iS  = 1  , nSpecies
+      DO iZP3 = iB3, iE3
+      DO iZP2 = iB2, iE2
+      DO iZP1 = iB1, iE1
+      DO iNodeZ_X = 1, nDOFZ_X
+
+        FluxIn1 = FluxIn1 + LeptonNumber(iS) * NumericalFlux (iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
+        FluxIn2 = FluxIn2 +                    NumericalFlux2(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
+        FluxOt1 = FluxOt1 + LeptonNumber(iS) * NumericalFlux (iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
+        FluxOt2 = FluxOt2 +                    NumericalFlux2(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
+
+        IF( iCR == iCR_N )THEN
+          SELECT CASE( ( iS + 1 ) / 2 )
+          CASE( 1 )
+            FluxInLe = FluxInLe + LeptonNumber(iS) &
+              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
+            FluxOtLe = FluxOtLe + LeptonNumber(iS) &
+              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
+          CASE( 2 )
+            FluxInLmu = FluxInLmu + LeptonNumber(iS) &
+              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
+            FluxOtLmu = FluxOtLmu + LeptonNumber(iS) &
+              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
+          CASE( 3 )
+            FluxInLtau = FluxInLtau + LeptonNumber(iS) &
+              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
+            FluxOtLtau = FluxOtLtau + LeptonNumber(iS) &
+              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
+          END SELECT
+        END IF
+
+      END DO
+      END DO
+      END DO
+      END DO
+      END DO
+
+      OffGridFlux_TwoMoment(iCR)     = OffGridFlux_TwoMoment(iCR)     + FluxIn1 - FluxOt1
+      OffGridFlux_TwoMoment(iCR+nCR) = OffGridFlux_TwoMoment(iCR+nCR) + FluxIn2 - FluxOt2
+
+      IF( iCR == iCR_N )THEN
+        OffGridLeptonFlux_TwoMoment(1) &
+          = OffGridLeptonFlux_TwoMoment(1) + FluxInLe - FluxOtLe
+        OffGridLeptonFlux_TwoMoment(2) &
+          = OffGridLeptonFlux_TwoMoment(2) + FluxInLmu - FluxOtLmu
+        OffGridLeptonFlux_TwoMoment(3) &
+          = OffGridLeptonFlux_TwoMoment(3) + FluxInLtau - FluxOtLtau
+      END IF
+
+    END DO
+#else
+#if   defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG &
     !$ACC PRIVATE( FluxIn1, FluxIn2, FluxOt1, FluxOt2, &
     !$ACC          FluxInLe, FluxInLmu, FluxInLtau, &
@@ -4507,11 +4576,7 @@ CONTAINS
       FluxInLmu = Zero
       FluxInLtau = Zero
 
-#if   defined( THORNADO_OMP_OL )
-    !$OMP PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP REDUCTION( + : FluxIn1, FluxIn2, &
-    !$OMP                 FluxInLe, FluxInLmu, FluxInLtau )
-#elif defined( THORNADO_OACC   )
+#if defined( THORNADO_OACC )
     !$ACC LOOP VECTOR COLLAPSE(5) &
     !$ACC REDUCTION( + : FluxIn1, FluxIn2, &
     !$ACC                 FluxInLe, FluxInLmu, FluxInLtau )
@@ -4553,11 +4618,7 @@ CONTAINS
       FluxOtLmu = Zero
       FluxOtLtau = Zero
 
-#if   defined( THORNADO_OMP_OL )
-    !$OMP PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP REDUCTION( + : FluxOt1, FluxOt2, &
-    !$OMP                 FluxOtLe, FluxOtLmu, FluxOtLtau )
-#elif defined( THORNADO_OACC   )
+#if defined( THORNADO_OACC )
     !$ACC LOOP VECTOR COLLAPSE(5) &
     !$ACC REDUCTION( + : FluxOt1, FluxOt2, &
     !$ACC                 FluxOtLe, FluxOtLmu, FluxOtLtau )
@@ -4606,6 +4667,7 @@ CONTAINS
       END IF
 
     END DO
+#endif
 
   END SUBROUTINE ComputeOffGridFlux
 

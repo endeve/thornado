@@ -309,9 +309,13 @@ CONTAINS
     LOGICAL  :: NegativeStates
     LOGICAL  :: DoStep_3
     INTEGER  :: iX1, iX2, iX3, iCF, iP, iNodeX
-    INTEGER  :: iElementX, nElementsX, iRemX
+    INTEGER  :: iElementX, nElementsX, iRemX, iTotalPt, nTotalPts, nNeedStep3
     INTEGER  :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nX1, nX2, nX3
     INTEGER  :: ITERATION
+#if defined( THORNADO_OMP_OL )
+    INTEGER  :: nChunkPt, nTeamsPt
+#endif
+    REAL(DP) :: WeightI, SumH1, SumH2, SumH3, SumD, SumS1, SumS2, SumS3, SumE, SumNe, SumNm, SumW, Wgt
     REAL(DP) :: Min_D_K, Max_D_K, Min_Ne_K, Min_Nm_K
     REAL(DP) :: Min_Ye_K, Max_Ye_K, Min_Ym_K, Max_Ym_K, Min_E_K
     REAL(DP) :: Min_E(nPT), Max_E(nPT)
@@ -405,7 +409,9 @@ CONTAINS
 
     CALL TimersStop_Euler( Timer_Euler_PL_CopyIn )
 
-    ! --- Geometry Scale Factors and Metric Determinant in Quad. Points ---
+    ! --- Fused Geometry + Fluid Unpack, Point-Value Interpolation & Cell Averages ---
+    ! Replaces 2 unpack kernels + 10 ComputePointValues BLAS calls + 1 squaring
+    ! kernel + 7 ComputeCellAverage kernels (20 launches -> 3 flat kernels).
 
     CALL TimersStart_Euler( Timer_Euler_PL_Permute )
 
@@ -415,86 +421,7 @@ CONTAINS
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
     !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
-    !$ACC PRESENT( G, &
-    !$ACC          G_Q_h_d_1, G_Q_h_d_2, G_Q_h_d_3, G_Q_SqrtGm )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
-#endif
-    DO iX3 = iX3_B, iX3_E
-    DO iX2 = iX2_B, iX2_E
-    DO iX1 = iX1_B, iX1_E
-
-      DO iNodeX = 1, nDOFX
-
-        G_Q_h_d_1 (iNodeX,iX1,iX2,iX3) = G(iNodeX,iX1,iX2,iX3,iGF_h_1)
-        G_Q_h_d_2 (iNodeX,iX1,iX2,iX3) = G(iNodeX,iX1,iX2,iX3,iGF_h_2)
-        G_Q_h_d_3 (iNodeX,iX1,iX2,iX3) = G(iNodeX,iX1,iX2,iX3,iGF_h_3)
-        G_Q_SqrtGm(iNodeX,iX1,iX2,iX3) = G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm)
-
-      END DO
-
-    END DO
-    END DO
-    END DO
-
-    CALL TimersStop_Euler( Timer_Euler_PL_Permute )
-
-    ! --- Interpolate Scale Factors to Positive Point Set (PPS) ---
-
-    CALL TimersStart_Euler( Timer_Euler_PL_Integrate )
-
-    CALL ComputePointValues( iX_B0, iX_E0, G_Q_h_d_1, G_P_Gm_dd_11 )
-    CALL ComputePointValues( iX_B0, iX_E0, G_Q_h_d_2, G_P_Gm_dd_22 )
-    CALL ComputePointValues( iX_B0, iX_E0, G_Q_h_d_3, G_P_Gm_dd_33 )
-
-    CALL TimersStop_Euler( Timer_Euler_PL_Integrate )
-
-    ! --- Compute Metric Components from Scale Factors in PPS ---
-
-    CALL TimersStart_Euler( Timer_Euler_PL_Permute )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
-    !$ACC PRESENT( G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33 )
-#elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
-#endif
-    DO iX3 = iX3_B, iX3_E
-    DO iX2 = iX2_B, iX2_E
-    DO iX1 = iX1_B, iX1_E
-
-      DO iP = 1, nPT
-
-        G_P_Gm_dd_11(iP,iX1,iX2,iX3) &
-          = MAX( G_P_Gm_dd_11(iP,iX1,iX2,iX3)**2, SqrtTiny )
-        G_P_Gm_dd_22(iP,iX1,iX2,iX3) &
-          = MAX( G_P_Gm_dd_22(iP,iX1,iX2,iX3)**2, SqrtTiny )
-        G_P_Gm_dd_33(iP,iX1,iX2,iX3) &
-          = MAX( G_P_Gm_dd_33(iP,iX1,iX2,iX3)**2, SqrtTiny )
-
-      END DO
-
-    END DO
-    END DO
-    END DO
-
-    CALL TimersStop_Euler( Timer_Euler_PL_Permute )
-
-    ! --- Copy Variables to Contiguous Data Blocks ---
-
-    CALL TimersStart_Euler( Timer_Euler_PL_Permute )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
-    !$ACC PRESENT( U, &
+    !$ACC PRESENT( G, U, G_Q_h_d_1, G_Q_h_d_2, G_Q_h_d_3, G_Q_SqrtGm, &
     !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(4)
@@ -502,50 +429,131 @@ CONTAINS
     DO iX3 = iX3_B, iX3_E
     DO iX2 = iX2_B, iX2_E
     DO iX1 = iX1_B, iX1_E
+    DO iNodeX = 1, nDOFX
 
-      DO iNodeX = 1, nDOFX
+      G_Q_h_d_1 (iNodeX,iX1,iX2,iX3) = G(iNodeX,iX1,iX2,iX3,iGF_h_1)
+      G_Q_h_d_2 (iNodeX,iX1,iX2,iX3) = G(iNodeX,iX1,iX2,iX3,iGF_h_2)
+      G_Q_h_d_3 (iNodeX,iX1,iX2,iX3) = G(iNodeX,iX1,iX2,iX3,iGF_h_3)
+      G_Q_SqrtGm(iNodeX,iX1,iX2,iX3) = G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm)
 
-        U_Q_D (iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_D )
-        U_Q_S1(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_S1)
-        U_Q_S2(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_S2)
-        U_Q_S3(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_S3)
-        U_Q_E (iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_E )
-        U_Q_Ne(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_Ne)
-        U_Q_Nm(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_Nm)
+      U_Q_D (iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_D )
+      U_Q_S1(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_S1)
+      U_Q_S2(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_S2)
+      U_Q_S3(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_S3)
+      U_Q_E (iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_E )
+      U_Q_Ne(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_Ne)
+      U_Q_Nm(iNodeX,iX1,iX2,iX3) = U(iNodeX,iX1,iX2,iX3,iCF_Nm)
 
-      END DO
-
+    END DO
     END DO
     END DO
     END DO
 
     CALL TimersStop_Euler( Timer_Euler_PL_Permute )
 
-    ! --- Compute Point Values ---
-
     CALL TimersStart_Euler( Timer_Euler_PL_Integrate )
 
-    CALL ComputePointValues( iX_B0, iX_E0, U_Q_D , U_P_D  )
-    CALL ComputePointValues( iX_B0, iX_E0, U_Q_S1, U_P_S1 )
-    CALL ComputePointValues( iX_B0, iX_E0, U_Q_S2, U_P_S2 )
-    CALL ComputePointValues( iX_B0, iX_E0, U_Q_S3, U_P_S3 )
-    CALL ComputePointValues( iX_B0, iX_E0, U_Q_E , U_P_E  )
-    CALL ComputePointValues( iX_B0, iX_E0, U_Q_Ne, U_P_Ne )
-    CALL ComputePointValues( iX_B0, iX_E0, U_Q_Nm, U_P_Nm )
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP PRIVATE( iNodeX, WeightI, SumH1, SumH2, SumH3, SumD, SumS1, SumS2, SumS3, SumE, SumNe, SumNm ) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+    !$ACC PRIVATE( iNodeX, WeightI, SumH1, SumH2, SumH3, SumD, SumS1, SumS2, SumS3, SumE, SumNe, SumNm ) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
+    !$ACC PRESENT( InterpMat, G_Q_h_d_1, G_Q_h_d_2, G_Q_h_d_3, &
+    !$ACC          G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33, &
+    !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm, &
+    !$ACC          U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(4) &
+    !$OMP PRIVATE( iNodeX, WeightI, SumH1, SumH2, SumH3, SumD, SumS1, SumS2, SumS3, SumE, SumNe, SumNm )
+#endif
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
+    DO iP  = 1, nPT
 
-    CALL TimersStop_Euler( Timer_Euler_PL_Integrate )
+      SumH1 = Zero; SumH2 = Zero; SumH3 = Zero
+      SumD  = Zero; SumS1 = Zero; SumS2 = Zero; SumS3 = Zero
+      SumE  = Zero; SumNe = Zero; SumNm = Zero
+      DO iNodeX = 1, nDOFX
+        WeightI = InterpMat(iP,iNodeX)
+        SumH1   = SumH1 + WeightI * G_Q_h_d_1(iNodeX,iX1,iX2,iX3)
+        SumH2   = SumH2 + WeightI * G_Q_h_d_2(iNodeX,iX1,iX2,iX3)
+        SumH3   = SumH3 + WeightI * G_Q_h_d_3(iNodeX,iX1,iX2,iX3)
+        SumD    = SumD  + WeightI * U_Q_D (iNodeX,iX1,iX2,iX3)
+        SumS1   = SumS1 + WeightI * U_Q_S1(iNodeX,iX1,iX2,iX3)
+        SumS2   = SumS2 + WeightI * U_Q_S2(iNodeX,iX1,iX2,iX3)
+        SumS3   = SumS3 + WeightI * U_Q_S3(iNodeX,iX1,iX2,iX3)
+        SumE    = SumE  + WeightI * U_Q_E (iNodeX,iX1,iX2,iX3)
+        SumNe   = SumNe + WeightI * U_Q_Ne(iNodeX,iX1,iX2,iX3)
+        SumNm   = SumNm + WeightI * U_Q_Nm(iNodeX,iX1,iX2,iX3)
+      END DO
 
-    ! --- Compute Cell Averages ---
+      G_P_Gm_dd_11(iP,iX1,iX2,iX3) = MAX( SumH1 * SumH1, SqrtTiny )
+      G_P_Gm_dd_22(iP,iX1,iX2,iX3) = MAX( SumH2 * SumH2, SqrtTiny )
+      G_P_Gm_dd_33(iP,iX1,iX2,iX3) = MAX( SumH3 * SumH3, SqrtTiny )
+      U_P_D       (iP,iX1,iX2,iX3) = SumD
+      U_P_S1      (iP,iX1,iX2,iX3) = SumS1
+      U_P_S2      (iP,iX1,iX2,iX3) = SumS2
+      U_P_S3      (iP,iX1,iX2,iX3) = SumS3
+      U_P_E       (iP,iX1,iX2,iX3) = SumE
+      U_P_Ne      (iP,iX1,iX2,iX3) = SumNe
+      U_P_Nm      (iP,iX1,iX2,iX3) = SumNm
 
-    CALL TimersStart_Euler( Timer_Euler_PL_Integrate )
+    END DO
+    END DO
+    END DO
+    END DO
 
-    CALL ComputeCellAverage( iX_B0, iX_E0, G_Q_SqrtGm, U_Q_D , U_K_D  )
-    CALL ComputeCellAverage( iX_B0, iX_E0, G_Q_SqrtGm, U_Q_S1, U_K_S1 )
-    CALL ComputeCellAverage( iX_B0, iX_E0, G_Q_SqrtGm, U_Q_S2, U_K_S2 )
-    CALL ComputeCellAverage( iX_B0, iX_E0, G_Q_SqrtGm, U_Q_S3, U_K_S3 )
-    CALL ComputeCellAverage( iX_B0, iX_E0, G_Q_SqrtGm, U_Q_E , U_K_E  )
-    CALL ComputeCellAverage( iX_B0, iX_E0, G_Q_SqrtGm, U_Q_Ne, U_K_Ne )
-    CALL ComputeCellAverage( iX_B0, iX_E0, G_Q_SqrtGm, U_Q_Nm, U_K_Nm )
+    ! --- Fused Cell Averages (all 7 conserved fields sharing one SqrtGm denominator) ---
+
+#if   defined( THORNADO_OMP_OL )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(3) &
+    !$OMP PRIVATE( iNodeX, Wgt, SumW, SumD, SumS1, SumS2, SumS3, SumE, SumNe, SumNm ) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E )
+#elif defined( THORNADO_OACC   )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+    !$ACC PRIVATE( iNodeX, Wgt, SumW, SumD, SumS1, SumS2, SumS3, SumE, SumNe, SumNm ) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
+    !$ACC PRESENT( WeightsX_Q, G_Q_SqrtGm, &
+    !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm, &
+    !$ACC          U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm )
+#elif defined( THORNADO_OMP    )
+    !$OMP PARALLEL DO COLLAPSE(3) &
+    !$OMP PRIVATE( iNodeX, Wgt, SumW, SumD, SumS1, SumS2, SumS3, SumE, SumNe, SumNm )
+#endif
+    DO iX3 = iX3_B, iX3_E
+    DO iX2 = iX2_B, iX2_E
+    DO iX1 = iX1_B, iX1_E
+
+      SumW  = Zero
+      SumD  = Zero; SumS1 = Zero; SumS2 = Zero; SumS3 = Zero
+      SumE  = Zero; SumNe = Zero; SumNm = Zero
+      DO iNodeX = 1, nDOFX
+        Wgt   = WeightsX_Q(iNodeX) * G_Q_SqrtGm(iNodeX,iX1,iX2,iX3)
+        SumW  = SumW  + Wgt
+        SumD  = SumD  + Wgt * U_Q_D (iNodeX,iX1,iX2,iX3)
+        SumS1 = SumS1 + Wgt * U_Q_S1(iNodeX,iX1,iX2,iX3)
+        SumS2 = SumS2 + Wgt * U_Q_S2(iNodeX,iX1,iX2,iX3)
+        SumS3 = SumS3 + Wgt * U_Q_S3(iNodeX,iX1,iX2,iX3)
+        SumE  = SumE  + Wgt * U_Q_E (iNodeX,iX1,iX2,iX3)
+        SumNe = SumNe + Wgt * U_Q_Ne(iNodeX,iX1,iX2,iX3)
+        SumNm = SumNm + Wgt * U_Q_Nm(iNodeX,iX1,iX2,iX3)
+      END DO
+
+      U_K_D (iX1,iX2,iX3) = SumD  / SumW
+      U_K_S1(iX1,iX2,iX3) = SumS1 / SumW
+      U_K_S2(iX1,iX2,iX3) = SumS2 / SumW
+      U_K_S3(iX1,iX2,iX3) = SumS3 / SumW
+      U_K_E (iX1,iX2,iX3) = SumE  / SumW
+      U_K_Ne(iX1,iX2,iX3) = SumNe / SumW
+      U_K_Nm(iX1,iX2,iX3) = SumNm / SumW
+
+    END DO
+    END DO
+    END DO
 
     CALL TimersStop_Euler( Timer_Euler_PL_Integrate )
 
@@ -839,62 +847,105 @@ CONTAINS
     nX2        = iX_E0(2) - iX_B0(2) + 1
     nX3        = iX_E0(3) - iX_B0(3) + 1
     nElementsX = MAX( 0, nX1 ) * MAX( 0, nX2 ) * MAX( 0, nX3 )
+    nTotalPts  = nElementsX * nPT
 
+    ! Step 3a: Parallel EOS internal-energy check across all (iElementX, iP)
+    ! points simultaneously, spread across GPU compute units for small 1D blocks
+    ! and coalesced into 64-wide wavefronts for 2D/3D blocks.
+    nNeedStep3 = 0
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 ) &
-    !$OMP FIRSTPRIVATE( iX1_B, iX2_B, iX3_B, nX1, nX2, nElementsX )
+    nChunkPt = MERGE( 1, 64, nTotalPts <= 256 )
+    nTeamsPt = ( MAX( 1, nTotalPts ) + nChunkPt - 1 ) / nChunkPt
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
+    !$OMP PRIVATE( iElementX, iP, iX1, iX2, iX3, iRemX ) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX2_B, iX3_B, nX1, nX2, nTotalPts ) &
+    !$OMP REDUCTION( +: nNeedStep3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 ) &
-    !$ACC FIRSTPRIVATE( iX1_B, iX2_B, iX3_B, nX1, nX2, nElementsX ) &
-    !$ACC PRESENT( U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm, &
-    !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm, &
-    !$ACC          U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm, &
+    !$ACC PRIVATE( iElementX, iP, iX1, iX2, iX3, iRemX ) &
+    !$ACC FIRSTPRIVATE( iX1_B, iX2_B, iX3_B, nX1, nX2, nTotalPts ) &
+    !$ACC REDUCTION( +: nNeedStep3 ) &
+    !$ACC PRESENT( U_K_D, U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm, &
     !$ACC          G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33, &
-    !$ACC          Eps_P, Min_Eps_P, Ye_P, Ym_P, &
-    !$ACC          Eps_K, Min_Eps_K, Ye_K, Ym_K )
+    !$ACC          Eps_P, Min_Eps_P, Ye_P, Ym_P )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 )
+    !$OMP PARALLEL DO PRIVATE( iElementX, iP, iX1, iX2, iX3, iRemX ) &
+    !$OMP REDUCTION( +: nNeedStep3 )
 #endif
-    DO iElementX = 1, nElementsX
+    DO iTotalPt = 1, nTotalPts
 
-      iRemX = iElementX - 1
-      iX1   = iX1_B + MOD( iRemX, nX1 )
-      iRemX = iRemX / nX1
-      iX2   = iX2_B + MOD( iRemX, nX2 )
-      iX3   = iX3_B + iRemX / nX2
+      iRemX     = iTotalPt - 1
+      iP        = MOD( iRemX, nPT ) + 1
+      iRemX     = iRemX / nPT
+      iX1       = iX1_B + MOD( iRemX, nX1 )
+      iRemX     = iRemX / nX1
+      iX2       = iX2_B + MOD( iRemX, nX2 )
+      iX3       = iX3_B + iRemX / nX2
 
       IF ( .NOT. QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) ) CYCLE
 
-      DoStep_3 = .FALSE.
-      DO iP = 1, nPT
+      CALL ComputeEpsYeYm &
+             ( U_P_D       (iP,iX1,iX2,iX3), &
+               U_P_S1      (iP,iX1,iX2,iX3), &
+               U_P_S2      (iP,iX1,iX2,iX3), &
+               U_P_S3      (iP,iX1,iX2,iX3), &
+               U_P_E       (iP,iX1,iX2,iX3), &
+               U_P_Ne      (iP,iX1,iX2,iX3), &
+               U_P_Nm      (iP,iX1,iX2,iX3), &
+               G_P_Gm_dd_11(iP,iX1,iX2,iX3), &
+               G_P_Gm_dd_22(iP,iX1,iX2,iX3), &
+               G_P_Gm_dd_33(iP,iX1,iX2,iX3), &
+               Eps_P       (iP,iX1,iX2,iX3), &
+               Ye_P        (iP,iX1,iX2,iX3), &
+               Ym_P        (iP,iX1,iX2,iX3) )
 
-        CALL ComputeEpsYeYm &
-               ( U_P_D       (iP,iX1,iX2,iX3), &
-                 U_P_S1      (iP,iX1,iX2,iX3), &
-                 U_P_S2      (iP,iX1,iX2,iX3), &
-                 U_P_S3      (iP,iX1,iX2,iX3), &
-                 U_P_E       (iP,iX1,iX2,iX3), &
-                 U_P_Ne      (iP,iX1,iX2,iX3), &
-                 U_P_Nm      (iP,iX1,iX2,iX3), &
-                 G_P_Gm_dd_11(iP,iX1,iX2,iX3), &
-                 G_P_Gm_dd_22(iP,iX1,iX2,iX3), &
-                 G_P_Gm_dd_33(iP,iX1,iX2,iX3), &
-                 Eps_P       (iP,iX1,iX2,iX3), &
-                 Ye_P        (iP,iX1,iX2,iX3), &
-                 Ym_P        (iP,iX1,iX2,iX3) )
+      CALL ComputeSpecificInternalEnergy_TABLE &
+             ( U_P_D(iP,iX1,iX2,iX3), PL_Min_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
+               Min_Eps_P(iP,iX1,iX2,iX3) )
 
-        CALL ComputeSpecificInternalEnergy_TABLE &
-                 ( U_P_D(iP,iX1,iX2,iX3), PL_Min_T, Ye_P(iP,iX1,iX2,iX3), Ym_P(iP,iX1,iX2,iX3), &
-                   Min_Eps_P(iP,iX1,iX2,iX3) )
+      IF ( Eps_P(iP,iX1,iX2,iX3) < Min_Eps_P(iP,iX1,iX2,iX3) ) nNeedStep3 = nNeedStep3 + 1
 
-        DoStep_3 = DoStep_3 .OR. ( Eps_P(iP,iX1,iX2,iX3) < Min_Eps_P(iP,iX1,iX2,iX3) )
+    END DO
 
-      END DO
+    ! Step 3b (cold path): Only launch iterative bisection limiter when at least
+    ! one point violated Eps_P < Min_Eps_P above.
+    IF ( nNeedStep3 > 0 ) THEN
+#if   defined( THORNADO_OMP_OL )
+      nChunkPt = MERGE( 1, 64, nElementsX <= 256 )
+      nTeamsPt = ( MAX( 1, nElementsX ) + nChunkPt - 1 ) / nChunkPt
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
+      !$OMP PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 ) &
+      !$OMP FIRSTPRIVATE( iX1_B, iX2_B, iX3_B, nX1, nX2, nElementsX )
+#elif defined( THORNADO_OACC   )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 ) &
+      !$ACC FIRSTPRIVATE( iX1_B, iX2_B, iX3_B, nX1, nX2, nElementsX ) &
+      !$ACC PRESENT( U_K_D, U_K_S1, U_K_S2, U_K_S3, U_K_E, U_K_Ne, U_K_Nm, &
+      !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm, &
+      !$ACC          U_P_D, U_P_S1, U_P_S2, U_P_S3, U_P_E, U_P_Ne, U_P_Nm, &
+      !$ACC          G_P_Gm_dd_11, G_P_Gm_dd_22, G_P_Gm_dd_33, &
+      !$ACC          Eps_P, Min_Eps_P, Ye_P, Ym_P, &
+      !$ACC          Eps_K, Min_Eps_K, Ye_K, Ym_K )
+#elif defined( THORNADO_OMP    )
+      !$OMP PARALLEL DO &
+      !$OMP PRIVATE( iX1, iX2, iX3, iRemX, iP, iNodeX, ITERATION, Theta_3, Theta_P, DoStep_3 )
+#endif
+      DO iElementX = 1, nElementsX
 
-      IF ( DoStep_3 ) THEN
+        iRemX = iElementX - 1
+        iX1   = iX1_B + MOD( iRemX, nX1 )
+        iRemX = iRemX / nX1
+        iX2   = iX2_B + MOD( iRemX, nX2 )
+        iX3   = iX3_B + iRemX / nX2
+
+        IF ( .NOT. QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) ) CYCLE
+
+        DoStep_3 = .FALSE.
+        DO iP = 1, nPT
+          DoStep_3 = DoStep_3 .OR. ( Eps_P(iP,iX1,iX2,iX3) < Min_Eps_P(iP,iX1,iX2,iX3) )
+        END DO
+
+        IF ( DoStep_3 ) THEN
 
         DO ITERATION = 1, 10
 
@@ -1014,9 +1065,10 @@ CONTAINS
           IF ( .NOT. DoStep_3 ) EXIT
         END DO ! --- WHILE( DoStep_3 )
 
-      END IF
+        END IF
 
-    END DO
+      END DO
+    END IF
 
     CALL TimersStop_Euler( Timer_Euler_PL_LimitCells )
 

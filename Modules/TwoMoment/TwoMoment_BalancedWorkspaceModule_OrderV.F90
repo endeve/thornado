@@ -142,6 +142,9 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   INTEGER :: nHist_FP = 0, nCol_FP = 0, nX_P_Mod = 0, nMuonPts = 0
   INTEGER :: FamilyOffset = 0, MomentumOffset = 0, MaxFamilyNodes = 0, nBreakpoints_Max = 0
   LOGICAL :: HasDiagnostics = .FALSE.
+  ! Host-only chunk-level launch gates set once per chunk in InitializeBalancedPoints_Range
+  ! under GPU offload (default .TRUE. on CPU so OpenMP per-point threads stay race-free).
+  LOGICAL :: ChunkHasMuonEmAb = .TRUE., ChunkHasFlavor = .TRUE.
 
   REAL(DP), ALLOCATABLE :: ChargeSign_ES(:)
 
@@ -189,8 +192,10 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   REAL(DP), ALLOCATABLE :: SpecSrcByProc(:,:,:,:)
 
   ! Per-point number-moment and piecewise-affine lepton-exchange scratch.
-  INTEGER,  ALLOCATABLE :: FamilyNode(:,:,:), BreakNode(:,:,:)
-  LOGICAL,  ALLOCATABLE :: BreakAtCap(:,:,:), InSterbenz(:,:)
+  ! BreakMeta packs 2 * BreakNode + MERGE(1, 0, BreakAtCap) so the Shell sort
+  ! compares and swaps one integer per breakpoint instead of two arrays.
+  INTEGER,  ALLOCATABLE :: FamilyNode(:,:,:), BreakMeta(:,:,:)
+  LOGICAL,  ALLOCATABLE :: InSterbenz(:,:)
   REAL(DP), ALLOCATABLE :: NodeDir(:,:), NodeWeight(:,:)
   REAL(DP), ALLOCATABLE :: Dnu_Cap(:,:), dDnu_Eq_Cap(:,:)
   REAL(DP), ALLOCATABLE :: PairWeight(:,:), Dnu_Work(:,:), dDnu_Work(:,:)
@@ -276,7 +281,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$OMP   FlavorGain, FlavorLoss, TotalScatGain, TotalScatLoss, &
   !$OMP   TotalPairGain, TotalPairLoss, TotalFlavScatGain, TotalFlavScatLoss, &
   !$OMP   SigmaByProc, SpecSrcByProc, &
-  !$OMP   FamilyNode, BreakNode, BreakAtCap, InSterbenz, &
+  !$OMP   FamilyNode, BreakMeta, InSterbenz, &
   !$OMP   NodeDir, NodeWeight, Dnu_Cap, dDnu_Eq_Cap, &
   !$OMP   PairWeight, Dnu_Work, dDnu_Work, &
   !$OMP   Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
@@ -337,7 +342,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$ACC   FlavorGain, FlavorLoss, TotalScatGain, TotalScatLoss, &
   !$ACC   TotalPairGain, TotalPairLoss, TotalFlavScatGain, TotalFlavScatLoss, &
   !$ACC   SigmaByProc, SpecSrcByProc, &
-  !$ACC   FamilyNode, BreakNode, BreakAtCap, InSterbenz, &
+  !$ACC   FamilyNode, BreakMeta, InSterbenz, &
   !$ACC   NodeDir, NodeWeight, Dnu_Cap, dDnu_Eq_Cap, &
   !$ACC   PairWeight, Dnu_Work, dDnu_Work, &
   !$ACC   Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
@@ -443,7 +448,7 @@ CONTAINS
       RealCount = RealCount + 6_INT64 * nE64 * nE64 * ( nS64 + nF64 ) + 5_INT64 * INT( nC, INT64 ) * nES64
     END IF
     RealCount = RealCount + 41_INT64 * nES64 + 91_INT64
-    IntCount  = nE64 * nE64 + 3_INT64 * nE64 + 2_INT64 * nES64 + 6_INT64 * nBreak64 + 6_INT64 * nE64 + 315_INT64
+    IntCount  = nE64 * nE64 + 3_INT64 * nE64 + 2_INT64 * nES64 + 3_INT64 * nBreak64 + 6_INT64 * nE64 + 315_INT64
     EstimateBalancedWorkspaceBytesPerPoint = 8_INT64 * RealCount + 4_INT64 * IntCount
   END FUNCTION EstimateBalancedWorkspaceBytesPerPoint
 
@@ -497,7 +502,7 @@ CONTAINS
     ALLOCATE( EnergyPairError(nE_G,nE_G,nX_P), EnergyNodeError(3,nE_G,nX_P), &
               NodeError(nES,nX_P), PairErrorCount(nX_P), NodeErrorCount(nX_P), &
               NodeIterCount(nES,nX_P), &
-              NodePartial(41,nES,nX_P), NodePartialSum(41,nX_P), &
+              NodePartial(nES,41,nX_P), NodePartialSum(41,nX_P), &
               NeedPrimitiveRecovery(nX_P), NeedC2PCheck(nX_P), &
               StepPhaseActive(nX_P), StepFailReason(nX_P), StepPointError(nX_P), &
               StepRefLeptonTest(nTotalFamilies,nX_P), StepGroupActive(nX_P), &
@@ -567,8 +572,8 @@ CONTAINS
       ! Trailing spatial index (AoS) on per-point piecewise-affine scratch
       ! arrays so each per-point/per-family sort and binary search walks
       ! contiguous stride-1 cache lines.
-      FamilyNode(MaxFamNodes_Loc,nTotalFamilies,nX_P), BreakNode(nBreak,nTotalFamilies,nX_P), &
-      BreakAtCap(nBreak,nTotalFamilies,nX_P), InSterbenz(nES,nX_P), &
+      FamilyNode(MaxFamNodes_Loc,nTotalFamilies,nX_P), BreakMeta(nBreak,nTotalFamilies,nX_P), &
+      InSterbenz(nES,nX_P), &
       NodeDir(nES,nX_P), NodeWeight(nES,nX_P), Dnu_Cap(nES,nX_P), dDnu_Eq_Cap(nES,nX_P), &
       PairWeight(nES,nX_P), Dnu_Work(nES,nX_P), dDnu_Work(nES,nX_P), &
       Dnu_Lo(nES,nMuonPoints), Dnu_Hi(nES,nMuonPoints), dDnu_Seg(nES,nMuonPoints), &
@@ -692,7 +697,7 @@ CONTAINS
     !$OMP             Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
     !$OMP             dDnu_Eq, Inu, Log_F0, Log_OneMinusF0, EqIsZero, &
     !$OMP             Chi, Sigma, SigmaByProc, SpecSrcByProc, &
-    !$OMP             FamilyNode, BreakNode, BreakAtCap, InSterbenz, &
+    !$OMP             FamilyNode, BreakMeta, InSterbenz, &
     !$OMP             NodeDir, NodeWeight, Dnu_Cap, dDnu_Eq_Cap, &
     !$OMP             PairWeight, Dnu_Work, dDnu_Work, &
     !$OMP             Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
@@ -754,7 +759,7 @@ CONTAINS
     !$ACC         Dnu, OneMinusDnu, Dnu_0_Node, OneMinusDnu_0, &
     !$ACC         dDnu_Eq, Inu, Log_F0, Log_OneMinusF0, EqIsZero, &
     !$ACC         Chi, Sigma, SigmaByProc, SpecSrcByProc, &
-    !$ACC         FamilyNode, BreakNode, BreakAtCap, InSterbenz, &
+    !$ACC         FamilyNode, BreakMeta, InSterbenz, &
     !$ACC         NodeDir, NodeWeight, Dnu_Cap, dDnu_Eq_Cap, &
     !$ACC         PairWeight, Dnu_Work, dDnu_Work, &
     !$ACC         Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
@@ -820,7 +825,7 @@ CONTAINS
       !$OMP               FlavorGain, FlavorLoss, TotalScatGain, TotalScatLoss, &
       !$OMP               TotalPairGain, TotalPairLoss, TotalFlavScatGain, TotalFlavScatLoss, &
       !$OMP               SigmaByProc, SpecSrcByProc, &
-      !$OMP               FamilyNode, BreakNode, BreakAtCap, InSterbenz, &
+      !$OMP               FamilyNode, BreakMeta, InSterbenz, &
       !$OMP               NodeDir, NodeWeight, Dnu_Cap, dDnu_Eq_Cap, &
       !$OMP               PairWeight, Dnu_Work, dDnu_Work, &
       !$OMP               Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
@@ -878,7 +883,7 @@ CONTAINS
       !$ACC         FlavorGain, FlavorLoss, TotalScatGain, TotalScatLoss, &
       !$ACC         TotalPairGain, TotalPairLoss, TotalFlavScatGain, TotalFlavScatLoss, &
       !$ACC         SigmaByProc, SpecSrcByProc, &
-      !$ACC         FamilyNode, BreakNode, BreakAtCap, InSterbenz, &
+      !$ACC         FamilyNode, BreakMeta, InSterbenz, &
       !$ACC         NodeDir, NodeWeight, Dnu_Cap, dDnu_Eq_Cap, &
       !$ACC         PairWeight, Dnu_Work, dDnu_Work, &
       !$ACC         Dnu_Lo, Dnu_Hi, dDnu_Seg, dDnu_Eq_Flav, OneMinusDnu_Flav, &
@@ -1064,8 +1069,7 @@ CONTAINS
     IF ( ALLOCATED(SigmaByProc) )            DEALLOCATE( SigmaByProc )
     IF ( ALLOCATED(SpecSrcByProc) )          DEALLOCATE( SpecSrcByProc )
     IF ( ALLOCATED(FamilyNode) )             DEALLOCATE( FamilyNode )
-    IF ( ALLOCATED(BreakNode) )              DEALLOCATE( BreakNode )
-    IF ( ALLOCATED(BreakAtCap) )             DEALLOCATE( BreakAtCap )
+    IF ( ALLOCATED(BreakMeta) )              DEALLOCATE( BreakMeta )
     IF ( ALLOCATED(InSterbenz) )             DEALLOCATE( InSterbenz )
     IF ( ALLOCATED(NodeDir) )                DEALLOCATE( NodeDir )
     IF ( ALLOCATED(NodeWeight) )             DEALLOCATE( NodeWeight )

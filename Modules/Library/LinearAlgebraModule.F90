@@ -601,6 +601,17 @@ CONTAINS
 
     IF ( data_on_device ) THEN
 
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+      IF ( ( transa == 'N' .OR. transa == 'n' ) .AND. ( transb == 'N' .OR. transb == 'n' ) &
+           .AND. m > 0 .AND. n > 0 .AND. k > 0 .AND. batchcount > 0 &
+           .AND. m <= 64 .AND. k <= 64 .AND. lda >= m .AND. ldb >= k .AND. ldc >= m &
+           .AND. stridea == lda * k .AND. strideb == ldb * n .AND. stridec == ldc * n ) THEN
+        CALL SmallDGEMMBatched_GPU &
+               ( m, n, k, alpha, beta, lda, ldb, ldc, batchcount, a, b, c )
+        RETURN
+      END IF
+#endif
+
       itransa = itrans_from_char( transa )
       itransb = itrans_from_char( transb )
 
@@ -724,9 +735,24 @@ CONTAINS
 
     IF ( data_on_device ) THEN
 
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+      IF ( ( trans == 'N' .OR. trans == 'n' ) &
+           .AND. n > 0 .AND. nrhs > 0 .AND. batchcount > 0 &
+           .AND. n <= 16 .AND. lda >= n .AND. ldb >= n ) THEN
+        CALL SmallLinearSolveBatched_GPU &
+               ( n, nrhs, lda, ldb, batchcount, a, ipiv, b, info )
+        RETURN
+      END IF
+#endif
+
       itrans = itrans_from_char( trans )
 
       dinfo = dev_ptr( pinfo(1) )
+#if defined(THORNADO_LA_ROCM)
+      da(1)    = dev_ptr( pa(1,1) )
+      db(1)    = dev_ptr( pb(1,1) )
+      dipiv(1) = dev_ptr( pipiv(1) )
+#else
       DO i = 1, batchcount
         osa = (i-1) * stridea + 1
         osb = (i-1) * strideb + 1
@@ -741,6 +767,7 @@ CONTAINS
         db(i) = dev_ptr( pb(ib,jb) )
         dipiv(i) = dev_ptr( pipiv(osipiv) )
       END DO
+#endif
 
 #if defined(THORNADO_LA_CUBLAS)
 
@@ -825,6 +852,163 @@ CONTAINS
     END IF
 
   END SUBROUTINE LinearSolveBatched
+
+
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+  SUBROUTINE SmallDGEMMBatched_GPU &
+    ( m, n, k, alpha, beta, lda, ldb, ldc, batchcount, a, b, c )
+    ! Flat GPU strided-batched DGEMM for small (m <= 64, k <= 64) matrices
+    ! already resident on device (e.g. DG prolongation/restriction). Avoids
+    ! hipBLAS/cuBLAS dispatch, dev_ptr lookups, and explicit stream_sync.
+    INTEGER,  INTENT(in)    :: m, n, k, lda, ldb, ldc, batchcount
+    REAL(DP), INTENT(in)    :: alpha, beta
+    REAL(DP), INTENT(in)    :: a(lda, k, batchcount)
+    REAL(DP), INTENT(in)    :: b(ldb, n, batchcount)
+    REAL(DP), INTENT(inout) :: c(ldc, n, batchcount)
+
+    INTEGER  :: nTotal, iTotal, iRem, iRow, jCol, iBatch, p
+    REAL(DP) :: Acc
+
+    nTotal = m * n * batchcount
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP MAP( alloc: a, b, c ) &
+    !$OMP PRIVATE( iRem, iRow, jCol, iBatch, p, Acc ) &
+    !$OMP FIRSTPRIVATE( nTotal, m, n, k, alpha, beta )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iRem, iRow, jCol, iBatch, p, Acc ) &
+    !$ACC FIRSTPRIVATE( nTotal, m, n, k, alpha, beta ) &
+    !$ACC PRESENT( a, b, c )
+#endif
+    DO iTotal = 1, nTotal
+      iRem   = iTotal - 1
+      iRow   = MOD( iRem, m ) + 1
+      iRem   = iRem / m
+      jCol   = MOD( iRem, n ) + 1
+      iBatch = iRem / n + 1
+      Acc    = Zero
+      DO p = 1, k
+        Acc = Acc + a(iRow, p, iBatch) * b(p, jCol, iBatch)
+      END DO
+      IF ( beta == Zero ) THEN
+        c(iRow, jCol, iBatch) = alpha * Acc
+      ELSE
+        c(iRow, jCol, iBatch) = alpha * Acc + beta * c(iRow, jCol, iBatch)
+      END IF
+    END DO
+  END SUBROUTINE SmallDGEMMBatched_GPU
+
+
+  SUBROUTINE SmallLinearSolveBatched_GPU &
+    ( n, nrhs, lda, ldb, batchcount, a, ipiv, b, info )
+    ! Flat GPU partial-pivoting LU factorization + parallel RHS triangular solve
+    ! for small (n <= 16) device-resident systems (e.g. DG mass-matrix solves
+    ! in RefineX/CoarsenX). Eliminates rocblas_trsm_small_left_device,
+    ! hipblasDgetrf/Dgetrs dispatch, dev_ptr loops, and stream_sync.
+    INTEGER,  INTENT(in)    :: n, nrhs, lda, ldb, batchcount
+    REAL(DP), INTENT(inout) :: a(lda, n, batchcount)
+    INTEGER,  INTENT(out)   :: ipiv(n, batchcount)
+    REAL(DP), INTENT(inout) :: b(ldb, nrhs, batchcount)
+    INTEGER,  INTENT(out)   :: info(batchcount)
+
+    INTEGER  :: iBatch, i, j, k, iPivLoc, iTotal, nTotal, iRhs
+    REAL(DP) :: MaxAbs, ValAbs, Tmp, DiagInv, Factor, SumVal
+#if defined(THORNADO_OMP_OL)
+    INTEGER  :: nChunkF, nTeamsF
+    nChunkF = MERGE( 1, 64, batchcount <= 256 )
+    nTeamsF = ( batchcount + nChunkF - 1 ) / nChunkF
+#endif
+
+    ! Kernel 1: Partial-pivoting LU factorization (DGETRF semantics) per batch.
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsF) DIST_SCHEDULE(STATIC, nChunkF) &
+    !$OMP MAP( alloc: a, ipiv, info ) &
+    !$OMP PRIVATE( i, j, k, iPivLoc, MaxAbs, ValAbs, Tmp, DiagInv, Factor ) &
+    !$OMP FIRSTPRIVATE( n, batchcount )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( i, j, k, iPivLoc, MaxAbs, ValAbs, Tmp, DiagInv, Factor ) &
+    !$ACC FIRSTPRIVATE( n, batchcount ) &
+    !$ACC PRESENT( a, ipiv, info )
+#endif
+    DO iBatch = 1, batchcount
+      info(iBatch) = 0
+      DO k = 1, n
+        iPivLoc = k
+        MaxAbs  = ABS( a(k, k, iBatch) )
+        DO i = k + 1, n
+          ValAbs = ABS( a(i, k, iBatch) )
+          IF ( ValAbs > MaxAbs ) THEN
+            MaxAbs  = ValAbs
+            iPivLoc = i
+          END IF
+        END DO
+        ipiv(k, iBatch) = iPivLoc
+        IF ( MaxAbs == Zero ) THEN
+          IF ( info(iBatch) == 0 ) info(iBatch) = k
+          CYCLE
+        END IF
+        IF ( iPivLoc /= k ) THEN
+          DO j = 1, n
+            Tmp                = a(k, j, iBatch)
+            a(k, j, iBatch)    = a(iPivLoc, j, iBatch)
+            a(iPivLoc, j, iBatch) = Tmp
+          END DO
+        END IF
+        DiagInv = One / a(k, k, iBatch)
+        DO i = k + 1, n
+          Factor          = a(i, k, iBatch) * DiagInv
+          a(i, k, iBatch) = Factor
+          DO j = k + 1, n
+            a(i, j, iBatch) = a(i, j, iBatch) - Factor * a(k, j, iBatch)
+          END DO
+        END DO
+      END DO
+    END DO
+
+    ! Kernel 2: Parallel per-(iBatch, iRhs) row permutation + L\ and U\ solve.
+    nTotal = batchcount * nrhs
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP MAP( alloc: a, ipiv, b, info ) &
+    !$OMP PRIVATE( iBatch, iRhs, i, j, k, iPivLoc, Tmp, SumVal ) &
+    !$OMP FIRSTPRIVATE( n, nrhs, nTotal )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iBatch, iRhs, i, j, k, iPivLoc, Tmp, SumVal ) &
+    !$ACC FIRSTPRIVATE( n, nrhs, nTotal ) &
+    !$ACC PRESENT( a, ipiv, b, info )
+#endif
+    DO iTotal = 1, nTotal
+      iBatch = ( iTotal - 1 ) / nrhs + 1
+      iRhs   = iTotal - ( iBatch - 1 ) * nrhs
+      IF ( info(iBatch) /= 0 ) CYCLE
+      DO k = 1, n
+        iPivLoc = ipiv(k, iBatch)
+        IF ( iPivLoc /= k ) THEN
+          Tmp                     = b(k, iRhs, iBatch)
+          b(k, iRhs, iBatch)      = b(iPivLoc, iRhs, iBatch)
+          b(iPivLoc, iRhs, iBatch) = Tmp
+        END IF
+      END DO
+      DO i = 2, n
+        SumVal = b(i, iRhs, iBatch)
+        DO j = 1, i - 1
+          SumVal = SumVal - a(i, j, iBatch) * b(j, iRhs, iBatch)
+        END DO
+        b(i, iRhs, iBatch) = SumVal
+      END DO
+      DO i = n, 1, -1
+        SumVal = b(i, iRhs, iBatch)
+        DO j = i + 1, n
+          SumVal = SumVal - a(i, j, iBatch) * b(j, iRhs, iBatch)
+        END DO
+        b(i, iRhs, iBatch) = SumVal / a(i, i, iBatch)
+      END DO
+    END DO
+  END SUBROUTINE SmallLinearSolveBatched_GPU
+#endif
 
 
   SUBROUTINE LinearFactorBatched( n, a, lda, ipiv, info, batchcount, status )
@@ -1784,10 +1968,17 @@ CONTAINS
 
     INTEGER, OPTIONAL, INTENT(out) :: Info_Option(:)
     INTEGER :: LocalInfo(SIZE(MASK))
-    INTEGER  :: iN_X, iFP, iM
+    INTEGER  :: iN_X, iFP, iM, nMask, nChunk, nTeams
     REAL(DP) :: AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1
 
     LocalInfo = 0
+    nMask = SIZE(MASK)
+    IF( nMask <= 256 )THEN
+      nChunk = 1
+    ELSE
+      nChunk = 64
+    END IF
+    nTeams = MAX( 1, ( nMask + nChunk - 1 ) / nChunk )
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2)
@@ -1842,25 +2033,23 @@ CONTAINS
       IF ( Mk == 2 ) THEN
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP PRIVATE( AA11, AB1 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP NUM_TEAMS( nTeams ) DIST_SCHEDULE( STATIC, nChunk ) &
+    !$OMP PRIVATE( iFP, AA11, AB1 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG &
     !$ACC PRIVATE( AA11, AB1 )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( AA11, AB1 )
+    !$OMP PRIVATE( iFP, AA11, AB1 )
 #endif
-        DO iN_X = 1, SIZE(MASK)
+        DO iN_X = 1, nMask
           IF( MASK(iN_X) )THEN
 
             AA11 = Zero
             AB1  = Zero
 
-#if   defined(THORNADO_OMP_OL)
-    !$OMP PARALLEL DO SIMD &
-    !$OMP REDUCTION( +: AA11, AB1 )
-#elif defined(THORNADO_OACC  )
+#if defined( THORNADO_OACC )
     !$ACC LOOP VECTOR &
     !$ACC REDUCTION( +: AA11, AB1 )
 #endif
@@ -1887,16 +2076,17 @@ CONTAINS
       ELSE IF ( Mk == 3 ) THEN
 
 #if defined  ( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP NUM_TEAMS( nTeams ) DIST_SCHEDULE( STATIC, nChunk ) &
+    !$OMP PRIVATE( iFP, AA11, AA12, AA22, AB1, AB2, DET_AA )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG &
     !$ACC PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA )
+    !$OMP PRIVATE( iFP, AA11, AA12, AA22, AB1, AB2, DET_AA )
 #endif
-        DO iN_X = 1, SIZE(MASK)
+        DO iN_X = 1, nMask
           IF ( MASK(iN_X) ) THEN
 
             AA11 = Zero
@@ -1905,10 +2095,7 @@ CONTAINS
             AB1  = Zero
             AB2  = Zero
 
-#if   defined(THORNADO_OMP_OL)
-    !$OMP PARALLEL DO SIMD &
-    !$OMP REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
-#elif defined(THORNADO_OACC  )
+#if defined( THORNADO_OACC )
     !$ACC LOOP VECTOR &
     !$ACC REDUCTION( +: AA11, AA12, AA22, AB1, AB2 )
 #endif

@@ -167,14 +167,24 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   REAL(DP),ALLOCATABLE,PUBLIC :: AcceptedCollisionSource(:,:,:)
   REAL(DP),ALLOCATABLE,PUBLIC :: AcceptedCollisionLeptonSource(:,:,:)
   LOGICAL,PUBLIC :: AcceptedCollisionSourcesAvailable=.FALSE.
+  ! Persistent balanced-AA chunk/failure scratch (allocated and GPU-mapped once,
+  ! grown on demand, released in FinalizeNeutrinoMatterSolverParameters) so
+  ! SolveNeutrinoMatterCoupling_Conserved_OrderV performs zero per-call hipMalloc/hipFree.
+  INTEGER,  ALLOCATABLE :: Balanced_FailedFlag(:), Balanced_FailInt(:,:)
+  REAL(DP), ALLOCATABLE :: Balanced_FailReal(:,:)
+  INTEGER,  ALLOCATABLE :: Balanced_ActiveGlobalMask(:), Balanced_PendingGlobalPoints(:), Balanced_ChunkGlobal(:)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET( UseConservedCollisionIncrements, CollisionRadiationIncrement, &
     !$OMP                 CollisionFluidIncrement, AcceptedEmAbRate, &
-    !$OMP                 AcceptedCollisionSource, AcceptedCollisionLeptonSource )
+    !$OMP                 AcceptedCollisionSource, AcceptedCollisionLeptonSource, &
+    !$OMP                 Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+    !$OMP                 Balanced_ActiveGlobalMask, Balanced_ChunkGlobal )
 #elif defined(THORNADO_OACC)
     !$ACC DECLARE CREATE( UseConservedCollisionIncrements, CollisionRadiationIncrement, &
     !$ACC                 CollisionFluidIncrement, AcceptedEmAbRate, &
-    !$ACC                 AcceptedCollisionSource, AcceptedCollisionLeptonSource )
+    !$ACC                 AcceptedCollisionSource, AcceptedCollisionLeptonSource, &
+    !$ACC                 Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+    !$ACC                 Balanced_ActiveGlobalMask, Balanced_ChunkGlobal )
 #endif
   PUBLIC :: ComputeOpacities_Packed
   PUBLIC :: ComputeRates_Packed
@@ -1602,21 +1612,6 @@ CONTAINS
 #if defined(TWOMOMENT_ORDER_V)
     CALL FinalizeBalancedWorkspace()
     CALL FinalizeBalancedOpacities()
-#endif
-    SolverParametersInitialized = .FALSE.
-
-  END SUBROUTINE FinalizeNeutrinoMatterSolverParameters
-
-
-  SUBROUTINE FinalizeNeutrinoMatterSolver
-
-    CALL FinalizeGeneralNES
-    CALL FinalizeNeutrinoLeptonInteractions
-
-#if defined(TWOMOMENT_ORDER_V)
-    ! Keep DirectLepton tables, BalancedWorkspace, and BalancedOpacities
-    ! persistent across blocks (reused in-place by EnsureGeneralKernelWorkspace /
-    ! Initialize* when dimensions match; torn down in FinalizeNeutrinoMatterSolverParameters).
     IF(ALLOCATED(CollisionRadiationIncrement))THEN
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA MAP(release:CollisionRadiationIncrement,CollisionFluidIncrement,AcceptedEmAbRate)
@@ -1633,6 +1628,41 @@ CONTAINS
 #endif
       DEALLOCATE(AcceptedCollisionSource,AcceptedCollisionLeptonSource)
     END IF
+    IF(ALLOCATED(Balanced_FailedFlag))THEN
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA MAP(release:Balanced_FailedFlag,Balanced_FailInt,Balanced_FailReal, &
+    !$OMP                              Balanced_ActiveGlobalMask)
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA DELETE(Balanced_FailedFlag,Balanced_FailInt,Balanced_FailReal, &
+    !$ACC                  Balanced_ActiveGlobalMask)
+#endif
+      DEALLOCATE(Balanced_FailedFlag,Balanced_FailInt,Balanced_FailReal, &
+                 Balanced_ActiveGlobalMask,Balanced_PendingGlobalPoints)
+    END IF
+    IF(ALLOCATED(Balanced_ChunkGlobal))THEN
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET EXIT DATA MAP(release:Balanced_ChunkGlobal)
+#elif defined(THORNADO_OACC)
+    !$ACC EXIT DATA DELETE(Balanced_ChunkGlobal)
+#endif
+      DEALLOCATE(Balanced_ChunkGlobal)
+    END IF
+#endif
+    SolverParametersInitialized = .FALSE.
+
+  END SUBROUTINE FinalizeNeutrinoMatterSolverParameters
+
+
+  SUBROUTINE FinalizeNeutrinoMatterSolver
+
+    CALL FinalizeGeneralNES
+    CALL FinalizeNeutrinoLeptonInteractions
+
+#if defined(TWOMOMENT_ORDER_V)
+    ! Keep DirectLepton tables, BalancedWorkspace, BalancedOpacities,
+    ! CollisionRadiationIncrement/FluidIncrement/AcceptedEmAbRate, and
+    ! Balanced_* scratch persistent across blocks (reused in-place when
+    ! dimensions fit; torn down in FinalizeNeutrinoMatterSolverParameters).
 #endif
 
 #if   defined(THORNADO_OMP_OL)
@@ -2599,7 +2629,18 @@ CONTAINS
 #endif
 #endif
 
-    SqrtGm = SQRT( Gm_dd_11 * Gm_dd_22 * Gm_dd_33 )
+#if !defined( TWOMOMENT_ORDER_V )
+#if   defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
+#elif defined(THORNADO_OACC  )
+    !$ACC PARALLEL LOOP GANG VECTOR
+#elif defined(THORNADO_OMP   )
+    !$OMP PARALLEL DO
+#endif
+    DO iN_X = 1, nX_G
+      SqrtGm(iN_X) = SQRT( Gm_dd_11(iN_X) * Gm_dd_22(iN_X) * Gm_dd_33(iN_X) )
+    END DO
+#endif
 
     ! --- Initial RHS ---
 
@@ -3330,17 +3371,18 @@ CONTAINS
     ! Keeps 3D multi-rank/GPU blocks bounded while saturating GPU compute units.
     INTEGER(INT64), PARAMETER :: BalancedPoolMemoryBudgetBytes = 1024_INT64 * 1024_INT64 * 1024_INT64
     INTEGER,        PARAMETER :: BalancedPoolMinPoints         = 256
-    INTEGER,  ALLOCATABLE :: FailedFlag(:), FailInt(:,:)
-    REAL(DP), ALLOCATABLE :: FailReal(:,:)
     INTEGER  :: Loc_nE_G, Loc_nSpecies, Loc_nX_G, Loc_MuonMethod, Loc_UseECTable
     INTEGER  :: nX_P_Max
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
     INTEGER(INT64) :: BytesPerPoint, CurTick
-    INTEGER, ALLOCATABLE :: ActiveGlobalMask(:), PendingGlobalPoints(:), ChunkGlobal(:)
     INTEGER  :: nPending, iChunkStart, nChunk, nChunkNodes, iChunkNode, iIter, nStillActive
+    INTEGER  :: nChunkFailed, nTotalFailed
+    LOGICAL  :: AllActiveSingleChunk
 #endif
     REAL(DP) :: Loc_dt, Loc_DnuMax, Loc_Rtol, Loc_SrcTol, Loc_TMin, Loc_TMax, Loc_YpMin, Loc_YpMax, Loc_VMax
-    LOGICAL  :: Loc_BoundMuon, Loc_CollectChecks, Loc_IncProc(9)
+    LOGICAL  :: Loc_BoundMuon, Loc_CollectChecks
+    LOGICAL  :: Loc_IncNNS, Loc_IncNES, Loc_IncPair, Loc_IncNuPair, Loc_IncBrem
+    LOGICAL  :: Loc_IncNMS, Loc_IncLFE, Loc_IncLFC, Loc_IncIMD
     LOGICAL  :: EnabledLepton(5), RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
 
     CALL MPI_COMM_RANK( MPI_COMM_WORLD, ProcessRank, MPIError )
@@ -3528,23 +3570,67 @@ CONTAINS
     Loc_VMax          = VMaxLim
     Loc_BoundMuon     = BoundMuonCoefficients
     Loc_CollectChecks = ComputeCollisionChecks
-    Loc_IncProc(1)    = Include_NNS
-    Loc_IncProc(2)    = Include_NES
-    Loc_IncProc(3)    = Include_Pair
-    Loc_IncProc(4)    = Include_NuPair
-    Loc_IncProc(5)    = Include_Brem
-    Loc_IncProc(6)    = Include_NMS
-    Loc_IncProc(7)    = Include_LFE
-    Loc_IncProc(8)    = Include_LFC
-    Loc_IncProc(9)    = Include_IMD
+    Loc_IncNNS        = Include_NNS
+    Loc_IncNES        = Include_NES
+    Loc_IncPair       = Include_Pair
+    Loc_IncNuPair     = Include_NuPair
+    Loc_IncBrem       = Include_Brem
+    Loc_IncNMS        = Include_NMS
+    Loc_IncLFE        = Include_LFE
+    Loc_IncLFC        = Include_LFC
+    Loc_IncIMD        = Include_IMD
 
     EnabledLepton   = [ UseGeneralNES .AND. Include_NES, Include_NMS, Include_LFE, Include_LFC, Include_IMD ]
     RunLeptonTables = ANY( EnabledLepton .AND. UseTables )
     RunLeptonDirect = ANY( EnabledLepton .AND. .NOT. UseTables )
     RunMuonEmAb2D   = ( nSpecies >= 4 ) .AND. ( EmAb_Muon_Method == 2 )
 
-    ALLOCATE( FailedFlag(Loc_nX_G), FailInt(3+nWorkCounts+14, Loc_nX_G), FailReal(52, Loc_nX_G) )
-    FailedFlag = 0
+    ! Ensure persistent balanced scratch arrays fit Loc_nX_G and nX_P (grow-only).
+    IF ( ALLOCATED( Balanced_FailedFlag ) ) THEN
+      IF ( SIZE( Balanced_FailedFlag ) < Loc_nX_G ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET EXIT DATA MAP( release: Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+        !$OMP                                Balanced_ActiveGlobalMask )
+#elif defined(THORNADO_OACC)
+        !$ACC EXIT DATA DELETE( Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+        !$ACC                   Balanced_ActiveGlobalMask )
+#endif
+        DEALLOCATE( Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+                    Balanced_ActiveGlobalMask, Balanced_PendingGlobalPoints )
+      END IF
+    END IF
+    IF ( .NOT. ALLOCATED( Balanced_FailedFlag ) ) THEN
+      ALLOCATE( Balanced_FailedFlag(Loc_nX_G), &
+                Balanced_FailInt(3+nWorkCounts+14, Loc_nX_G), &
+                Balanced_FailReal(52, Loc_nX_G), &
+                Balanced_ActiveGlobalMask(Loc_nX_G), &
+                Balanced_PendingGlobalPoints(Loc_nX_G) )
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA MAP( alloc: Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+      !$OMP                               Balanced_ActiveGlobalMask )
+#elif defined(THORNADO_OACC)
+      !$ACC ENTER DATA CREATE( Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+      !$ACC                    Balanced_ActiveGlobalMask )
+#endif
+    END IF
+    IF ( ALLOCATED( Balanced_ChunkGlobal ) ) THEN
+      IF ( SIZE( Balanced_ChunkGlobal ) < nX_P ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET EXIT DATA MAP( release: Balanced_ChunkGlobal )
+#elif defined(THORNADO_OACC)
+        !$ACC EXIT DATA DELETE( Balanced_ChunkGlobal )
+#endif
+        DEALLOCATE( Balanced_ChunkGlobal )
+      END IF
+    END IF
+    IF ( .NOT. ALLOCATED( Balanced_ChunkGlobal ) ) THEN
+      ALLOCATE( Balanced_ChunkGlobal(nX_P) )
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA MAP( alloc: Balanced_ChunkGlobal )
+#elif defined(THORNADO_OACC)
+      !$ACC ENTER DATA CREATE( Balanced_ChunkGlobal )
+#endif
+    END IF
 
     IF ( HaveCouplingMask ) THEN
 #if defined(THORNADO_OMP_OL)
@@ -3561,30 +3647,20 @@ CONTAINS
     END IF
 
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
-    ALLOCATE( ActiveGlobalMask(Loc_nX_G), PendingGlobalPoints(Loc_nX_G), ChunkGlobal(nX_P) )
-    ActiveGlobalMask = 0
+    ! --- Zero global output diagnostics, count active points, and fill identity ChunkGlobal ---
+    nPending     = 0
+    nTotalFailed = 0
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET DATA &
-    !$OMP MAP( to: Loc_IncProc ) &
-    !$OMP MAP( alloc: FailInt, FailReal, ActiveGlobalMask, ChunkGlobal ) &
-    !$OMP MAP( tofrom: FailedFlag )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( Loc_nX_G, nX_P ) &
+    !$OMP REDUCTION( +: nPending )
 #elif defined(THORNADO_OACC)
-    !$ACC DATA &
-    !$ACC COPYIN( Loc_IncProc ) &
-    !$ACC CREATE( FailInt, FailReal, ActiveGlobalMask, ChunkGlobal ) &
-    !$ACC COPY( FailedFlag )
-#endif
-
-    ! --- Zero global output diagnostics and build active global point list ---
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( Loc_nX_G )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( Loc_nX_G ) &
+    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( Loc_nX_G, nX_P ) &
+    !$ACC REDUCTION( +: nPending ) &
     !$ACC PRESENT( MatterSource_Mask, IterInner, IterOuter, FinalInner, FinalOuter, &
     !$ACC          FirstResidual, FinalResidual, MatterResidual, ClipRate, ProjectionResidual, &
     !$ACC          ProjectionHeating, ProjectionStatus, FlavorCheck, &
     !$ACC          CollisionRadiationIncrement, CollisionFluidIncrement, AcceptedEmAbRate, &
-    !$ACC          ActiveGlobalMask )
+    !$ACC          Balanced_FailedFlag, Balanced_ActiveGlobalMask, Balanced_ChunkGlobal )
 #endif
     DO iN_X = 1, Loc_nX_G
       IterInner(iN_X)                         = 0
@@ -3602,59 +3678,79 @@ CONTAINS
       CollisionRadiationIncrement(:,:,iN_X,:) = Zero
       CollisionFluidIncrement(iN_X,:)         = Zero
       AcceptedEmAbRate(:,:,iN_X)              = Zero
-      ActiveGlobalMask(iN_X) = MERGE( 1, 0, MatterSource_Mask(iEf,iN_X) )
-    END DO
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE FROM( ActiveGlobalMask(1:Loc_nX_G) )
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE HOST( ActiveGlobalMask(1:Loc_nX_G) )
-#endif
-    nPending = 0
-    DO iN_X = 1, Loc_nX_G
-      IF ( ActiveGlobalMask(iN_X) /= 0 ) THEN
-        nPending = nPending + 1
-        PendingGlobalPoints(nPending) = iN_X
+      Balanced_FailedFlag(iN_X)               = 0
+      IF ( iN_X <= nX_P ) Balanced_ChunkGlobal(iN_X) = iN_X
+      IF ( MatterSource_Mask(iEf,iN_X) ) THEN
+        Balanced_ActiveGlobalMask(iN_X) = 1
+        nPending                        = nPending + 1
+      ELSE
+        Balanced_ActiveGlobalMask(iN_X) = 0
       END IF
     END DO
 
+    AllActiveSingleChunk = ( nPending == Loc_nX_G ) .AND. ( Loc_nX_G <= nX_P )
+    IF ( nPending > 0 .AND. .NOT. AllActiveSingleChunk ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE FROM( Balanced_ActiveGlobalMask(1:Loc_nX_G) )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE HOST( Balanced_ActiveGlobalMask(1:Loc_nX_G) )
+#endif
+      nPending = 0
+      DO iN_X = 1, Loc_nX_G
+        IF ( Balanced_ActiveGlobalMask(iN_X) /= 0 ) THEN
+          nPending = nPending + 1
+          Balanced_PendingGlobalPoints(nPending) = iN_X
+        END IF
+      END DO
+    END IF
+
     CALL SYSTEM_CLOCK( StartTick, TickRate )
     DO iChunkStart = 1, nPending, nX_P
-      nChunk = MIN( nX_P, nPending - iChunkStart + 1 )
-      ChunkGlobal(1:nChunk) = PendingGlobalPoints(iChunkStart : iChunkStart + nChunk - 1)
+      nChunk       = MIN( nX_P, nPending - iChunkStart + 1 )
+      nChunkFailed = 0
+      IF ( .NOT. AllActiveSingleChunk ) THEN
+        Balanced_ChunkGlobal(1:nChunk) = Balanced_PendingGlobalPoints(iChunkStart : iChunkStart + nChunk - 1)
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET UPDATE TO( Balanced_ChunkGlobal(1:nChunk) )
+#elif defined(THORNADO_OACC)
+        !$ACC UPDATE DEVICE( Balanced_ChunkGlobal(1:nChunk) )
+#endif
+      END IF
 
       ! --- Pack chunk 1:nChunk onto device scratch (point scalars + 1D node moments) ---
       nChunkNodes = nChunk * nES
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE TO( ChunkGlobal(1:nChunk) )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
       !$OMP FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
-      !$OMP               Loc_BoundMuon, Loc_dt ) &
+      !$OMP               Loc_BoundMuon, Loc_dt, Loc_IncNNS, Loc_IncNES, Loc_IncPair, &
+      !$OMP               Loc_IncNuPair, Loc_IncBrem, Loc_IncNMS, Loc_IncLFE, Loc_IncLFC, Loc_IncIMD ) &
       !$OMP PRIVATE( iN_X, iN_E, iS, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
-      !$OMP          BoundMuonPt, HasFlux, V_In )
+      !$OMP          BoundMuonPt, HasFlux, V_In ) &
+      !$OMP REDUCTION( +: nChunkFailed )
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE DEVICE( ChunkGlobal(1:nChunk) )
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
-      !$ACC               Loc_BoundMuon, Loc_dt ) &
+      !$ACC               Loc_BoundMuon, Loc_dt, Loc_IncNNS, Loc_IncNES, Loc_IncPair, &
+      !$ACC               Loc_IncNuPair, Loc_IncBrem, Loc_IncNMS, Loc_IncLFE, Loc_IncLFC, Loc_IncIMD ) &
       !$ACC PRIVATE( iN_X, iN_E, iS, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
       !$ACC          BoundMuonPt, HasFlux, V_In ) &
-      !$ACC PRESENT( ChunkGlobal, Opacity_Mask, MatterSource_Mask, D, T, Ye, Ym, E, &
+      !$ACC REDUCTION( +: nChunkFailed ) &
+      !$ACC PRESENT( Balanced_ChunkGlobal, Opacity_Mask, MatterSource_Mask, D, T, Ye, Ym, E, &
       !$ACC          V1, V2, V3, G1, G2, G3, F1, F2, F3, &
-      !$ACC          FailInt, FailReal, FailedFlag )
+      !$ACC          Balanced_FailInt, Balanced_FailReal, Balanced_FailedFlag )
 #endif
       DO iX = 1, nChunk
-        iN_X = ChunkGlobal(iX)
+        iN_X = Balanced_ChunkGlobal(iX)
 
-        Enabled(1) = Loc_IncProc(1) .AND. Opacity_Mask(iOp_NNS,iN_X)
-        Enabled(2) = Loc_IncProc(2) .AND. Opacity_Mask(iOp_NES,iN_X)
-        Enabled(3) = Loc_IncProc(3) .AND. Opacity_Mask(iOp_Pair,iN_X)
-        Enabled(4) = Loc_IncProc(4) .AND. Opacity_Mask(iOp_NuPair,iN_X)
-        Enabled(5) = Loc_IncProc(5) .AND. Opacity_Mask(iOp_Brem,iN_X)
-        Enabled(6) = Loc_IncProc(6) .AND. Opacity_Mask(iOp_NMS,iN_X)
-        Enabled(7) = Loc_IncProc(7) .AND. Opacity_Mask(iOp_LFE,iN_X)
-        Enabled(8) = Loc_IncProc(8) .AND. Opacity_Mask(iOp_LFC,iN_X)
-        Enabled(9) = Loc_IncProc(9) .AND. Opacity_Mask(iOp_IMD,iN_X)
+        Enabled(1) = Loc_IncNNS    .AND. Opacity_Mask(iOp_NNS,iN_X)
+        Enabled(2) = Loc_IncNES    .AND. Opacity_Mask(iOp_NES,iN_X)
+        Enabled(3) = Loc_IncPair   .AND. Opacity_Mask(iOp_Pair,iN_X)
+        Enabled(4) = Loc_IncNuPair .AND. Opacity_Mask(iOp_NuPair,iN_X)
+        Enabled(5) = Loc_IncBrem   .AND. Opacity_Mask(iOp_Brem,iN_X)
+        Enabled(6) = Loc_IncNMS    .AND. Opacity_Mask(iOp_NMS,iN_X)
+        Enabled(7) = Loc_IncLFE    .AND. Opacity_Mask(iOp_LFE,iN_X)
+        Enabled(8) = Loc_IncLFC    .AND. Opacity_Mask(iOp_LFC,iN_X)
+        Enabled(9) = Loc_IncIMD    .AND. Opacity_Mask(iOp_IMD,iN_X)
 
         EmAbECIso(1) = Opacity_Mask(iOp_EmAb_Electron,iN_X)
         EmAbECIso(2) = Opacity_Mask(iOp_EmAb_Muon,iN_X)
@@ -3662,12 +3758,13 @@ CONTAINS
         EmAbECIso(4) = Opacity_Mask(iOp_Iso,iN_X)
 
         IF ( EmAbECIso(2) .AND. Loc_MuonMethod /= 2 ) THEN
-          FailInt(:,iN_X)  = 0
-          FailInt(1,iN_X)  = 1
-          FailInt(2,iN_X)  = iStage_MuonMethod
-          FailInt(3,iN_X)  = iReason_MuonMethod
-          FailReal(:,iN_X) = Zero
-          FailedFlag(iN_X) = 1
+          Balanced_FailInt(:,iN_X)  = 0
+          Balanced_FailInt(1,iN_X)  = 1
+          Balanced_FailInt(2,iN_X)  = iStage_MuonMethod
+          Balanced_FailInt(3,iN_X)  = iReason_MuonMethod
+          Balanced_FailReal(:,iN_X) = Zero
+          Balanced_FailedFlag(iN_X) = 1
+          nChunkFailed              = nChunkFailed + 1
           CALL SetBalancedPointInput &
             ( iX, .FALSE., Zero, Zero, Zero, Zero, Zero, [ Zero, Zero, Zero ], &
               [ .FALSE., .FALSE., .FALSE., .FALSE., .FALSE., .FALSE. ], &
@@ -3723,13 +3820,13 @@ CONTAINS
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( nChunkNodes, nES, Loc_nE_G ) &
       !$ACC PRIVATE( iX, iES, iS, iN_E, iN_X, Roots ) &
-      !$ACC PRESENT( ChunkGlobal, FailedFlag, D, G1, G2, G3, Nnu, F1, F2, F3, W2_S, W3_S )
+      !$ACC PRESENT( Balanced_ChunkGlobal, Balanced_FailedFlag, D, G1, G2, G3, Nnu, F1, F2, F3, W2_S, W3_S )
 #endif
       DO iChunkNode = 1, nChunkNodes
         iX   = ( iChunkNode - 1 ) / nES + 1
         iES  = iChunkNode - ( iX - 1 ) * nES
-        iN_X = ChunkGlobal(iX)
-        IF ( FailedFlag(iN_X) /= 0 ) CYCLE
+        iN_X = Balanced_ChunkGlobal(iX)
+        IF ( Balanced_FailedFlag(iN_X) /= 0 ) CYCLE
         iS       = ( iES - 1 ) / Loc_nE_G + 1
         iN_E     = iES - ( iS - 1 ) * Loc_nE_G
         Roots(1) = SQRT( G1(iN_X) )
@@ -3774,21 +3871,23 @@ CONTAINS
       !$OMP FIRSTPRIVATE( nChunk, Loc_nSpecies, Loc_dt ) &
       !$OMP PRIVATE( iN_X, Roots, Accepted, StatusCode, iRow, &
       !$OMP          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, dMatter, &
-      !$OMP          dLim_Moments, FirstResLoc, FinalResLoc )
+      !$OMP          dLim_Moments, FirstResLoc, FinalResLoc ) &
+      !$OMP REDUCTION( +: nChunkFailed )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( nChunk, Loc_nSpecies, Loc_dt ) &
       !$ACC PRIVATE( iN_X, Roots, Accepted, StatusCode, iRow, &
       !$ACC          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, dMatter, &
       !$ACC          dLim_Moments, FirstResLoc, FinalResLoc ) &
-      !$ACC PRESENT( ChunkGlobal, D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
+      !$ACC REDUCTION( +: nChunkFailed ) &
+      !$ACC PRESENT( Balanced_ChunkGlobal, D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$ACC          IterInner, IterOuter, FinalInner, FinalOuter, &
       !$ACC          FirstResidual, FinalResidual, ClipRate, FlavorCheck, &
-      !$ACC          CollisionFluidIncrement, FailedFlag )
+      !$ACC          CollisionFluidIncrement, Balanced_FailedFlag )
 #endif
       DO iX = 1, nChunk
-        iN_X = ChunkGlobal(iX)
-        IF ( FailedFlag(iN_X) /= 0 ) CYCLE
+        iN_X = Balanced_ChunkGlobal(iX)
+        IF ( Balanced_FailedFlag(iN_X) /= 0 ) CYCLE
 
         CALL GetBalancedPointAcceptedResult &
           ( iX, Loc_nSpecies, Accepted, StatusCode, iRow, &
@@ -3796,7 +3895,8 @@ CONTAINS
             dLim_Moments, FirstResLoc, FinalResLoc )
 
         IF ( StatusCode /= 0 .OR. .NOT. Accepted ) THEN
-          FailedFlag(iN_X) = 2
+          Balanced_FailedFlag(iN_X) = 2
+          nChunkFailed              = nChunkFailed + 1
           CYCLE
         END IF
 
@@ -3849,14 +3949,14 @@ CONTAINS
       !$ACC FIRSTPRIVATE( nChunkNodes, nES, Loc_nE_G ) &
       !$ACC PRIVATE( iX, iES, iS, iN_E, iN_X, Roots, EmAbECIso, &
       !$ACC          Dnu_Out, Inu_Out, dDnu_Eq_Out, dNF_Tot, NF_In, ChiVal ) &
-      !$ACC PRESENT( ChunkGlobal, Opacity_Mask, G1, G2, G3, Dnu, I1, I2, I3, Nnu, F1, F2, F3, &
-      !$ACC          CollisionRadiationIncrement, AcceptedEmAbRate, FailedFlag )
+      !$ACC PRESENT( Balanced_ChunkGlobal, Opacity_Mask, G1, G2, G3, Dnu, I1, I2, I3, Nnu, F1, F2, F3, &
+      !$ACC          CollisionRadiationIncrement, AcceptedEmAbRate, Balanced_FailedFlag )
 #endif
       DO iChunkNode = 1, nChunkNodes
         iX   = ( iChunkNode - 1 ) / nES + 1
         iES  = iChunkNode - ( iX - 1 ) * nES
-        iN_X = ChunkGlobal(iX)
-        IF ( FailedFlag(iN_X) /= 0 ) CYCLE
+        iN_X = Balanced_ChunkGlobal(iX)
+        IF ( Balanced_FailedFlag(iN_X) /= 0 ) CYCLE
         iS           = ( iES - 1 ) / Loc_nE_G + 1
         iN_E         = iES - ( iS - 1 ) * Loc_nE_G
         Roots(1)     = SQRT( G1(iN_X) )
@@ -3879,45 +3979,48 @@ CONTAINS
         F3(iN_E,iS,iN_X)  = Roots(3) * ( NF_In(4) + dNF_Tot(4) )
       END DO
 
-      ! Cold-path failure-diagnostic copy: only populates FailInt/FailReal for
-      ! points flagged FailedFlag(iN_X) == 2 above.
+      ! Cold-path failure-diagnostic copy: only launched when nChunkFailed > 0.
+      nTotalFailed = nTotalFailed + nChunkFailed
+      IF ( nChunkFailed > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP FIRSTPRIVATE( nChunk ) &
-      !$OMP PRIVATE( iN_X, iS, StatusCode, StageCode, ReasonCode, WorkCounts, &
-      !$OMP          RadResNorm, H_Res, H_Scale, ConsTest, &
-      !$OMP          G_Res, G_Scale, SrcTest )
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP FIRSTPRIVATE( nChunk ) &
+        !$OMP PRIVATE( iN_X, iS, StatusCode, StageCode, ReasonCode, WorkCounts, &
+        !$OMP          RadResNorm, H_Res, H_Scale, ConsTest, &
+        !$OMP          G_Res, G_Scale, SrcTest )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC FIRSTPRIVATE( nChunk ) &
-      !$ACC PRIVATE( iN_X, iS, StatusCode, StageCode, ReasonCode, WorkCounts, &
-      !$ACC          RadResNorm, H_Res, H_Scale, ConsTest, &
-      !$ACC          G_Res, G_Scale, SrcTest ) &
-      !$ACC PRESENT( ChunkGlobal, FailInt, FailReal, FailedFlag )
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC FIRSTPRIVATE( nChunk ) &
+        !$ACC PRIVATE( iN_X, iS, StatusCode, StageCode, ReasonCode, WorkCounts, &
+        !$ACC          RadResNorm, H_Res, H_Scale, ConsTest, &
+        !$ACC          G_Res, G_Scale, SrcTest ) &
+        !$ACC PRESENT( Balanced_ChunkGlobal, Balanced_FailInt, Balanced_FailReal, Balanced_FailedFlag )
 #endif
-      DO iX = 1, nChunk
-        iN_X = ChunkGlobal(iX)
-        IF ( FailedFlag(iN_X) /= 2 ) CYCLE
-        CALL GetBalancedPointFailureResult &
-          ( iX, StatusCode, StageCode, ReasonCode, WorkCounts, &
-            RadResNorm, H_Res, H_Scale, ConsTest, &
-            G_Res, G_Scale, SrcTest )
-        FailInt(1,iN_X)                             = StatusCode
-        FailInt(2,iN_X)                             = StageCode
-        FailInt(3,iN_X)                             = ReasonCode
-        FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
-        FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
-        FailInt(11+nWorkCounts:17+nWorkCounts,iN_X) = SrcTest
-        DO iS = 1, 6
-          FailReal(4*(iS-1)+1:4*iS, iN_X) = RadResNorm(:,iS)
+        DO iX = 1, nChunk
+          iN_X = Balanced_ChunkGlobal(iX)
+          IF ( Balanced_FailedFlag(iN_X) /= 2 ) CYCLE
+          CALL GetBalancedPointFailureResult &
+            ( iX, StatusCode, StageCode, ReasonCode, WorkCounts, &
+              RadResNorm, H_Res, H_Scale, ConsTest, &
+              G_Res, G_Scale, SrcTest )
+          Balanced_FailInt(1,iN_X)                             = StatusCode
+          Balanced_FailInt(2,iN_X)                             = StageCode
+          Balanced_FailInt(3,iN_X)                             = ReasonCode
+          Balanced_FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
+          Balanced_FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
+          Balanced_FailInt(11+nWorkCounts:17+nWorkCounts,iN_X) = SrcTest
+          DO iS = 1, 6
+            Balanced_FailReal(4*(iS-1)+1:4*iS, iN_X) = RadResNorm(:,iS)
+          END DO
+          Balanced_FailReal(25:31,iN_X) = H_Res
+          Balanced_FailReal(32:38,iN_X) = H_Scale
+          Balanced_FailReal(39:45,iN_X) = G_Res
+          Balanced_FailReal(46:52,iN_X) = G_Scale
         END DO
-        FailReal(25:31,iN_X) = H_Res
-        FailReal(32:38,iN_X) = H_Scale
-        FailReal(39:45,iN_X) = G_Res
-        FailReal(46:52,iN_X) = G_Scale
-      END DO
+      END IF
     END DO
 #else
+    Balanced_FailedFlag(1:Loc_nX_G) = 0
     ! --- CPU single-parallel-region execution: 1 thread-local point per OpenMP thread ---
     ! Avoids micro-batch barriers, worst-point window stalls, and excess cache footprint
     ! while invoking the exact same staged routines via SolveNeutrinoMatterCoupling_Balanced_Point.
@@ -3962,15 +4065,15 @@ CONTAINS
 
       IF ( .NOT. MatterSource_Mask(iEf,iN_X) ) CYCLE
 
-      Enabled(1) = Loc_IncProc(1) .AND. Opacity_Mask(iOp_NNS,iN_X)
-      Enabled(2) = Loc_IncProc(2) .AND. Opacity_Mask(iOp_NES,iN_X)
-      Enabled(3) = Loc_IncProc(3) .AND. Opacity_Mask(iOp_Pair,iN_X)
-      Enabled(4) = Loc_IncProc(4) .AND. Opacity_Mask(iOp_NuPair,iN_X)
-      Enabled(5) = Loc_IncProc(5) .AND. Opacity_Mask(iOp_Brem,iN_X)
-      Enabled(6) = Loc_IncProc(6) .AND. Opacity_Mask(iOp_NMS,iN_X)
-      Enabled(7) = Loc_IncProc(7) .AND. Opacity_Mask(iOp_LFE,iN_X)
-      Enabled(8) = Loc_IncProc(8) .AND. Opacity_Mask(iOp_LFC,iN_X)
-      Enabled(9) = Loc_IncProc(9) .AND. Opacity_Mask(iOp_IMD,iN_X)
+      Enabled(1) = Loc_IncNNS    .AND. Opacity_Mask(iOp_NNS,iN_X)
+      Enabled(2) = Loc_IncNES    .AND. Opacity_Mask(iOp_NES,iN_X)
+      Enabled(3) = Loc_IncPair   .AND. Opacity_Mask(iOp_Pair,iN_X)
+      Enabled(4) = Loc_IncNuPair .AND. Opacity_Mask(iOp_NuPair,iN_X)
+      Enabled(5) = Loc_IncBrem   .AND. Opacity_Mask(iOp_Brem,iN_X)
+      Enabled(6) = Loc_IncNMS    .AND. Opacity_Mask(iOp_NMS,iN_X)
+      Enabled(7) = Loc_IncLFE    .AND. Opacity_Mask(iOp_LFE,iN_X)
+      Enabled(8) = Loc_IncLFC    .AND. Opacity_Mask(iOp_LFC,iN_X)
+      Enabled(9) = Loc_IncIMD    .AND. Opacity_Mask(iOp_IMD,iN_X)
 
       EmAbECIso(1) = Opacity_Mask(iOp_EmAb_Electron,iN_X)
       EmAbECIso(2) = Opacity_Mask(iOp_EmAb_Muon,iN_X)
@@ -3978,12 +4081,12 @@ CONTAINS
       EmAbECIso(4) = Opacity_Mask(iOp_Iso,iN_X)
 
       IF ( EmAbECIso(2) .AND. Loc_MuonMethod /= 2 ) THEN
-        FailInt(:,iN_X)  = 0
-        FailInt(1,iN_X)  = 1
-        FailInt(2,iN_X)  = iStage_MuonMethod
-        FailInt(3,iN_X)  = iReason_MuonMethod
-        FailReal(:,iN_X) = Zero
-        FailedFlag(iN_X) = 1
+        Balanced_FailInt(:,iN_X)  = 0
+        Balanced_FailInt(1,iN_X)  = 1
+        Balanced_FailInt(2,iN_X)  = iStage_MuonMethod
+        Balanced_FailInt(3,iN_X)  = iReason_MuonMethod
+        Balanced_FailReal(:,iN_X) = Zero
+        Balanced_FailedFlag(iN_X) = 1
         CYCLE
       END IF
 
@@ -4044,20 +4147,20 @@ CONTAINS
           G_Res, G_Scale, SrcTest )
 
       IF ( StatusCode /= 0 .OR. .NOT. Accepted ) THEN
-        FailInt(1,iN_X)                             = StatusCode
-        FailInt(2,iN_X)                             = StageCode
-        FailInt(3,iN_X)                             = ReasonCode
-        FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
-        FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
-        FailInt(11+nWorkCounts:17+nWorkCounts,iN_X) = SrcTest
+        Balanced_FailInt(1,iN_X)                             = StatusCode
+        Balanced_FailInt(2,iN_X)                             = StageCode
+        Balanced_FailInt(3,iN_X)                             = ReasonCode
+        Balanced_FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
+        Balanced_FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
+        Balanced_FailInt(11+nWorkCounts:17+nWorkCounts,iN_X) = SrcTest
         DO iS = 1, 6
-          FailReal(4*(iS-1)+1:4*iS, iN_X) = RadResNorm(:,iS)
+          Balanced_FailReal(4*(iS-1)+1:4*iS, iN_X) = RadResNorm(:,iS)
         END DO
-        FailReal(25:31,iN_X) = H_Res
-        FailReal(32:38,iN_X) = H_Scale
-        FailReal(39:45,iN_X) = G_Res
-        FailReal(46:52,iN_X) = G_Scale
-        FailedFlag(iN_X)     = 2
+        Balanced_FailReal(25:31,iN_X) = H_Res
+        Balanced_FailReal(32:38,iN_X) = H_Scale
+        Balanced_FailReal(39:45,iN_X) = G_Res
+        Balanced_FailReal(46:52,iN_X) = G_Scale
+        Balanced_FailedFlag(iN_X)     = 2
         CYCLE
       END IF
 
@@ -4171,37 +4274,38 @@ CONTAINS
     END DO
 #endif
 
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    IF ( nTotalFailed > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE FROM( FailedFlag )
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE HOST( FailedFlag )
-#endif
-    IF ( ANY( FailedFlag /= 0 ) ) THEN
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM( FailInt, FailReal, Opacity_Mask, MatterSource_Mask, &
+      !$OMP TARGET UPDATE FROM( Balanced_FailedFlag(1:Loc_nX_G), Balanced_FailInt(:,1:Loc_nX_G), &
+      !$OMP                     Balanced_FailReal(:,1:Loc_nX_G), Opacity_Mask, MatterSource_Mask, &
       !$OMP                     D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$OMP                     Dnu, I1, I2, I3, Nnu, F1, F2, F3 )
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE HOST( FailInt, FailReal, Opacity_Mask, MatterSource_Mask, &
+      !$ACC UPDATE HOST( Balanced_FailedFlag(1:Loc_nX_G), Balanced_FailInt(:,1:Loc_nX_G), &
+      !$ACC              Balanced_FailReal(:,1:Loc_nX_G), Opacity_Mask, MatterSource_Mask, &
       !$ACC              D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$ACC              Dnu, I1, I2, I3, Nnu, F1, F2, F3 )
 #endif
+#else
+    IF ( ANY( Balanced_FailedFlag(1:Loc_nX_G) /= 0 ) ) THEN
+#endif
       DO iN_X = 1, Loc_nX_G
-        IF ( FailedFlag(iN_X) == 0 ) CYCLE
+        IF ( Balanced_FailedFlag(iN_X) == 0 ) CYCLE
         FailedPoint      = iN_X
-        FailedStatusCode = FailInt(1,iN_X)
-        FailedStageCode     = FailInt(2,iN_X)
-        FailedReasonCode = FailInt(3,iN_X)
-        FailedWorkCounts = FailInt(4:3+nWorkCounts,iN_X)
-        FailedConsTest   = FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)
-        FailedSrcTest    = FailInt(11+nWorkCounts:17+nWorkCounts,iN_X)
+        FailedStatusCode = Balanced_FailInt(1,iN_X)
+        FailedStageCode     = Balanced_FailInt(2,iN_X)
+        FailedReasonCode = Balanced_FailInt(3,iN_X)
+        FailedWorkCounts = Balanced_FailInt(4:3+nWorkCounts,iN_X)
+        FailedConsTest   = Balanced_FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)
+        FailedSrcTest    = Balanced_FailInt(11+nWorkCounts:17+nWorkCounts,iN_X)
         DO iS = 1, 6
-          FailedRadNorm(:,iS) = FailReal(4*(iS-1)+1:4*iS, iN_X)
+          FailedRadNorm(:,iS) = Balanced_FailReal(4*(iS-1)+1:4*iS, iN_X)
         END DO
-        FailedConsRes   = FailReal(25:31,iN_X)
-        FailedConsScale = FailReal(32:38,iN_X)
-        FailedSrcRes    = FailReal(39:45,iN_X)
-        FailedSrcScale  = FailReal(46:52,iN_X)
+        FailedConsRes   = Balanced_FailReal(25:31,iN_X)
+        FailedConsScale = Balanced_FailReal(32:38,iN_X)
+        FailedSrcRes    = Balanced_FailReal(39:45,iN_X)
+        FailedSrcScale  = Balanced_FailReal(46:52,iN_X)
         FailedRoots     = [ SQRT( G1(iN_X) ), SQRT( G2(iN_X) ), SQRT( G3(iN_X) ) ]
         FailedEnabled   = [ Include_NNS    .AND. Opacity_Mask(iOp_NNS,iN_X),    &
                             Include_NES    .AND. Opacity_Mask(iOp_NES,iN_X),    &
@@ -4220,16 +4324,7 @@ CONTAINS
         EXIT
       END DO
     END IF
-#if defined(THORNADO_OMP_OL)
-    !$OMP END TARGET DATA
-#elif defined(THORNADO_OACC)
-    !$ACC END DATA
-#endif
-#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
-    DEALLOCATE( ActiveGlobalMask, PendingGlobalPoints, ChunkGlobal )
-#endif
 
-    DEALLOCATE( FailedFlag, FailInt, FailReal )
     IF ( FailedPoint > 0 ) CALL AbortStage()
 
     AcceptedCollisionSourcesAvailable = ComputeCollisionChecks
@@ -4800,7 +4895,7 @@ CONTAINS
     REAL(DP), DIMENSION(:), INTENT(in), TARGET, OPTIONAL :: T0, Ye0, Ym0
     LOGICAL, DIMENSION(:,:), INTENT(in), TARGET :: Opacity_Mask_Input
 
-    INTEGER                             :: nX, nX0, iX, iE, iC
+    INTEGER                             :: nX, nX0, iX, iE, iC, nNuPairActive
     REAL(DP), DIMENSION(:)    , POINTER :: D_P, T_P, Ye_P, Ym_P, SqrtGm_P
     REAL(DP), DIMENSION(:)    , POINTER :: T0_P, Ye0_P, Ym0_P
     REAL(DP), DIMENSION(:,:,:), POINTER :: Dnu_0_P
@@ -5112,7 +5207,19 @@ CONTAINS
 
       ! --- NuPair Kernels ---
 
-      IF(ANY( Opacity_Mask_Input(iOp_NuPair,:) ))THEN
+      nNuPairActive = 0
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD REDUCTION(+:nNuPairActive)
+#elif defined( THORNADO_OACC   )
+      !$ACC PARALLEL LOOP GANG VECTOR REDUCTION(+:nNuPairActive)
+#elif defined( THORNADO_OMP    )
+      !$OMP PARALLEL DO REDUCTION(+:nNuPairActive)
+#endif
+      DO iX = 1, SIZE( Opacity_Mask_Input, 2 )
+        IF( Opacity_Mask_Input(iOp_NuPair,iX) ) nNuPairActive = nNuPairActive + 1
+      END DO
+
+      IF( nNuPairActive > 0 )THEN
 
         CALL TimersStart( Timer_Opacity_NuPair )
 
@@ -5871,7 +5978,7 @@ CONTAINS
       LeptonFlavorInputConversionRate
     REAL(DP), DIMENSION(:,:),   INTENT(out)   :: LeptonFlavorLimiterRate
 
-    INTEGER  :: iN_E, iN_X, iS
+    INTEGER  :: iN_E, iN_X, iS, nChunk, nTeams
     REAL(DP) :: Dnu_Input, DeltaDnu
     REAL(DP) :: Inu_u_1_Input, Inu_u_2_Input, Inu_u_3_Input
     REAL(DP) :: DeltaInu_u_1, DeltaInu_u_2, DeltaInu_u_3
@@ -5885,13 +5992,29 @@ CONTAINS
     REAL(DP) :: Gnu_Input_d_1, Gnu_Input_d_2, Gnu_Input_d_3
     REAL(DP) :: Gnu_Limited_d_1, Gnu_Limited_d_2, Gnu_Limited_d_3
 
+    IF( nX_G <= 256 )THEN
+      nChunk = 1
+    ELSE
+      nChunk = 64
+    END IF
+    nTeams = MAX( 1, ( nX_G + nChunk - 1 ) / nChunk )
+
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE FIRSTPRIVATE( DnuMax ) &
-    !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP NUM_TEAMS( nTeams ) DIST_SCHEDULE( STATIC, nChunk ) &
+    !$OMP FIRSTPRIVATE( DnuMax ) &
+    !$OMP PRIVATE( iS, iN_E, V_d_1, V_d_2, V_d_3, &
     !$OMP          DeltaLepton, DeltaLeptonElectron, &
-    !$OMP          DeltaLeptonMuon, DeltaLeptonTau, DeltaEnergy, &
+    !$OMP          DeltaLeptonMuon, DeltaLeptonTau, DeltaNnu, DeltaEnergy, &
     !$OMP          InputLeptonElectron, InputLeptonMuon, InputLeptonTau, &
-    !$OMP          DeltaMomentum1, DeltaMomentum2, DeltaMomentum3 )
+    !$OMP          DeltaMomentum1, DeltaMomentum2, DeltaMomentum3, &
+    !$OMP          Dnu_Input, DeltaDnu, &
+    !$OMP          Inu_u_1_Input, Inu_u_2_Input, Inu_u_3_Input, &
+    !$OMP          DeltaInu_u_1, DeltaInu_u_2, DeltaInu_u_3, &
+    !$OMP          DeltaFnu_d_1, DeltaFnu_d_2, DeltaFnu_d_3, &
+    !$OMP          Nnu_Input, Nnu_Limited, &
+    !$OMP          Gnu_Input_d_1, Gnu_Input_d_2, Gnu_Input_d_3, &
+    !$OMP          Gnu_Limited_d_1, Gnu_Limited_d_2, Gnu_Limited_d_3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG FIRSTPRIVATE( DnuMax ) &
     !$ACC PRIVATE( V_d_1, V_d_2, V_d_3, &
@@ -5933,22 +6056,7 @@ CONTAINS
         V_d_2 = Gm_dd_22(iN_X) * V_u_2(iN_X)
         V_d_3 = Gm_dd_33(iN_X) * V_u_3(iN_X)
 
-#if   defined(THORNADO_OMP_OL)
-    !$OMP PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( Dnu_Input, DeltaDnu, DeltaNnu, &
-    !$OMP          Inu_u_1_Input, Inu_u_2_Input, Inu_u_3_Input, &
-    !$OMP          DeltaInu_u_1, DeltaInu_u_2, DeltaInu_u_3, &
-    !$OMP          DeltaFnu_d_1, DeltaFnu_d_2, DeltaFnu_d_3, &
-    !$OMP          Nnu_Input, Nnu_Limited, &
-    !$OMP          Gnu_Input_d_1, Gnu_Input_d_2, Gnu_Input_d_3, &
-    !$OMP          Gnu_Limited_d_1, Gnu_Limited_d_2, &
-    !$OMP          Gnu_Limited_d_3 ) &
-    !$OMP REDUCTION( + : DeltaLeptonElectron, &
-    !$OMP                 DeltaLeptonMuon, DeltaLeptonTau, DeltaEnergy, &
-    !$OMP                 InputLeptonElectron, InputLeptonMuon, &
-    !$OMP                 InputLeptonTau, &
-    !$OMP                 DeltaMomentum1, DeltaMomentum2, DeltaMomentum3 )
-#elif defined(THORNADO_OACC)
+#if defined(THORNADO_OACC)
     !$ACC LOOP VECTOR COLLAPSE(2) &
     !$ACC PRIVATE( Dnu_Input, DeltaDnu, DeltaNnu, &
     !$ACC          Inu_u_1_Input, Inu_u_2_Input, Inu_u_3_Input, &
@@ -6107,14 +6215,14 @@ CONTAINS
     REAL(DP) :: wYe, wYm, wEf
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP PRIVATE( SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iS, iN_E, SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG &
     !$ACC PRIVATE( SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
+    !$OMP PRIVATE( iS, iN_E, SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
 #endif
     DO iN_X = 1, nX_G
 
@@ -6148,10 +6256,7 @@ CONTAINS
       SUM_Ym = Zero
       SUM_Ef = Zero
 
-#if   defined( THORNADO_OMP_OL )
-    !$OMP PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP REDUCTION( + : SUM_Ye, SUM_Ym, SUM_Ef )
-#elif defined( THORNADO_OACC   )
+#if defined( THORNADO_OACC )
     !$ACC LOOP VECTOR COLLAPSE(2) &
     !$ACC REDUCTION( + : SUM_Ye, SUM_Ym, SUM_Ef )
 #endif
@@ -6202,7 +6307,7 @@ CONTAINS
       Nnu_Clipped, Gnu_d_1_Clipped, Gnu_d_2_Clipped, Gnu_d_3_Clipped
     REAL(DP), DIMENSION(:,:)  , INTENT(in)  :: RadiationLimiterCorrection
 
-    INTEGER  :: iN_E, iN_X, iS
+    INTEGER  :: iN_E, iN_X, iS, nChunk, nTeams
     REAL(DP) :: vDotV, vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3
     REAL(DP) :: V_d_1, V_d_2, V_d_3, Ef
     REAL(DP) :: k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
@@ -6210,11 +6315,22 @@ CONTAINS
     REAL(DP) :: SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3
     REAL(DP) :: wYe, wYm, wEf, wV1, wV2, wV3
 
+    IF( nX_G <= 256 )THEN
+      nChunk = 1
+    ELSE
+      nChunk = 64
+    END IF
+    nTeams = MAX( 1, ( nX_G + nChunk - 1 ) / nChunk )
+
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP PRIVATE( vDotV, SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3, &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP NUM_TEAMS( nTeams ) DIST_SCHEDULE( STATIC, nChunk ) &
+    !$OMP PRIVATE( iS, iN_E, vDotV, SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3, &
     !$OMP          V_d_1, V_d_2, V_d_3, Ef, &
-    !$OMP          wYe, wYm, wEf, wV1, wV2, wV3 )
+    !$OMP          wYe, wYm, wEf, wV1, wV2, wV3, &
+    !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
+    !$OMP          Nnu, Enu, Fnu_d_1, Fnu_d_2, Fnu_d_3, &
+    !$OMP          vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG &
     !$ACC PRIVATE( vDotV, SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3, &
@@ -6297,13 +6413,7 @@ CONTAINS
       SUM_V2 = Zero
       SUM_V3 = Zero
 
-#if   defined( THORNADO_OMP_OL )
-    !$OMP PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3, &
-    !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
-    !$OMP          Nnu, Enu, Fnu_d_1, Fnu_d_2, Fnu_d_3 ) &
-    !$OMP REDUCTION( + : SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3 )
-#elif defined( THORNADO_OACC   )
+#if defined( THORNADO_OACC )
     !$ACC LOOP VECTOR COLLAPSE(2) &
     !$ACC PRIVATE( vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3, &
     !$ACC          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
@@ -7742,22 +7852,29 @@ CONTAINS
     LOGICAL,  DIMENSION(:)    , INTENT(in)    :: MASK
     REAL(DP), DIMENSION(:,:,:), INTENT(in)    :: Dnu
 
-    INTEGER :: iN_X, iS
+    INTEGER  :: iN_X, iS, iN_E
+    REAL(DP) :: SumVal
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( iN_X, iS )
+    !$OMP PRIVATE( iN_X, iS, iN_E, SumVal )
 #elif defined(THORNADO_OACC  )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2)
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
+    !$ACC PRIVATE( iN_E, SumVal )
 #elif defined(THORNADO_OMP   )
-    !$OMP PARALLEL DO COLLAPSE(2)
+    !$OMP PARALLEL DO COLLAPSE(2) &
+    !$OMP PRIVATE( iN_E, SumVal )
 #endif
     DO iN_X = 1, nX_G
     DO iS   = 1, nSpecies
 
       IF(MASK(iN_X))THEN
 
-        DnuNorm(iS,iN_X) = WNORM( Dnu(:,iS,iN_X), W2_S )
+        SumVal = Zero
+        DO iN_E = 1, nE_G
+          SumVal = SumVal + W2_S(iN_E) * Dnu(iN_E,iS,iN_X) * Dnu(iN_E,iS,iN_X)
+        END DO
+        DnuNorm(iS,iN_X) = SQRT( SumVal )
 
       END IF
 
@@ -7783,14 +7900,14 @@ CONTAINS
     REAL(DP) :: wYe, wYm, wEf
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP PRIVATE( SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iS, iN_E, SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG &
     !$ACC PRIVATE( SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
+    !$OMP PRIVATE( iS, iN_E, SUM_Ye, SUM_Ym, SUM_Ef, wYe, wYm, wEf )
 #endif
     DO iN_X = 1, nX_G
       IF(MASK(iN_X))THEN
@@ -7803,10 +7920,7 @@ CONTAINS
         SUM_Ym = Zero
         SUM_Ef = Zero
 
-#if   defined( THORNADO_OMP_OL )
-    !$OMP PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP REDUCTION( + : SUM_Ye, SUM_Ym, SUM_Ef )
-#elif defined( THORNADO_OACC   )
+#if defined( THORNADO_OACC )
     !$ACC LOOP VECTOR COLLAPSE(2) &
     !$ACC REDUCTION( + : SUM_Ye, SUM_Ym, SUM_Ef )
 #endif
@@ -7957,7 +8071,7 @@ CONTAINS
     REAL(DP),                   INTENT(in), OPTIONAL :: dt_Option
     REAL(DP), DIMENSION(:),      INTENT(in), OPTIONAL :: MuonLimiterCorrection_Option
 
-    INTEGER  :: iN_E, iN_X, iS
+    INTEGER  :: iN_E, iN_X, iS, nChunk, nTeams
     REAL(DP) :: vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3
     REAL(DP) :: V_d_1, V_d_2, V_d_3
     REAL(DP) :: k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
@@ -7979,24 +8093,31 @@ CONTAINS
       SourceDt = dt_Option
     END IF
 
+    IF( nX_G <= 256 )THEN
+      nChunk = 1
+    ELSE
+      nChunk = 64
+    END IF
+    nTeams = MAX( 1, ( nX_G + nChunk - 1 ) / nChunk )
+
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP FIRSTPRIVATE( UseMuonLeptonSource, SourceDt, TransferRequested ) &
-    !$OMP PRIVATE( MuonSource, MuonAbsoluteSource, MuonIncrement, &
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP NUM_TEAMS( nTeams ) DIST_SCHEDULE( STATIC, nChunk ) &
+    !$OMP PRIVATE( iS, iN_E, &
     !$OMP          SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3, &
     !$OMP          V_d_1, V_d_2, V_d_3, &
-    !$OMP          wYe, wYm, wEf, wV1, wV2, wV3 )
+    !$OMP          wYe, wYm, wEf, wV1, wV2, wV3, &
+    !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
+    !$OMP          Nnu, Enu, Fnu_d_1, Fnu_d_2, Fnu_d_3, &
+    !$OMP          vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG &
-    !$ACC FIRSTPRIVATE( UseMuonLeptonSource, SourceDt, TransferRequested ) &
-    !$ACC PRIVATE( MuonSource, MuonAbsoluteSource, MuonIncrement, &
-    !$ACC          SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3, &
+    !$ACC PRIVATE( SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3, &
     !$ACC          V_d_1, V_d_2, V_d_3, &
     !$ACC          wYe, wYm, wEf, wV1, wV2, wV3 )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( MuonSource, MuonAbsoluteSource, MuonIncrement, &
-    !$OMP          SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3, &
+    !$OMP PRIVATE( SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3, &
     !$OMP          V_d_1, V_d_2, V_d_3, &
     !$OMP          wYe, wYm, wEf, wV1, wV2, wV3, &
     !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
@@ -8024,13 +8145,7 @@ CONTAINS
         SUM_V2 = Zero
         SUM_V3 = Zero
 
-#if   defined( THORNADO_OMP_OL )
-    !$OMP PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3, &
-    !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
-    !$OMP          Nnu, Enu, Fnu_d_1, Fnu_d_2, Fnu_d_3 ) &
-    !$OMP REDUCTION( + : SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3 )
-#elif defined( THORNADO_OACC   )
+#if defined( THORNADO_OACC )
     !$ACC LOOP VECTOR COLLAPSE(2) &
     !$ACC PRIVATE( vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3, &
     !$ACC          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
@@ -8116,17 +8231,6 @@ CONTAINS
           - wYm * SUM_Ym * S_Ym(iN_X) &
           - ( U_Ym(iN_X) - Ym_old(iN_X) )
 
-        IF(UseMuonLeptonSource)THEN
-          MuonIncrement = Zero
-          IF(wYm /= Zero)THEN
-            CALL ComputeMuonLeptonSource_OrderV_Point &
-                   ( iN_X, Dnu, TransferRequested, MuonSource, MuonAbsoluteSource )
-            MuonIncrement = wYm * S_Ym(iN_X) &
-              * ( SourceDt * MuonSource + MuonLimiterCorrection_Option(iN_X) )
-          END IF
-          Fm(iYm,iN_X) = MuonIncrement - ( U_Ym(iN_X) - Ym_old(iN_X) )
-        END IF
-
         Fm(iEf,iN_X) = C_Ef(iN_X) &
           - wEf * SUM_Ef * S_Ef(iN_X) &
           - ( U_Ef(iN_X) - One )
@@ -8162,6 +8266,37 @@ CONTAINS
 
       END IF
     END DO
+
+    IF( UseMuonLeptonSource )THEN
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP NUM_TEAMS( nTeams ) DIST_SCHEDULE( STATIC, nChunk ) &
+      !$OMP FIRSTPRIVATE( SourceDt, TransferRequested ) &
+      !$OMP PRIVATE( wYm, MuonSource, MuonAbsoluteSource, MuonIncrement )
+#elif defined( THORNADO_OACC   )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC FIRSTPRIVATE( SourceDt, TransferRequested ) &
+      !$ACC PRIVATE( wYm, MuonSource, MuonAbsoluteSource, MuonIncrement )
+#elif defined( THORNADO_OMP    )
+      !$OMP PARALLEL DO &
+      !$OMP PRIVATE( wYm, MuonSource, MuonAbsoluteSource, MuonIncrement )
+#endif
+      DO iN_X = 1, nX_G
+        IF( MASK(iN_X) )THEN
+          wYm = MatterSourceWeight( iYm, iN_X )
+          MuonIncrement = Zero
+          IF( wYm /= Zero )THEN
+            CALL ComputeMuonLeptonSource_OrderV_Point &
+                   ( iN_X, Dnu, TransferRequested, MuonSource, MuonAbsoluteSource )
+            MuonIncrement = wYm * S_Ym(iN_X) &
+              * ( SourceDt * MuonSource + MuonLimiterCorrection_Option(iN_X) )
+          END IF
+          Fm(iYm,iN_X) = MuonIncrement - ( U_Ym(iN_X) - Ym_old(iN_X) )
+          G_Ym(iN_X)   = U_Ym(iN_X) + Fm(iYm,iN_X)
+          Gm(iYm,iN_X) = G_Ym(iN_X)
+        END IF
+      END DO
+    END IF
 
   END SUBROUTINE ComputeMatterRHS_OrderV
 #endif
@@ -9500,50 +9635,27 @@ CONTAINS
 
     INTEGER  :: iN_X, iFP, iM
 
-    REAL(DP), DIMENSION(:,:,:), ALLOCATABLE :: FTMP, GTMP
-
     IF(Mk == M)THEN
- 
-      ALLOCATE( FTMP(1:n_FP,1:M,1:nX_G))
-      ALLOCATE( GTMP(1:n_FP,1:M,1:nX_G))
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE &
-    !$OMP MAP( alloc: FTMP, GTMP )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP PRIVATE( iM )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG &
-    !$ACC CREATE( FTMP, GTMP )
+    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
+    !$ACC PRIVATE( iM )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO
+    !$OMP PARALLEL DO COLLAPSE(2) &
+    !$OMP PRIVATE( iM )
 #endif
       DO iN_X = 1, nX_G
+      DO iFP = 1, n_FP
         IF(MASK(iN_X))THEN
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP PARALLEL DO SIMD COLLAPSE(2)
-#elif defined( THORNADO_OACC   )
-    !$ACC LOOP VECTOR COLLAPSE(2)
-#endif
-          DO iM  = 1, Mk-1
-          DO iFP = 1, n_FP
-            FTMP(iFP,iM,iN_X) = F(iFP,iM+1,iN_X)
-            GTMP(iFP,iM,iN_X) = G(iFP,iM+1,iN_X)
+          DO iM = 1, Mk-1
+            F(iFP,iM,iN_X) = F(iFP,iM+1,iN_X)
+            G(iFP,iM,iN_X) = G(iFP,iM+1,iN_X)
           END DO
-          END DO
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP PARALLEL DO SIMD COLLAPSE(2)
-#elif defined( THORNADO_OACC   )
-    !$ACC LOOP VECTOR COLLAPSE(2)
-#endif
-          DO iM  = 1, Mk-1
-          DO iFP = 1, n_FP
-            F(iFP,iM,iN_X) = FTMP(iFP,iM,iN_X)
-            G(iFP,iM,iN_X) = GTMP(iFP,iM,iN_X)
-          END DO
-          END DO
-
         END IF
+      END DO
       END DO
 
     END IF

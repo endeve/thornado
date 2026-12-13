@@ -1012,10 +1012,24 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: GE, GX, U_F, U_R, dZ1, dZ2, dZ3, dZ4 )
+    !$OMP MAP( to: GE, GX, U_F, U_R )
+#if !defined(THORNADO_FLASH_INTERFACE)
+    !$OMP TARGET ENTER DATA MAP( to: dZ1, dZ2, dZ3, dZ4 )
+#else
+    IF( UseEnergyLimiter )THEN
+      !$OMP TARGET ENTER DATA MAP( to: dZ1, dZ2, dZ3, dZ4 )
+    END IF
+#endif
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA ASYNC &
-    !$ACC COPYIN( GE, GX, U_F, U_R, dZ1, dZ2, dZ3, dZ4 )
+    !$ACC COPYIN( GE, GX, U_F, U_R )
+#if !defined(THORNADO_FLASH_INTERFACE)
+    !$ACC ENTER DATA ASYNC COPYIN( dZ1, dZ2, dZ3, dZ4 )
+#else
+    IF( UseEnergyLimiter )THEN
+      !$ACC ENTER DATA ASYNC COPYIN( dZ1, dZ2, dZ3, dZ4 )
+    END IF
+#endif
 #endif
 
 #if   defined( THORNADO_OMP_OL )
@@ -1534,12 +1548,26 @@ CONTAINS
     END IF
 
 #if defined(THORNADO_OMP_OL)
+#if !defined(THORNADO_FLASH_INTERFACE)
+    !$OMP TARGET EXIT DATA MAP( release: dZ1, dZ2, dZ3, dZ4 )
+#else
+    IF( UseEnergyLimiter )THEN
+      !$OMP TARGET EXIT DATA MAP( release: dZ1, dZ2, dZ3, dZ4 )
+    END IF
+#endif
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: GE, GX, U_F, dZ1, dZ2, dZ3, dZ4 ) &
+    !$OMP MAP( release: GE, GX, U_F ) &
     !$OMP MAP( from: U_R )
 #elif defined(THORNADO_OACC)
+#if !defined(THORNADO_FLASH_INTERFACE)
+    !$ACC EXIT DATA ASYNC DELETE( dZ1, dZ2, dZ3, dZ4 )
+#else
+    IF( UseEnergyLimiter )THEN
+      !$ACC EXIT DATA ASYNC DELETE( dZ1, dZ2, dZ3, dZ4 )
+    END IF
+#endif
     !$ACC EXIT DATA ASYNC &
-    !$ACC DELETE( GE, GX, U_F, dZ1, dZ2, dZ3, dZ4 ) &
+    !$ACC DELETE( GE, GX, U_F ) &
     !$ACC COPYOUT( U_R )
 
     !$ACC WAIT
@@ -1640,19 +1668,17 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP MAP(    to: dZ1, dZ2, dZ3, dZ4 ) &
     !$OMP PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
     !$OMP          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
     !$OMP          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2 ) &
     !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR ASYNC &
-    !$ACC COPYIN( dZ1, dZ2, dZ3, dZ4 ) &
     !$ACC PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
     !$ACC          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
     !$ACC          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2 ) &
     !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS ) &
-    !$ACC PRESENT( GE, GX, U_F, U_R, DeltaE, &
+    !$ACC PRESENT( GE, GX, U_F, U_R, DeltaE, dZ1, dZ2, dZ3, dZ4, &
     !$ACC          Weights_Q, ApplyEnergyLimiter, V_u_1, V_u_2, V_u_3, W2_K, W3_K )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &

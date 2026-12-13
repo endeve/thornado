@@ -220,14 +220,17 @@ CONTAINS
     REAL(DP) :: LimExch1, LimExch2, LimExch3, LimExch4
     REAL(DP) :: dLim1, dLim2, dLim3, dLim4
     INTEGER  :: nRangePoints, nPointNodes, iPointNode, nActiveInit, NodeErrLoc, NodeIterLoc
+    INTEGER  :: nChunkMuonEmAb, nChunkFlavor
     LOGICAL  :: HasInvalidNode
 #if defined(THORNADO_OMP_OL)
     INTEGER  :: nChunkPt, nTeamsPt
 #endif
 
-    nES          = nE_G * nSpecies
-    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
-    nActiveInit  = 0
+    nES            = nE_G * nSpecies
+    nRangePoints   = MAX( 0, iX_End - iX_Start + 1 )
+    nActiveInit    = 0
+    nChunkMuonEmAb = 0
+    nChunkFlavor   = 0
 
     ! --- Kernel 0A: Per-point metadata, reaction-group topology, and bypass check ---
 #if defined(THORNADO_OMP_OL)
@@ -239,14 +242,14 @@ CONTAINS
     !$OMP          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$OMP               CollectProcessSources, MaxUpdates ) &
-    !$OMP REDUCTION( +: nActiveInit )
+    !$OMP REDUCTION( +: nActiveInit, nChunkMuonEmAb, nChunkFlavor )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, iPass, &
     !$ACC          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$ACC               CollectProcessSources, MaxUpdates ) &
-    !$ACC REDUCTION( +: nActiveInit )
+    !$ACC REDUCTION( +: nActiveInit, nChunkMuonEmAb, nChunkFlavor )
 #endif
     DO iX = iX_Start, iX_End
       IF ( PointStatus(iX) /= 1 ) CYCLE
@@ -457,7 +460,14 @@ CONTAINS
         CYCLE
       END IF
       nActiveInit = nActiveInit + 1
+      IF ( EmAbECIso(2,iX) ) nChunkMuonEmAb = nChunkMuonEmAb + 1
+      IF ( HasFlavor )       nChunkFlavor   = nChunkFlavor   + 1
     END DO
+
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    ChunkHasMuonEmAb = ( nChunkMuonEmAb > 0 )
+    ChunkHasFlavor   = ( nChunkFlavor   > 0 )
+#endif
 
     IF ( nActiveInit == 0 ) RETURN
 
@@ -715,11 +725,12 @@ CONTAINS
     INTEGER  :: iComponent, iField, iRow, nES, nFamilies, iMuonPoint, iFirst, iLast
     INTEGER  :: Error, ErrReduce, nAcceptBad
     INTEGER  :: nRangePoints, nPointNodes, iPointNode, nPointComps, iPointComp
+    INTEGER  :: nPointFlavNodes, iPointFlavNode
     INTEGER  :: nPointSpecies, iPointSpecies, nNeedC2P, nFatalNode, nBadNorm
     LOGICAL  :: ResidualAccepted, C2PPass, AnyEnabled, BadNode
     LOGICAL  :: GroupFamilyValues, InSterbenz_My, UseSterbenz, FactorProd
     REAL(DP) :: ChargeSign, ChSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My
-    REAL(DP) :: Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My, Chi_My, Sigma_My
+    REAL(DP) :: Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My, Chi_My
     REAL(DP) :: SrcNum_Loc, Prod_Loc, Relax_Loc, AngDamp_Loc, AccSrc, AccDamp, AccProd
     REAL(DP) :: FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3
     REAL(DP) :: FamInv1, FamInv2, FamInv3, Dnu0C1, Dnu0C2, Dnu0C3, CoeffC1, CoeffC2, CoeffC3
@@ -744,9 +755,10 @@ CONTAINS
     nStillActive  = 0
     nNeedC2P      = 0
     nES           = nE_G * nSpecies
-    nRangePoints  = MAX( 0, iX_End - iX_Start + 1 )
-    nPointNodes   = nRangePoints * nES
-    nPointComps   = nRangePoints * nPartialComponents
+    nRangePoints    = MAX( 0, iX_End - iX_Start + 1 )
+    nPointNodes     = nRangePoints * nES
+    nPointFlavNodes = nRangePoints * MIN( 4, nSpecies ) * nE_G
+    nPointComps     = nRangePoints * nPartialComponents
     nPointSpecies = nRangePoints * nSpecies
 #if defined(THORNADO_OMP_OL)
     nChunkPt = ComputeDistChunkSize( nRangePoints )
@@ -807,45 +819,35 @@ CONTAINS
       END IF
     END DO
 
-    ! --- Kernel 2B: Inlined race-free per-(iX,iES) collision sources & exchange/frame terms ---
-    ! Directly reads BalancedWorkspace arrays using scalar registers (zero local
-    ! stack arrays passed across DECLARE TARGET, zero dynamic small-array indexing).
+    ! --- Kernel 2B-1: Per-(iX,iES) EmAb, scattering, and pair collision sources ---
+    ! Isolated from cross-family muon flavor processes (Kernel 2B-2) and residual/
+    ! frame assembly (Kernel 2B-3) to keep VGPR pressure low and zero spilling.
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( iX, iES, iS, iE, iFamily, iChiral, iS1, iS2, iOff, iOffOther, &
     !$OMP          iE1, iE2, iES_1, iES_2, iMuonPoint, Error, &
-    !$OMP          GroupFamilyValues, InSterbenz_My, UseSterbenz, FactorProd, &
-    !$OMP          ChargeSign, ChSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My, &
-    !$OMP          Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My, Chi_My, Sigma_My, &
-    !$OMP          SrcNum_Loc, Prod_Loc, Relax_Loc, AngDamp_Loc, AccSrc, AccDamp, AccProd, &
+    !$OMP          GroupFamilyValues, InSterbenz_My, UseSterbenz, &
+    !$OMP          ChargeSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My, &
+    !$OMP          Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My, Chi_My, &
+    !$OMP          SrcNum_Loc, Prod_Loc, Relax_Loc, AccSrc, AccDamp, AccProd, &
     !$OMP          FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3, &
     !$OMP          FamInv1, FamInv2, FamInv3, Dnu0C1, Dnu0C2, Dnu0C3, CoeffC1, CoeffC2, CoeffC3, &
     !$OMP          NatE_Loc, InvE_Loc, MuonDest1_Loc, MuonDest2_Loc, &
-    !$OMP          Gain, Loss, CurrentValue, IntegratedValue, Prod_1, Prod_2, Damp_1, Damp_2, &
-    !$OMP          AccLFE, AccLFC, dS_e, ProdCoeff, AbsCurr, &
-    !$OMP          B1, B2, B3, dB1, dB2, dB3, BetaDotdI, dN_Loc, &
-    !$OMP          dExch1, dExch2, dExch3, dExch4, dFrame1, dFrame2, dFrame3, dFrame4, &
-    !$OMP          NumFrameInv, EnergyInv, MomInv1, MomInv2, MomInv3, &
-    !$OMP          FrameInv1, FrameInv2, FrameInv3, FrameInv4 ) &
-    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nSpecies, nES, dt, DnuMax )
+    !$OMP          Gain, Loss, CurrentValue, IntegratedValue, Prod_1, Prod_2, Damp_1, Damp_2 ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nSpecies, nES )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iX, iES, iS, iE, iFamily, iChiral, iS1, iS2, iOff, iOffOther, &
     !$ACC          iE1, iE2, iES_1, iES_2, iMuonPoint, Error, &
-    !$ACC          GroupFamilyValues, InSterbenz_My, UseSterbenz, FactorProd, &
-    !$ACC          ChargeSign, ChSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My, &
-    !$ACC          Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My, Chi_My, Sigma_My, &
-    !$ACC          SrcNum_Loc, Prod_Loc, Relax_Loc, AngDamp_Loc, AccSrc, AccDamp, AccProd, &
+    !$ACC          GroupFamilyValues, InSterbenz_My, UseSterbenz, &
+    !$ACC          ChargeSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My, &
+    !$ACC          Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My, Chi_My, &
+    !$ACC          SrcNum_Loc, Prod_Loc, Relax_Loc, AccSrc, AccDamp, AccProd, &
     !$ACC          FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3, &
     !$ACC          FamInv1, FamInv2, FamInv3, Dnu0C1, Dnu0C2, Dnu0C3, CoeffC1, CoeffC2, CoeffC3, &
     !$ACC          NatE_Loc, InvE_Loc, MuonDest1_Loc, MuonDest2_Loc, &
-    !$ACC          Gain, Loss, CurrentValue, IntegratedValue, Prod_1, Prod_2, Damp_1, Damp_2, &
-    !$ACC          AccLFE, AccLFC, dS_e, ProdCoeff, AbsCurr, &
-    !$ACC          B1, B2, B3, dB1, dB2, dB3, BetaDotdI, dN_Loc, &
-    !$ACC          dExch1, dExch2, dExch3, dExch4, dFrame1, dFrame2, dFrame3, dFrame4, &
-    !$ACC          NumFrameInv, EnergyInv, MomInv1, MomInv2, MomInv3, &
-    !$ACC          FrameInv1, FrameInv2, FrameInv3, FrameInv4 ) &
-    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nSpecies, nES, dt, DnuMax )
+    !$ACC          Gain, Loss, CurrentValue, IntegratedValue, Prod_1, Prod_2, Damp_1, Damp_2 ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nSpecies, nES )
 #endif
     DO iPointNode = 1, nPointNodes
       iX  = iX_Start + ( iPointNode - 1 ) / nES
@@ -877,7 +879,6 @@ CONTAINS
       dDnu_Eq_My        = dDnu_Eq(iES,iX)
       InSterbenz_My     = InSterbenz(iES,iX)
       Chi_My            = Chi(iES,iX)
-      Sigma_My          = Sigma(iES,iX)
       GroupFamilyValues = Enabled(iProc_IMD,iX)
 
       ! 1. EmAb / EC
@@ -1044,8 +1045,109 @@ CONTAINS
         END IF
       END IF
 
-      ! 4. Cross-family electron-muon flavor processes: LFE, LFC, IMD (species 1..4)
-      IF ( Error == 0 .AND. iS <= 4 .AND. nSpecies >= 4 ) THEN
+      IF ( Error /= 0 ) THEN
+        NodeError(iES,iX) = Error
+        CYCLE
+      END IF
+
+      Source(1,iES,iX) = SrcNum_Loc
+      Prod(iES,iX)     = Prod_Loc
+      Relax(iES,iX)    = Relax_Loc
+      IF ( GroupFamilyValues ) THEN
+        Dnu_0_Coeff(1,iES,iMuonPoint) = Dnu0C1
+        Dnu_0_Coeff(2,iES,iMuonPoint) = Dnu0C2
+        Dnu_0_Coeff(3,iES,iMuonPoint) = Dnu0C3
+        CoeffCorr(1,iES,iMuonPoint)   = CoeffC1
+        CoeffCorr(2,iES,iMuonPoint)   = CoeffC2
+        CoeffCorr(3,iES,iMuonPoint)   = CoeffC3
+      END IF
+      NodePartial(iES,1,iX)  = FamSrc1
+      NodePartial(iES,2,iX)  = FamSrc2
+      NodePartial(iES,3,iX)  = FamSrc3
+      NodePartial(iES,4,iX)  = FamInv1
+      NodePartial(iES,5,iX)  = FamInv2
+      NodePartial(iES,6,iX)  = FamInv3
+      NodePartial(iES,7,iX)  = NatE_Loc
+      NodePartial(iES,8,iX)  = InvE_Loc
+      NodePartial(iES,9,iX)  = MuonDest1_Loc
+      NodePartial(iES,10,iX) = MuonDest2_Loc
+      NodePartial(iES,11,iX) = FamCorr1
+      NodePartial(iES,12,iX) = FamCorr2
+      NodePartial(iES,13,iX) = FamCorr3
+    END DO
+
+    ! --- Kernel 2B-2 (optional): Cross-family electron-muon flavor processes (LFE, LFC, IMD) ---
+    IF ( nSpecies >= 4 .AND. ChunkHasFlavor ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iX, iES, iS, iE, iChiral, iS1, iS2, iOffOther, &
+      !$OMP          iE1, iE2, iES_1, iES_2, iMuonPoint, Error, &
+      !$OMP          GroupFamilyValues, InSterbenz_My, UseSterbenz, FactorProd, &
+      !$OMP          ChSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My, &
+      !$OMP          Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My, &
+      !$OMP          SrcNum_Loc, Prod_Loc, Relax_Loc, AccSrc, AccDamp, AccProd, &
+      !$OMP          FamSrc1, FamSrc2, FamCorr1, FamCorr2, FamInv1, FamInv2, &
+      !$OMP          Dnu0C1, Dnu0C2, CoeffC1, CoeffC2, NatE_Loc, InvE_Loc, MuonDest2_Loc, &
+      !$OMP          Gain, Loss, CurrentValue, Prod_1, Prod_2, Damp_1, Damp_2, &
+      !$OMP          AccLFE, AccLFC, dS_e, ProdCoeff, AbsCurr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nPointFlavNodes, nE_G )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, iES, iS, iE, iChiral, iS1, iS2, iOffOther, &
+      !$ACC          iE1, iE2, iES_1, iES_2, iMuonPoint, Error, &
+      !$ACC          GroupFamilyValues, InSterbenz_My, UseSterbenz, FactorProd, &
+      !$ACC          ChSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My, &
+      !$ACC          Dnu_0_My, OneMinusDnu_0_My, dDnu_Eq_My, &
+      !$ACC          SrcNum_Loc, Prod_Loc, Relax_Loc, AccSrc, AccDamp, AccProd, &
+      !$ACC          FamSrc1, FamSrc2, FamCorr1, FamCorr2, FamInv1, FamInv2, &
+      !$ACC          Dnu0C1, Dnu0C2, CoeffC1, CoeffC2, NatE_Loc, InvE_Loc, MuonDest2_Loc, &
+      !$ACC          Gain, Loss, CurrentValue, Prod_1, Prod_2, Damp_1, Damp_2, &
+      !$ACC          AccLFE, AccLFC, dS_e, ProdCoeff, AbsCurr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nPointFlavNodes, nE_G )
+#endif
+      DO iPointFlavNode = 1, nPointFlavNodes
+        iX  = iX_Start + ( iPointFlavNode - 1 ) / ( 4 * nE_G )
+        iES = iPointFlavNode - ( iX - iX_Start ) * ( 4 * nE_G )
+        IF ( PointStatus(iX) /= 1 .OR. NodeError(iES,iX) /= 0 ) CYCLE
+        IF ( .NOT. ( HasAnyFlavScat(iX) .OR. Enabled(iProc_IMD,iX) &
+                     .OR. Enabled(iProc_LFE,iX) .OR. Enabled(iProc_LFC,iX) ) ) CYCLE
+
+        iMuonPoint        = MERGE( iX, 1, nMuonPts > 1 )
+        iS                = ( iES - 1 ) / nE_G + 1
+        iE                = iES - ( iS - 1 ) * nE_G
+        InvW_My           = NodeWeight(iES,iX)
+        E_My              = NodeDir(iES,iX)
+        Dnu_My            = Dnu(iES,iX)
+        OneMinusDnu_My    = OneMinusDnu(iES,iX)
+        Dnu_0_My          = Dnu_0_Node(iES,iX)
+        OneMinusDnu_0_My  = OneMinusDnu_0(iES,iX)
+        dDnu_Eq_My        = dDnu_Eq(iES,iX)
+        InSterbenz_My     = InSterbenz(iES,iX)
+        GroupFamilyValues = Enabled(iProc_IMD,iX)
+        Error             = 0
+
+        SrcNum_Loc    = Source(1,iES,iX)
+        Prod_Loc      = Prod(iES,iX)
+        Relax_Loc     = Relax(iES,iX)
+        FamSrc1       = NodePartial(iES,1,iX)
+        FamSrc2       = NodePartial(iES,2,iX)
+        FamInv1       = NodePartial(iES,4,iX)
+        FamInv2       = NodePartial(iES,5,iX)
+        NatE_Loc      = NodePartial(iES,7,iX)
+        InvE_Loc      = NodePartial(iES,8,iX)
+        MuonDest2_Loc = NodePartial(iES,10,iX)
+        FamCorr1      = NodePartial(iES,11,iX)
+        FamCorr2      = NodePartial(iES,12,iX)
+        IF ( GroupFamilyValues ) THEN
+          Dnu0C1  = Dnu_0_Coeff(1,iES,iMuonPoint)
+          Dnu0C2  = Dnu_0_Coeff(2,iES,iMuonPoint)
+          CoeffC1 = CoeffCorr(1,iES,iMuonPoint)
+          CoeffC2 = CoeffCorr(2,iES,iMuonPoint)
+        ELSE
+          Dnu0C1  = Zero; Dnu0C2  = Zero
+          CoeffC1 = Zero; CoeffC2 = Zero
+        END IF
+
         IF ( ActiveMatter(2,iX) .AND. ( Enabled(iProc_LFE,iX) .OR. Enabled(iProc_LFC,iX) ) &
              .AND. ( iS == 3 .OR. iS == 4 ) ) THEN
           iChiral   = iS - 2
@@ -1235,45 +1337,66 @@ CONTAINS
             Prod_Loc   = Prod_Loc   + AccProd * InvW_My
           END IF
         END IF
-      END IF
 
-      IF ( Error /= 0 ) THEN
-        NodeError(iES,iX) = Error
-        CYCLE
-      END IF
+        IF ( Error /= 0 ) THEN
+          NodeError(iES,iX) = Error
+          CYCLE
+        END IF
 
-      ! 5. Zeroth-angular-kernel flux damping & native residual assembly
-      AngDamp_Loc     = Relax_Loc + Sigma_My
-      Source(1,iES,iX) = SrcNum_Loc
+        Source(1,iES,iX)       = SrcNum_Loc
+        Prod(iES,iX)           = Prod_Loc
+        Relax(iES,iX)          = Relax_Loc
+        NodePartial(iES,1,iX)  = FamSrc1
+        NodePartial(iES,2,iX)  = FamSrc2
+        NodePartial(iES,4,iX)  = FamInv1
+        NodePartial(iES,5,iX)  = FamInv2
+        NodePartial(iES,7,iX)  = NatE_Loc
+        NodePartial(iES,8,iX)  = InvE_Loc
+        NodePartial(iES,10,iX) = MuonDest2_Loc
+        NodePartial(iES,11,iX) = FamCorr1
+        NodePartial(iES,12,iX) = FamCorr2
+        IF ( GroupFamilyValues ) THEN
+          Dnu_0_Coeff(1,iES,iMuonPoint) = Dnu0C1
+          Dnu_0_Coeff(2,iES,iMuonPoint) = Dnu0C2
+          CoeffCorr(1,iES,iMuonPoint)   = CoeffC1
+          CoeffCorr(2,iES,iMuonPoint)   = CoeffC2
+        END IF
+      END DO
+    END IF
+
+    ! --- Kernel 2B-3: Flux damping, native residual, and exchange/frame NodePartial(iES,14:41,iX) ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iX, iES, iS, iFamily, Dnu_My, Relax_Loc, AngDamp_Loc, &
+    !$OMP          B1, B2, B3, dB1, dB2, dB3, BetaDotdI, dN_Loc, &
+    !$OMP          dExch1, dExch2, dExch3, dExch4, dFrame1, dFrame2, dFrame3, dFrame4, &
+    !$OMP          NumFrameInv, EnergyInv, MomInv1, MomInv2, MomInv3, &
+    !$OMP          FrameInv1, FrameInv2, FrameInv3, FrameInv4 ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nES, dt, DnuMax )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iX, iES, iS, iFamily, Dnu_My, Relax_Loc, AngDamp_Loc, &
+    !$ACC          B1, B2, B3, dB1, dB2, dB3, BetaDotdI, dN_Loc, &
+    !$ACC          dExch1, dExch2, dExch3, dExch4, dFrame1, dFrame2, dFrame3, dFrame4, &
+    !$ACC          NumFrameInv, EnergyInv, MomInv1, MomInv2, MomInv3, &
+    !$ACC          FrameInv1, FrameInv2, FrameInv3, FrameInv4 ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nE_G, nES, dt, DnuMax )
+#endif
+    DO iPointNode = 1, nPointNodes
+      iX  = iX_Start + ( iPointNode - 1 ) / nES
+      iES = iPointNode - ( iX - iX_Start ) * nES
+      IF ( PointStatus(iX) /= 1 .OR. NodeError(iES,iX) /= 0 ) CYCLE
+
+      iS          = ( iES - 1 ) / nE_G + 1
+      iFamily     = ( iS + 1 ) / 2
+      Dnu_My      = Dnu(iES,iX)
+      Relax_Loc   = Relax(iES,iX)
+      AngDamp_Loc = Relax_Loc + Sigma(iES,iX)
+
       Source(2,iES,iX) = -AngDamp_Loc * Inu(1,iES,iX)
       Source(3,iES,iX) = -AngDamp_Loc * Inu(2,iES,iX)
       Source(4,iES,iX) = -AngDamp_Loc * Inu(3,iES,iX)
-      Prod(iES,iX)     = Prod_Loc
-      Relax(iES,iX)    = Relax_Loc
       AngDamp(iES,iX)  = AngDamp_Loc
-
-      IF ( GroupFamilyValues ) THEN
-        Dnu_0_Coeff(1,iES,iMuonPoint) = Dnu0C1
-        Dnu_0_Coeff(2,iES,iMuonPoint) = Dnu0C2
-        Dnu_0_Coeff(3,iES,iMuonPoint) = Dnu0C3
-        CoeffCorr(1,iES,iMuonPoint)   = CoeffC1
-        CoeffCorr(2,iES,iMuonPoint)   = CoeffC2
-        CoeffCorr(3,iES,iMuonPoint)   = CoeffC3
-      END IF
-
-      NodePartial(1,iES,iX)  = FamSrc1
-      NodePartial(2,iES,iX)  = FamSrc2
-      NodePartial(3,iES,iX)  = FamSrc3
-      NodePartial(4,iES,iX)  = FamInv1
-      NodePartial(5,iES,iX)  = FamInv2
-      NodePartial(6,iES,iX)  = FamInv3
-      NodePartial(7,iES,iX)  = NatE_Loc
-      NodePartial(8,iES,iX)  = InvE_Loc
-      NodePartial(9,iES,iX)  = MuonDest1_Loc
-      NodePartial(10,iES,iX) = MuonDest2_Loc
-      NodePartial(11,iES,iX) = FamCorr1
-      NodePartial(12,iES,iX) = FamCorr2
-      NodePartial(13,iES,iX) = FamCorr3
 
       RadRes(1,iES,iX) = dNF(1,iES,iX) - dt * Source(1,iES,iX)
       RadRes(2,iES,iX) = dNF(2,iES,iX) - dt * Source(2,iES,iX)
@@ -1287,12 +1410,12 @@ CONTAINS
       B1  = V(1,iX);        B2  = V(2,iX);        B3  = V(3,iX)
       dB1 = -dMatter(4,iX); dB2 = -dMatter(5,iX); dB3 = -dMatter(6,iX)
 
-      NodePartial(14,iES,iX) = W3_Node(iES,iX) * Source(2,iES,iX)
-      NodePartial(15,iES,iX) = W3_Node(iES,iX) * Source(3,iES,iX)
-      NodePartial(16,iES,iX) = W3_Node(iES,iX) * Source(4,iES,iX)
-      NodePartial(17,iES,iX) = W3_Node(iES,iX) * AngDamp_Loc * ABS( Inu(1,iES,iX) )
-      NodePartial(18,iES,iX) = W3_Node(iES,iX) * AngDamp_Loc * ABS( Inu(2,iES,iX) )
-      NodePartial(19,iES,iX) = W3_Node(iES,iX) * AngDamp_Loc * ABS( Inu(3,iES,iX) )
+      NodePartial(iES,14,iX) = W3_Node(iES,iX) * Source(2,iES,iX)
+      NodePartial(iES,15,iX) = W3_Node(iES,iX) * Source(3,iES,iX)
+      NodePartial(iES,16,iX) = W3_Node(iES,iX) * Source(4,iES,iX)
+      NodePartial(iES,17,iX) = W3_Node(iES,iX) * AngDamp_Loc * ABS( Inu(1,iES,iX) )
+      NodePartial(iES,18,iX) = W3_Node(iES,iX) * AngDamp_Loc * ABS( Inu(2,iES,iX) )
+      NodePartial(iES,19,iX) = W3_Node(iES,iX) * AngDamp_Loc * ABS( Inu(3,iES,iX) )
 
       BetaDotdI = B1  * dDI(2,iES,iX)   + B2  * dDI(3,iES,iX)   + B3  * dDI(4,iES,iX) &
                 + dB1 * DI_In(2,iES,iX) + dB2 * DI_In(3,iES,iX) + dB3 * DI_In(4,iES,iX)
@@ -1310,14 +1433,14 @@ CONTAINS
       dFrame3 = dB2 * DI_In(1,iES,iX) + B2 * ( dDI(1,iES,iX) - dNF(1,iES,iX) ) - InitC2P_Res(3,iES,iX)
       dFrame4 = dB3 * DI_In(1,iES,iX) + B3 * ( dDI(1,iES,iX) - dNF(1,iES,iX) ) - InitC2P_Res(4,iES,iX)
 
-      NodePartial(20,iES,iX) = W3_Node(iES,iX) * dExch1
-      NodePartial(21,iES,iX) = W3_Node(iES,iX) * dExch2
-      NodePartial(22,iES,iX) = W3_Node(iES,iX) * dExch3
-      NodePartial(23,iES,iX) = W3_Node(iES,iX) * dExch4
-      NodePartial(24,iES,iX) = W3_Node(iES,iX) * dFrame1
-      NodePartial(25,iES,iX) = W3_Node(iES,iX) * dFrame2
-      NodePartial(26,iES,iX) = W3_Node(iES,iX) * dFrame3
-      NodePartial(27,iES,iX) = W3_Node(iES,iX) * dFrame4
+      NodePartial(iES,20,iX) = W3_Node(iES,iX) * dExch1
+      NodePartial(iES,21,iX) = W3_Node(iES,iX) * dExch2
+      NodePartial(iES,22,iX) = W3_Node(iES,iX) * dExch3
+      NodePartial(iES,23,iX) = W3_Node(iES,iX) * dExch4
+      NodePartial(iES,24,iX) = W3_Node(iES,iX) * dFrame1
+      NodePartial(iES,25,iX) = W3_Node(iES,iX) * dFrame2
+      NodePartial(iES,26,iX) = W3_Node(iES,iX) * dFrame3
+      NodePartial(iES,27,iX) = W3_Node(iES,iX) * dFrame4
 
       NumFrameInv = ABS( B1 )  * ABS( dDI(2,iES,iX) )   + ABS( B2 )  * ABS( dDI(3,iES,iX) )   &
                   + ABS( B3 )  * ABS( dDI(4,iES,iX) )   + ABS( dB1 ) * ABS( DI_In(2,iES,iX) ) &
@@ -1329,10 +1452,10 @@ CONTAINS
                 + ABS( dB2 ) * ABS( DI_In(1,iES,iX) ) + ABS( InitC2P_Res(3,iES,iX) )
       MomInv3   = ABS( dNF(4,iES,iX) ) + ABS( B3 ) * ABS( dDI(1,iES,iX) ) &
                 + ABS( dB3 ) * ABS( DI_In(1,iES,iX) ) + ABS( InitC2P_Res(4,iES,iX) )
-      NodePartial(28,iES,iX) = W3_Node(iES,iX) * EnergyInv
-      NodePartial(29,iES,iX) = W3_Node(iES,iX) * MomInv1
-      NodePartial(30,iES,iX) = W3_Node(iES,iX) * MomInv2
-      NodePartial(31,iES,iX) = W3_Node(iES,iX) * MomInv3
+      NodePartial(iES,28,iX) = W3_Node(iES,iX) * EnergyInv
+      NodePartial(iES,29,iX) = W3_Node(iES,iX) * MomInv1
+      NodePartial(iES,30,iX) = W3_Node(iES,iX) * MomInv2
+      NodePartial(iES,31,iX) = W3_Node(iES,iX) * MomInv3
 
       FrameInv1 = ABS( dB1 ) * ABS( DI_In(2,iES,iX) ) + ABS( dB2 ) * ABS( DI_In(3,iES,iX) ) &
                 + ABS( dB3 ) * ABS( DI_In(4,iES,iX) ) &
@@ -1349,23 +1472,23 @@ CONTAINS
       FrameInv4 = ABS( dB3 ) * ABS( DI_In(1,iES,iX) ) &
                 + ABS( B3 ) * ( ABS( dDI(1,iES,iX) ) + ABS( dNF(1,iES,iX) ) ) &
                 + ABS( InitC2P_Res(4,iES,iX) )
-      NodePartial(32,iES,iX) = W3_Node(iES,iX) * FrameInv1
-      NodePartial(33,iES,iX) = W3_Node(iES,iX) * FrameInv2
-      NodePartial(34,iES,iX) = W3_Node(iES,iX) * FrameInv3
-      NodePartial(35,iES,iX) = W3_Node(iES,iX) * FrameInv4
+      NodePartial(iES,32,iX) = W3_Node(iES,iX) * FrameInv1
+      NodePartial(iES,33,iX) = W3_Node(iES,iX) * FrameInv2
+      NodePartial(iES,34,iX) = W3_Node(iES,iX) * FrameInv3
+      NodePartial(iES,35,iX) = W3_Node(iES,iX) * FrameInv4
 
       dN_Loc = U_FP( nConservedMoments * ( iES - 1 ) + 1, iX )
-      NodePartial(36,iES,iX) = Zero; NodePartial(37,iES,iX) = Zero; NodePartial(38,iES,iX) = Zero
-      NodePartial(39,iES,iX) = Zero; NodePartial(40,iES,iX) = Zero; NodePartial(41,iES,iX) = Zero
+      NodePartial(iES,36,iX) = Zero; NodePartial(iES,37,iX) = Zero; NodePartial(iES,38,iX) = Zero
+      NodePartial(iES,39,iX) = Zero; NodePartial(iES,40,iX) = Zero; NodePartial(iES,41,iX) = Zero
       IF ( iFamily == 1 ) THEN
-        NodePartial(36,iES,iX) = ChargeSign_ES(iES) * W2_Node(iES,iX) * dN_Loc
-        NodePartial(39,iES,iX) = W2_Node(iES,iX) * ABS( dN_Loc )
+        NodePartial(iES,36,iX) = ChargeSign_ES(iES) * W2_Node(iES,iX) * dN_Loc
+        NodePartial(iES,39,iX) = W2_Node(iES,iX) * ABS( dN_Loc )
       ELSE IF ( iFamily == 2 ) THEN
-        NodePartial(37,iES,iX) = ChargeSign_ES(iES) * W2_Node(iES,iX) * dN_Loc
-        NodePartial(40,iES,iX) = W2_Node(iES,iX) * ABS( dN_Loc )
+        NodePartial(iES,37,iX) = ChargeSign_ES(iES) * W2_Node(iES,iX) * dN_Loc
+        NodePartial(iES,40,iX) = W2_Node(iES,iX) * ABS( dN_Loc )
       ELSE
-        NodePartial(38,iES,iX) = -ChargeSign_ES(iES) * W2_Node(iES,iX) * dN_Loc
-        NodePartial(41,iES,iX) = W2_Node(iES,iX) * ABS( dN_Loc )
+        NodePartial(iES,38,iX) = -ChargeSign_ES(iES) * W2_Node(iES,iX) * dN_Loc
+        NodePartial(iES,41,iX) = W2_Node(iES,iX) * ABS( dN_Loc )
       END IF
 
       IF ( W2_Node(iES,iX) <= Zero &
@@ -1380,7 +1503,7 @@ CONTAINS
       END IF
     END DO
 
-    ! --- Kernel 2C-a: Deterministic ascending sums over iES = 1..nES for all (iX, iComponent) ---
+    ! --- Kernel 2C-a: Deterministic ascending stride-1 sums over iES = 1..nES ---
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
     !$OMP PRIVATE( iX, iComponent, iES, CompSum ) &
@@ -1397,7 +1520,7 @@ CONTAINS
       IF ( iComponent >= 11 .AND. iComponent <= 13 ) CYCLE
       CompSum = Zero
       DO iES = 1, nES
-        CompSum = CompSum + NodePartial(iComponent,iES,iX)
+        CompSum = CompSum + NodePartial(iES,iComponent,iX)
       END DO
       NodePartialSum(iComponent,iX) = CompSum
     END DO
@@ -1559,12 +1682,12 @@ CONTAINS
         FamSrc1 = Zero;  FamSrc2 = Zero;  FamSrc3 = Zero
         FamCorr1 = Zero; FamCorr2 = Zero; FamCorr3 = Zero
         DO iES = 1, nES
-          CALL AccumulateFamilySource( NodePartial(1,iES,iX),  FamSrc1, FamCorr1 )
-          CALL AccumulateFamilySource( NodePartial(11,iES,iX), FamSrc1, FamCorr1 )
-          CALL AccumulateFamilySource( NodePartial(2,iES,iX),  FamSrc2, FamCorr2 )
-          CALL AccumulateFamilySource( NodePartial(12,iES,iX), FamSrc2, FamCorr2 )
-          CALL AccumulateFamilySource( NodePartial(3,iES,iX),  FamSrc3, FamCorr3 )
-          CALL AccumulateFamilySource( NodePartial(13,iES,iX), FamSrc3, FamCorr3 )
+          CALL AccumulateFamilySource( NodePartial(iES,1,iX),  FamSrc1, FamCorr1 )
+          CALL AccumulateFamilySource( NodePartial(iES,11,iX), FamSrc1, FamCorr1 )
+          CALL AccumulateFamilySource( NodePartial(iES,2,iX),  FamSrc2, FamCorr2 )
+          CALL AccumulateFamilySource( NodePartial(iES,12,iX), FamSrc2, FamCorr2 )
+          CALL AccumulateFamilySource( NodePartial(iES,3,iX),  FamSrc3, FamCorr3 )
+          CALL AccumulateFamilySource( NodePartial(iES,13,iX), FamSrc3, FamCorr3 )
         END DO
         DO iES = 1, nES
           CALL AccumulateFamilySource &
@@ -1795,10 +1918,10 @@ CONTAINS
         dNF_Fwd3  = dDI(3,iES,iX) + Kappa2 + InitC2P_Res(3,iES,iX)
         dNF_Fwd4  = dDI(4,iES,iX) + Kappa3 + InitC2P_Res(4,iES,iX)
         SqrtW     = SQRT( W2_Node(iES,iX) )
-        NodePartial(1,iES,iX) = ABS( SqrtW * ( dNF_Fwd1 - dNF(1,iES,iX) ) )
-        NodePartial(2,iES,iX) = ABS( SqrtW * ( dNF_Fwd2 - dNF(2,iES,iX) ) )
-        NodePartial(3,iES,iX) = ABS( SqrtW * ( dNF_Fwd3 - dNF(3,iES,iX) ) )
-        NodePartial(4,iES,iX) = ABS( SqrtW * ( dNF_Fwd4 - dNF(4,iES,iX) ) )
+        NodePartial(iES,1,iX) = ABS( SqrtW * ( dNF_Fwd1 - dNF(1,iES,iX) ) )
+        NodePartial(iES,2,iX) = ABS( SqrtW * ( dNF_Fwd2 - dNF(2,iES,iX) ) )
+        NodePartial(iES,3,iX) = ABS( SqrtW * ( dNF_Fwd3 - dNF(3,iES,iX) ) )
+        NodePartial(iES,4,iX) = ABS( SqrtW * ( dNF_Fwd4 - dNF(4,iES,iX) ) )
         NodeError(iES,iX)     = 0
       END DO
 
@@ -1831,7 +1954,7 @@ CONTAINS
               C2PPass = .FALSE.
               EXIT
             END IF
-            Term = NodePartial(1,iES,iX)
+            Term = NodePartial(iES,1,iX)
             IF ( Term > Zero ) THEN
               IF ( Term > MaxDiff1 ) THEN
                 ScaleRatio = MaxDiff1 / Term
@@ -1842,7 +1965,7 @@ CONTAINS
                 SumSq1     = SumSq1 + ScaleRatio * ScaleRatio
               END IF
             END IF
-            Term = NodePartial(2,iES,iX)
+            Term = NodePartial(iES,2,iX)
             IF ( Term > Zero ) THEN
               IF ( Term > MaxDiff2 ) THEN
                 ScaleRatio = MaxDiff2 / Term
@@ -1853,7 +1976,7 @@ CONTAINS
                 SumSq2     = SumSq2 + ScaleRatio * ScaleRatio
               END IF
             END IF
-            Term = NodePartial(3,iES,iX)
+            Term = NodePartial(iES,3,iX)
             IF ( Term > Zero ) THEN
               IF ( Term > MaxDiff3 ) THEN
                 ScaleRatio = MaxDiff3 / Term
@@ -1864,7 +1987,7 @@ CONTAINS
                 SumSq3     = SumSq3 + ScaleRatio * ScaleRatio
               END IF
             END IF
-            Term = NodePartial(4,iES,iX)
+            Term = NodePartial(iES,4,iX)
             IF ( Term > Zero ) THEN
               IF ( Term > MaxDiff4 ) THEN
                 ScaleRatio = MaxDiff4 / Term

@@ -147,9 +147,13 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
   INTEGER               :: nZ(4), nX(3), nE
   INTEGER               :: iE_B0, iE_E0, iX_B0(3), iX_E0(3)
   INTEGER               :: iE_B1, iE_E1, iX_B1(3), iX_E1(3)
+  INTEGER               :: Cached_iX_B0(3) = 0, Cached_iX_E0(3) = -1
+  INTEGER               :: Cached_iX_B1(3) = 0, Cached_iX_E1(3) = -1
+  INTEGER               :: Cached_nZ(4) = 0, Cached_nX(3) = 0
   LOGICAL               :: CollisionsWorkspaceAllocated = .FALSE.
   INTEGER               :: Cached_nE_G = 0, Cached_nX_G = 0, Cached_iE_B0 = 0
   LOGICAL               :: Cached_RetainDiag = .FALSE.
+  LOGICAL,  ALLOCATABLE :: MatterCoupling_Mask_N(:)
   REAL(DP), ALLOCATABLE :: GE_N(:,:)
   REAL(DP), ALLOCATABLE :: EnergyQuadratureWeight_N(:)
   REAL(DP), ALLOCATABLE :: GX_N(:,:)
@@ -728,7 +732,6 @@ CONTAINS
 
     INTEGER :: iN_X, iN_E, iS
     INTEGER :: iNodeX, iX1, iX2, iX3
-    LOGICAL, ALLOCATABLE :: MatterCoupling_Mask_N(:)
 #if defined( TWOMOMENT_ORDER_V )
     INTEGER :: iG, iQ
     REAL(DP) :: IMEX_ImplicitWeight
@@ -740,7 +743,6 @@ CONTAINS
 
     CALL InitializeCollisions( iZ_B0, iZ_E0, iZ_B1, iZ_E1 )
 
-    ALLOCATE( MatterCoupling_Mask_N(nX_G) )
 #if defined( TWOMOMENT_ORDER_V )
     IF(      PRESENT( MatterCollisionExchange_Rate_Option ) &
         .OR. PRESENT( MatterCollisionRHS_Option ) ) &
@@ -754,12 +756,12 @@ CONTAINS
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: GE, GX, U_F, U_R, iZ_B0, iZ_E0, iZ_B1, iZ_E1 ) &
-    !$OMP MAP( alloc: dU_F, dU_R, MatterCoupling_Mask_N )
+    !$OMP MAP( to: GE, GX, U_F, U_R ) &
+    !$OMP MAP( alloc: dU_F, dU_R )
 #elif defined(THORNADO_OACC  )
     !$ACC ENTER DATA &
-    !$ACC COPYIN(  GE, GX, U_F, U_R, iZ_B0, iZ_E0, iZ_B1, iZ_E1 ) &
-    !$ACC CREATE(     dU_F, dU_R, MatterCoupling_Mask_N )
+    !$ACC COPYIN(  GE, GX, U_F, U_R ) &
+    !$ACC CREATE(     dU_F, dU_R )
 #endif
 #if defined( TWOMOMENT_ORDER_V )
     IF(      PRESENT( MatterCollisionExchange_Rate_Option ) &
@@ -1569,13 +1571,11 @@ CONTAINS
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( from: dU_F, dU_R ) &
-    !$OMP MAP( release: GE, GX, U_F, U_R, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
-    !$OMP               MatterCoupling_Mask_N )
+    !$OMP MAP( release: GE, GX, U_F, U_R )
 #elif defined(THORNADO_OACC  )
     !$ACC EXIT DATA &
     !$ACC COPYOUT( dU_F, dU_R ) &
-    !$ACC DELETE(       GE, GX, U_F, U_R, iZ_B0, iZ_E0, iZ_B1, iZ_E1, &
-    !$ACC               MatterCoupling_Mask_N )
+    !$ACC DELETE(       GE, GX, U_F, U_R )
 #endif
 
     CALL FinalizeCollisions
@@ -1623,7 +1623,6 @@ CONTAINS
 #endif
     END IF
 #endif
-    DEALLOCATE( MatterCoupling_Mask_N )
 
     CALL TimersStop( Timer_Collisions )
 
@@ -1641,7 +1640,7 @@ CONTAINS
     LOGICAL, INTENT(in), OPTIONAL :: ComputeFirstMomentRates_Option
 
     INTEGER :: iE, iN_X, iN_E, iNodeE, iS, iZ, nZ_G
-    LOGICAL :: NeedAlloc
+    LOGICAL :: NeedAlloc, NeedBoundsUpdate
 
     iE_B0 = iZ_B0(1)
     iE_E0 = iZ_E0(1)
@@ -1674,7 +1673,7 @@ CONTAINS
         !$OMP TARGET EXIT DATA &
         !$OMP MAP( release: iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
         !$OMP               GE_N, EnergyQuadratureWeight_N, GX_N, &
-        !$OMP               CF_N, PF_N, AF_N, CR_N, PR_N, &
+        !$OMP               CF_N, PF_N, AF_N, CR_N, PR_N, MatterCoupling_Mask_N, &
         !$OMP               nIterations_Inner, nIterations_Outer, nIterations_Prim, &
         !$OMP               nIterations_Inner_Final, nIterations_Outer_Final, &
         !$OMP               RelativeResidual_Inner_First )
@@ -1682,7 +1681,7 @@ CONTAINS
         !$ACC EXIT DATA &
         !$ACC DELETE( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
         !$ACC         GE_N, EnergyQuadratureWeight_N, GX_N, &
-        !$ACC         CF_N, PF_N, AF_N, CR_N, PR_N, &
+        !$ACC         CF_N, PF_N, AF_N, CR_N, PR_N, MatterCoupling_Mask_N, &
         !$ACC         nIterations_Inner, nIterations_Outer, nIterations_Prim, &
         !$ACC         nIterations_Inner_Final, nIterations_Outer_Final, &
         !$ACC         RelativeResidual_Inner_First )
@@ -1720,7 +1719,8 @@ CONTAINS
                     CollisionRecoveryMatterHeating_Rate_Final, CollisionRecoveryStatus_Final, &
                     LeptonFlavorCheck_Rate_Final )
 #endif
-        DEALLOCATE( GE_N, EnergyQuadratureWeight_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, PositionIndexZ )
+        DEALLOCATE( GE_N, EnergyQuadratureWeight_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, &
+                    MatterCoupling_Mask_N, PositionIndexZ )
         DEALLOCATE( nIterations_Inner, nIterations_Outer, nIterations_Inner_Final, nIterations_Outer_Final, &
                     RelativeResidual_Inner_First, nIterations_Prim )
         CollisionsWorkspaceAllocated = .FALSE.
@@ -1736,6 +1736,7 @@ CONTAINS
 
       ALLOCATE( CR_N(nE_G,nSpecies,nX_G,nCR) )
       ALLOCATE( PR_N(nE_G,nSpecies,nX_G,nCR) )
+      ALLOCATE( MatterCoupling_Mask_N(nX_G) )
 
       ALLOCATE( PositionIndexZ(nZ_G) )
 
@@ -1792,7 +1793,7 @@ CONTAINS
       !$OMP TARGET ENTER DATA &
       !$OMP MAP( to: iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
       !$OMP          EnergyQuadratureWeight_N ) &
-      !$OMP MAP( alloc: GE_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, &
+      !$OMP MAP( alloc: GE_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, MatterCoupling_Mask_N, &
       !$OMP             nIterations_Inner, nIterations_Outer, nIterations_Prim, &
       !$OMP             nIterations_Inner_Final, nIterations_Outer_Final, &
       !$OMP             RelativeResidual_Inner_First )
@@ -1800,7 +1801,7 @@ CONTAINS
       !$ACC ENTER DATA &
       !$ACC COPYIN( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, PositionIndexZ, &
       !$ACC         EnergyQuadratureWeight_N ) &
-      !$ACC CREATE( GE_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, &
+      !$ACC CREATE( GE_N, GX_N, CF_N, PF_N, AF_N, CR_N, PR_N, MatterCoupling_Mask_N, &
       !$ACC         nIterations_Inner, nIterations_Outer, nIterations_Prim, &
       !$ACC         nIterations_Inner_Final, nIterations_Outer_Final, &
       !$ACC         RelativeResidual_Inner_First )
@@ -1836,6 +1837,12 @@ CONTAINS
       Cached_nE_G                  = nE_G
       Cached_nX_G                  = nX_G
       Cached_iE_B0                 = iE_B0
+      Cached_iX_B0                 = iX_B0
+      Cached_iX_E0                 = iX_E0
+      Cached_iX_B1                 = iX_B1
+      Cached_iX_E1                 = iX_E1
+      Cached_nZ                    = nZ
+      Cached_nX                    = nX
       Cached_RetainDiag            = RetainSolverConvergenceDiagnostics
       CollisionsWorkspaceAllocated = .TRUE.
     END IF
@@ -1850,6 +1857,93 @@ CONTAINS
     H2_P(1:nZ_G) => PR_N(:,:,1:nX_G,iCR_G2)
     H3_P(1:nZ_G) => PR_N(:,:,1:nX_G,iCR_G3)
 
+    ! --- Neutrino-Matter Solver Parameter Initialization ---
+    ! --- ( can be moved to the program init ) --------------
+
+    CALL InitializeNeutrinoMatterSolverParameters()
+
+    CALL InitializeNeutrinoMatterSolver &
+           ( iZ_B0, iZ_E0, ComputeFirstMomentRates_Option )
+
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    NeedBoundsUpdate = ( .NOT. NeedAlloc ) .AND. &
+      ( ANY( Cached_iX_B0 /= iX_B0 ) .OR. ANY( Cached_iX_E0 /= iX_E0 ) .OR. &
+        ANY( Cached_iX_B1 /= iX_B1 ) .OR. ANY( Cached_iX_E1 /= iX_E1 ) .OR. &
+        ANY( Cached_nZ /= nZ )       .OR. ANY( Cached_nX /= nX ) )
+    IF ( NeedBoundsUpdate ) THEN
+      Cached_iX_B0 = iX_B0
+      Cached_iX_E0 = iX_E0
+      Cached_iX_B1 = iX_B1
+      Cached_iX_E1 = iX_E1
+      Cached_nZ    = nZ
+      Cached_nX    = nX
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE TO( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE DEVICE( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX )
+#endif
+    END IF
+
+    ! Zero per-stage diagnostic arrays directly on device (avoids 14 HtoD copies per call).
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD FIRSTPRIVATE( nX_G )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_G ) &
+    !$ACC PRESENT( nIterations_Inner, nIterations_Outer, nIterations_Inner_Final, &
+    !$ACC          nIterations_Outer_Final, RelativeResidual_Inner_First )
+#endif
+    DO iN_X = 1, nX_G
+      nIterations_Inner(iN_X)            = 0
+      nIterations_Outer(iN_X)            = 0
+      nIterations_Inner_Final(iN_X)      = 0
+      nIterations_Outer_Final(iN_X)      = 0
+      RelativeResidual_Inner_First(iN_X) = Zero
+    END DO
+
+#if defined( TWOMOMENT_ORDER_V )
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nX_G )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_G ) &
+    !$ACC PRESENT( MatterEquationResidual_Rate_Final, InitialRadiationLimiter_Rate_Final, &
+    !$ACC          RadiationResidual_Relative_Final, &
+    !$ACC          CollisionRecoveryRadiationResidual_Relative_Final, &
+    !$ACC          CollisionRecoveryMatterHeating_Rate_Final, &
+    !$ACC          CollisionRecoveryStatus_Final, LeptonFlavorCheck_Rate_Final )
+#endif
+    DO iN_X = 1, nX_G
+      MatterEquationResidual_Rate_Final(:,iN_X)                  = Zero
+      InitialRadiationLimiter_Rate_Final(:,iN_X)                 = Zero
+      RadiationResidual_Relative_Final(iN_X)                     = Zero
+      CollisionRecoveryRadiationResidual_Relative_Final(iN_X)    = Zero
+      CollisionRecoveryMatterHeating_Rate_Final(iN_X)            = Zero
+      CollisionRecoveryStatus_Final(iN_X)                        = -2
+      LeptonFlavorCheck_Rate_Final(:,:,iN_X)                     = Zero
+    END DO
+
+    IF ( RetainSolverConvergenceDiagnostics ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nX_G )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_G ) &
+      !$ACC PRESENT( CollisionConservationCheck_Rate_Final )
+#endif
+      DO iN_X = 1, nX_G
+        CollisionConservationCheck_Rate_Final(:,iN_X) = Zero
+      END DO
+    END IF
+#endif
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD FIRSTPRIVATE( nZ_G )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nZ_G ) &
+    !$ACC PRESENT( nIterations_Prim )
+#endif
+    DO iZ = 1, nZ_G
+      nIterations_Prim(iZ) = 0
+    END DO
+#else
     nIterations_Inner(1:nX_G) = 0
     nIterations_Outer(1:nX_G) = 0
     nIterations_Inner_Final(1:nX_G) = 0
@@ -1867,49 +1961,6 @@ CONTAINS
       CollisionConservationCheck_Rate_Final(:,1:nX_G) = Zero
 #endif
     nIterations_Prim (1:nZ_G) = 0
-
-    ! --- Neutrino-Matter Solver Parameter Initialization ---
-    ! --- ( can be moved to the program init ) --------------
-
-    CALL InitializeNeutrinoMatterSolverParameters()
-
-    CALL InitializeNeutrinoMatterSolver &
-           ( iZ_B0, iZ_E0, ComputeFirstMomentRates_Option )
-
-#if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE TO( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, &
-    !$OMP                   nIterations_Inner, nIterations_Outer, nIterations_Prim, &
-    !$OMP                   nIterations_Inner_Final, nIterations_Outer_Final, &
-    !$OMP                   RelativeResidual_Inner_First )
-#if defined( TWOMOMENT_ORDER_V )
-    !$OMP TARGET UPDATE TO( MatterEquationResidual_Rate_Final, &
-    !$OMP                   InitialRadiationLimiter_Rate_Final, &
-    !$OMP                   RadiationResidual_Relative_Final, &
-    !$OMP                   CollisionRecoveryRadiationResidual_Relative_Final, &
-    !$OMP                   CollisionRecoveryMatterHeating_Rate_Final, &
-    !$OMP                   CollisionRecoveryStatus_Final, &
-    !$OMP                   LeptonFlavorCheck_Rate_Final )
-    IF( RetainSolverConvergenceDiagnostics ) THEN
-      !$OMP TARGET UPDATE TO( CollisionConservationCheck_Rate_Final )
-    END IF
-#endif
-#elif defined(THORNADO_OACC  )
-    !$ACC UPDATE DEVICE( iX_B0, iX_E0, iX_B1, iX_E1, nZ, nX, &
-    !$ACC                nIterations_Inner, nIterations_Outer, nIterations_Prim, &
-    !$ACC                nIterations_Inner_Final, nIterations_Outer_Final, &
-    !$ACC                RelativeResidual_Inner_First )
-#if defined( TWOMOMENT_ORDER_V )
-    !$ACC UPDATE DEVICE( MatterEquationResidual_Rate_Final, &
-    !$ACC                InitialRadiationLimiter_Rate_Final, &
-    !$ACC                RadiationResidual_Relative_Final, &
-    !$ACC                CollisionRecoveryRadiationResidual_Relative_Final, &
-    !$ACC                CollisionRecoveryMatterHeating_Rate_Final, &
-    !$ACC                CollisionRecoveryStatus_Final, &
-    !$ACC                LeptonFlavorCheck_Rate_Final )
-    IF( RetainSolverConvergenceDiagnostics ) THEN
-      !$ACC UPDATE DEVICE( CollisionConservationCheck_Rate_Final )
-    END IF
-#endif
 #endif
 
   END SUBROUTINE InitializeCollisions

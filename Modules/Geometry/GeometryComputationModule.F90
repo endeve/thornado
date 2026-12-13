@@ -55,19 +55,12 @@ CONTAINS
       CoordinateSystem_Option
 
     REAL(DP) :: Mass
-    TYPE(MeshType) :: MeshX(3)
     CHARACTER(24) :: CoordinateSystem
 
     IF( PRESENT( Mass_Option ) )THEN
       Mass = Mass_Option
     ELSE
       Mass = Zero
-    END IF
-
-    IF( PRESENT( MeshX_Option ) )THEN
-      MeshX = MeshX_Option
-    ELSE
-      MeshX = MeshX_mod
     END IF
 
     IF( PRESENT(CoordinateSystem_Option) )THEN
@@ -99,18 +92,33 @@ CONTAINS
 
       CASE ( 'CARTESIAN' )
 
-        CALL ComputeGeometryX_CARTESIAN &
-               ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX )
+        IF( PRESENT( MeshX_Option ) )THEN
+          CALL ComputeGeometryX_CARTESIAN &
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option )
+        ELSE
+          CALL ComputeGeometryX_CARTESIAN &
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod )
+        END IF
 
       CASE ( 'SPHERICAL' )
 
-        CALL ComputeGeometryX_SPHERICAL &
-               ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX )
+        IF( PRESENT( MeshX_Option ) )THEN
+          CALL ComputeGeometryX_SPHERICAL &
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option )
+        ELSE
+          CALL ComputeGeometryX_SPHERICAL &
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod )
+        END IF
 
       CASE ( 'CYLINDRICAL' )
 
-        CALL ComputeGeometryX_CYLINDRICAL &
-               ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX )
+        IF( PRESENT( MeshX_Option ) )THEN
+          CALL ComputeGeometryX_CYLINDRICAL &
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option )
+        ELSE
+          CALL ComputeGeometryX_CYLINDRICAL &
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod )
+        END IF
 
       CASE DEFAULT
 
@@ -222,6 +230,8 @@ CONTAINS
     REAL(DP) :: x1L_q, x2L_q, x1G_q, x2G_q
     REAL(DP) :: WeightL2G, Alpha_j, Psi_j, PsiSq_j
     REAL(DP) :: h1_G, h2_G, h3_G, Alpha_G, Psi_G
+    REAL(DP) :: x1_C0, dx1, x2_C0, dx2, x1_C, x2_C
+    LOGICAL  :: IsUniformMesh
 
     iX1_B1 = iX_B1(1); iX1_E1 = iX_E1(1)
     iX2_B1 = iX_B1(2); iX2_E1 = iX_E1(2)
@@ -232,103 +242,217 @@ CONTAINS
                 WidthX1  => MeshX(1) % Width, &
                 WidthX2  => MeshX(2) % Width )
 
+    ! Check exact uniformity on host: uniform Flash-X AMR blocks can evaluate
+    ! cell centers/widths from 4 FIRSTPRIVATE scalars with zero GPU map/copy.
+    x1_C0 = CenterX1(iX1_B1)
+    dx1   = WidthX1 (iX1_B1)
+    x2_C0 = CenterX2(iX2_B1)
+    dx2   = WidthX2 (iX2_B1)
+    IsUniformMesh = ALL( WidthX1(iX1_B1:iX1_E1) == dx1 ) &
+              .AND. ALL( WidthX2(iX2_B1:iX2_E1) == dx2 )
+    IF ( IsUniformMesh ) THEN
+      DO iX1 = iX1_B1, iX1_E1
+        IF ( CenterX1(iX1) /= x1_C0 + REAL( iX1 - iX1_B1, DP ) * dx1 ) THEN
+          IsUniformMesh = .FALSE.
+          EXIT
+        END IF
+      END DO
+    END IF
+    IF ( IsUniformMesh ) THEN
+      DO iX2 = iX2_B1, iX2_E1
+        IF ( CenterX2(iX2) /= x2_C0 + REAL( iX2 - iX2_B1, DP ) * dx2 ) THEN
+          IsUniformMesh = .FALSE.
+          EXIT
+        END IF
+      END DO
+    END IF
+
     ! Fused Lobatto evaluation + LX_L2G Lobatto-to-Gaussian contraction +
     ! spatial metric fill in a single kernel. Eliminates 5 temporary GPU
     ! buffers and 5 tiny (nDOFX x nDOFX) BLAS GEMM + stream_sync calls per
     ! geometry evaluation for any 1D/2D/3D nDOFX.
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: CenterX1, CenterX2, WidthX1, WidthX2 )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC COPYIN( CenterX1, CenterX2, WidthX1, WidthX2 )
-#endif
+    IF ( IsUniformMesh ) THEN
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
-    !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
-    !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, Mass )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1_C, x2_C, x1G_q, x2G_q, WeightL2G, &
+      !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, &
+      !$OMP               Mass, x1_C0, dx1, x2_C0, dx2 )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
-    !$ACC          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
-    !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, Mass ) &
-    !$ACC PRESENT( CenterX1, CenterX2, WidthX1, WidthX2, NodesLX_q, LX_L2G, G )
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+      !$ACC PRIVATE( jNodeX, x1L_q, x2L_q, x1_C, x2_C, x1G_q, x2G_q, WeightL2G, &
+      !$ACC          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, &
+      !$ACC               Mass, x1_C0, dx1, x2_C0, dx2 ) &
+      !$ACC PRESENT( NodesLX_q, LX_L2G, G )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4) &
-    !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
-    !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G )
+      !$OMP PARALLEL DO COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1_C, x2_C, x1G_q, x2G_q, WeightL2G, &
+      !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G )
 #endif
-    DO iX3    = iX3_B1, iX3_E1
-    DO iX2    = iX2_B1, iX2_E1
-    DO iX1    = iX1_B1, iX1_E1
-    DO iNodeX = 1     , nDOFX
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
 
-      h1_G    = Zero
-      h2_G    = Zero
-      h3_G    = Zero
-      Alpha_G = Zero
-      Psi_G   = Zero
+        x1_C = x1_C0 + REAL( iX1 - iX1_B1, DP ) * dx1
+        x2_C = x2_C0 + REAL( iX2 - iX2_B1, DP ) * dx2
 
-      DO jNodeX = 1, nDOFX
+        h1_G    = Zero
+        h2_G    = Zero
+        h3_G    = Zero
+        Alpha_G = Zero
+        Psi_G   = Zero
 
-        x1L_q = NodesLX_q(1,jNodeX)
-        x2L_q = NodesLX_q(2,jNodeX)
+        DO jNodeX = 1, nDOFX
 
-        x1G_q = CenterX1(iX1) + WidthX1(iX1) * x1L_q
-        x2G_q = CenterX2(iX2) + WidthX2(iX2) * x2L_q
+          x1L_q = NodesLX_q(1,jNodeX)
+          x2L_q = NodesLX_q(2,jNodeX)
 
-        Alpha_j   = LapseFunction  ( x1G_q, Mass )
-        Psi_j     = ConformalFactor( x1G_q, Mass )
-        PsiSq_j   = Psi_j * Psi_j
-        WeightL2G = LX_L2G(iNodeX,jNodeX)
+          x1G_q = x1_C + dx1 * x1L_q
+          x2G_q = x2_C + dx2 * x2L_q
 
-        h1_G    = h1_G    + WeightL2G * PsiSq_j
-        h2_G    = h2_G    + WeightL2G * ( PsiSq_j * x1G_q )
-        h3_G    = h3_G    + WeightL2G * ( PsiSq_j * x1G_q * SIN( x2G_q ) )
-        Alpha_G = Alpha_G + WeightL2G * Alpha_j
-        Psi_G   = Psi_G   + WeightL2G * Psi_j
+          Alpha_j   = LapseFunction  ( x1G_q, Mass )
+          Psi_j     = ConformalFactor( x1G_q, Mass )
+          PsiSq_j   = Psi_j * Psi_j
+          WeightL2G = LX_L2G(iNodeX,jNodeX)
+
+          h1_G    = h1_G    + WeightL2G * PsiSq_j
+          h2_G    = h2_G    + WeightL2G * ( PsiSq_j * x1G_q )
+          h3_G    = h3_G    + WeightL2G * ( PsiSq_j * x1G_q * SIN( x2G_q ) )
+          Alpha_G = Alpha_G + WeightL2G * Alpha_j
+          Psi_G   = Psi_G   + WeightL2G * Psi_j
+
+        END DO
+
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
+
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_11) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_12) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_13) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_22) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_23) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_33) = Zero
 
       END DO
+      END DO
+      END DO
+      END DO
 
-      G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
-      G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
-      G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
-      G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
-      G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
-
-      CALL ComputeGeometryX_SpatialMetric &
-             ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
-               G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
-               G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
-               G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
-               G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
-               G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
-               G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
-
-      G(iNodeX,iX1,iX2,iX3,iGF_Beta_1)  = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_Beta_2)  = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_Beta_3)  = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_K_dd_11) = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_K_dd_12) = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_K_dd_13) = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_K_dd_22) = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_K_dd_23) = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_K_dd_33) = Zero
-
-    END DO
-    END DO
-    END DO
-    END DO
+    ELSE
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: CenterX1, CenterX2, WidthX1, WidthX2 )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to: CenterX1, CenterX2, WidthX1, WidthX2 )
 #elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA &
-    !$ACC DELETE( CenterX1, CenterX2, WidthX1, WidthX2 )
+      !$ACC ENTER DATA &
+      !$ACC COPYIN( CenterX1, CenterX2, WidthX1, WidthX2 )
 #endif
+
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
+      !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, Mass )
+#elif defined( THORNADO_OACC   )
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+      !$ACC PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
+      !$ACC          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, Mass ) &
+      !$ACC PRESENT( CenterX1, CenterX2, WidthX1, WidthX2, NodesLX_q, LX_L2G, G )
+#elif defined( THORNADO_OMP    )
+      !$OMP PARALLEL DO COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1G_q, x2G_q, WeightL2G, &
+      !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G )
+#endif
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
+
+        h1_G    = Zero
+        h2_G    = Zero
+        h3_G    = Zero
+        Alpha_G = Zero
+        Psi_G   = Zero
+
+        DO jNodeX = 1, nDOFX
+
+          x1L_q = NodesLX_q(1,jNodeX)
+          x2L_q = NodesLX_q(2,jNodeX)
+
+          x1G_q = CenterX1(iX1) + WidthX1(iX1) * x1L_q
+          x2G_q = CenterX2(iX2) + WidthX2(iX2) * x2L_q
+
+          Alpha_j   = LapseFunction  ( x1G_q, Mass )
+          Psi_j     = ConformalFactor( x1G_q, Mass )
+          PsiSq_j   = Psi_j * Psi_j
+          WeightL2G = LX_L2G(iNodeX,jNodeX)
+
+          h1_G    = h1_G    + WeightL2G * PsiSq_j
+          h2_G    = h2_G    + WeightL2G * ( PsiSq_j * x1G_q )
+          h3_G    = h3_G    + WeightL2G * ( PsiSq_j * x1G_q * SIN( x2G_q ) )
+          Alpha_G = Alpha_G + WeightL2G * Alpha_j
+          Psi_G   = Psi_G   + WeightL2G * Psi_j
+
+        END DO
+
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
+
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_11) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_12) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_13) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_22) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_23) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_33) = Zero
+
+      END DO
+      END DO
+      END DO
+      END DO
+
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( release: CenterX1, CenterX2, WidthX1, WidthX2 )
+#elif defined( THORNADO_OACC   )
+      !$ACC EXIT DATA &
+      !$ACC DELETE( CenterX1, CenterX2, WidthX1, WidthX2 )
+#endif
+
+    END IF
 
     END ASSOCIATE
 
@@ -347,158 +471,169 @@ CONTAINS
     TYPE(MeshType), INTENT(in) :: &
       MeshX(3)
 
-    INTEGER  :: iX1, iX2, iX3, iNodeX
+    INTEGER  :: iX1, iX2, iX3, iNodeX, jNodeX
     INTEGER  :: iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1
-    INTEGER  :: nP_X, nX(3)
-    REAL(DP) :: x1L_q, x1G_q
-    REAL(DP), ALLOCATABLE :: h_1_L  (:,:,:,:)
-    REAL(DP), ALLOCATABLE :: h_2_L  (:,:,:,:)
-    REAL(DP), ALLOCATABLE :: h_3_L  (:,:,:,:)
-    REAL(DP), ALLOCATABLE :: Alpha_L(:,:,:,:)
-    REAL(DP), ALLOCATABLE :: Psi_L  (:,:,:,:)
+    REAL(DP) :: x1L_q, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G
+    REAL(DP) :: x1_C0, dx1, x1_C
+    LOGICAL  :: IsUniformMesh
 
     iX1_B1 = iX_B1(1); iX1_E1 = iX_E1(1)
     iX2_B1 = iX_B1(2); iX2_E1 = iX_E1(2)
     iX3_B1 = iX_B1(3); iX3_E1 = iX_E1(3)
 
-    ALLOCATE( h_1_L  (nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-    ALLOCATE( h_2_L  (nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-    ALLOCATE( h_3_L  (nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-    ALLOCATE( Alpha_L(nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-    ALLOCATE( Psi_L  (nDOFX,iX1_B1:iX1_E1,iX2_B1:iX2_E1,iX3_B1:iX3_E1) )
-
-    nX   = iX_E1 - iX_B1 + 1
-    nP_X = PRODUCT( nX )
-
     ASSOCIATE ( CenterX1 => MeshX(1) % Center, &
                 WidthX1  => MeshX(1) % Width )
 
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: CenterX1, WidthX1 ) &
-    !$OMP MAP( alloc: h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
-#elif defined( THORNADO_OACC   )
-    !$ACC ENTER DATA &
-    !$ACC COPYIN( CenterX1, WidthX1 ) &
-    !$ACC CREATE( h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
-#endif
+    x1_C0 = CenterX1(iX1_B1)
+    dx1   = WidthX1 (iX1_B1)
+    IsUniformMesh = ALL( WidthX1(iX1_B1:iX1_E1) == dx1 )
+    IF ( IsUniformMesh ) THEN
+      DO iX1 = iX1_B1, iX1_E1
+        IF ( CenterX1(iX1) /= x1_C0 + REAL( iX1 - iX1_B1, DP ) * dx1 ) THEN
+          IsUniformMesh = .FALSE.
+          EXIT
+        END IF
+      END DO
+    END IF
+
+    IF ( IsUniformMesh ) THEN
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP PRIVATE( x1L_q, x1G_q ) &
-    !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x1_C, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, x1_C0, dx1 )
 #elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC PRIVATE( x1L_q, x1G_q ) &
-    !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 ) &
-    !$ACC PRESENT( CenterX1, WidthX1, h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
-#elif defined( THORNADO_OMP   )
-    !$OMP PARALLEL DO COLLAPSE(4) &
-    !$OMP PRIVATE( x1L_q, x1G_q )
-#endif
-    DO iX3    = iX3_B1, iX3_E1
-    DO iX2    = iX2_B1, iX2_E1
-    DO iX1    = iX1_B1, iX1_E1
-    DO iNodeX = 1     , nDOFX
-
-        ! --- Local Coordinates (Lobatto Points) ---
-
-        x1L_q = NodesLX_q(1,iNodeX)
-
-        ! --- Global Coordinates ---
-
-        x1G_q = CenterX1(iX1) + WidthX1(iX1) * x1L_q
-
-        ! --- Compute Lapse Function and Conformal Factor ---
-
-        Alpha_L(iNodeX,iX1,iX2,iX3) &
-          = One
-        Psi_L(iNodeX,iX1,iX2,iX3) &
-          = One
-
-        ! --- Set Geometry in Lobatto Points ---
-
-        h_1_L(iNodeX,iX1,iX2,iX3) &
-          = Psi_L(iNodeX,iX1,iX2,iX3)**2
-        h_2_L(iNodeX,iX1,iX2,iX3) &
-          = Psi_L(iNodeX,iX1,iX2,iX3)**2
-        h_3_L(iNodeX,iX1,iX2,iX3) &
-          = Psi_L(iNodeX,iX1,iX2,iX3)**2 * x1G_q
-
-    END DO
-    END DO
-    END DO
-    END DO
-
-    ! --- Interpolate from Lobatto to Gaussian Points ---
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             h_1_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_h_1), nDOFX )
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             h_2_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_h_2), nDOFX )
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             h_3_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_h_3), nDOFX )
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             Alpha_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_Alpha), nDOFX )
-
-    CALL MatrixMatrixMultiply &
-           ( 'N', 'N', nDOFX, nP_X, nDOFX, One, LX_L2G, nDOFX, &
-             Psi_L, nDOFX, Zero, &
-             G(1,iX_B1(1),iX_B1(2),iX_B1(3),iGF_Psi), nDOFX )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 )
-#elif defined( THORNADO_OACC   )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
-    !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 ) &
-    !$ACC PRESENT( G )
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+      !$ACC PRIVATE( jNodeX, x1L_q, x1_C, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, x1_C0, dx1 ) &
+      !$ACC PRESENT( NodesLX_q, LX_L2G, G )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(4)
+      !$OMP PARALLEL DO COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x1_C, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G )
 #endif
-    DO iX3    = iX3_B1, iX3_E1
-    DO iX2    = iX2_B1, iX2_E1
-    DO iX1    = iX1_B1, iX1_E1
-    DO iNodeX = 1     , nDOFX
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
 
-      CALL ComputeGeometryX_SpatialMetric &
-             ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
-               G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
-               G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
-               G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
-               G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
-               G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
-               G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+        x1_C    = x1_C0 + REAL( iX1 - iX1_B1, DP ) * dx1
+        h1_G    = Zero
+        h2_G    = Zero
+        h3_G    = Zero
+        Alpha_G = Zero
+        Psi_G   = Zero
+        DO jNodeX = 1, nDOFX
+          x1L_q     = NodesLX_q(1,jNodeX)
+          x1G_q     = x1_C + dx1 * x1L_q
+          WeightL2G = LX_L2G(iNodeX,jNodeX)
+          h1_G      = h1_G    + WeightL2G
+          h2_G      = h2_G    + WeightL2G
+          h3_G      = h3_G    + WeightL2G * x1G_q
+          Alpha_G   = Alpha_G + WeightL2G
+          Psi_G     = Psi_G   + WeightL2G
+        END DO
 
-      G(iNodeX,iX1,iX2,iX3,iGF_Beta_1) = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_Beta_2) = Zero
-      G(iNodeX,iX1,iX2,iX3,iGF_Beta_3) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
 
-    END DO
-    END DO
-    END DO
-    END DO
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3) = Zero
+
+      END DO
+      END DO
+      END DO
+      END DO
+
+    ELSE
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: CenterX1, WidthX1, &
-    !$OMP               h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to: CenterX1, WidthX1 )
 #elif defined( THORNADO_OACC   )
-    !$ACC EXIT DATA &
-    !$ACC DELETE(       CenterX1, WidthX1, &
-    !$ACC               h_1_L, h_2_L, h_3_L, Alpha_L, Psi_L )
+      !$ACC ENTER DATA &
+      !$ACC COPYIN( CenterX1, WidthX1 )
 #endif
+
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 )
+#elif defined( THORNADO_OACC   )
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+      !$ACC PRIVATE( jNodeX, x1L_q, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 ) &
+      !$ACC PRESENT( CenterX1, WidthX1, NodesLX_q, LX_L2G, G )
+#elif defined( THORNADO_OMP    )
+      !$OMP PARALLEL DO COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G )
+#endif
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
+
+        h1_G    = Zero
+        h2_G    = Zero
+        h3_G    = Zero
+        Alpha_G = Zero
+        Psi_G   = Zero
+        DO jNodeX = 1, nDOFX
+          x1L_q     = NodesLX_q(1,jNodeX)
+          x1G_q     = CenterX1(iX1) + WidthX1(iX1) * x1L_q
+          WeightL2G = LX_L2G(iNodeX,jNodeX)
+          h1_G      = h1_G    + WeightL2G
+          h2_G      = h2_G    + WeightL2G
+          h3_G      = h3_G    + WeightL2G * x1G_q
+          Alpha_G   = Alpha_G + WeightL2G
+          Psi_G     = Psi_G   + WeightL2G
+        END DO
+
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
+
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3) = Zero
+
+      END DO
+      END DO
+      END DO
+      END DO
+
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( release: CenterX1, WidthX1 )
+#elif defined( THORNADO_OACC   )
+      !$ACC EXIT DATA &
+      !$ACC DELETE( CenterX1, WidthX1 )
+#endif
+
+    END IF
 
     END ASSOCIATE
 
