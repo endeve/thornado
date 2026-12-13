@@ -143,11 +143,17 @@ CONTAINS
     REAL(DP), INTENT(out) :: Dnu_0_Out(nDOFE), OneMinusDnu_0_Out(nDOFE)
     INTEGER,  INTENT(out) :: Error
 
-    INTEGER, PARAMETER :: nLimiterChecks = 2
+    INTEGER,  PARAMETER :: nLimiterChecks = 2
+    ! Power-of-two factor (2**64 = 1.8446744e19) that rescales any nonzero
+    ! binary64 subnormal (>= 4.94e-324) into strictly normal range (>= 9.1e-305)
+    ! without rounding error in mantissa bits, preventing 1/Denominator overflow
+    ! under reciprocal-multiply optimizations while preserving exact IEEE quotients.
+    REAL(DP), PARAMETER :: SubnormalScale = 18446744073709551616.0_DP
+    REAL(DP), PARAMETER :: NormalThreshold = TINY( One )
 
     INTEGER  :: iNodeE, iFace, iCheck, nReconstructionOperations
     REAL(DP) :: MinOneMinusDnu, MinimumValue, MaximumValue, FaceValue
-    REAL(DP) :: Theta, Denominator, RatioValue
+    REAL(DP) :: Theta, Numerator, Denominator, RatioValue
     REAL(DP) :: UnitRoundoff, GammaValue, ReconstructionMagnitude, FaceRoundoff
     REAL(DP) :: SafeNumerator, UnderflowMargin
 
@@ -179,14 +185,32 @@ CONTAINS
 
       Theta = One
       IF ( MinimumValue < MinOneMinusDnu ) THEN
+        Numerator   = CurrOneMinusMean - MinOneMinusDnu
         Denominator = CurrOneMinusMean - MinimumValue
-        IF ( Denominator > Zero ) &
-          Theta = MIN( Theta, ( CurrOneMinusMean - MinOneMinusDnu ) / Denominator )
+        IF ( Numerator <= Zero ) THEN
+          Theta = Zero
+        ELSE IF ( Denominator > Zero ) THEN
+          IF ( Denominator < NormalThreshold ) THEN
+            RatioValue = ( Numerator * SubnormalScale ) / ( Denominator * SubnormalScale )
+          ELSE
+            RatioValue = Numerator / Denominator
+          END IF
+          Theta = MIN( Theta, RatioValue )
+        END IF
       END IF
       IF ( MaximumValue > UpperOneMinusDnu ) THEN
+        Numerator   = UpperOneMinusDnu - CurrOneMinusMean
         Denominator = MaximumValue - CurrOneMinusMean
-        IF ( Denominator > Zero ) &
-          Theta = MIN( Theta, ( UpperOneMinusDnu - CurrOneMinusMean ) / Denominator )
+        IF ( Numerator <= Zero ) THEN
+          Theta = Zero
+        ELSE IF ( Denominator > Zero ) THEN
+          IF ( Denominator < NormalThreshold ) THEN
+            RatioValue = ( Numerator * SubnormalScale ) / ( Denominator * SubnormalScale )
+          ELSE
+            RatioValue = Numerator / Denominator
+          END IF
+          Theta = MIN( Theta, RatioValue )
+        END IF
       END IF
 
       DO iCheck = 1, nLimiterChecks
@@ -220,21 +244,27 @@ CONTAINS
         IF ( MinimumValue < MinOneMinusDnu ) THEN
           SafeNumerator = MAX( Zero, ( CurrOneMinusMean - MinOneMinusDnu ) - FaceRoundoff )
           Denominator   = CurrOneMinusMean - MinimumValue
-          IF ( Denominator > Zero ) THEN
-            RatioValue = SafeNumerator / Denominator
+          IF ( SafeNumerator <= Zero .OR. Denominator <= Zero ) THEN
+            Theta = Zero
+          ELSE IF ( Denominator < NormalThreshold ) THEN
+            RatioValue = ( SafeNumerator * SubnormalScale ) / ( Denominator * SubnormalScale )
             Theta      = MIN( Theta, RatioValue )
           ELSE
-            Theta      = Zero
+            RatioValue = SafeNumerator / Denominator
+            Theta      = MIN( Theta, RatioValue )
           END IF
         END IF
         IF ( MaximumValue > UpperOneMinusDnu ) THEN
           SafeNumerator = MAX( Zero, ( UpperOneMinusDnu - CurrOneMinusMean ) - FaceRoundoff )
           Denominator   = MaximumValue - CurrOneMinusMean
-          IF ( Denominator > Zero ) THEN
-            RatioValue = SafeNumerator / Denominator
+          IF ( SafeNumerator <= Zero .OR. Denominator <= Zero ) THEN
+            Theta = Zero
+          ELSE IF ( Denominator < NormalThreshold ) THEN
+            RatioValue = ( SafeNumerator * SubnormalScale ) / ( Denominator * SubnormalScale )
             Theta      = MIN( Theta, RatioValue )
           ELSE
-            Theta      = Zero
+            RatioValue = SafeNumerator / Denominator
+            Theta      = MIN( Theta, RatioValue )
           END IF
         END IF
       END DO
@@ -264,14 +294,32 @@ CONTAINS
 
       Theta = One
       IF ( MinimumValue < LowerBound ) THEN
+        Numerator   = ElementMean - LowerBound
         Denominator = ElementMean - MinimumValue
-        IF ( Denominator > Zero ) &
-          Theta = MIN( Theta, ( ElementMean - LowerBound ) / Denominator )
+        IF ( Numerator <= Zero ) THEN
+          Theta = Zero
+        ELSE IF ( Denominator > Zero ) THEN
+          IF ( Denominator < NormalThreshold ) THEN
+            RatioValue = ( Numerator * SubnormalScale ) / ( Denominator * SubnormalScale )
+          ELSE
+            RatioValue = Numerator / Denominator
+          END IF
+          Theta = MIN( Theta, RatioValue )
+        END IF
       END IF
       IF ( MaximumValue > DnuMax ) THEN
+        Numerator   = DnuMax - ElementMean
         Denominator = MaximumValue - ElementMean
-        IF ( Denominator > Zero ) &
-          Theta = MIN( Theta, ( DnuMax - ElementMean ) / Denominator )
+        IF ( Numerator <= Zero ) THEN
+          Theta = Zero
+        ELSE IF ( Denominator > Zero ) THEN
+          IF ( Denominator < NormalThreshold ) THEN
+            RatioValue = ( Numerator * SubnormalScale ) / ( Denominator * SubnormalScale )
+          ELSE
+            RatioValue = Numerator / Denominator
+          END IF
+          Theta = MIN( Theta, RatioValue )
+        END IF
       END IF
 
       DO iCheck = 1, nLimiterChecks
@@ -305,21 +353,27 @@ CONTAINS
         IF ( MinimumValue < LowerBound ) THEN
           SafeNumerator = MAX( Zero, ( ElementMean - LowerBound ) - FaceRoundoff )
           Denominator   = ElementMean - MinimumValue
-          IF ( Denominator > Zero ) THEN
-            RatioValue = SafeNumerator / Denominator
+          IF ( SafeNumerator <= Zero .OR. Denominator <= Zero ) THEN
+            Theta = Zero
+          ELSE IF ( Denominator < NormalThreshold ) THEN
+            RatioValue = ( SafeNumerator * SubnormalScale ) / ( Denominator * SubnormalScale )
             Theta      = MIN( Theta, RatioValue )
           ELSE
-            Theta      = Zero
+            RatioValue = SafeNumerator / Denominator
+            Theta      = MIN( Theta, RatioValue )
           END IF
         END IF
         IF ( MaximumValue > DnuMax ) THEN
           SafeNumerator = MAX( Zero, ( DnuMax - ElementMean ) - FaceRoundoff )
           Denominator   = MaximumValue - ElementMean
-          IF ( Denominator > Zero ) THEN
-            RatioValue = SafeNumerator / Denominator
+          IF ( SafeNumerator <= Zero .OR. Denominator <= Zero ) THEN
+            Theta = Zero
+          ELSE IF ( Denominator < NormalThreshold ) THEN
+            RatioValue = ( SafeNumerator * SubnormalScale ) / ( Denominator * SubnormalScale )
             Theta      = MIN( Theta, RatioValue )
           ELSE
-            Theta      = Zero
+            RatioValue = SafeNumerator / Denominator
+            Theta      = MIN( Theta, RatioValue )
           END IF
         END IF
       END DO

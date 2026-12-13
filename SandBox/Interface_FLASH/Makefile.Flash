@@ -232,6 +232,7 @@ $(error Set COLLISION_FP_FLAGS in Makefile.h to IEEE no-reassociation flags for 
 endif
 endif
 
+DiscreteEquilibriumModule.o \
 TwoMoment_BalancedWorkspaceModule_OrderV.o \
 TwoMoment_BalancedOpacitiesModule_OrderV.o \
 TwoMoment_BalancedCollisionModule_OrderV.o \
@@ -240,6 +241,7 @@ TwoMoment_BalancedSolverModule_OrderV.o: %.o: %.F90
 	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(F90FLAGS)) $(FLAGS) $(DEFINES_NO_GIT) $(COLLISION_FP_FLAGS) $< -o $@
 
 ifeq ($(PE_ENV),CRAY)
+DiscreteEquilibriumModule.o: private FLAGS += -h ipa1
 EquationOfStateModule_TABLE.o: private FLAGS += -h ipa1
 TwoMoment_UtilitiesModule.o: private FLAGS += -h ipa1
 TwoMoment_PositivityLimiterModule.o: private FLAGS += -h ipa1

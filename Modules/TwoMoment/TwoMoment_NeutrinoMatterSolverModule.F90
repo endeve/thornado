@@ -506,37 +506,50 @@ CONTAINS
     INTEGER, INTENT(in) :: iZ_B(4), iZ_E(4)
     LOGICAL, INTENT(in), OPTIONAL :: ComputeFirstMomentRates_Option
 
+    INTEGER :: New_iE_B, New_iE_E, New_nZ(4), New_nE_G, New_nX_G
     LOGICAL :: RequestedLeptonTables(5)
+    LOGICAL :: NewUseFirstMomentRates
     LOGICAL :: SameSolverLayout
 
-    iE_B = iZ_B(1)
-    iE_E = iZ_E(1)
-    nZ   = iZ_E - iZ_B + 1
+    New_iE_B = iZ_B(1)
+    New_iE_E = iZ_E(1)
+    New_nZ   = iZ_E - iZ_B + 1
 
-    nE_G = nZ(1) * nNodesZ(1)
-    nX_G = PRODUCT( nZ(2:4) * nNodesZ(2:4) )
+    New_nE_G = New_nZ(1) * nNodesZ(1)
+    New_nX_G = PRODUCT( New_nZ(2:4) * nNodesZ(2:4) )
+
+    NewUseFirstMomentRates = Include_LinCorr
+    IF(PRESENT( ComputeFirstMomentRates_Option )) &
+      NewUseFirstMomentRates = NewUseFirstMomentRates .OR. ComputeFirstMomentRates_Option
+
+    SameSolverLayout = SolverStorageAllocated &
+      .AND. ( Solver_iE_B     == New_iE_B ) &
+      .AND. ( Solver_iE_E     == New_iE_E ) &
+      .AND. ( Solver_nE_G     == New_nE_G ) &
+      .AND. ( Solver_nX_G     == New_nX_G ) &
+      .AND. ( Solver_nSpecies == nSpecies ) &
+      .AND. ( Solver_UseFirstMomentRates .EQV. NewUseFirstMomentRates  ) &
+      .AND. ( Solver_UseCoupledAnderson  .EQV. UseCoupledAndersonSolve )
+
+    IF ( SameSolverLayout ) THEN
+      IF ( E_N(1)    == NodeCoordinate( MeshE, New_iE_B, 1     ) .AND. &
+           E_N(nE_G) == NodeCoordinate( MeshE, New_iE_E, nDOFE ) ) RETURN
+    END IF
+
+    ! Release previous storage before updating module layout/flag state so
+    ! ReleaseNeutrinoMatterSolverStorage sees the previously allocated flags.
+    IF ( SolverStorageAllocated ) CALL ReleaseNeutrinoMatterSolverStorage()
+
+    iE_B = New_iE_B
+    iE_E = New_iE_E
+    nZ   = New_nZ
+    nE_G = New_nE_G
+    nX_G = New_nX_G
 
     n_FP_outer = nMatterEquations
     n_FP_inner = nE_G * nCR * nSpecies
 
-    UseFirstMomentRates = Include_LinCorr
-    IF(PRESENT( ComputeFirstMomentRates_Option ))UseFirstMomentRates = UseFirstMomentRates .OR. ComputeFirstMomentRates_Option
-
-    SameSolverLayout = SolverStorageAllocated &
-      .AND. ( Solver_iE_B     == iE_B     ) &
-      .AND. ( Solver_iE_E     == iE_E     ) &
-      .AND. ( Solver_nE_G     == nE_G     ) &
-      .AND. ( Solver_nX_G     == nX_G     ) &
-      .AND. ( Solver_nSpecies == nSpecies ) &
-      .AND. ( Solver_UseFirstMomentRates .EQV. UseFirstMomentRates     ) &
-      .AND. ( Solver_UseCoupledAnderson  .EQV. UseCoupledAndersonSolve )
-
-    IF ( SameSolverLayout ) THEN
-      IF ( E_N(1)    == NodeCoordinate( MeshE, iE_B, 1     ) .AND. &
-           E_N(nE_G) == NodeCoordinate( MeshE, iE_E, nDOFE ) ) RETURN
-    END IF
-
-    IF ( SolverStorageAllocated ) CALL ReleaseNeutrinoMatterSolverStorage()
+    UseFirstMomentRates = NewUseFirstMomentRates
 
     ALLOCATE( E_N (nE_G) )
     ALLOCATE( W2_N(nE_G) )
@@ -1786,7 +1799,7 @@ CONTAINS
     !$ACC         Opacity_Mask_T )
 #endif
 
-    IF(UseFirstMomentRates)THEN
+    IF( ALLOCATED( L_NNS__In__u_1 ) )THEN
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA MAP( release: &
     !$OMP   L_NNS__In__u_1, L_NNS__In__u_2, L_NNS__In__u_3, &
@@ -1897,7 +1910,7 @@ CONTAINS
     DEALLOCATE( S_Sigma_T )
     DEALLOCATE( Nu_J_I_0_T, Nu_J_II_0_T )
 
-    IF(UseFirstMomentRates)THEN
+    IF( ALLOCATED( L_NNS__In__u_1 ) )THEN
       DEALLOCATE( L_NNS__In__u_1, L_NNS__In__u_2, L_NNS__In__u_3 )
       DEALLOCATE( L_NNS__Out_u_1, L_NNS__Out_u_2, L_NNS__Out_u_3 )
       DEALLOCATE( Phi_NNS_1, Phi_NbNS_1 )
@@ -3434,17 +3447,6 @@ CONTAINS
     CALL SetOpacityMask( nX_G, nDOFX, D, T, Ye, Ym, Opacity_Mask )
     CALL SetMatterSourceMask( Opacity_Mask, MatterSource_Mask )
 
-#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
-    IF ( ComputeCollisionChecks ) THEN
-      FailedStatusCode = 1
-      FailedStageCode     = iStage_Config
-      FailedReasonCode = iReason_InvalidInput
-      FailedOperation  = 'SolveNeutrinoMatterCoupling_Balanced'
-      FailedReason     = 'ComputeCollisionChecks per-process diagnostics are host-only on GPU builds'
-      CALL AbortStage()
-    END IF
-#endif
-
     IF ( ALLOCATED( CollisionRadiationIncrement ) ) THEN
       IF ( SIZE( CollisionRadiationIncrement, 1 ) /= nE_G &
            .OR. SIZE( CollisionRadiationIncrement, 2 ) /= nSpecies &
@@ -4009,13 +4011,16 @@ CONTAINS
 
       ! Cold-path per-process / Qxxx / residual diagnostics collection on host
       ! when ComputeCollisionChecks is enabled (zero overhead on normal steps).
+      ! BalancedBatch_FinalizeAll has already copied workspace diagnostic arrays
+      ! to host and run CollectProcessDiagnostics_Host; only contiguous 1D
+      ! Balanced_FailedFlag needs a host refresh here (Vel and EntryProjection
+      ! are formed directly from host-resident D, G1..G3, V_Out, dLim_Moments,
+      ! avoiding any non-contiguous strided slice update).
       IF ( Loc_CollectChecks ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET UPDATE FROM( Balanced_FailedFlag(1:Loc_nX_G), V1, V2, V3, &
-        !$OMP                     FlavorCheck(:,iLFC_EntryProjection,:) )
+        !$OMP TARGET UPDATE FROM( Balanced_FailedFlag(1:Loc_nX_G) )
 #elif defined(THORNADO_OACC)
-        !$ACC UPDATE HOST( Balanced_FailedFlag(1:Loc_nX_G), V1, V2, V3, &
-        !$ACC              FlavorCheck(:,iLFC_EntryProjection,:) )
+        !$ACC UPDATE HOST( Balanced_FailedFlag(1:Loc_nX_G) )
 #endif
         DO iX = 1, nChunk
           iN_X = Balanced_ChunkGlobal(iX)
@@ -4068,9 +4073,10 @@ CONTAINS
           MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * G_Res(5) / Loc_dt
           MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * G_Res(6) / Loc_dt
           MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * G_Res(7) / Loc_dt
-          MatterResidual(iQ_H, iN_X) = MatterResidual(iQ_E,iN_X) - V1(iN_X) * MatterResidual(iQ_M1,iN_X) &
-                                         - V2(iN_X) * MatterResidual(iQ_M2,iN_X) &
-                                         - V3(iN_X) * MatterResidual(iQ_M3,iN_X)
+          MatterResidual(iQ_H, iN_X) = MatterResidual(iQ_E,iN_X) - Vel(1) * MatterResidual(iQ_M1,iN_X) &
+                                         - Vel(2) * MatterResidual(iQ_M2,iN_X) &
+                                         - Vel(3) * MatterResidual(iQ_M3,iN_X)
+          FlavorCheck(:,iLFC_EntryProjection,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(1:3) / Loc_dt
           DO iRow = 1, Loc_nSpecies / 2
             FlavorCheck(iRow,iLFC_CollisionSource,iN_X) = D(iN_X) / AtomicMassUnit * FamilySource(iRow)
             IF ( iRow > 2 ) CYCLE
