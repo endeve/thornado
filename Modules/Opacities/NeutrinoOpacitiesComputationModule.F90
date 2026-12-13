@@ -8,7 +8,6 @@ MODULE NeutrinoOpacitiesComputationModule
   USE mpi, ONLY: MPI_COMM_WORLD, MPI_ABORT
 
   USE DiscreteEquilibriumModule, ONLY: &
-    LimitEquilibriumValues, &
     ComputeEquilibriumElementMean, &
     LimitEquilibriumElement
   USE ArrayUtilitiesModule, ONLY: IsFiniteDP
@@ -149,9 +148,7 @@ MODULE NeutrinoOpacitiesComputationModule
 
   PUBLIC :: ComputeNeutrinoOpacities_EC
   PUBLIC :: WriteMuonChargedCurrentOpacityDiagnostic
-  PUBLIC :: ComputeNeutrinoOpacities_EC_Vector
   PUBLIC :: ComputeNeutrinoOpacities_ES
-  PUBLIC :: ComputeNeutrinoOpacities_ES_Vector
   PUBLIC :: ComputeNeutrinoOpacities_NNS
   PUBLIC :: ComputeNeutrinoOpacityRates_NNS
   PUBLIC :: ComputeNeutrinoOpacityRates_LinearCorrections_NNS
@@ -396,23 +393,6 @@ CONTAINS
     END IF
   END SUBROUTINE BalanceDiscretePair
 
-  FUNCTION FermiDiracComplement_Scalar( E, Mu, kT ) RESULT( Complement )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-
-    ! Evaluate 1-f without subtracting a value that may round to one.
-
-    REAL(DP), INTENT(in) :: E, Mu, kT
-    REAL(DP) :: Complement
-
-    Complement = FermiDirac_Scalar( - E, - Mu, kT )
-
-  END FUNCTION FermiDiracComplement_Scalar
-
-
   SUBROUTINE ComputeEquilibriumDistributions_Point &
     ( E, D, T, Ye, Ym, f0, iSpecies, &
       ElectronChargedCurrentMask_Option, MuonChargedCurrentMask_Option )
@@ -619,10 +599,10 @@ CONTAINS
     INTEGER :: LimiterError, AbortError, ErrLoc
 
     REAL(DP), ALLOCATABLE :: E_2D(:,:), f0_In(:,:,:,:), OneMinus_In(:,:,:,:)
+    REAL(DP), ALLOCATABLE :: f0_Out(:,:,:,:), OneMinus_Out(:,:,:,:)
     REAL(DP), ALLOCATABLE :: f0_K(:,:,:), OneMinus_K(:,:,:)
     REAL(DP) :: f0_Max, LowerBound, UpperOneMinusDnu
-    REAL(DP) :: OneMinus_Loc(nDOFE)
-    INTEGER  :: iE, iS, iX, iNodeE, iE_Start, iE_End, iS_Idx, iX_Idx
+    INTEGER  :: iE, iS, iX, iNodeE, iE_Start, iS_Idx, iX_Idx
     INTEGER  :: nE_Loc, nS, nX, nFaces, iFailX, iFailS
     LOGICAL  :: GridValid
 
@@ -659,17 +639,19 @@ CONTAINS
       RETURN
     END IF
 
-    ALLOCATE( E_2D(nDOFE,nE_Loc), f0_In(nDOFE,nE_Loc,nS,nX), OneMinus_In(nDOFE,nE_Loc,nS,nX), &
+    ALLOCATE( E_2D(nDOFE,nE_Loc), &
+              f0_In(nDOFE,nE_Loc,nS,nX), OneMinus_In(nDOFE,nE_Loc,nS,nX), &
+              f0_Out(nDOFE,nE_Loc,nS,nX), OneMinus_Out(nDOFE,nE_Loc,nS,nX), &
               f0_K(nE_Loc,nS,nX), OneMinus_K(nE_Loc,nS,nX) )
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: E, f0 ) &
-    !$OMP MAP( alloc: E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+    !$OMP MAP( to: E, f0, WeightsE, InterpMat_E ) &
+    !$OMP MAP( alloc: E_2D, f0_In, OneMinus_In, f0_Out, OneMinus_Out, f0_K, OneMinus_K )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA &
-    !$ACC COPYIN( E, f0 ) &
-    !$ACC CREATE( E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+    !$ACC COPYIN( E, f0, WeightsE, InterpMat_E ) &
+    !$ACC CREATE( E_2D, f0_In, OneMinus_In, f0_Out, OneMinus_Out, f0_K, OneMinus_K )
 #endif
 
     ! Unpack 1D energy coordinates into contiguous (nDOFE, nE_Loc) elements
@@ -731,22 +713,24 @@ CONTAINS
       END DO
     END IF
 
-    ! Pass 2: Neighbor-bounded face limiting directly back into f0
+    ! Pass 2: Neighbor-bounded face limiting using contiguous device-mapped
+    ! output buffers (zero automatic stack arrays or runtime slices across
+    ! DECLARE TARGET boundaries), then write back into f0.
     IF ( LimiterError == 0 ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( iE_Start, iE_End, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, OneMinus_Loc, ErrLoc ) &
+      !$OMP PRIVATE( iNodeE, iE_Start, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, ErrLoc ) &
       !$OMP FIRSTPRIVATE( iE_B, iS_B, iX_B, nE_Loc, nS, nX, nFaces, f0_Max ) &
       !$OMP REDUCTION( MAX: LimiterError )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( iE_Start, iE_End, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, OneMinus_Loc, ErrLoc ) &
+      !$ACC PRIVATE( iNodeE, iE_Start, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, ErrLoc ) &
       !$ACC FIRSTPRIVATE( iE_B, iS_B, iX_B, nE_Loc, nS, nX, nFaces, f0_Max ) &
-      !$ACC PRESENT( InterpMat_E, f0, f0_In, OneMinus_In, f0_K, OneMinus_K ) &
+      !$ACC PRESENT( InterpMat_E, f0, f0_In, OneMinus_In, f0_Out, OneMinus_Out, f0_K, OneMinus_K ) &
       !$ACC REDUCTION( MAX: LimiterError )
 #elif defined(THORNADO_OMP)
       !$OMP PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( iE_Start, iE_End, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, OneMinus_Loc, ErrLoc ) &
+      !$OMP PRIVATE( iNodeE, iE_Start, iS_Idx, iX_Idx, LowerBound, UpperOneMinusDnu, ErrLoc ) &
       !$OMP REDUCTION( MAX: LimiterError )
 #endif
       DO iX = 1, nX
@@ -763,16 +747,18 @@ CONTAINS
             ELSE
               UpperOneMinusDnu = One
             END IF
-            iE_Start = iE_B + ( iE - 1 ) * nDOFE
-            iE_End   = iE_Start + nDOFE - 1
-            iS_Idx   = iS_B + iS - 1
-            iX_Idx   = iX_B + iX - 1
             CALL LimitEquilibriumElement &
               ( nDOFE, nFaces, InterpMat_E, f0_Max, &
                 f0_K(iE,iS,iX), LowerBound, OneMinus_K(iE,iS,iX), UpperOneMinusDnu, &
                 f0_In(:,iE,iS,iX), OneMinus_In(:,iE,iS,iX), &
-                f0(iE_Start:iE_End,iS_Idx,iX_Idx), OneMinus_Loc, ErrLoc )
+                f0_Out(:,iE,iS,iX), OneMinus_Out(:,iE,iS,iX), ErrLoc )
             IF ( ErrLoc /= 0 ) LimiterError = MAX( LimiterError, ErrLoc )
+            iE_Start = iE_B + ( iE - 1 ) * nDOFE
+            iS_Idx   = iS_B + iS - 1
+            iX_Idx   = iX_B + iX - 1
+            DO iNodeE = 1, nDOFE
+              f0(iE_Start + iNodeE - 1, iS_Idx, iX_Idx) = f0_Out(iNodeE,iE,iS,iX)
+            END DO
           END DO
         END DO
       END DO
@@ -811,11 +797,13 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
     !$OMP MAP( from: f0 ) &
-    !$OMP MAP( release: E, E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+    !$OMP MAP( release: E, WeightsE, InterpMat_E, E_2D, f0_In, OneMinus_In, &
+    !$OMP               f0_Out, OneMinus_Out, f0_K, OneMinus_K )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA &
     !$ACC COPYOUT( f0 ) &
-    !$ACC DELETE( E, E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+    !$ACC DELETE( E, WeightsE, InterpMat_E, E_2D, f0_In, OneMinus_In, &
+    !$ACC         f0_Out, OneMinus_Out, f0_K, OneMinus_K )
 #endif
 
     IF ( PRESENT(Error_Option) ) THEN
@@ -831,7 +819,7 @@ CONTAINS
       CALL MPI_ABORT( MPI_COMM_WORLD, LimiterError, AbortError )
     END IF
 
-    DEALLOCATE( E_2D, f0_In, OneMinus_In, f0_K, OneMinus_K )
+    DEALLOCATE( E_2D, f0_In, OneMinus_In, f0_Out, OneMinus_Out, f0_K, OneMinus_K )
 
   END SUBROUTINE LimitEquilibriumDistributions_DG
 
@@ -2344,110 +2332,6 @@ CONTAINS
 
   END SUBROUTINE WriteMuonChargedCurrentOpacityDiagnostic
 
-  SUBROUTINE ComputeNeutrinoOpacities_EC_Vector &
-    ( iP_B, iP_E, iS_B, iS_E, E, D, T, Ye, Ym, opEC )
-
-    ! --- Electron Capture Opacities (Multiple D,T,Y) ---
-    ! --- Modified by Sherwood Richers to take in particle data ---
-
-    INTEGER,  INTENT(in)  :: iP_B, iP_E
-    INTEGER,  INTENT(in)  :: iS_B, iS_E
-    REAL(DP), INTENT(in)  :: E (iP_B:iP_E)
-    REAL(DP), INTENT(in)  :: D (iP_B:iP_E)
-    REAL(DP), INTENT(in)  :: T (iP_B:iP_E)
-    REAL(DP), INTENT(in)  :: Ye(iP_B:iP_E)
-    REAL(DP), INTENT(in)  :: Ym(iP_B:iP_E)
-    REAL(DP), INTENT(out) :: opEC(iP_B:iP_E,iS_B:iS_E)
-
-    REAL(DP), ALLOCATABLE :: LogE_P(:)
-    REAL(DP), ALLOCATABLE :: LogD_P(:), LogT_P(:), Y_P(:)
-    INTEGER  :: iP, iS
-
-#ifdef MICROPHYSICS_WEAKLIB
-
-    ALLOCATE( LogE_P(iP_B:iP_E) )
-    ALLOCATE( LogD_P(iP_B:iP_E), LogT_P(iP_B:iP_E), Y_P(iP_B:iP_E) )
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: LogE_P, LogD_P, LogT_P, Y_P, opEC ) &
-    !$OMP MAP( to: E, D, T, Ye, Ym )
-#elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA &
-    !$ACC CREATE( LogE_P, LogD_P, LogT_P, Y_P, opEC ) &
-    !$ACC COPYIN( E, D, T, Ye, Ym )
-#endif
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
-#endif
-    DO iP = iP_B, iP_E
-      LogD_P(iP) = LOG10( D(iP)      / UnitD )
-      LogT_P(iP) = LOG10( T(iP)      / UnitT )
-      Y_P   (iP) = (Ye(iP) + Ym(iP)) / UnitY
-      LogE_P(iP) = LOG10( E(iP)      / UnitE )
-    END DO
-
-    DO iS = iS_B, iS_E
-
-      CALL LogInterpolateSingleVariable_4D_Custom &
-             ( LogE_P, LogD_P, LogT_P, Y_P, LogEs_EmAb_T, LogDs_T, LogTs_T, Ys_T, &
-               OS_EmAb(iS), EmAb_T(:,:,:,:,iS), opEC(:,iS) )
-
-    END DO
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2)
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2)
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(2)
-#endif
-    DO iS = iS_B, iS_E
-    DO iP = iP_B, iP_E
-      IF ( QueryOpacity_EmAb( D(iP) / UnitD ) ) THEN
-        opEC(iP,iS) = opEC(iP,iS) * UnitEC
-      ELSE
-        opEC(iP,iS) = Zero
-      END IF
-    END DO
-    END DO
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: LogE_P, LogD_P, LogT_P, Y_P, E, D, T, Ye, Ym ) &
-    !$OMP MAP( from: opEC )
-#elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA &
-    !$ACC DELETE( LogE_P, LogD_P, LogT_P, Y_P, E, D, T, Ye, Ym ) &
-    !$ACC COPYOUT( opEC )
-#endif
-
-#else
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP MAP( from: opEC )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC COPYOUT( opEC )
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO COLLAPSE(2)
-#endif
-    DO iS = iS_B, iS_E
-    DO iP = iP_B, iP_E
-      opEC(iP,iS) = Zero
-    END DO
-    END DO
-
-#endif
-
-  END SUBROUTINE ComputeNeutrinoOpacities_EC_Vector
-
 
   SUBROUTINE ComputeNeutrinoOpacities_ES &
     ( iE_B, iE_E, iX_B, iX_E, E, D, T, Ye, Ym, iMoment, opES, &
@@ -2565,113 +2449,6 @@ CONTAINS
 #endif
 
   END SUBROUTINE ComputeNeutrinoOpacities_ES
-
-  
-  SUBROUTINE ComputeNeutrinoOpacities_ES_Vector &
-    ( iP_B, iP_E, E, D, T, Ye, Ym, iMoment, opES )
-
-    ! --- Elastic Scattering Opacities (Multiple D,T,Y) ---
-    ! --- Modified by Sherwood Richers to take in particle data ---
-
-    INTEGER,  INTENT(in)  :: iP_B, iP_E
-    REAL(DP), INTENT(in)  :: E(iP_B:iP_E)
-    REAL(DP), INTENT(in)  :: D(iP_B:iP_E)
-    REAL(DP), INTENT(in)  :: T(iP_B:iP_E)
-    REAL(DP), INTENT(in)  :: Ye(iP_B:iP_E)
-    REAL(DP), INTENT(in)  :: Ym(iP_B:iP_E)
-    INTEGER,  INTENT(in)  :: iMoment
-    REAL(DP), INTENT(out) :: opES(iP_B:iP_E)
-
-    REAL(DP), ALLOCATABLE :: LogE_P(:)
-    REAL(DP), ALLOCATABLE :: LogD_P(:), LogT_P(:), Yp_P(:)
-    INTEGER  :: iP
-
-#ifdef MICROPHYSICS_WEAKLIB
-
-    ALLOCATE( LogE_P(iP_B:iP_E) )
-    ALLOCATE( LogD_P(iP_B:iP_E), LogT_P(iP_B:iP_E), Yp_P(iP_B:iP_E) )
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( alloc: LogE_P, LogD_P, LogT_P, Yp_P, opES ) &
-    !$OMP MAP( to: E, D, T, Ye, Ym )
-#elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA &
-    !$ACC CREATE( LogE_P, LogD_P, LogT_P, Yp_P, opES ) &
-    !$ACC COPYIN( E, D, T, Ye, Ym )
-#endif
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
-#endif
-    DO iP = iP_B, iP_E
-      LogD_P(iP) = LOG10( D(iP) / UnitD )
-      LogT_P(iP) = LOG10( T(iP) / UnitT )
-      Yp_P(iP)   = (Ye(iP) + Ym(iP)) / UnitY
-      LogE_P(iP) = LOG10( E(iP) / UnitE )
-    END DO
-
-    IF ( iMoment == iM_Transport ) THEN
-      CALL LogInterpolateSingleVariable_4D_Custom &
-             ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_Iso_T, LogDs_T, LogTs_T, Ys_T, &
-               OS_IsoTransport(1), IsoTransport_T(:,:,:,:,1), opES )
-    ELSE
-      CALL LogInterpolateSingleVariable_4D_Custom &
-             ( LogE_P, LogD_P, LogT_P, Yp_P, LogEs_Iso_T, LogDs_T, LogTs_T, Ys_T, &
-               OS_Iso(1,iMoment), Iso_T(:,:,:,:,iMoment,1), opES )
-    END IF
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
-#endif
-    DO iP = iP_B, iP_E
-      IF ( QueryOpacity_Iso( D(iP) / UnitD ) ) THEN
-        IF ( iMoment == iM_Transport ) THEN
-          opES(iP) = MAX( opES(iP) * UnitES, Zero )
-        ELSE
-          opES(iP) = opES(iP) * UnitES
-        END IF
-      ELSE
-        opES(iP) = Zero
-      END IF
-    END DO
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( release: LogE_P, LogD_P, LogT_P, Yp_P, E, D, T, Ye, Ym ) &
-    !$OMP MAP( from: opES )
-#elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA &
-    !$ACC DELETE( LogE_P, LogD_P, LogT_P, Yp_P, E, D, T, Ye, Ym ) &
-    !$ACC COPYOUT( opES )
-#endif
-
-#else
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP MAP( from: opES )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC COPYOUT( opES )
-#elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO
-#endif
-    DO iP = iP_B, iP_E
-      opES(iP) = Zero
-    END DO
-
-#endif
-
-  END SUBROUTINE ComputeNeutrinoOpacities_ES_Vector
 
   SUBROUTINE ComputeNeutrinoOpacities_NNS &
     ( iE_B, iE_E, iX_B, iX_E, D, T, Ye, Ym, &

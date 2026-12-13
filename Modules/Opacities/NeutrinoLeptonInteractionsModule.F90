@@ -1105,26 +1105,6 @@ CONTAINS
   END SUBROUTINE ComputeNeutrinoLeptonPairingResiduals
 
 
-
-  PURE FUNCTION SafeExponential( X ) RESULT( Value )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-
-    REAL(DP), INTENT(in) :: X
-    REAL(DP) :: Value
-
-    IF( X <= LOG(TINY(One)) )THEN
-      Value = Zero
-    ELSE
-      Value = EXP( MIN(X,ExponentLimit) )
-    END IF
-
-  END FUNCTION SafeExponential
-
-
   PURE FUNCTION ScaleByExponential( MagnitudeScale, X ) RESULT( Value )
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET

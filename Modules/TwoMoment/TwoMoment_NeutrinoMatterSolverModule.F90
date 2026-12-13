@@ -474,42 +474,12 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
 
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET &
-    !$OMP ( W2_S, wMatrRHS, MatterSource_Mask, Opacity_Mask, &
-    !$OMP   Dnu_0, Sigma_Iso, Chi_EmAb, &
-    !$OMP   Chi_NNS, R_NNS, Chi_NES, R_NES, &
-    !$OMP   Chi_Pair, R_Pair, Chi_NuPair, R_NuPair, Chi_Brem, R_Brem, &
-    !$OMP   Phi_NNS_0, Phi_NbNS_0, H_I_0, H_II_0, J_I_0, J_II_0, &
-    !$OMP   Nu_J_I_0, Nu_J_II_0, S_Sigma, &
-    !$OMP   L_NNS__In__u_1, L_NNS__In__u_2, L_NNS__In__u_3, &
-    !$OMP   L_NNS__Out_u_1, L_NNS__Out_u_2, L_NNS__Out_u_3, &
-    !$OMP   L_NES__In__u_1, L_NES__In__u_2, L_NES__In__u_3, &
-    !$OMP   L_NES__Out_u_1, L_NES__Out_u_2, L_NES__Out_u_3, &
-    !$OMP   L_Pair_Pro_u_1, L_Pair_Pro_u_2, L_Pair_Pro_u_3, &
-    !$OMP   L_Pair_Ann_u_1, L_Pair_Ann_u_2, L_Pair_Ann_u_3, &
-    !$OMP   L_NuPair_Pro_u_1, L_NuPair_Pro_u_2, L_NuPair_Pro_u_3, &
-    !$OMP   L_NuPair_Ann_u_1, L_NuPair_Ann_u_2, L_NuPair_Ann_u_3, &
-    !$OMP   L_Brem_Pro_u_1, L_Brem_Pro_u_2, L_Brem_Pro_u_3, &
-    !$OMP   L_Brem_Ann_u_1, L_Brem_Ann_u_2, L_Brem_Ann_u_3, &
+    !$OMP ( wMatrRHS, MatterSource_Mask, &
     !$OMP   Include_NNS, Include_NES, Include_Pair, Include_NuPair, Include_Brem, &
     !$OMP   Include_NMS, Include_LFE, Include_LFC, Include_IMD, Include_LinCorr )
 #elif defined(THORNADO_OACC)
     !$ACC DECLARE CREATE &
-    !$ACC ( W2_S, wMatrRHS, MatterSource_Mask, Opacity_Mask, &
-    !$ACC   Dnu_0, Sigma_Iso, Chi_EmAb, &
-    !$ACC   Chi_NNS, R_NNS, Chi_NES, R_NES, &
-    !$ACC   Chi_Pair, R_Pair, Chi_NuPair, R_NuPair, Chi_Brem, R_Brem, &
-    !$ACC   Phi_NNS_0, Phi_NbNS_0, H_I_0, H_II_0, J_I_0, J_II_0, &
-    !$ACC   Nu_J_I_0, Nu_J_II_0, S_Sigma, &
-    !$ACC   L_NNS__In__u_1, L_NNS__In__u_2, L_NNS__In__u_3, &
-    !$ACC   L_NNS__Out_u_1, L_NNS__Out_u_2, L_NNS__Out_u_3, &
-    !$ACC   L_NES__In__u_1, L_NES__In__u_2, L_NES__In__u_3, &
-    !$ACC   L_NES__Out_u_1, L_NES__Out_u_2, L_NES__Out_u_3, &
-    !$ACC   L_Pair_Pro_u_1, L_Pair_Pro_u_2, L_Pair_Pro_u_3, &
-    !$ACC   L_Pair_Ann_u_1, L_Pair_Ann_u_2, L_Pair_Ann_u_3, &
-    !$ACC   L_NuPair_Pro_u_1, L_NuPair_Pro_u_2, L_NuPair_Pro_u_3, &
-    !$ACC   L_NuPair_Ann_u_1, L_NuPair_Ann_u_2, L_NuPair_Ann_u_3, &
-    !$ACC   L_Brem_Pro_u_1, L_Brem_Pro_u_2, L_Brem_Pro_u_3, &
-    !$ACC   L_Brem_Ann_u_1, L_Brem_Ann_u_2, L_Brem_Ann_u_3, &
+    !$ACC ( wMatrRHS, MatterSource_Mask, &
     !$ACC   Include_NNS, Include_NES, Include_Pair, Include_NuPair, Include_Brem, &
     !$ACC   Include_NMS, Include_LFE, Include_LFC, Include_IMD, Include_LinCorr )
 #endif
@@ -561,12 +531,12 @@ CONTAINS
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2, wMatrRHS ) &
     !$OMP MAP( alloc: Opacity_Mask, MatterSource_Mask )
-    !$OMP TARGET UPDATE TO( W2_S, wMatrRHS )
+    !$OMP TARGET UPDATE TO( wMatrRHS )
 #elif defined(THORNADO_OACC  )
     !$ACC ENTER DATA &
     !$ACC COPYIN( E_N, W2_N, W3_N, W2_S, W3_S, FourPiEp2, wMatrRHS ) &
     !$ACC CREATE( Opacity_Mask, MatterSource_Mask )
-    !$ACC UPDATE DEVICE( W2_S, wMatrRHS )
+    !$ACC UPDATE DEVICE( wMatrRHS )
 #endif
 
     NestedSolverStorageAllocated = .FALSE.
@@ -2659,8 +2629,7 @@ CONTAINS
              V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
              InitialRadiationLimiter_Rate_Final, &
              InitialRadiationLimiter_ConservationCorrection, &
-             LeptonFlavorCheck_Rate_Final(:,iLFC_InputConversion,:), &
-             LeptonFlavorCheck_Rate_Final(:,iLFC_EntryProjection,:) )
+             LeptonFlavorCheck_Rate_Final )
 
     CALL InitializeRHS_OrderV &
            ( Dnu, Inu_u_1, Inu_u_2, Inu_u_3, D, Ye, Ym, E, T, V_u_1, V_u_2, V_u_3, &
@@ -3084,14 +3053,6 @@ CONTAINS
       CALL CheckConvergence_Outer &
              ( ITERATE_outer, ITERATE_inner, n_FP_outer, k_outer, &
                nIterations_Outer, FVECm_outer )
-
-      ! CALL PrintStatus_FP &
-      !       ( ITERATE_outer, ITERATE_inner, k_outer, k_inner, Error, &
-      !         FVECm_outer, FVECm_inner, GVECm_outer, GVECm_inner, &
-      !         D, Ye, Ym, E, T, V_u_1, V_u_2, V_u_3, &
-      !         Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-      !         Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3, &
-      !         Gm_dd_11, Gm_dd_22, Gm_dd_33, 1 )
 
 #if defined( TWOMOMENT_ORDER_V )
       IF ( DebugMuonCoupling .AND. k_outer >= MaxIter_outer .AND. ANY( ITERATE_outer ) ) THEN
@@ -4736,11 +4697,11 @@ CONTAINS
         Chi_T = Chi_EmAb(iN_E,iS,iN_X) &
               + Chi_NNS(iN_E,iS,iN_X) + Chi_NES(iN_E,iS,iN_X) &
               + Chi_Pair(iN_E,iS,iN_X) + Chi_NuPair(iN_E,iS,iN_X) &
-              + Chi_Brem(iN_E,iS,iN_X) &
-              + Chi_GL(iN_E,iS,iN_X,iGL_NMS) &
-              + Chi_GL(iN_E,iS,iN_X,iGL_LFE) &
-              + Chi_GL(iN_E,iS,iN_X,iGL_LFC) &
-              + Chi_GL(iN_E,iS,iN_X,iGL_IMD)
+              + Chi_Brem(iN_E,iS,iN_X)
+        IF ( Include_NMS ) Chi_T = Chi_T + Chi_GL(iN_E,iS,iN_X,iGL_NMS)
+        IF ( Include_LFE ) Chi_T = Chi_T + Chi_GL(iN_E,iS,iN_X,iGL_LFE)
+        IF ( Include_LFC ) Chi_T = Chi_T + Chi_GL(iN_E,iS,iN_X,iGL_LFC)
+        IF ( Include_IMD ) Chi_T = Chi_T + Chi_GL(iN_E,iS,iN_X,iGL_IMD)
         CollisionRate &
           = ( Fm(iOS+iCR_N,iN_X) &
                 * ( One + Omega(iN_X) * dt * Chi_T ) / Omega(iN_X) &
@@ -5963,7 +5924,7 @@ CONTAINS
     ( dt, MASK, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, Nnu_Conserved, &
       V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
       LimiterRate, ConservationCorrection, &
-      LeptonFlavorInputConversionRate, LeptonFlavorLimiterRate )
+      LeptonFlavorCheckRate )
 
     REAL(DP),                   INTENT(in)    :: dt
     LOGICAL,  DIMENSION(:),     INTENT(in)    :: MASK
@@ -5974,9 +5935,7 @@ CONTAINS
     REAL(DP), DIMENSION(:),     INTENT(in)    :: Gm_dd_11, Gm_dd_22, Gm_dd_33
     REAL(DP), DIMENSION(:,:),   INTENT(out)   :: LimiterRate
     REAL(DP), DIMENSION(:,:),   INTENT(out)   :: ConservationCorrection
-    REAL(DP), DIMENSION(:,:),   INTENT(out)   :: &
-      LeptonFlavorInputConversionRate
-    REAL(DP), DIMENSION(:,:),   INTENT(out)   :: LeptonFlavorLimiterRate
+    REAL(DP), DIMENSION(:,:,:), INTENT(inout) :: LeptonFlavorCheckRate
 
     INTEGER  :: iN_E, iN_X, iS, nChunk, nTeams
     REAL(DP) :: Dnu_Input, DeltaDnu
@@ -6190,12 +6149,12 @@ CONTAINS
       ConservationCorrection(iV2,iN_X) = -DeltaMomentum2
       ConservationCorrection(iV3,iN_X) = -DeltaMomentum3
 
-      LeptonFlavorLimiterRate(1,iN_X) = DeltaLeptonElectron / dt
-      LeptonFlavorLimiterRate(2,iN_X) = DeltaLeptonMuon / dt
-      LeptonFlavorLimiterRate(3,iN_X) = DeltaLeptonTau / dt
-      LeptonFlavorInputConversionRate(1,iN_X) = InputLeptonElectron / dt
-      LeptonFlavorInputConversionRate(2,iN_X) = InputLeptonMuon / dt
-      LeptonFlavorInputConversionRate(3,iN_X) = InputLeptonTau / dt
+      LeptonFlavorCheckRate(1,iLFC_EntryProjection,iN_X) = DeltaLeptonElectron / dt
+      LeptonFlavorCheckRate(2,iLFC_EntryProjection,iN_X) = DeltaLeptonMuon / dt
+      LeptonFlavorCheckRate(3,iLFC_EntryProjection,iN_X) = DeltaLeptonTau / dt
+      LeptonFlavorCheckRate(1,iLFC_InputConversion,iN_X) = InputLeptonElectron / dt
+      LeptonFlavorCheckRate(2,iLFC_InputConversion,iN_X) = InputLeptonMuon / dt
+      LeptonFlavorCheckRate(3,iLFC_InputConversion,iN_X) = InputLeptonTau / dt
 
     END DO
 
@@ -6848,239 +6807,6 @@ CONTAINS
 
 
 
-  SUBROUTINE ComputeCollisionMoments_OrderV_Point &
-    ( iN_E, iS, iN_X, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-      Gm_dd_11, Gm_dd_22, Gm_dd_33, RN, RG1, RG2, RG3, LinearRN_Option )
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-
-    INTEGER, INTENT(in) :: iN_E, iS, iN_X
-    REAL(DP), INTENT(in) :: Dnu(:,:,:), Inu_u_1(:,:,:), Inu_u_2(:,:,:), Inu_u_3(:,:,:)
-    REAL(DP), INTENT(in) :: Gm_dd_11(:), Gm_dd_22(:), Gm_dd_33(:)
-    REAL(DP), INTENT(out) :: RN(nC), RG1(nC), RG2(nC), RG3(nC)
-    REAL(DP), INTENT(out), OPTIONAL :: LinearRN_Option(nC)
-    REAL(DP) :: LinearRN(nC)
-    REAL(DP) :: k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
-    REAL(DP) :: I_d_1, I_d_2, I_d_3
-    REAL(DP) :: L_u_1, L_u_2, L_u_3, L_d_1, L_d_2, L_d_3
-    INTEGER :: iG
-
-    LinearRN = Zero
-      I_d_1 = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X)
-      I_d_2 = Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X)
-      I_d_3 = Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X)
-
-      IF ( Include_LinCorr ) THEN
-        CALL ComputeEddingtonTensorComponents_dd &
-               ( Dnu(iN_E,iS,iN_X), Inu_u_1(iN_E,iS,iN_X), &
-                 Inu_u_2(iN_E,iS,iN_X), Inu_u_3(iN_E,iS,iN_X), &
-                 Gm_dd_11(iN_X), Gm_dd_22(iN_X), Gm_dd_33(iN_X), &
-                 k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33 )
-      END IF
-
-      RN  = Zero
-      RG1 = Zero
-      RG2 = Zero
-      RG3 = Zero
-
-      RN(iC_EmAb) = Chi_EmAb(iN_E,iS,iN_X) &
-                     * ( Dnu_0(iN_E,iS,iN_X) - Dnu(iN_E,iS,iN_X) )
-      RG1(iC_EmAb) = -Chi_EmAb(iN_E,iS,iN_X) * I_d_1
-      RG2(iC_EmAb) = -Chi_EmAb(iN_E,iS,iN_X) * I_d_2
-      RG3(iC_EmAb) = -Chi_EmAb(iN_E,iS,iN_X) * I_d_3
-
-      iG = nChirals - ( LeptonNumber(iS) + 1 ) / nChirals
-      RG1(iC_Iso) = -Sigma_Iso(iN_E,iG,iN_X) * I_d_1
-      RG2(iC_Iso) = -Sigma_Iso(iN_E,iG,iN_X) * I_d_2
-      RG3(iC_Iso) = -Sigma_Iso(iN_E,iG,iN_X) * I_d_3
-
-      IF(Include_NNS)THEN
-        RN(iC_NNS) = R_NNS(iN_E,iS,iN_X)
-        RG1(iC_NNS) = -Chi_NNS(iN_E,iS,iN_X) * I_d_1
-        RG2(iC_NNS) = -Chi_NNS(iN_E,iS,iN_X) * I_d_2
-        RG3(iC_NNS) = -Chi_NNS(iN_E,iS,iN_X) * I_d_3
-
-        IF(Include_LinCorr)THEN
-          L_u_1 = L_NNS__In__u_1(iN_E,iS,iN_X) &
-                  - L_NNS__Out_u_1(iN_E,iS,iN_X)
-          L_u_2 = L_NNS__In__u_2(iN_E,iS,iN_X) &
-                  - L_NNS__Out_u_2(iN_E,iS,iN_X)
-          L_u_3 = L_NNS__In__u_3(iN_E,iS,iN_X) &
-                  - L_NNS__Out_u_3(iN_E,iS,iN_X)
-          L_d_1 = Gm_dd_11(iN_X) * L_NNS__In__u_1(iN_E,iS,iN_X)
-          L_d_2 = Gm_dd_22(iN_X) * L_NNS__In__u_2(iN_E,iS,iN_X)
-          L_d_3 = Gm_dd_33(iN_X) * L_NNS__In__u_3(iN_E,iS,iN_X)
-          LinearRN(iC_NNS) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
-          RN(iC_NNS) = RN(iC_NNS) + LinearRN(iC_NNS)
-          RG1(iC_NNS) = RG1(iC_NNS) + Third * L_d_1 &
-                        - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
-                          + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
-          RG2(iC_NNS) = RG2(iC_NNS) + Third * L_d_2 &
-                        - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
-                          + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
-          RG3(iC_NNS) = RG3(iC_NNS) + Third * L_d_3 &
-                        - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
-                          + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
-        END IF
-      END IF
-
-      IF(Include_NES)THEN
-        RN(iC_NES) = R_NES(iN_E,iS,iN_X)
-        RG1(iC_NES) = -Chi_NES(iN_E,iS,iN_X) * I_d_1
-        RG2(iC_NES) = -Chi_NES(iN_E,iS,iN_X) * I_d_2
-        RG3(iC_NES) = -Chi_NES(iN_E,iS,iN_X) * I_d_3
-
-        IF(Include_LinCorr)THEN
-          L_u_1 = L_NES__In__u_1(iN_E,iS,iN_X) &
-                  - L_NES__Out_u_1(iN_E,iS,iN_X)
-          L_u_2 = L_NES__In__u_2(iN_E,iS,iN_X) &
-                  - L_NES__Out_u_2(iN_E,iS,iN_X)
-          L_u_3 = L_NES__In__u_3(iN_E,iS,iN_X) &
-                  - L_NES__Out_u_3(iN_E,iS,iN_X)
-          L_d_1 = Gm_dd_11(iN_X) * L_NES__In__u_1(iN_E,iS,iN_X)
-          L_d_2 = Gm_dd_22(iN_X) * L_NES__In__u_2(iN_E,iS,iN_X)
-          L_d_3 = Gm_dd_33(iN_X) * L_NES__In__u_3(iN_E,iS,iN_X)
-          LinearRN(iC_NES) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
-          RN(iC_NES) = RN(iC_NES) + LinearRN(iC_NES)
-          RG1(iC_NES) = RG1(iC_NES) + Third * L_d_1 &
-                        - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
-                          + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
-          RG2(iC_NES) = RG2(iC_NES) + Third * L_d_2 &
-                        - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
-                          + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
-          RG3(iC_NES) = RG3(iC_NES) + Third * L_d_3 &
-                        - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
-                          + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
-        END IF
-      END IF
-
-      IF(Include_Pair)THEN
-        RN(iC_Pair) = R_Pair(iN_E,iS,iN_X)
-        RG1(iC_Pair) = -Chi_Pair(iN_E,iS,iN_X) * I_d_1
-        RG2(iC_Pair) = -Chi_Pair(iN_E,iS,iN_X) * I_d_2
-        RG3(iC_Pair) = -Chi_Pair(iN_E,iS,iN_X) * I_d_3
-
-        IF(Include_LinCorr)THEN
-          L_u_1 = L_Pair_Ann_u_1(iN_E,iS,iN_X) &
-                  - L_Pair_Pro_u_1(iN_E,iS,iN_X)
-          L_u_2 = L_Pair_Ann_u_2(iN_E,iS,iN_X) &
-                  - L_Pair_Pro_u_2(iN_E,iS,iN_X)
-          L_u_3 = L_Pair_Ann_u_3(iN_E,iS,iN_X) &
-                  - L_Pair_Pro_u_3(iN_E,iS,iN_X)
-          L_d_1 = -Gm_dd_11(iN_X) * L_Pair_Pro_u_1(iN_E,iS,iN_X)
-          L_d_2 = -Gm_dd_22(iN_X) * L_Pair_Pro_u_2(iN_E,iS,iN_X)
-          L_d_3 = -Gm_dd_33(iN_X) * L_Pair_Pro_u_3(iN_E,iS,iN_X)
-          LinearRN(iC_Pair) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
-          RN(iC_Pair) = RN(iC_Pair) + LinearRN(iC_Pair)
-          RG1(iC_Pair) = RG1(iC_Pair) + Third * L_d_1 &
-                         - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
-                           + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
-          RG2(iC_Pair) = RG2(iC_Pair) + Third * L_d_2 &
-                         - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
-                           + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
-          RG3(iC_Pair) = RG3(iC_Pair) + Third * L_d_3 &
-                         - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
-                           + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
-        END IF
-      END IF
-
-      IF(Include_NuPair)THEN
-        RN(iC_NuPair) = R_NuPair(iN_E,iS,iN_X)
-        RG1(iC_NuPair) = -Chi_NuPair(iN_E,iS,iN_X) * I_d_1
-        RG2(iC_NuPair) = -Chi_NuPair(iN_E,iS,iN_X) * I_d_2
-        RG3(iC_NuPair) = -Chi_NuPair(iN_E,iS,iN_X) * I_d_3
-
-        IF(Include_LinCorr)THEN
-          L_u_1 = L_NuPair_Ann_u_1(iN_E,iS,iN_X) &
-                  - L_NuPair_Pro_u_1(iN_E,iS,iN_X)
-          L_u_2 = L_NuPair_Ann_u_2(iN_E,iS,iN_X) &
-                  - L_NuPair_Pro_u_2(iN_E,iS,iN_X)
-          L_u_3 = L_NuPair_Ann_u_3(iN_E,iS,iN_X) &
-                  - L_NuPair_Pro_u_3(iN_E,iS,iN_X)
-          L_d_1 = -Gm_dd_11(iN_X) * L_NuPair_Pro_u_1(iN_E,iS,iN_X)
-          L_d_2 = -Gm_dd_22(iN_X) * L_NuPair_Pro_u_2(iN_E,iS,iN_X)
-          L_d_3 = -Gm_dd_33(iN_X) * L_NuPair_Pro_u_3(iN_E,iS,iN_X)
-          LinearRN(iC_NuPair) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
-          RN(iC_NuPair) = RN(iC_NuPair) + LinearRN(iC_NuPair)
-          RG1(iC_NuPair) = RG1(iC_NuPair) + Third * L_d_1 &
-                           - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
-                             + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
-          RG2(iC_NuPair) = RG2(iC_NuPair) + Third * L_d_2 &
-                           - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
-                             + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
-          RG3(iC_NuPair) = RG3(iC_NuPair) + Third * L_d_3 &
-                           - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
-                             + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
-        END IF
-      END IF
-
-      IF(Include_Brem)THEN
-        RN(iC_Brem) = R_Brem(iN_E,iS,iN_X)
-        RG1(iC_Brem) = -Chi_Brem(iN_E,iS,iN_X) * I_d_1
-        RG2(iC_Brem) = -Chi_Brem(iN_E,iS,iN_X) * I_d_2
-        RG3(iC_Brem) = -Chi_Brem(iN_E,iS,iN_X) * I_d_3
-
-        IF(Include_LinCorr)THEN
-          L_u_1 = L_Brem_Ann_u_1(iN_E,iS,iN_X) &
-                  - L_Brem_Pro_u_1(iN_E,iS,iN_X)
-          L_u_2 = L_Brem_Ann_u_2(iN_E,iS,iN_X) &
-                  - L_Brem_Pro_u_2(iN_E,iS,iN_X)
-          L_u_3 = L_Brem_Ann_u_3(iN_E,iS,iN_X) &
-                  - L_Brem_Pro_u_3(iN_E,iS,iN_X)
-          L_d_1 = -Gm_dd_11(iN_X) * L_Brem_Pro_u_1(iN_E,iS,iN_X)
-          L_d_2 = -Gm_dd_22(iN_X) * L_Brem_Pro_u_2(iN_E,iS,iN_X)
-          L_d_3 = -Gm_dd_33(iN_X) * L_Brem_Pro_u_3(iN_E,iS,iN_X)
-          LinearRN(iC_Brem) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
-          RN(iC_Brem) = RN(iC_Brem) + LinearRN(iC_Brem)
-          RG1(iC_Brem) = RG1(iC_Brem) + Third * L_d_1 &
-                         - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
-                           + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
-          RG2(iC_Brem) = RG2(iC_Brem) + Third * L_d_2 &
-                         - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
-                           + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
-          RG3(iC_Brem) = RG3(iC_Brem) + Third * L_d_3 &
-                         - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
-                           + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
-        END IF
-      END IF
-
-      IF(Include_NMS)THEN
-        RN(iC_NMS) = R_GL(iN_E,iS,iN_X,iGL_NMS)
-        RG1(iC_NMS) = -Chi_GL(iN_E,iS,iN_X,iGL_NMS) * I_d_1
-        RG2(iC_NMS) = -Chi_GL(iN_E,iS,iN_X,iGL_NMS) * I_d_2
-        RG3(iC_NMS) = -Chi_GL(iN_E,iS,iN_X,iGL_NMS) * I_d_3
-      END IF
-
-      IF(Include_LFE)THEN
-        RN(iC_LFE) = R_GL(iN_E,iS,iN_X,iGL_LFE)
-        RG1(iC_LFE) = -Chi_GL(iN_E,iS,iN_X,iGL_LFE) * I_d_1
-        RG2(iC_LFE) = -Chi_GL(iN_E,iS,iN_X,iGL_LFE) * I_d_2
-        RG3(iC_LFE) = -Chi_GL(iN_E,iS,iN_X,iGL_LFE) * I_d_3
-      END IF
-
-      IF(Include_LFC)THEN
-        RN(iC_LFC) = R_GL(iN_E,iS,iN_X,iGL_LFC)
-        RG1(iC_LFC) = -Chi_GL(iN_E,iS,iN_X,iGL_LFC) * I_d_1
-        RG2(iC_LFC) = -Chi_GL(iN_E,iS,iN_X,iGL_LFC) * I_d_2
-        RG3(iC_LFC) = -Chi_GL(iN_E,iS,iN_X,iGL_LFC) * I_d_3
-      END IF
-
-      IF(Include_IMD)THEN
-        RN(iC_IMD) = R_GL(iN_E,iS,iN_X,iGL_IMD)
-        RG1(iC_IMD) = -Chi_GL(iN_E,iS,iN_X,iGL_IMD) * I_d_1
-        RG2(iC_IMD) = -Chi_GL(iN_E,iS,iN_X,iGL_IMD) * I_d_2
-        RG3(iC_IMD) = -Chi_GL(iN_E,iS,iN_X,iGL_IMD) * I_d_3
-      END IF
-
-
-    IF(PRESENT(LinearRN_Option))LinearRN_Option = LinearRN
-
-  END SUBROUTINE ComputeCollisionMoments_OrderV_Point
-
-
   SUBROUTINE ComputeMatterRHS_Collisions_OrderV &
     ( Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
       V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, MASK, Q_Matter, &
@@ -7162,23 +6888,6 @@ CONTAINS
         END DO
       END DO
       RETURN
-    END IF
-    IF(UseAcceptedEmAbRate)THEN
-      IF(.NOT.(ALLOCATED(AcceptedEmAbRate)))THEN
-        WRITE(ERROR_UNIT,'(A)') 'ERROR: Accepted EmAb source requested without an accepted solve.'
-        CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
-      END IF
-      IF( SIZE(AcceptedEmAbRate,1) /= nE_G &
-          .OR. SIZE(AcceptedEmAbRate,2) /= nSpecies &
-          .OR. SIZE(AcceptedEmAbRate,3) < nX_G )THEN
-        WRITE(ERROR_UNIT,'(A)') 'ERROR: Accepted EmAb source has inconsistent dimensions.'
-        CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
-      END IF
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE TO(AcceptedEmAbRate)
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE DEVICE(AcceptedEmAbRate)
-#endif
     END IF
 
     InvalidShape = SIZE(MASK) /= nX_G .OR. &
@@ -7348,23 +7057,29 @@ CONTAINS
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
-    !$OMP FIRSTPRIVATE( ComputeRadiationCollisionRHS, UseAcceptedEmAbRate ) &
-    !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, &
+    !$OMP FIRSTPRIVATE( ComputeRadiationCollisionRHS ) &
+    !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, I_d_1, I_d_2, I_d_3, &
+    !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
+    !$OMP          L_u_1, L_u_2, L_u_3, L_d_1, L_d_2, L_d_3, &
     !$OMP          RN, RG1, RG2, RG3, RN_Total, RG1_Total, RG2_Total, &
-    !$OMP          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP )
+    !$OMP          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP, iG )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC FIRSTPRIVATE( ComputeRadiationCollisionRHS, UseAcceptedEmAbRate ) &
-    !$ACC PRIVATE( V_d_1, V_d_2, V_d_3, &
+    !$ACC FIRSTPRIVATE( ComputeRadiationCollisionRHS ) &
+    !$ACC PRIVATE( V_d_1, V_d_2, V_d_3, I_d_1, I_d_2, I_d_3, &
+    !$ACC          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
+    !$ACC          L_u_1, L_u_2, L_u_3, L_d_1, L_d_2, L_d_3, &
     !$ACC          RN, RG1, RG2, RG3, RN_Total, RG1_Total, RG2_Total, &
-    !$ACC          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP ) &
+    !$ACC          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP, iG ) &
     !$ACC PRESENT( Q_SP, QLm_SP, RadiationCollisionRHS )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(2) &
-    !$OMP FIRSTPRIVATE( ComputeRadiationCollisionRHS, UseAcceptedEmAbRate ) &
-    !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, &
+    !$OMP FIRSTPRIVATE( ComputeRadiationCollisionRHS ) &
+    !$OMP PRIVATE( V_d_1, V_d_2, V_d_3, I_d_1, I_d_2, I_d_3, &
+    !$OMP          k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33, &
+    !$OMP          L_u_1, L_u_2, L_u_3, L_d_1, L_d_2, L_d_3, &
     !$OMP          RN, RG1, RG2, RG3, RN_Total, RG1_Total, RG2_Total, &
-    !$OMP          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP )
+    !$OMP          RG3_Total, QL, QLm, QE, QM1, QM2, QM3, LinearRN, iN_E, iP, iG )
 #endif
     DO iN_X = 1, nX_G
     DO iS   = 1, nSpecies
@@ -7377,11 +7092,197 @@ CONTAINS
 
         DO iN_E = 1, nE_G
 
-          CALL ComputeCollisionMoments_OrderV_Point &
-                 ( iN_E, iS, iN_X, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-                   Gm_dd_11, Gm_dd_22, Gm_dd_33, RN, RG1, RG2, RG3, LinearRN )
+          LinearRN = Zero
+          I_d_1 = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X)
+          I_d_2 = Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X)
+          I_d_3 = Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X)
 
-          IF(UseAcceptedEmAbRate)RN(iC_EmAb) = AcceptedEmAbRate(iN_E,iS,iN_X)
+          IF ( Include_LinCorr ) THEN
+            CALL ComputeEddingtonTensorComponents_dd &
+                   ( Dnu(iN_E,iS,iN_X), Inu_u_1(iN_E,iS,iN_X), &
+                     Inu_u_2(iN_E,iS,iN_X), Inu_u_3(iN_E,iS,iN_X), &
+                     Gm_dd_11(iN_X), Gm_dd_22(iN_X), Gm_dd_33(iN_X), &
+                     k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33 )
+          END IF
+
+          RN  = Zero
+          RG1 = Zero
+          RG2 = Zero
+          RG3 = Zero
+
+          RN(iC_EmAb)  = Chi_EmAb(iN_E,iS,iN_X) &
+                           * ( Dnu_0(iN_E,iS,iN_X) - Dnu(iN_E,iS,iN_X) )
+          RG1(iC_EmAb) = -Chi_EmAb(iN_E,iS,iN_X) * I_d_1
+          RG2(iC_EmAb) = -Chi_EmAb(iN_E,iS,iN_X) * I_d_2
+          RG3(iC_EmAb) = -Chi_EmAb(iN_E,iS,iN_X) * I_d_3
+
+          iG = nChirals - ( LeptonNumber(iS) + 1 ) / nChirals
+          RG1(iC_Iso) = -Sigma_Iso(iN_E,iG,iN_X) * I_d_1
+          RG2(iC_Iso) = -Sigma_Iso(iN_E,iG,iN_X) * I_d_2
+          RG3(iC_Iso) = -Sigma_Iso(iN_E,iG,iN_X) * I_d_3
+
+          IF(Include_NNS)THEN
+            RN(iC_NNS)  = R_NNS(iN_E,iS,iN_X)
+            RG1(iC_NNS) = -Chi_NNS(iN_E,iS,iN_X) * I_d_1
+            RG2(iC_NNS) = -Chi_NNS(iN_E,iS,iN_X) * I_d_2
+            RG3(iC_NNS) = -Chi_NNS(iN_E,iS,iN_X) * I_d_3
+
+            IF(Include_LinCorr)THEN
+              L_u_1 = L_NNS__In__u_1(iN_E,iS,iN_X) - L_NNS__Out_u_1(iN_E,iS,iN_X)
+              L_u_2 = L_NNS__In__u_2(iN_E,iS,iN_X) - L_NNS__Out_u_2(iN_E,iS,iN_X)
+              L_u_3 = L_NNS__In__u_3(iN_E,iS,iN_X) - L_NNS__Out_u_3(iN_E,iS,iN_X)
+              L_d_1 = Gm_dd_11(iN_X) * L_NNS__In__u_1(iN_E,iS,iN_X)
+              L_d_2 = Gm_dd_22(iN_X) * L_NNS__In__u_2(iN_E,iS,iN_X)
+              L_d_3 = Gm_dd_33(iN_X) * L_NNS__In__u_3(iN_E,iS,iN_X)
+              LinearRN(iC_NNS) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
+              RN(iC_NNS)  = RN(iC_NNS) + LinearRN(iC_NNS)
+              RG1(iC_NNS) = RG1(iC_NNS) + Third * L_d_1 &
+                            - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
+                              + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
+              RG2(iC_NNS) = RG2(iC_NNS) + Third * L_d_2 &
+                            - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
+                              + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
+              RG3(iC_NNS) = RG3(iC_NNS) + Third * L_d_3 &
+                            - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
+                              + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
+            END IF
+          END IF
+
+          IF(Include_NES)THEN
+            RN(iC_NES)  = R_NES(iN_E,iS,iN_X)
+            RG1(iC_NES) = -Chi_NES(iN_E,iS,iN_X) * I_d_1
+            RG2(iC_NES) = -Chi_NES(iN_E,iS,iN_X) * I_d_2
+            RG3(iC_NES) = -Chi_NES(iN_E,iS,iN_X) * I_d_3
+
+            IF(Include_LinCorr)THEN
+              L_u_1 = L_NES__In__u_1(iN_E,iS,iN_X) - L_NES__Out_u_1(iN_E,iS,iN_X)
+              L_u_2 = L_NES__In__u_2(iN_E,iS,iN_X) - L_NES__Out_u_2(iN_E,iS,iN_X)
+              L_u_3 = L_NES__In__u_3(iN_E,iS,iN_X) - L_NES__Out_u_3(iN_E,iS,iN_X)
+              L_d_1 = Gm_dd_11(iN_X) * L_NES__In__u_1(iN_E,iS,iN_X)
+              L_d_2 = Gm_dd_22(iN_X) * L_NES__In__u_2(iN_E,iS,iN_X)
+              L_d_3 = Gm_dd_33(iN_X) * L_NES__In__u_3(iN_E,iS,iN_X)
+              LinearRN(iC_NES) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
+              RN(iC_NES)  = RN(iC_NES) + LinearRN(iC_NES)
+              RG1(iC_NES) = RG1(iC_NES) + Third * L_d_1 &
+                            - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
+                              + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
+              RG2(iC_NES) = RG2(iC_NES) + Third * L_d_2 &
+                            - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
+                              + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
+              RG3(iC_NES) = RG3(iC_NES) + Third * L_d_3 &
+                            - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
+                              + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
+            END IF
+          END IF
+
+          IF(Include_Pair)THEN
+            RN(iC_Pair)  = R_Pair(iN_E,iS,iN_X)
+            RG1(iC_Pair) = -Chi_Pair(iN_E,iS,iN_X) * I_d_1
+            RG2(iC_Pair) = -Chi_Pair(iN_E,iS,iN_X) * I_d_2
+            RG3(iC_Pair) = -Chi_Pair(iN_E,iS,iN_X) * I_d_3
+
+            IF(Include_LinCorr)THEN
+              L_u_1 = L_Pair_Ann_u_1(iN_E,iS,iN_X) - L_Pair_Pro_u_1(iN_E,iS,iN_X)
+              L_u_2 = L_Pair_Ann_u_2(iN_E,iS,iN_X) - L_Pair_Pro_u_2(iN_E,iS,iN_X)
+              L_u_3 = L_Pair_Ann_u_3(iN_E,iS,iN_X) - L_Pair_Pro_u_3(iN_E,iS,iN_X)
+              L_d_1 = -Gm_dd_11(iN_X) * L_Pair_Pro_u_1(iN_E,iS,iN_X)
+              L_d_2 = -Gm_dd_22(iN_X) * L_Pair_Pro_u_2(iN_E,iS,iN_X)
+              L_d_3 = -Gm_dd_33(iN_X) * L_Pair_Pro_u_3(iN_E,iS,iN_X)
+              LinearRN(iC_Pair) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
+              RN(iC_Pair)  = RN(iC_Pair) + LinearRN(iC_Pair)
+              RG1(iC_Pair) = RG1(iC_Pair) + Third * L_d_1 &
+                             - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
+                               + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
+              RG2(iC_Pair) = RG2(iC_Pair) + Third * L_d_2 &
+                             - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
+                               + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
+              RG3(iC_Pair) = RG3(iC_Pair) + Third * L_d_3 &
+                             - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
+                               + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
+            END IF
+          END IF
+
+          IF(Include_NuPair)THEN
+            RN(iC_NuPair)  = R_NuPair(iN_E,iS,iN_X)
+            RG1(iC_NuPair) = -Chi_NuPair(iN_E,iS,iN_X) * I_d_1
+            RG2(iC_NuPair) = -Chi_NuPair(iN_E,iS,iN_X) * I_d_2
+            RG3(iC_NuPair) = -Chi_NuPair(iN_E,iS,iN_X) * I_d_3
+
+            IF(Include_LinCorr)THEN
+              L_u_1 = L_NuPair_Ann_u_1(iN_E,iS,iN_X) - L_NuPair_Pro_u_1(iN_E,iS,iN_X)
+              L_u_2 = L_NuPair_Ann_u_2(iN_E,iS,iN_X) - L_NuPair_Pro_u_2(iN_E,iS,iN_X)
+              L_u_3 = L_NuPair_Ann_u_3(iN_E,iS,iN_X) - L_NuPair_Pro_u_3(iN_E,iS,iN_X)
+              L_d_1 = -Gm_dd_11(iN_X) * L_NuPair_Pro_u_1(iN_E,iS,iN_X)
+              L_d_2 = -Gm_dd_22(iN_X) * L_NuPair_Pro_u_2(iN_E,iS,iN_X)
+              L_d_3 = -Gm_dd_33(iN_X) * L_NuPair_Pro_u_3(iN_E,iS,iN_X)
+              LinearRN(iC_NuPair) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
+              RN(iC_NuPair)  = RN(iC_NuPair) + LinearRN(iC_NuPair)
+              RG1(iC_NuPair) = RG1(iC_NuPair) + Third * L_d_1 &
+                               - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
+                                 + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
+              RG2(iC_NuPair) = RG2(iC_NuPair) + Third * L_d_2 &
+                               - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
+                                 + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
+              RG3(iC_NuPair) = RG3(iC_NuPair) + Third * L_d_3 &
+                               - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
+                                 + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
+            END IF
+          END IF
+
+          IF(Include_Brem)THEN
+            RN(iC_Brem)  = R_Brem(iN_E,iS,iN_X)
+            RG1(iC_Brem) = -Chi_Brem(iN_E,iS,iN_X) * I_d_1
+            RG2(iC_Brem) = -Chi_Brem(iN_E,iS,iN_X) * I_d_2
+            RG3(iC_Brem) = -Chi_Brem(iN_E,iS,iN_X) * I_d_3
+
+            IF(Include_LinCorr)THEN
+              L_u_1 = L_Brem_Ann_u_1(iN_E,iS,iN_X) - L_Brem_Pro_u_1(iN_E,iS,iN_X)
+              L_u_2 = L_Brem_Ann_u_2(iN_E,iS,iN_X) - L_Brem_Pro_u_2(iN_E,iS,iN_X)
+              L_u_3 = L_Brem_Ann_u_3(iN_E,iS,iN_X) - L_Brem_Pro_u_3(iN_E,iS,iN_X)
+              L_d_1 = -Gm_dd_11(iN_X) * L_Brem_Pro_u_1(iN_E,iS,iN_X)
+              L_d_2 = -Gm_dd_22(iN_X) * L_Brem_Pro_u_2(iN_E,iS,iN_X)
+              L_d_3 = -Gm_dd_33(iN_X) * L_Brem_Pro_u_3(iN_E,iS,iN_X)
+              LinearRN(iC_Brem) = -( L_u_1 * I_d_1 + L_u_2 * I_d_2 + L_u_3 * I_d_3 )
+              RN(iC_Brem)  = RN(iC_Brem) + LinearRN(iC_Brem)
+              RG1(iC_Brem) = RG1(iC_Brem) + Third * L_d_1 &
+                             - ( L_u_1 * k_dd_11 + L_u_2 * k_dd_12 &
+                               + L_u_3 * k_dd_13 ) * Dnu(iN_E,iS,iN_X)
+              RG2(iC_Brem) = RG2(iC_Brem) + Third * L_d_2 &
+                             - ( L_u_1 * k_dd_12 + L_u_2 * k_dd_22 &
+                               + L_u_3 * k_dd_23 ) * Dnu(iN_E,iS,iN_X)
+              RG3(iC_Brem) = RG3(iC_Brem) + Third * L_d_3 &
+                             - ( L_u_1 * k_dd_13 + L_u_2 * k_dd_23 &
+                               + L_u_3 * k_dd_33 ) * Dnu(iN_E,iS,iN_X)
+            END IF
+          END IF
+
+          IF(Include_NMS)THEN
+            RN(iC_NMS)  = R_GL(iN_E,iS,iN_X,iGL_NMS)
+            RG1(iC_NMS) = -Chi_GL(iN_E,iS,iN_X,iGL_NMS) * I_d_1
+            RG2(iC_NMS) = -Chi_GL(iN_E,iS,iN_X,iGL_NMS) * I_d_2
+            RG3(iC_NMS) = -Chi_GL(iN_E,iS,iN_X,iGL_NMS) * I_d_3
+          END IF
+
+          IF(Include_LFE)THEN
+            RN(iC_LFE)  = R_GL(iN_E,iS,iN_X,iGL_LFE)
+            RG1(iC_LFE) = -Chi_GL(iN_E,iS,iN_X,iGL_LFE) * I_d_1
+            RG2(iC_LFE) = -Chi_GL(iN_E,iS,iN_X,iGL_LFE) * I_d_2
+            RG3(iC_LFE) = -Chi_GL(iN_E,iS,iN_X,iGL_LFE) * I_d_3
+          END IF
+
+          IF(Include_LFC)THEN
+            RN(iC_LFC)  = R_GL(iN_E,iS,iN_X,iGL_LFC)
+            RG1(iC_LFC) = -Chi_GL(iN_E,iS,iN_X,iGL_LFC) * I_d_1
+            RG2(iC_LFC) = -Chi_GL(iN_E,iS,iN_X,iGL_LFC) * I_d_2
+            RG3(iC_LFC) = -Chi_GL(iN_E,iS,iN_X,iGL_LFC) * I_d_3
+          END IF
+
+          IF(Include_IMD)THEN
+            RN(iC_IMD)  = R_GL(iN_E,iS,iN_X,iGL_IMD)
+            RG1(iC_IMD) = -Chi_GL(iN_E,iS,iN_X,iGL_IMD) * I_d_1
+            RG2(iC_IMD) = -Chi_GL(iN_E,iS,iN_X,iGL_IMD) * I_d_2
+            RG3(iC_IMD) = -Chi_GL(iN_E,iS,iN_X,iGL_IMD) * I_d_3
+          END IF
 
           IF(ComputeRadiationCollisionRHS)THEN
             RN_Total  = SUM( RN  )
@@ -7958,102 +7859,6 @@ CONTAINS
 #endif
 
 
-  PURE SUBROUTINE ComputeMuonLeptonSource_Point &
-    ( Weights, Chi, Equilibrium, Distribution, MatterTransfer, &
-      ActiveCC, ActiveTransfer, Source, AbsoluteSource )
-
-#if   defined( THORNADO_OMP_OL )
-    !$OMP DECLARE TARGET
-#elif defined( THORNADO_OACC )
-    !$ACC ROUTINE SEQ
-#endif
-
-    REAL(DP), DIMENSION(:),     INTENT(in)  :: Weights
-    REAL(DP), DIMENSION(:,:),   INTENT(in)  :: Chi, Equilibrium, Distribution
-    REAL(DP), DIMENSION(:,:,:), INTENT(in)  :: MatterTransfer
-    LOGICAL,                   INTENT(in)  :: ActiveCC
-    LOGICAL,  DIMENSION(3),     INTENT(in)  :: ActiveTransfer
-    REAL(DP),                  INTENT(out) :: Source, AbsoluteSource
-
-    INTEGER  :: iN_E, iS, iP
-    REAL(DP) :: Total, Rate, SignedWeight
-
-    ! --- Material Muon-Number Source ---
-    ! Species 1 is nu_mu, species 2 anti-nu_mu. Number-conserving
-    ! reactions are excluded from this material source by construction.
-
-    Total          = Zero
-    AbsoluteSource = Zero
-
-    DO iN_E = 1, SIZE( Weights )
-      DO iS = 1, 2
-
-        SignedWeight = REAL( 2 * iS - 3, DP ) * Weights(iN_E)
-
-        IF(ActiveCC)THEN
-          Rate = ( Chi(iN_E,iS) &
-                     * ( Equilibrium(iN_E,iS) - Distribution(iN_E,iS) ) ) &
-                   * SignedWeight
-          Total          = Total + Rate
-          AbsoluteSource = AbsoluteSource + ABS( Rate )
-        END IF
-
-        DO iP = 1, 3
-          IF(.NOT.(ActiveTransfer(iP)))CYCLE
-          Rate = SignedWeight * MatterTransfer(iN_E,iS,iP)
-          Total          = Total + Rate
-          AbsoluteSource = AbsoluteSource + ABS( Rate )
-        END DO
-
-      END DO
-    END DO
-
-    Source = Total
-
-  END SUBROUTINE ComputeMuonLeptonSource_Point
-
-
-  SUBROUTINE ComputeMuonLeptonSource_OrderV_Point &
-    ( iN_X, Dnu, TransferRequested, Source, AbsoluteSource )
-
-    ! The implemented Order-v number equation is
-    ! C_Dnu - Dnu - v_dot_I + dt*R_N = 0. Its MATERIAL number source
-    ! is therefore -sum(W2*lepton_sign*R_N), as in the Q_Lm diagnostic;
-    ! no additional v_dot_R_G transformation belongs in this update.
-#if   defined( THORNADO_OMP_OL )
-    !$OMP DECLARE TARGET
-#elif defined( THORNADO_OACC )
-    !$ACC ROUTINE SEQ
-#endif
-
-    INTEGER,                   INTENT(in)  :: iN_X
-    REAL(DP), DIMENSION(:,:,:), INTENT(in)  :: Dnu
-    LOGICAL,  DIMENSION(3),     INTENT(in)  :: TransferRequested
-    REAL(DP),                  INTENT(out) :: Source, AbsoluteSource
-
-    LOGICAL, DIMENSION(3) :: TransferActive
-    REAL(DP) :: Correction, Value
-    INTEGER :: iProcess
-
-    Source         = Zero
-    AbsoluteSource = Zero
-    IF(nSpecies < iNuM_Bar)RETURN
-    IF(.NOT.(MatterSource_Mask(iYm,iN_X)))RETURN
-
-    TransferActive(1) = TransferRequested(1) .AND. Opacity_Mask(iOp_LFE,iN_X)
-    TransferActive(2) = TransferRequested(2) .AND. Opacity_Mask(iOp_LFC,iN_X)
-    TransferActive(3) = TransferRequested(3) .AND. Opacity_Mask(iOp_IMD,iN_X)
-
-    CALL ComputeMuonLeptonSource_Point &
-           ( W2_S, Chi_EmAb(:,iNuM:iNuM_Bar,iN_X), &
-             Dnu_0(:,iNuM:iNuM_Bar,iN_X), Dnu(:,iNuM:iNuM_Bar,iN_X), &
-             R_GL(:,iNuM:iNuM_Bar,iN_X,iGL_LFE:iGL_IMD), &
-             Opacity_Mask(iOp_EmAb_Muon,iN_X), TransferActive, Source, AbsoluteSource )
-
-
-  END SUBROUTINE ComputeMuonLeptonSource_OrderV_Point
-
-
 #if defined( TWOMOMENT_ORDER_V )
   SUBROUTINE ComputeMatterRHS_OrderV &
     ( MASK, Fm, Gm, &
@@ -8071,14 +7876,15 @@ CONTAINS
     REAL(DP),                   INTENT(in), OPTIONAL :: dt_Option
     REAL(DP), DIMENSION(:),      INTENT(in), OPTIONAL :: MuonLimiterCorrection_Option
 
-    INTEGER  :: iN_E, iN_X, iS, nChunk, nTeams
+    INTEGER  :: iN_E, iN_X, iS, iP, nChunk, nTeams
     REAL(DP) :: vDotInu, vDotK_d_1, vDotK_d_2, vDotK_d_3
     REAL(DP) :: V_d_1, V_d_2, V_d_3
     REAL(DP) :: k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
     REAL(DP) :: Nnu, Enu, Fnu_d_1, Fnu_d_2, Fnu_d_3
     REAL(DP) :: SUM_Ye, SUM_Ym, SUM_Ef, SUM_V1, SUM_V2, SUM_V3
     REAL(DP) :: wYe, wYm, wEf, wV1, wV2, wV3
-    REAL(DP) :: SourceDt, MuonSource, MuonAbsoluteSource, MuonIncrement
+    REAL(DP) :: SourceDt, MuonSource, MuonIncrement, SignedWeight, Rate
+    LOGICAL  :: MuonActiveCC, TransferActive(3)
     LOGICAL, DIMENSION(3) :: TransferRequested
     INTEGER :: ierr
 
@@ -8272,22 +8078,46 @@ CONTAINS
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
       !$OMP NUM_TEAMS( nTeams ) DIST_SCHEDULE( STATIC, nChunk ) &
       !$OMP FIRSTPRIVATE( SourceDt, TransferRequested ) &
-      !$OMP PRIVATE( wYm, MuonSource, MuonAbsoluteSource, MuonIncrement )
+      !$OMP PRIVATE( wYm, MuonSource, MuonIncrement, &
+      !$OMP          iN_E, iS, iP, SignedWeight, Rate, MuonActiveCC, TransferActive )
 #elif defined( THORNADO_OACC   )
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( SourceDt, TransferRequested ) &
-      !$ACC PRIVATE( wYm, MuonSource, MuonAbsoluteSource, MuonIncrement )
+      !$ACC PRIVATE( wYm, MuonSource, MuonIncrement, &
+      !$ACC          iN_E, iS, iP, SignedWeight, Rate, MuonActiveCC, TransferActive )
 #elif defined( THORNADO_OMP    )
       !$OMP PARALLEL DO &
-      !$OMP PRIVATE( wYm, MuonSource, MuonAbsoluteSource, MuonIncrement )
+      !$OMP PRIVATE( wYm, MuonSource, MuonIncrement, &
+      !$OMP          iN_E, iS, iP, SignedWeight, Rate, MuonActiveCC, TransferActive )
 #endif
       DO iN_X = 1, nX_G
         IF( MASK(iN_X) )THEN
           wYm = MatterSourceWeight( iYm, iN_X )
           MuonIncrement = Zero
           IF( wYm /= Zero )THEN
-            CALL ComputeMuonLeptonSource_OrderV_Point &
-                   ( iN_X, Dnu, TransferRequested, MuonSource, MuonAbsoluteSource )
+            MuonSource = Zero
+            IF( nSpecies >= iNuM_Bar .AND. MatterSource_Mask(iYm,iN_X) )THEN
+              MuonActiveCC      = Opacity_Mask(iOp_EmAb_Muon,iN_X)
+              TransferActive(1) = TransferRequested(1) .AND. Opacity_Mask(iOp_LFE,iN_X)
+              TransferActive(2) = TransferRequested(2) .AND. Opacity_Mask(iOp_LFC,iN_X)
+              TransferActive(3) = TransferRequested(3) .AND. Opacity_Mask(iOp_IMD,iN_X)
+              DO iN_E = 1, nE_G
+                DO iS = 1, 2
+                  SignedWeight = REAL( 2 * iS - 3, DP ) * W2_S(iN_E)
+                  IF( MuonActiveCC )THEN
+                    Rate = Chi_EmAb(iN_E,iNuM+iS-1,iN_X) &
+                           * ( Dnu_0(iN_E,iNuM+iS-1,iN_X) - Dnu(iN_E,iNuM+iS-1,iN_X) ) &
+                           * SignedWeight
+                    MuonSource = MuonSource + Rate
+                  END IF
+                  DO iP = 1, 3
+                    IF( .NOT. TransferActive(iP) ) CYCLE
+                    MuonSource = MuonSource &
+                      + SignedWeight * R_GL(iN_E,iNuM+iS-1,iN_X,iGL_LFE+iP-1)
+                  END DO
+                END DO
+              END DO
+            END IF
             MuonIncrement = wYm * S_Ym(iN_X) &
               * ( SourceDt * MuonSource + MuonLimiterCorrection_Option(iN_X) )
           END IF
@@ -8882,11 +8712,11 @@ CONTAINS
                        + Chi_NES   (iN_E,iS,iN_X) &
                        + Chi_Pair  (iN_E,iS,iN_X) &
                        + Chi_NuPair(iN_E,iS,iN_X) &
-                       + Chi_Brem  (iN_E,iS,iN_X) &
-                       + Chi_GL(iN_E,iS,iN_X,iGL_NMS) &
-                       + Chi_GL(iN_E,iS,iN_X,iGL_LFE) &
-                       + Chi_GL(iN_E,iS,iN_X,iGL_LFC) &
-                       + Chi_GL(iN_E,iS,iN_X,iGL_IMD)
+                       + Chi_Brem  (iN_E,iS,iN_X)
+        IF ( Include_NMS ) Chi_NonEmAb = Chi_NonEmAb + Chi_GL(iN_E,iS,iN_X,iGL_NMS)
+        IF ( Include_LFE ) Chi_NonEmAb = Chi_NonEmAb + Chi_GL(iN_E,iS,iN_X,iGL_LFE)
+        IF ( Include_LFC ) Chi_NonEmAb = Chi_NonEmAb + Chi_GL(iN_E,iS,iN_X,iGL_LFC)
+        IF ( Include_IMD ) Chi_NonEmAb = Chi_NonEmAb + Chi_GL(iN_E,iS,iN_X,iGL_IMD)
 
         Chi_T = Chi_EmAb(iN_E,iS,iN_X) + Chi_NonEmAb
 
@@ -8982,11 +8812,11 @@ CONTAINS
               + R_Pair(iN_E,iS,iN_X) &
               + R_NuPair(iN_E,iS,iN_X) &
               + R_Brem(iN_E,iS,iN_X) &
-              + R_GL(iN_E,iS,iN_X,iGL_NMS) &
-              + R_GL(iN_E,iS,iN_X,iGL_LFE) &
-              + R_GL(iN_E,iS,iN_X,iGL_LFC) &
-              + R_GL(iN_E,iS,iN_X,iGL_IMD) &
               + L_N
+        IF ( Include_NMS ) R_N = R_N + R_GL(iN_E,iS,iN_X,iGL_NMS)
+        IF ( Include_LFE ) R_N = R_N + R_GL(iN_E,iS,iN_X,iGL_LFE)
+        IF ( Include_LFC ) R_N = R_N + R_GL(iN_E,iS,iN_X,iGL_LFC)
+        IF ( Include_IMD ) R_N = R_N + R_GL(iN_E,iS,iN_X,iGL_IMD)
 
         I_d_1 = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X)
         I_d_2 = Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X)
@@ -10576,84 +10406,6 @@ CONTAINS
     END IF
 
   END SUBROUTINE CheckError_FP
-
-
-  SUBROUTINE PrintStatus_FP &
-    ( MASK_outer, MASK_inner, k_outer, k_inner, Error, &
-      Fm_outer, Fm_inner, Gm_outer, Gm_inner, &
-      D, Ye, Ym, E, T, V_u_1, V_u_2, V_u_3, &
-      Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-      Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3, &
-      Gm_dd_11, Gm_dd_22, Gm_dd_33, iN_X )
-
-    LOGICAL,  DIMENSION(:)    , INTENT(in) :: MASK_outer, MASK_inner
-    INTEGER,                    INTENT(in) :: k_outer, k_inner
-    INTEGER,  DIMENSION(:)    , INTENT(in) :: Error
-    REAL(DP), DIMENSION(:,:)  , INTENT(in) :: Fm_outer, Fm_inner, Gm_outer, Gm_inner
-    REAL(DP), DIMENSION(:)    , INTENT(in) :: D, Ye, Ym, E, T, V_u_1, V_u_2, V_u_3
-    REAL(DP), DIMENSION(:,:,:), INTENT(in) :: Dnu, Inu_u_1, Inu_u_2, Inu_u_3
-    REAL(DP), DIMENSION(:,:,:), INTENT(in) :: Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3
-    REAL(DP), DIMENSION(:)    , INTENT(in) :: Gm_dd_11, Gm_dd_22, Gm_dd_33
-    INTEGER,                    INTENT(in) :: iN_X
-
-    INTEGER  :: iN_E, iS, i
-    REAL(DP) :: D_P, T_P, Ye_P, Ym_P, E_P, V1_P, V2_P, V3_P
-    REAL(DP) :: D0_P, T0_P, Ye0_P, Ym0_P, E0_P, V10_P, V20_P, V30_P
-    REAL(DP) :: Min_E, Min_E_0
-
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE FROM &
-    !$OMP ( Fm_outer, Fm_inner, &
-    !$OMP   Gm_outer, Gm_inner, &
-    !$OMP   U_Ye, U_Ym, U_Ef, U_V_d_1, U_V_d_2, U_V_d_3, &
-    !$OMP   G_Ye, G_Ym, G_Ef, G_V_d_1, G_V_d_2, G_V_d_3, &
-    !$OMP   D, Ye, Ym, E, T, V_u_1, V_u_2, V_u_3, &
-    !$OMP   Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-    !$OMP   Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3, &
-    !$OMP   Gm_dd_11, Gm_dd_22, Gm_dd_33, &
-    !$OMP   D_old, Ye_old, Ym_old, E_old, T_old, V_u_1_old, V_u_2_old, V_u_3_old, &
-    !$OMP   Dnu_old, Inu_u_1_old, Inu_u_2_old, Inu_u_3_old )
-#elif defined(THORNADO_OACC)
-    !$ACC UPDATE HOST &
-    !$ACC ( Fm_outer, Fm_inner, &
-    !$ACC   Gm_outer, Gm_inner, &
-    !$ACC   U_Ye, U_Ym, U_Ef, U_V_d_1, U_V_d_2, U_V_d_3, &
-    !$ACC   D, Ye, Ym, E, T, V_u_1, V_u_2, V_u_3, &
-    !$ACC   Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-    !$ACC   Nnu, Gnu_d_1, Gnu_d_2, Gnu_d_3, &
-    !$ACC   Gm_dd_11, Gm_dd_22, Gm_dd_33, &
-    !$ACC   D_old, Ye_old, Ym_old, E_old, T_old, V_u_1_old, V_u_2_old, V_u_3_old, &
-    !$ACC   Dnu_old, Inu_u_1_old, Inu_u_2_old, Inu_u_3_old )
-#endif
-
-    D_P   = D (iN_X) / Unit_D
-    Ye_P  = Ye(iN_X) / Unit_Y
-    Ym_P  = Ym(iN_X) / Unit_Y
-    E_P   = E (iN_X) / Unit_E
-    T_P   = T (iN_X) / Unit_T
-    V1_P  = V_u_1(iN_X) / Unit_V
-    V2_P  = V_u_2(iN_X) / Unit_V
-    V3_P  = V_u_3(iN_X) / Unit_V
-
-    D0_P   = D_old (iN_X) / Unit_D
-    T0_P   = T_old (iN_X) / Unit_T
-    Ye0_P  = Ye_old(iN_X) / Unit_Y
-    Ym0_P  = Ym_old(iN_X) / Unit_Y
-    E0_P   = E_old (iN_X) / Unit_E
-    V10_P  = V_u_1_old(iN_X) / Unit_V
-    V20_P  = V_u_2_old(iN_X) / Unit_V
-    V30_P  = V_u_3_old(iN_X) / Unit_V
-
-    WRITE(*,*)                      '[SolveNeutrinoMatterCoupling] Convergence Status'
-    WRITE(*,'(1x,4a8,5a23)')        'iQ', 'iN_X', 'k_outer', 'k_inner', 'Q_old', 'Q', 'U', 'F(iQ)', 'G(iQ)'
-    WRITE(*,'(1x,a8,3i8,5es23.15)') 'iYe', iN_X, k_outer, k_inner, Ye0_P, Ye_P, U_Ye   (iN_X), Fm_outer(iYe,iN_X), G_Ye   (iN_X)
-    WRITE(*,'(1x,a8,3i8,5es23.15)') 'iYm', iN_X, k_outer, k_inner, Ym0_P, Ym_P, U_Ym   (iN_X), Fm_outer(iYm,iN_X), G_Ym   (iN_X)
-    WRITE(*,'(1x,a8,3i8,5es23.15)') 'iEf', iN_X, k_outer, k_inner,  E0_P,  E_P, U_Ef   (iN_X), Fm_outer(iEf,iN_X), G_Ef   (iN_X)
-    WRITE(*,'(1x,a8,3i8,5es23.15)') 'iV1', iN_X, k_outer, k_inner, V10_P, V1_P, U_V_d_1(iN_X), Fm_outer(iV1,iN_X), G_V_d_1(iN_X)
-    WRITE(*,'(1x,a8,3i8,5es23.15)') 'iV2', iN_X, k_outer, k_inner, V20_P, V2_P, U_V_d_2(iN_X), Fm_outer(iV2,iN_X), G_V_d_2(iN_X)
-    WRITE(*,'(1x,a8,3i8,5es23.15)') 'iV3', iN_X, k_outer, k_inner, V30_P, V3_P, U_V_d_3(iN_X), Fm_outer(iV3,iN_X), G_V_d_3(iN_X)
-
-  END SUBROUTINE PrintStatus_FP
 
 
 END MODULE TwoMoment_NeutrinoMatterSolverModule

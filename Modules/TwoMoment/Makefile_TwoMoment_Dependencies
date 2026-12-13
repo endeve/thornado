@@ -81,7 +81,7 @@ endif
 TwoMoment_BalancedWorkspaceModule_OrderV.o: KindModule.o TwoMoment_ClosureModule.o
 TwoMoment_BalancedOpacitiesModule_OrderV.o: KindModule.o UnitsModule.o PhysicalConstantsModule.o RadiationFieldsModule.o \
   ArrayUtilitiesModule.o EquationOfStateModule_TABLE.o OpacityModule_TABLE.o NeutrinoOpacitiesComputationModule.o \
-  NeutrinoLeptonInteractionsModule.o DiscreteEquilibriumModule.o TwoMoment_BalancedWorkspaceModule_OrderV.o
+  DiscreteEquilibriumModule.o TwoMoment_BalancedWorkspaceModule_OrderV.o
 TwoMoment_BalancedCollisionModule_OrderV.o: KindModule.o ArrayUtilitiesModule.o EquationOfStateModule_TABLE.o \
   TwoMoment_ClosureModule.o TwoMoment_UtilitiesModule.o TwoMoment_BalancedWorkspaceModule_OrderV.o \
   TwoMoment_BalancedOpacitiesModule_OrderV.o

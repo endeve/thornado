@@ -4480,6 +4480,9 @@ CONTAINS
     REAL(DP) :: FluxIn1, FluxIn2, FluxOt1, FluxOt2
     REAL(DP) :: FluxInLe, FluxInLmu, FluxInLtau
     REAL(DP) :: FluxOtLe, FluxOtLmu, FluxOtLtau
+#if defined( THORNADO_OMP_OL )
+    REAL(DP) :: FluxSpecies(nCR,nSpecies,2)
+#endif
 
     iB1 = iZP_B0(1); iE1 = iZP_E0(1)
     iB2 = iZP_B0(2); iE2 = iZP_E0(2)
@@ -4487,72 +4490,63 @@ CONTAINS
     iB4 = iZP_B0(4); iE4 = iZP_E0(4) + 1
 
 #if defined( THORNADO_OMP_OL )
+    ! Single launch over (iCR, iS) with one 384-byte D2H copy (FluxSpecies)
+    ! avoids per-scalar REDUCTION H2D/D2H copyBuffer launches and nested
+    ! PARALLEL DO inside TARGET TEAMS DISTRIBUTE.
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
+    !$OMP FIRSTPRIVATE( iB1, iE1, iB2, iE2, iB3, iE3, iB4, iE4 ) &
+    !$OMP PRIVATE( iZP3, iZP2, iZP1, iNodeZ_X, FluxIn1, FluxIn2, FluxOt1, FluxOt2 ) &
+    !$OMP MAP( from: FluxSpecies )
+    DO iS  = 1, nSpecies
     DO iCR = 1, nCR
 
-      FluxIn1   = Zero
-      FluxIn2   = Zero
-      FluxInLe  = Zero
-      FluxInLmu = Zero
-      FluxInLtau = Zero
-      FluxOt1   = Zero
-      FluxOt2   = Zero
-      FluxOtLe  = Zero
-      FluxOtLmu = Zero
-      FluxOtLtau = Zero
+      FluxIn1 = Zero
+      FluxIn2 = Zero
+      FluxOt1 = Zero
+      FluxOt2 = Zero
 
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
-      !$OMP FIRSTPRIVATE( iCR, iB1, iE1, iB2, iE2, iB3, iE3, iB4, iE4 ) &
-      !$OMP REDUCTION( + : FluxIn1, FluxIn2, FluxInLe, FluxInLmu, FluxInLtau, &
-      !$OMP                 FluxOt1, FluxOt2, FluxOtLe, FluxOtLmu, FluxOtLtau )
-      DO iS  = 1  , nSpecies
       DO iZP3 = iB3, iE3
       DO iZP2 = iB2, iE2
       DO iZP1 = iB1, iE1
       DO iNodeZ_X = 1, nDOFZ_X
 
-        FluxIn1 = FluxIn1 + LeptonNumber(iS) * NumericalFlux (iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
-        FluxIn2 = FluxIn2 +                    NumericalFlux2(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
-        FluxOt1 = FluxOt1 + LeptonNumber(iS) * NumericalFlux (iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
-        FluxOt2 = FluxOt2 +                    NumericalFlux2(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
-
-        IF( iCR == iCR_N )THEN
-          SELECT CASE( ( iS + 1 ) / 2 )
-          CASE( 1 )
-            FluxInLe = FluxInLe + LeptonNumber(iS) &
-              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
-            FluxOtLe = FluxOtLe + LeptonNumber(iS) &
-              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
-          CASE( 2 )
-            FluxInLmu = FluxInLmu + LeptonNumber(iS) &
-              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
-            FluxOtLmu = FluxOtLmu + LeptonNumber(iS) &
-              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
-          CASE( 3 )
-            FluxInLtau = FluxInLtau + LeptonNumber(iS) &
-              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
-            FluxOtLtau = FluxOtLtau + LeptonNumber(iS) &
-              * NumericalFlux(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
-          END SELECT
-        END IF
+        FluxIn1 = FluxIn1 + NumericalFlux (iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
+        FluxIn2 = FluxIn2 + NumericalFlux2(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iB4)
+        FluxOt1 = FluxOt1 + NumericalFlux (iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
+        FluxOt2 = FluxOt2 + NumericalFlux2(iNodeZ_X,iCR,iZP1,iZP2,iZP3,iS,iE4)
 
       END DO
       END DO
       END DO
       END DO
+
+      FluxSpecies(iCR,iS,1) = LeptonNumber(iS) * ( FluxIn1 - FluxOt1 )
+      FluxSpecies(iCR,iS,2) = FluxIn2 - FluxOt2
+
+    END DO
+    END DO
+
+    DO iCR = 1, nCR
+      DO iS = 1, nSpecies
+        OffGridFlux_TwoMoment(iCR) &
+          = OffGridFlux_TwoMoment(iCR)     + FluxSpecies(iCR,iS,1)
+        OffGridFlux_TwoMoment(iCR+nCR) &
+          = OffGridFlux_TwoMoment(iCR+nCR) + FluxSpecies(iCR,iS,2)
       END DO
+    END DO
 
-      OffGridFlux_TwoMoment(iCR)     = OffGridFlux_TwoMoment(iCR)     + FluxIn1 - FluxOt1
-      OffGridFlux_TwoMoment(iCR+nCR) = OffGridFlux_TwoMoment(iCR+nCR) + FluxIn2 - FluxOt2
-
-      IF( iCR == iCR_N )THEN
+    DO iS = 1, nSpecies
+      SELECT CASE( ( iS + 1 ) / 2 )
+      CASE( 1 )
         OffGridLeptonFlux_TwoMoment(1) &
-          = OffGridLeptonFlux_TwoMoment(1) + FluxInLe - FluxOtLe
+          = OffGridLeptonFlux_TwoMoment(1) + FluxSpecies(iCR_N,iS,1)
+      CASE( 2 )
         OffGridLeptonFlux_TwoMoment(2) &
-          = OffGridLeptonFlux_TwoMoment(2) + FluxInLmu - FluxOtLmu
+          = OffGridLeptonFlux_TwoMoment(2) + FluxSpecies(iCR_N,iS,1)
+      CASE( 3 )
         OffGridLeptonFlux_TwoMoment(3) &
-          = OffGridLeptonFlux_TwoMoment(3) + FluxInLtau - FluxOtLtau
-      END IF
-
+          = OffGridLeptonFlux_TwoMoment(3) + FluxSpecies(iCR_N,iS,1)
+      END SELECT
     END DO
 #else
 #if   defined( THORNADO_OACC   )

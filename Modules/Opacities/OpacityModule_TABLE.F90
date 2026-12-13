@@ -198,8 +198,7 @@ MODULE OpacityModule_TABLE
   REAL(DP), PARAMETER :: C1_NuT_Bar = ( cv - ca         )**2, C2_NuT_Bar = ( cv + ca - 2.0d0 )**2
 
 #if defined(MICROPHYSICS_WEAKLIB)
-  PUBLIC :: ComputeEmAbIsoTables, LocateEmAbIsoTableCell, EvaluateEmAbIsoTableEnergy, &
-            ComputeAlignedOpacityTable, FermiScalingInRange
+  PUBLIC :: LocateEmAbIsoTableCell, EvaluateEmAbIsoTableEnergy, FermiScalingInRange
   PUBLIC :: LocateAlignedOpacityCell, EvaluateAlignedOpacityEntry
   PUBLIC :: ComputeNuclearCaptureSpectrum
 #endif
@@ -421,168 +420,6 @@ CONTAINS
 #if defined(MICROPHYSICS_WEAKLIB)
 
 
-  SUBROUTINE ComputeAlignedOpacityTable (Process, &
-      Component, &
-      Enabled, &
-      Coordinate, &
-      Kernel, &
-      Error)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-
-    ! Raw zeroth-moment conventional tables in their existing aligned owner.
-    ! Process IDs: 1=NNS, 2=legacy NES, 3=Pair, 4=NuPair, 5=Brem.
-    ! Coordinates are the ACTUAL stored axes, with their complete actions:
-    ! NNS=(log10(T/K),mu_b/MeV), NES/Pair/NuPair=(log10(T/K),log10(eta)),
-    ! Brem uses log10 of each pp/nn/np density in g/cm^3 and log10(T/K).
-    ! The caller supplies the existing composition, weak-magnetism and response factors.
-    ! Component selects n/p for NNS, I/II for NES/Pair, and 1 for Brem.
-    ! Only iE1<=iE2 is defined by the existing aligned-kernel contract.
-    ! The complementary energy orientation is formed by the rate/event
-    ! adapter using the original I/II swap and balance rules, not by
-    ! interpolating the unused lower triangle. It is returned as zero here.
-    ! No species coupling, normalization or discrete balance is applied twice.
-    INTEGER,INTENT(in)::Process,Component
-    LOGICAL,INTENT(in)::Enabled
-    REAL(DP),INTENT(in)::Coordinate(2)
-    REAL(DP),INTENT(out)::Kernel(:,:)
-    INTEGER,INTENT(out)::Error
-    INTEGER :: Primary(2)
-    REAL(DP) :: Fractions(2)
-    Kernel=0.0_DP
-    Error=1
-    IF(.NOT.(Enabled))THEN
-      Error=0
-      RETURN
-    END IF
-    IF((Process<1).OR.((Process>5).OR.((Component<1).OR.(Component>2))))RETURN
-    IF(SIZE(Kernel,1)/=SIZE(Kernel,2))RETURN
-    IF((Process==5).AND.(Component/=1))RETURN
-    ! Values reuse the existing locator and WeakLib interpolant, with no
-    ! incident-cell actions or derivative cache on the coupled solver path.
-      IF(.NOT.(ALLOCATED(LogTs_T)))RETURN
-      IF(Process==5)THEN
-        IF(.NOT.(ALLOCATED(LogDs_T)))RETURN
-        CALL LocateOpacityCoordinate(Coordinate(1),Grid=LogDs_T,Primary=Primary(1), &
-                                            FractionValue=Fractions(1),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
-      ELSE
-        CALL LocateOpacityCoordinate(Coordinate(1),Grid=LogTs_T,Primary=Primary(1), &
-                                            FractionValue=Fractions(1),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
-      END IF
-      IF(Error/=0)RETURN
-      SELECT CASE(Process)
-      CASE(1)
-        IF((.NOT.(ALLOCATED(MuBs_T))).OR.((.NOT.(ALLOCATED(NNS_AT))).OR.(.NOT.(ALLOCATED(OS_NNS)))))RETURN
-        CALL LocateOpacityCoordinate(Coordinate(2),Grid=MuBs_T,Primary=Primary(2), &
-                                            FractionValue=Fractions(2),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
-      CASE(2:4)
-        IF(.NOT.(ALLOCATED(LogEtas_T)))RETURN
-        CALL LocateOpacityCoordinate(Coordinate(2),Grid=LogEtas_T,Primary=Primary(2), &
-                                            FractionValue=Fractions(2),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
-      CASE(5)
-        CALL LocateOpacityCoordinate(Coordinate(2),Grid=LogTs_T,Primary=Primary(2), &
-                                            FractionValue=Fractions(2),Error=Error,AllowBoundaryExtrapolation_Option=.TRUE.)
-      END SELECT
-      IF(Error/=0)RETURN
-      SELECT CASE(Process)
-      CASE(1)
-        IF((.NOT.(ALLOCATED(NNS_AT))).OR.(.NOT.(ALLOCATED(OS_NNS))))RETURN
-        CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_NNS(Component,1), &
-                                              Table=NNS_AT(:,:,:,:,1,Component),Kernel=Kernel,Error=Error)
-        IF(Error/=0)RETURN
-        CALL EnforceNNSKernelBounds(Component,Primary,Kernel)
-      CASE(2)
-        IF((.NOT.(ALLOCATED(NES_AT))).OR.(.NOT.(ALLOCATED(OS_NES))))RETURN
-        CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_NES(1,Component), &
-                                              Table=NES_AT(:,:,:,:,Component,1),Kernel=Kernel,Error=Error)
-      CASE(3,4)
-        IF((.NOT.(ALLOCATED(Pair_AT))).OR.(.NOT.(ALLOCATED(OS_Pair))))RETURN
-        CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_Pair(1,Component), &
-                                              Table=Pair_AT(:,:,:,:,Component,1),Kernel=Kernel,Error=Error)
-      CASE(5)
-        IF((.NOT.(ALLOCATED(Brem_AT))).OR.(.NOT.(ALLOCATED(OS_Brem))))RETURN
-        CALL AlignedTableInterpolation(Primary,Fractions,OffsetValue=OS_Brem(1,1), &
-                                              Table=Brem_AT(:,:,:,:,1,1),Kernel=Kernel,Error=Error)
-      END SELECT
-      RETURN
-  END SUBROUTINE ComputeAlignedOpacityTable
-
-  SUBROUTINE EnforceNNSKernelBounds(Component,Primary,Kernel)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-      ! Process=1 selects the NONNEGATIVE NNS zeroth moment. Its table stores
-      ! log10(Kernel+OS_NNS(Component,1)). A cell whose four logarithms are
-      ! at/below log10(OS_NNS(Component,1)) encodes zero; return exact zero
-      ! rather than signed roundoff noise after subtracting the offset.
-      INTEGER,  INTENT(in)    :: Component, Primary(2)
-      REAL(DP), INTENT(inout) :: Kernel(:,:)
-      INTEGER  :: iE1, iE2
-      REAL(DP) :: LogOffset, CellMax
-
-      LogOffset = -HUGE(1.0_DP)
-      IF ( OS_NNS(Component,1) > 0.0_DP ) LogOffset = LOG10( OS_NNS(Component,1) )
-      DO iE2 = 1, SIZE( Kernel, 2 )
-        DO iE1 = 1, iE2
-          CellMax = MAX( NNS_AT(iE1,iE2,Primary(1),  Primary(2),  1,Component), &
-                         NNS_AT(iE1,iE2,Primary(1)+1,Primary(2),  1,Component), &
-                         NNS_AT(iE1,iE2,Primary(1),  Primary(2)+1,1,Component), &
-                         NNS_AT(iE1,iE2,Primary(1)+1,Primary(2)+1,1,Component) )
-          IF ( CellMax <= LogOffset .OR. Kernel(iE1,iE2) < 0.0_DP ) Kernel(iE1,iE2) = 0.0_DP
-        END DO
-      END DO
-  END SUBROUTINE EnforceNNSKernelBounds
-
-  SUBROUTINE AlignedTableInterpolation (Primary, &
-      Fractions, &
-      OffsetValue, &
-      Table, &
-      Kernel, &
-      Error)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    INTEGER,INTENT(in)::Primary(2)
-    REAL(DP),INTENT(in)::Fractions(2),OffsetValue,Table(:,:,:,:)
-    REAL(DP),INTENT(out)::Kernel(:,:)
-    INTEGER,INTENT(out)::Error
-    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
-    INTEGER  :: nE, iE1, iE2, i1, i2
-    REAL(DP) :: w00, w10, w01, w11
-
-    Kernel = 0.0_DP
-    Error  = 1
-    nE     = SIZE( Kernel, 1 )
-    IF ( nE /= SIZE( Table, 1 ) .OR. SIZE( Kernel, 2 ) /= SIZE( Table, 2 ) ) RETURN
-    IF ( ANY( Primary < 1 ) .OR. Primary(1) >= SIZE( Table, 3 ) .OR. Primary(2) >= SIZE( Table, 4 ) ) RETURN
-
-    i1  = Primary(1)
-    i2  = Primary(2)
-    w00 = ( 1.0_DP - Fractions(1) ) * ( 1.0_DP - Fractions(2) ) * Ln10
-    w10 = Fractions(1)              * ( 1.0_DP - Fractions(2) ) * Ln10
-    w01 = ( 1.0_DP - Fractions(1) ) * Fractions(2)              * Ln10
-    w11 = Fractions(1)              * Fractions(2)              * Ln10
-
-    DO iE2 = 1, SIZE( Kernel, 2 )
-      DO iE1 = 1, iE2
-        Kernel(iE1,iE2) = EXP( w00 * Table(iE1,iE2,i1,  i2  ) &
-                             + w10 * Table(iE1,iE2,i1+1,i2  ) &
-                             + w01 * Table(iE1,iE2,i1,  i2+1) &
-                             + w11 * Table(iE1,iE2,i1+1,i2+1) ) - OffsetValue
-      END DO
-    END DO
-    Error = 0
-    RETURN
-  END SUBROUTINE AlignedTableInterpolation
-
-
   SUBROUTINE LocateAlignedOpacityCell &
     ( Process, Component, Coord1, Coord2, Primary, Fractions, Error )
     ! Locate the 2D table cell (Primary, Fractions) and validate table bounds once
@@ -735,221 +572,6 @@ CONTAINS
 #endif
 
 #if defined(MICROPHYSICS_WEAKLIB)
-  SUBROUTINE ComputeEmAbIsoTables (D, &
-      T, &
-      Ye, &
-      Ym, &
-      EnergyCell, &
-      EnergyFraction, &
-      IsoEnergyCell, &
-      IsoEnergyFraction, &
-      IncludeElectron, &
-      IncludeIso, &
-      ChiElectron, &
-      PhiIso, &
-      Error, &
-      TransportOnly_Option)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-
-    ! Design v2/processmap: existing electron EmAb relaxation and both Iso
-    ! moments, using the SAME initialized log tables and WeakLib interpolants.
-    ! Physical inputs/actions use Thornado units. EnergyCell/EnergyFraction are
-    ! prepared once on LogEs_EmAb_T and IsoEnergyCell/IsoEnergyFraction are
-    ! prepared once on LogEs_Iso_T so EmAb and Iso may use distinct energy grids
-    ! (e.g. logarithmic EmAb and geometric Iso). Output ChiElectron is 1/length;
-    ! PhiIso is 1/(length*energy^2), chiral then angular-moment indexing.
-    REAL(DP),INTENT(in)::D,T,Ye,Ym,EnergyFraction(:),IsoEnergyFraction(:)
-    INTEGER,INTENT(in)::EnergyCell(:),IsoEnergyCell(:)
-    LOGICAL,INTENT(in)::IncludeElectron,IncludeIso
-    REAL(DP),INTENT(out)::ChiElectron(:,:)
-    REAL(DP),INTENT(out)::PhiIso(:,:,:)
-    INTEGER,INTENT(out)::Error
-    LOGICAL,INTENT(in),OPTIONAL::TransportOnly_Option
-    REAL(DP), PARAMETER :: Ln10 = LOG( 10.0_DP )
-    INTEGER :: nEnergy, &
-      Primary(4,2), &
-      iE, iE0, iD, iT, iYe, iYp, &
-      iChiral, &
-      iMoment
-    REAL(DP) :: Fractions(4,2)
-    REAL(DP) :: Value, UnitsFactor, dE, OmE, LoVal, HiVal
-    REAL(DP) :: w000, w100, w010, w110, w001, w101, w011, w111
-    REAL(DP) :: q000, q100, q010, q110, q001, q101, q011, q111
-    REAL(DP) :: dD, OmD, dT, OmT, dY, OmY
-    LOGICAL::Wanted(2),TransportOnly
-    ChiElectron=0.0_DP
-    PhiIso=0.0_DP
-    Error=1
-    TransportOnly=.FALSE.
-    IF(PRESENT(TransportOnly_Option))TransportOnly=TransportOnly_Option
-    nEnergy=SIZE(EnergyCell)
-    IF((SIZE(EnergyFraction)/=nEnergy).OR.(ANY(SHAPE(ChiElectron)/=[nEnergy,2])))RETURN
-    IF((SIZE(IsoEnergyCell)/=nEnergy).OR.(SIZE(IsoEnergyFraction)/=nEnergy))RETURN
-    IF(ANY(SHAPE(PhiIso)/=[nEnergy,2,2]))RETURN
-    Wanted=[IncludeElectron,IncludeIso]
-    IF(.NOT.(ANY(Wanted)))THEN
-      Error=0
-      RETURN
-    END IF
-    IF ( .NOT. ALLOCATED( LogDs_T ) .OR. .NOT. ALLOCATED( LogTs_T ) .OR. .NOT. ALLOCATED( Ys_T ) ) RETURN
-    IF((D<=0.0_DP).OR.(T<=0.0_DP))RETURN
-    IF(IncludeElectron)THEN
-      IF ( .NOT. ALLOCATED( LogEs_EmAb_T ) ) RETURN
-      IF ( ANY(EnergyCell < 1) .OR. ANY(EnergyCell >= SIZE(LogEs_EmAb_T)) ) RETURN
-      IF((.NOT.(ALLOCATED(EmAb_T))).OR.(.NOT.(ALLOCATED(OS_EmAb))))RETURN
-    END IF
-    IF(IncludeIso)THEN
-      IF ( .NOT. ALLOCATED( LogEs_Iso_T ) ) RETURN
-      IF ( ANY(IsoEnergyCell < 1) .OR. ANY(IsoEnergyCell >= SIZE(LogEs_Iso_T)) ) RETURN
-      IF(TransportOnly)THEN
-        IF((.NOT.(ALLOCATED(IsoTransport_T))).OR.(.NOT.(ALLOCATED(OS_IsoTransport))))RETURN
-      ELSE
-        IF((.NOT.(ALLOCATED(Iso_T))).OR.(.NOT.(ALLOCATED(OS_Iso))))RETURN
-      END IF
-    END IF
-    ! The coupled fixed-point caller supplies no directional arguments.
-    ! Reuse the same locator, interpolants, axes and native unit conversion.
-      Primary=1
-      Fractions=0.0_DP
-      CALL LocateOpacityCoordinate(LOG10(D/(Gram/Centimeter**3)),Grid=LogDs_T, &
-                                          Primary=Primary(2,1),FractionValue=Fractions(2,1),Error=Error)
-      IF(Error/=0)RETURN
-      CALL LocateOpacityCoordinate(LOG10(T/Kelvin),Grid=LogTs_T, &
-                                          Primary=Primary(3,1),FractionValue=Fractions(3,1),Error=Error)
-      IF(Error/=0)RETURN
-      Primary(:,2)=Primary(:,1)
-      Fractions(:,2)=Fractions(:,1)
-      IF(IncludeElectron)THEN
-        CALL LocateOpacityCoordinate(Ye,Grid=Ys_T,Primary=Primary(4,1), &
-                                            FractionValue=Fractions(4,1),Error=Error)
-        IF(Error/=0)RETURN
-      END IF
-      IF(IncludeIso)THEN
-        CALL LocateOpacityCoordinate(Ye+Ym,Grid=Ys_T,Primary=Primary(4,2), &
-                                            FractionValue=Fractions(4,2),Error=Error)
-        IF(Error/=0)RETURN
-      END IF
-      iD  = Primary(2,1)
-      iT  = Primary(3,1)
-      dD  = Fractions(2,1); OmD = 1.0_DP - dD
-      dT  = Fractions(3,1); OmT = 1.0_DP - dT
-
-      IF(IncludeElectron)THEN
-        iYe  = Primary(4,1)
-        dY   = Fractions(4,1); OmY = 1.0_DP - dY
-        w000 = OmD * OmT * OmY * Ln10
-        w100 = dD  * OmT * OmY * Ln10
-        w010 = OmD * dT  * OmY * Ln10
-        w110 = dD  * dT  * OmY * Ln10
-        w001 = OmD * OmT * dY  * Ln10
-        w101 = dD  * OmT * dY  * Ln10
-        w011 = OmD * dT  * dY  * Ln10
-        w111 = dD  * dT  * dY  * Ln10
-        UnitsFactor = 1.0_DP / Centimeter
-        DO iChiral = 1, 2
-          DO iE = 1, nEnergy
-            iE0   = EnergyCell(iE)
-            dE    = EnergyFraction(iE)
-            OmE   = 1.0_DP - dE
-            LoVal = w000 * EmAb_T(iE0,  iD,  iT,  iYe,  iChiral) &
-                  + w100 * EmAb_T(iE0,  iD+1,iT,  iYe,  iChiral) &
-                  + w010 * EmAb_T(iE0,  iD,  iT+1,iYe,  iChiral) &
-                  + w110 * EmAb_T(iE0,  iD+1,iT+1,iYe,  iChiral) &
-                  + w001 * EmAb_T(iE0,  iD,  iT,  iYe+1,iChiral) &
-                  + w101 * EmAb_T(iE0,  iD+1,iT,  iYe+1,iChiral) &
-                  + w011 * EmAb_T(iE0,  iD,  iT+1,iYe+1,iChiral) &
-                  + w111 * EmAb_T(iE0,  iD+1,iT+1,iYe+1,iChiral)
-            HiVal = w000 * EmAb_T(iE0+1,iD,  iT,  iYe,  iChiral) &
-                  + w100 * EmAb_T(iE0+1,iD+1,iT,  iYe,  iChiral) &
-                  + w010 * EmAb_T(iE0+1,iD,  iT+1,iYe,  iChiral) &
-                  + w110 * EmAb_T(iE0+1,iD+1,iT+1,iYe,  iChiral) &
-                  + w001 * EmAb_T(iE0+1,iD,  iT,  iYe+1,iChiral) &
-                  + w101 * EmAb_T(iE0+1,iD+1,iT,  iYe+1,iChiral) &
-                  + w011 * EmAb_T(iE0+1,iD,  iT+1,iYe+1,iChiral) &
-                  + w111 * EmAb_T(iE0+1,iD+1,iT+1,iYe+1,iChiral)
-            Value = EXP( OmE * LoVal + dE * HiVal ) - OS_EmAb(iChiral)
-            ChiElectron(iE,iChiral) = UnitsFactor * Value
-          END DO
-        END DO
-      END IF
-
-      IF(IncludeIso)THEN
-        iYp  = Primary(4,2)
-        dY   = Fractions(4,2); OmY = 1.0_DP - dY
-        q000 = OmD * OmT * OmY * Ln10
-        q100 = dD  * OmT * OmY * Ln10
-        q010 = OmD * dT  * OmY * Ln10
-        q110 = dD  * dT  * OmY * Ln10
-        q001 = OmD * OmT * dY  * Ln10
-        q101 = dD  * OmT * dY  * Ln10
-        q011 = OmD * dT  * dY  * Ln10
-        q111 = dD  * dT  * dY  * Ln10
-        UnitsFactor = 1.0_DP / ( Centimeter * MeV**2 )
-        IF(TransportOnly)THEN
-          DO iChiral = 1, 2
-            DO iE = 1, nEnergy
-              iE0   = IsoEnergyCell(iE)
-              dE    = IsoEnergyFraction(iE)
-              OmE   = 1.0_DP - dE
-              LoVal = q000 * IsoTransport_T(iE0,  iD,  iT,  iYp,  iChiral) &
-                    + q100 * IsoTransport_T(iE0,  iD+1,iT,  iYp,  iChiral) &
-                    + q010 * IsoTransport_T(iE0,  iD,  iT+1,iYp,  iChiral) &
-                    + q110 * IsoTransport_T(iE0,  iD+1,iT+1,iYp,  iChiral) &
-                    + q001 * IsoTransport_T(iE0,  iD,  iT,  iYp+1,iChiral) &
-                    + q101 * IsoTransport_T(iE0,  iD+1,iT,  iYp+1,iChiral) &
-                    + q011 * IsoTransport_T(iE0,  iD,  iT+1,iYp+1,iChiral) &
-                    + q111 * IsoTransport_T(iE0,  iD+1,iT+1,iYp+1,iChiral)
-              HiVal = q000 * IsoTransport_T(iE0+1,iD,  iT,  iYp,  iChiral) &
-                    + q100 * IsoTransport_T(iE0+1,iD+1,iT,  iYp,  iChiral) &
-                    + q010 * IsoTransport_T(iE0+1,iD,  iT+1,iYp,  iChiral) &
-                    + q110 * IsoTransport_T(iE0+1,iD+1,iT+1,iYp,  iChiral) &
-                    + q001 * IsoTransport_T(iE0+1,iD,  iT,  iYp+1,iChiral) &
-                    + q101 * IsoTransport_T(iE0+1,iD+1,iT,  iYp+1,iChiral) &
-                    + q011 * IsoTransport_T(iE0+1,iD,  iT+1,iYp+1,iChiral) &
-                    + q111 * IsoTransport_T(iE0+1,iD+1,iT+1,iYp+1,iChiral)
-              Value = EXP( OmE * LoVal + dE * HiVal ) - OS_IsoTransport(iChiral)
-              PhiIso(iE,iChiral,1) = MAX( UnitsFactor * Value, 0.0_DP )
-            END DO
-          END DO
-        ELSE
-          DO iMoment = 1, 2
-            DO iChiral = 1, 2
-              DO iE = 1, nEnergy
-                iE0   = IsoEnergyCell(iE)
-                dE    = IsoEnergyFraction(iE)
-                OmE   = 1.0_DP - dE
-                LoVal = q000 * Iso_T(iE0,  iD,  iT,  iYp,  iMoment,iChiral) &
-                      + q100 * Iso_T(iE0,  iD+1,iT,  iYp,  iMoment,iChiral) &
-                      + q010 * Iso_T(iE0,  iD,  iT+1,iYp,  iMoment,iChiral) &
-                      + q110 * Iso_T(iE0,  iD+1,iT+1,iYp,  iMoment,iChiral) &
-                      + q001 * Iso_T(iE0,  iD,  iT,  iYp+1,iMoment,iChiral) &
-                      + q101 * Iso_T(iE0,  iD+1,iT,  iYp+1,iMoment,iChiral) &
-                      + q011 * Iso_T(iE0,  iD,  iT+1,iYp+1,iMoment,iChiral) &
-                      + q111 * Iso_T(iE0,  iD+1,iT+1,iYp+1,iMoment,iChiral)
-                HiVal = q000 * Iso_T(iE0+1,iD,  iT,  iYp,  iMoment,iChiral) &
-                      + q100 * Iso_T(iE0+1,iD+1,iT,  iYp,  iMoment,iChiral) &
-                      + q010 * Iso_T(iE0+1,iD,  iT+1,iYp,  iMoment,iChiral) &
-                      + q110 * Iso_T(iE0+1,iD+1,iT+1,iYp,  iMoment,iChiral) &
-                      + q001 * Iso_T(iE0+1,iD,  iT,  iYp+1,iMoment,iChiral) &
-                      + q101 * Iso_T(iE0+1,iD+1,iT,  iYp+1,iMoment,iChiral) &
-                      + q011 * Iso_T(iE0+1,iD,  iT+1,iYp+1,iMoment,iChiral) &
-                      + q111 * Iso_T(iE0+1,iD+1,iT+1,iYp+1,iMoment,iChiral)
-                Value = EXP( OmE * LoVal + dE * HiVal ) - OS_Iso(iChiral,iMoment)
-                PhiIso(iE,iChiral,iMoment) = UnitsFactor * Value
-              END DO
-            END DO
-          END DO
-        END IF
-      END IF
-      Error=0
-      RETURN
-  END SUBROUTINE ComputeEmAbIsoTables
-
-
   SUBROUTINE LocateEmAbIsoTableCell &
     ( D, T, Ye, Ym, IncludeElectron, IncludeIso, &
       MinEmAbCell, MaxEmAbCell, MinIsoCell, MaxIsoCell, &
@@ -1184,25 +806,6 @@ CONTAINS
       Error=0
       RETURN
   END SUBROUTINE LocateOpacityCoordinate
-
-  SUBROUTINE InterpolateEmAbIsoTable(Primary, &
-      Fractions, &
-      OffsetValue, &
-      Table, &
-      Value)
-#if defined(THORNADO_OMP_OL)
-    !$OMP DECLARE TARGET
-#elif defined(THORNADO_OACC)
-    !$ACC ROUTINE SEQ
-#endif
-    ! Wrap existing WeakLib value/derivative procedures; no new interpolant.
-    INTEGER,INTENT(in)::Primary(4)
-    REAL(DP),INTENT(in)::Fractions(4),OffsetValue,Table(:,:,:,:)
-    REAL(DP),INTENT(out)::Value
-      CALL LinearInterp4D_4DArray_Point(Primary(1),Primary(2),Primary(3),Primary(4), &
-                                        Fractions(1),Fractions(2),Fractions(3),Fractions(4),OffsetValue,Table,Value)
-      RETURN
-  END SUBROUTINE InterpolateEmAbIsoTable
 #endif
 
 
@@ -1721,23 +1324,25 @@ CONTAINS
       CALL MPI_ABORT( MPI_COMM_WORLD, -1, ierr )
     END IF
 
-    IF(EmAb_Muon_Method == 2)THEN
-      ALLOCATE( MuonCC_QuadratureNodes  (nE_Muon_2D) )
-      ALLOCATE( MuonCC_QuadratureWeights(nE_Muon_2D) )
-      CALL gauleg &
-             ( Zero, 1.0_DP, MuonCC_QuadratureNodes, &
-               MuonCC_QuadratureWeights, nE_Muon_2D )
-    END IF
+    IF( EmAb_Muon_MinD <= EmAb_Muon_MaxD )THEN
+      IF( EmAb_Muon_Method == 2 )THEN
+        ALLOCATE( MuonCC_QuadratureNodes  (nE_Muon_2D) )
+        ALLOCATE( MuonCC_QuadratureWeights(nE_Muon_2D) )
+        CALL gauleg &
+               ( Zero, 1.0_DP, MuonCC_QuadratureNodes, &
+                 MuonCC_QuadratureWeights, nE_Muon_2D )
+      END IF
 
-    IF(Verbose)THEN
-      IF(EmAb_Muon_Method == 1)THEN
-        WRITE(*,'(A7,A32,A)') '', 'Muon charged-current method: ', &
-                              'elastic'
-      ELSE
-        WRITE(*,'(A7,A32,A,I0)') '', 'Muon charged-current method: ', &
-                                   'full kinematics, quadrature order = ', &
-                                   nE_Muon_2D
-        WRITE(*,'(A7,A32,3I3)') '', 'Muon CC 2D WM/PS/FF: ', MuonCCCorrections
+      IF( Verbose )THEN
+        IF( EmAb_Muon_Method == 1 )THEN
+          WRITE(*,'(A7,A32,A)') '', 'Muon charged-current method: ', &
+                                'elastic'
+        ELSE
+          WRITE(*,'(A7,A32,A,I0)') '', 'Muon charged-current method: ', &
+                                     'full kinematics, quadrature order = ', &
+                                     nE_Muon_2D
+          WRITE(*,'(A7,A32,3I3)') '', 'Muon CC 2D WM/PS/FF: ', MuonCCCorrections
+        END IF
       END IF
     END IF
 
@@ -2734,10 +2339,12 @@ CONTAINS
         END IF
         CALL MPI_ABORT(MPI_COMM_WORLD,-1,ierr)
       END IF
-      IF(Verbose)THEN
+      IF( Verbose )THEN
         CALL GetLoadedLeptonicTables(LoadedLeptonic,LeptonicEnergyCount)
-        WRITE(*,'(A,5(1X,L1),A,I0)') '  Loaded leptonic tables NES NMS LFE LFC IMD:', &
-          LoadedLeptonic,'; energy nodes: ',LeptonicEnergyCount
+        IF( ANY(RequestedLeptonic) .OR. ANY(LoadedLeptonic) )THEN
+          WRITE(*,'(A,5(1X,L1),A,I0)') '  Loaded leptonic tables NES NMS LFE LFC IMD:', &
+            LoadedLeptonic,'; energy nodes: ',LeptonicEnergyCount
+        END IF
       END IF
     END IF
 #endif
