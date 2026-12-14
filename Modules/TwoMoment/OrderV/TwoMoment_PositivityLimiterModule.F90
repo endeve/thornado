@@ -1265,8 +1265,15 @@ CONTAINS
 #endif
         DO iP_Z = 1, nPT_Z
 
-          Min_K = MIN( Min_K, N_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) )
-          Max_K = MAX( Max_K, N_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) )
+          IF( .NOT. ( N_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) >= Min_1 &
+                      .AND. N_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) <= Max_1 ) )THEN
+            IF( N_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) /= N_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) )THEN
+              Min_K = Min_1 - One
+            ELSE
+              Min_K = MIN( Min_K, N_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) )
+              Max_K = MAX( Max_K, N_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS) )
+            END IF
+          END IF
 
         END DO
 
@@ -1374,9 +1381,13 @@ CONTAINS
                   G3_P(iP_Z,iZ1,iZ2,iZ3,iZ4,iS), &
                   Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-          Gamma_Min = MIN( Gamma_P, Gamma_Min )
+          IF( .NOT. ( Gamma_P >= Min_2 ) )THEN
 
-          IF( Gamma_P < Min_2 )THEN
+            IF( Gamma_P == Gamma_P )THEN
+              Gamma_Min = MIN( Gamma_P, Gamma_Min )
+            ELSE
+              Gamma_Min = Min_2 - One
+            END IF
 
             CALL SolveTheta_Bisection &
                    ( N_P (iP_Z,iZ1,iZ2,iZ3,iZ4,iS), &
@@ -1894,8 +1905,16 @@ CONTAINS
         END DO
       END DO
 
-      MinTheta_K1 = MIN( Zero, Min_1 / MinN_K1 - One )
-      MinTheta_K2 = MIN( Zero, Min_1 / MinN_K2 - One )
+      IF( MinN_K1 > TINY(One) )THEN
+        MinTheta_K1 = MIN( Zero, Min_1 / MinN_K1 - One )
+      ELSE
+        MinTheta_K1 = Zero
+      END IF
+      IF( MinN_K2 > TINY(One) )THEN
+        MinTheta_K2 = MIN( Zero, Min_1 / MinN_K2 - One )
+      ELSE
+        MinTheta_K2 = Zero
+      END IF
 
       Theta_K1 = Zero
       Theta_K2 = Zero
@@ -1980,8 +1999,16 @@ CONTAINS
           END DO
         END DO
 
-        MinTheta_K1 = MIN( Zero, Min_1 / MinN_K1 - One )
-        MinTheta_K2 = MIN( Zero, Min_1 / MinN_K2 - One )
+        IF( MinN_K1 > TINY(One) )THEN
+          MinTheta_K1 = MIN( Zero, Min_1 / MinN_K1 - One )
+        ELSE
+          MinTheta_K1 = Zero
+        END IF
+        IF( MinN_K2 > TINY(One) )THEN
+          MinTheta_K2 = MIN( Zero, Min_1 / MinN_K2 - One )
+        ELSE
+          MinTheta_K2 = Zero
+        END IF
 
         Theta_K1 = Zero
         Theta_K2 = Zero
@@ -2238,9 +2265,10 @@ CONTAINS
 
       RealizableCellAverage(iZ1,iZ2,iZ3,iZ4,iS) = .TRUE.
 
-      ! --- Check for Negative Density ---
+      ! --- Check for Negative / Out-of-Bounds / NaN Density ---
 
-      IF( N_K(iZ1,iZ2,iZ3,iZ4,iS) < Min_1 )THEN
+      IF( .NOT. ( N_K(iZ1,iZ2,iZ3,iZ4,iS) >= Min_1 &
+                  .AND. N_K(iZ1,iZ2,iZ3,iZ4,iS) <= Max_1 ) )THEN
 
         RealizableCellAverage(iZ1,iZ2,iZ3,iZ4,iS) = .FALSE.
 
@@ -2262,7 +2290,7 @@ CONTAINS
                   G3_K(iZ1,iZ2,iZ3,iZ4,iS), &
                   Gm_dd_11, Gm_dd_22, Gm_dd_33 )
 
-          IF(  Gamma_K < Min_2 )THEN
+          IF( .NOT. ( Gamma_K >= Min_2 ) )THEN
 
             RealizableCellAverage(iZ1,iZ2,iZ3,iZ4,iS) = .FALSE.
 
@@ -2370,7 +2398,7 @@ CONTAINS
 
       IF( .NOT. RealizableCellAverage(iZ1,iZ2,iZ3,iZ4,iS) )THEN
 
-        IF( N_K(iZ1,iZ2,iZ3,iZ4,iS) < Min_1 )THEN
+        IF( .NOT. ( N_K(iZ1,iZ2,iZ3,iZ4,iS) >= Min_1 ) )THEN
 
           N_Q (:,iZ1,iZ2,iZ3,iZ4,iS) = 1.1_DP * Min_1
           G1_Q(:,iZ1,iZ2,iZ3,iZ4,iS) = Zero
@@ -2386,29 +2414,37 @@ CONTAINS
             Gm_dd_22 = MAX( h_d_2(iP_X,iZ2,iZ3,iZ4)**2, SqrtTiny )
             Gm_dd_33 = MAX( h_d_3(iP_X,iZ2,iZ3,iZ4)**2, SqrtTiny )
 
+            ! Reuse scaled norm from GammaFun (N=0 -> -|G|_Gm) to avoid G**2/Gm underflow.
             absG_K &
-              = MAX( absG_K,   G1_K(iZ1,iZ2,iZ3,iZ4,iS)**2 / Gm_dd_11 &
-                             + G2_K(iZ1,iZ2,iZ3,iZ4,iS)**2 / Gm_dd_22 &
-                             + G3_K(iZ1,iZ2,iZ3,iZ4,iS)**2 / Gm_dd_33 )
+              = MAX( absG_K, -GammaFun( Zero, &
+                                        G1_K(iZ1,iZ2,iZ3,iZ4,iS), &
+                                        G2_K(iZ1,iZ2,iZ3,iZ4,iS), &
+                                        G3_K(iZ1,iZ2,iZ3,iZ4,iS), &
+                                        Gm_dd_11, Gm_dd_22, Gm_dd_33 ) )
 
           END DO
 
-          absG_K = MAX( SQRT( absG_K ), SqrtTiny )
+          IF( .NOT. ( absG_K > TINY(One) ) )THEN
+            N_Q (:,iZ1,iZ2,iZ3,iZ4,iS) = MIN( N_K(iZ1,iZ2,iZ3,iZ4,iS), Max_1 )
+            G1_Q(:,iZ1,iZ2,iZ3,iZ4,iS) = Zero
+            G2_Q(:,iZ1,iZ2,iZ3,iZ4,iS) = Zero
+            G3_Q(:,iZ1,iZ2,iZ3,iZ4,iS) = Zero
+          ELSE
+            N_Q (:,iZ1,iZ2,iZ3,iZ4,iS) &
+              = MIN( N_K(iZ1,iZ2,iZ3,iZ4,iS), Max_1 )
 
-          N_Q (:,iZ1,iZ2,iZ3,iZ4,iS) &
-            = N_K(iZ1,iZ2,iZ3,iZ4,iS)
+            G1_Q(:,iZ1,iZ2,iZ3,iZ4,iS) &
+              = ( G1_K(iZ1,iZ2,iZ3,iZ4,iS) / absG_K ) &
+                  * 0.99_DP * N_Q(1,iZ1,iZ2,iZ3,iZ4,iS)
 
-          G1_Q(:,iZ1,iZ2,iZ3,iZ4,iS) &
-            = ( G1_K(iZ1,iZ2,iZ3,iZ4,iS) / absG_K ) &
-                * 0.99_DP * N_K(iZ1,iZ2,iZ3,iZ4,iS)
+            G2_Q(:,iZ1,iZ2,iZ3,iZ4,iS) &
+              = ( G2_K(iZ1,iZ2,iZ3,iZ4,iS) / absG_K ) &
+                  * 0.99_DP * N_Q(1,iZ1,iZ2,iZ3,iZ4,iS)
 
-          G2_Q(:,iZ1,iZ2,iZ3,iZ4,iS) &
-            = ( G2_K(iZ1,iZ2,iZ3,iZ4,iS) / absG_K ) &
-                * 0.99_DP * N_K(iZ1,iZ2,iZ3,iZ4,iS)
-
-          G3_Q(:,iZ1,iZ2,iZ3,iZ4,iS) &
-            = ( G3_K(iZ1,iZ2,iZ3,iZ4,iS) / absG_K ) &
-                * 0.99_DP * N_K(iZ1,iZ2,iZ3,iZ4,iS)
+            G3_Q(:,iZ1,iZ2,iZ3,iZ4,iS) &
+              = ( G3_K(iZ1,iZ2,iZ3,iZ4,iS) / absG_K ) &
+                  * 0.99_DP * N_Q(1,iZ1,iZ2,iZ3,iZ4,iS)
+          END IF
 
         END IF
 
@@ -2433,9 +2469,32 @@ CONTAINS
 
     REAL(DP), INTENT(in) :: N, G1, G2, G3
     REAL(DP), INTENT(in) :: Gm_dd_11, Gm_dd_22, Gm_dd_33
+    REAL(DP) :: g1o, g2o, g3o, gMax, NormG
+    REAL(DP), PARAMETER :: SubnormalScale = 18446744073709551616.0_DP ! 2**64
 
-    GammaFun &
-      = N - SQRT( G1**2 / Gm_dd_11 + G2**2 / Gm_dd_22 + G3**2 / Gm_dd_33 )
+    ! Scaled orthonormal norm avoids G**2/Gm_dd underflow for |G| < 1e-154*sqrt(Gm)
+    ! and propagates NaN explicitly instead of swallowing via MAX.
+    g1o = ABS( G1 ) / SQRT( Gm_dd_11 )
+    g2o = ABS( G2 ) / SQRT( Gm_dd_22 )
+    g3o = ABS( G3 ) / SQRT( Gm_dd_33 )
+    IF( .NOT. ( g1o == g1o .AND. g2o == g2o .AND. g3o == g3o ) )THEN
+      GammaFun = g1o + g2o + g3o
+      RETURN
+    END IF
+    gMax = MAX( g1o, g2o, g3o )
+    IF( gMax == Zero )THEN
+      NormG = Zero
+    ELSE IF( gMax <= TINY(One) )THEN
+      NormG = SQRT( ( g1o * SubnormalScale )**2 &
+                  + ( g2o * SubnormalScale )**2 &
+                  + ( g3o * SubnormalScale )**2 ) / SubnormalScale
+    ELSE
+      NormG = gMax * SQRT( ( g1o / gMax )**2 &
+                         + ( g2o / gMax )**2 &
+                         + ( g3o / gMax )**2 )
+    END IF
+
+    GammaFun = N - NormG
 
     RETURN
   END FUNCTION GammaFun
@@ -2490,7 +2549,9 @@ CONTAINS
                 x_c * G3_P + ( One - x_c ) * G3_K, &
                 Gm_dd_11, Gm_dd_22, Gm_dd_33 ) - Min_2
 
-      IF( f_a * f_c < Zero )THEN
+      ! Direct sign check (f_a >= 0 by invariant) avoids f_a * f_c underflow to
+      ! 0.0 near Min_2 = SqrtTiny and rejects NaN cleanly onto the b side.
+      IF( .NOT. ( f_c >= Zero ) )THEN
 
         x_b = x_c
         f_b = f_c
@@ -2640,14 +2701,21 @@ CONTAINS
 
     IF( Theta_K1 < MinTheta_K1_Both )THEN
 
-      RedTheta_K = MinTheta_K1_Both/Theta_K1
+      IF( MinTheta_K1_Both >= Zero .OR. Theta_K1 >= -TINY(One) )THEN
+        RedTheta_K = Zero
+      ELSE
+        RedTheta_K = MinTheta_K1_Both / Theta_K1
+      END IF
 
     END IF
 
     IF( Theta_K2 < MinTheta_K2_Both )THEN
 
-      RedTheta_K &
-        = MIN( MinTheta_K2_Both/Theta_K2, RedTheta_K )
+      IF( MinTheta_K2_Both >= Zero .OR. Theta_K2 >= -TINY(One) )THEN
+        RedTheta_K = Zero
+      ELSE
+        RedTheta_K = MIN( MinTheta_K2_Both / Theta_K2, RedTheta_K )
+      END IF
 
     END IF
 

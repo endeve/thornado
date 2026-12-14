@@ -766,21 +766,27 @@ CONTAINS
       Max_Ym_K = PL_Min_Y
       Min_Yp_K = PL_Max_Y
       Max_Yp_K = PL_Min_Y
-      DO iP = 1, nPT
-        Min_Ye_K = MIN( Min_Ye_K, BaryonMass * U_P_Ne(iP,iX1,iX2,iX3) &
-                                             / U_P_D (iP,iX1,iX2,iX3) )
-        Max_Ye_K = MAX( Max_Ye_K, BaryonMass * U_P_Ne(iP,iX1,iX2,iX3) &
-                                             / U_P_D (iP,iX1,iX2,iX3) )
-        Min_Ym_K = MIN( Min_Ym_K, BaryonMass * U_P_Nm(iP,iX1,iX2,iX3) &
-                                             / U_P_D (iP,iX1,iX2,iX3) )
-        Max_Ym_K = MAX( Max_Ym_K, BaryonMass * U_P_Nm(iP,iX1,iX2,iX3) &
-                                             / U_P_D (iP,iX1,iX2,iX3) )
-        U_P_Np = U_P_Ne(iP,iX1,iX2,iX3) + U_P_Nm(iP,iX1,iX2,iX3)
-        Min_Yp_K = MIN( Min_Yp_K, BaryonMass * U_P_Np &
-                                             / U_P_D (iP,iX1,iX2,iX3) )
-        Max_Yp_K = MAX( Max_Yp_K, BaryonMass * U_P_Np &
-                                             / U_P_D (iP,iX1,iX2,iX3) )
-      END DO
+      IF( QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) )THEN
+
+        DO iP = 1, nPT
+          IF( U_P_D(iP,iX1,iX2,iX3) > TINY(One) )THEN
+            Min_Ye_K = MIN( Min_Ye_K, BaryonMass * U_P_Ne(iP,iX1,iX2,iX3) &
+                                                 / U_P_D (iP,iX1,iX2,iX3) )
+            Max_Ye_K = MAX( Max_Ye_K, BaryonMass * U_P_Ne(iP,iX1,iX2,iX3) &
+                                                 / U_P_D (iP,iX1,iX2,iX3) )
+            Min_Ym_K = MIN( Min_Ym_K, BaryonMass * U_P_Nm(iP,iX1,iX2,iX3) &
+                                                 / U_P_D (iP,iX1,iX2,iX3) )
+            Max_Ym_K = MAX( Max_Ym_K, BaryonMass * U_P_Nm(iP,iX1,iX2,iX3) &
+                                                 / U_P_D (iP,iX1,iX2,iX3) )
+            U_P_Np = U_P_Ne(iP,iX1,iX2,iX3) + U_P_Nm(iP,iX1,iX2,iX3)
+            Min_Yp_K = MIN( Min_Yp_K, BaryonMass * U_P_Np &
+                                                 / U_P_D (iP,iX1,iX2,iX3) )
+            Max_Yp_K = MAX( Max_Yp_K, BaryonMass * U_P_Np &
+                                                 / U_P_D (iP,iX1,iX2,iX3) )
+          END IF
+        END DO
+
+      END IF
 
       IF( ( Min_Yp_K < PL_Min_Y .OR. Max_Yp_K > PL_Max_Y ) &
       !IF( ( Min_Ye_K < PL_Min_Y .OR. Max_Ye_K > PL_Max_Y .OR. Min_Ym_K < PL_Min_Y .OR. Max_Ym_K > PL_Max_Y ) &
@@ -1082,7 +1088,7 @@ CONTAINS
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
     !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E ) &
-    !$ACC PRESENT( U, &
+    !$ACC PRESENT( U, U_K_D, &
     !$ACC          U_Q_D, U_Q_S1, U_Q_S2, U_Q_S3, U_Q_E, U_Q_Ne, U_Q_Nm )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(4)
@@ -1093,7 +1099,9 @@ CONTAINS
 
       DO iNodeX = 1, nDOFX
 
-      IF ( .NOT. QueryOpacity( U(iNodeX,iX1,iX2,iX3,iCF_D ) / Unit_D ) ) CYCLE
+      ! Gate copy-back on cell-average U_K_D (same mask used in Steps 1-3) so
+      ! cells straddling Op_MinD preserve exact cell-average conservation.
+      IF ( .NOT. QueryOpacity( U_K_D(iX1,iX2,iX3) / Unit_D ) ) CYCLE
 
         U(iNodeX,iX1,iX2,iX3,iCF_D ) = U_Q_D (iNodeX,iX1,iX2,iX3)
         U(iNodeX,iX1,iX2,iX3,iCF_S1) = U_Q_S1(iNodeX,iX1,iX2,iX3)
@@ -1344,7 +1352,8 @@ CONTAINS
     f_b = EpsFun( D_P, S_d_1_P, S_d_2_P, S_d_3_P, E_P, &
                   Gm_dd_11_P, Gm_dd_22_P, Gm_dd_33_P ) - MinEps_P
 
-    IF( .NOT. f_a * f_b < Zero )THEN
+    ! Direct sign comparison avoids f_a * f_b underflow to 0.0 and rejects NaN.
+    IF( .NOT. ( ( f_a > Zero .AND. f_b < Zero ) .OR. ( f_a < Zero .AND. f_b > Zero ) ) )THEN
       Theta_P = Zero
       RETURN
     END IF
@@ -1369,7 +1378,8 @@ CONTAINS
                 Gm_dd_11_P, Gm_dd_22_P, Gm_dd_33_P ) &
             - ( x_c * MinEps_P + ( One - x_c ) * MinEps_K )
 
-      IF( f_a * f_c < Zero )THEN
+      IF( ( f_a > Zero .AND. f_c < Zero ) .OR. ( f_a < Zero .AND. f_c > Zero ) &
+          .OR. .NOT. ( f_c == f_c ) )THEN
 
         x_b = x_c
         f_b = f_c

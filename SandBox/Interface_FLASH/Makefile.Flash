@@ -232,6 +232,14 @@ $(error Set COLLISION_FP_FLAGS in Makefile.h to IEEE no-reassociation flags for 
 endif
 endif
 
+GeometryComputationModule.o \
+LinearAlgebraModule.o \
+Euler_PositivityLimiterModule_NonRelativistic_TABLE.o \
+TwoMoment_ClosureModule.o \
+TwoMoment_PositivityLimiterModule.o \
+TwoMoment_DiscretizationModule_Streaming.o \
+TwoMoment_UtilitiesModule.o \
+OpacityModule_TABLE.o \
 DiscreteEquilibriumModule.o \
 TwoMoment_BalancedWorkspaceModule_OrderV.o \
 TwoMoment_BalancedOpacitiesModule_OrderV.o \
@@ -282,5 +290,5 @@ endif
 
 ifeq ($(PE_ENV),CRAY)
 TwoMoment_PositivityLimiterModule.o : TwoMoment_PositivityLimiterModule.F90
-	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS) $(F90FLAGS)) -h ipa1 $(DEFINES_NO_GIT) $< -o $@
+	$(FCOMP) $(FFLAGS) $(filter-out -qrealsize=8,$(f90FLAGS) $(F90FLAGS)) -h ipa1 $(DEFINES_NO_GIT) $(COLLISION_FP_FLAGS) $< -o $@
 endif

@@ -57,7 +57,7 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   PUBLIC :: iReason_None, iReason_OK, iReason_InvalidInput, iReason_EOSRecovery, &
             iReason_OutOfDomain, iReason_Dnu0Failed, iReason_CoefficientsFailed, &
             iReason_MuonMethod, iReason_IncomingRecovery, iReason_InitialRecovery, &
-            iReason_InitialResidual, iReason_InitialAccept, iReason_MapFailed, &
+            iReason_InitialResidual, iReason_InitialAccept, iReason_AcceptCheck, iReason_MapFailed, &
             iReason_RestrictFailed, iReason_AndersonFailed, iReason_BudgetExhausted, &
             iReason_FinalDiagFailed, iReason_PrimitiveRecovery, iReason_ConservationFailed, &
             iReason_SourceFailed, iReason_ZeroAdvance, iReason_LeptonInvert, &
@@ -150,6 +150,25 @@ CONTAINS
     END IF
     SourceSum = Sum_Tmp
   END SUBROUTINE AccumulateFamilySource
+
+
+  PURE REAL(DP) FUNCTION SafeDivDP( Num, Den ) RESULT( Quotient )
+    ! Subnormal-safe binary64 quotient Num / Den (2**64 power-of-two rescaling
+    ! when |Den| < TINY(1) prevents rcp(subnormal) = Inf under -h fp2=approx).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(in) :: Num, Den
+    REAL(DP), PARAMETER  :: SubnormalScale = 18446744073709551616.0_DP
+
+    IF ( ABS( Den ) < TINY( One ) ) THEN
+      Quotient = ( Num * SubnormalScale ) / ( Den * SubnormalScale )
+    ELSE
+      Quotient = Num / Den
+    END IF
+  END FUNCTION SafeDivDP
 
 
   PURE ELEMENTAL LOGICAL FUNCTION IsFiniteDP( X )
@@ -925,12 +944,18 @@ CONTAINS
       END DO
       BadNode = ( .NOT. RatesReady(iX) ) .OR. ( .NOT. ValuesReady(iX) ) .OR. ( .NOT. Dnu_0_Ready(iX) ) &
                 .OR. ( AnyEnabled .AND. .NOT. HasCombinedReactions(iX) ) &
-                .OR. ( W2_Node(iES,iX) <= Zero ) .OR. ( W3_Node(iES,iX) <= Zero ) &
+                .OR. ( .NOT. IsFiniteDP( W2_Node(iES,iX) ) ) .OR. ( W2_Node(iES,iX) <= Zero ) &
+                .OR. ( .NOT. IsFiniteDP( W3_Node(iES,iX) ) ) .OR. ( W3_Node(iES,iX) <= Zero ) &
+                .OR. ( .NOT. IsFiniteDP( Dnu_0_Node(iES,iX) ) ) &
                 .OR. ( Dnu_0_Node(iES,iX) < Zero ) .OR. ( Dnu_0_Node(iES,iX) > One ) &
+                .OR. ( .NOT. IsFiniteDP( OneMinusDnu_0(iES,iX) ) ) &
                 .OR. ( OneMinusDnu_0(iES,iX) < Zero ) .OR. ( OneMinusDnu_0(iES,iX) > One ) &
+                .OR. ( .NOT. IsFiniteDP( Dnu(iES,iX) ) ) &
                 .OR. ( Dnu(iES,iX) < Zero ) .OR. ( Dnu(iES,iX) > One ) &
+                .OR. ( .NOT. IsFiniteDP( OneMinusDnu(iES,iX) ) ) &
                 .OR. ( OneMinusDnu(iES,iX) < Zero ) .OR. ( OneMinusDnu(iES,iX) > One ) &
-                .OR. ( Chi(iES,iX) < Zero ) .OR. ( Sigma(iES,iX) < Zero )
+                .OR. ( .NOT. IsFiniteDP( Chi(iES,iX) ) ) .OR. ( Chi(iES,iX) < Zero ) &
+                .OR. ( .NOT. IsFiniteDP( Sigma(iES,iX) ) ) .OR. ( Sigma(iES,iX) < Zero )
       IF ( BadNode ) THEN
         NodeError(iES,iX) = 1
       ELSE
@@ -1593,14 +1618,14 @@ CONTAINS
         NodeReductionTerms(iES,iPart_dN_LeptonInv_tau,iX) = W2_Node(iES,iX) * ABS( dN_Loc )
       END IF
 
-      IF ( W2_Node(iES,iX) <= Zero &
-           .OR. Dnu_Loc < Zero .OR. Dnu_Loc > DnuMax &
+      IF ( .NOT. ( W2_Node(iES,iX) > Zero ) &
+           .OR. .NOT. ( Dnu_Loc >= Zero .AND. Dnu_Loc <= DnuMax ) &
            .OR. ABS( Inu(1,iES,iX) ) > Dnu_Loc &
            .OR. ABS( Inu(2,iES,iX) ) > Dnu_Loc &
            .OR. ABS( Inu(3,iES,iX) ) > Dnu_Loc &
            .OR. .NOT. ( ComputeVectorNorm3_Scalar( Inu(1,iES,iX), Inu(2,iES,iX), Inu(3,iES,iX) ) <= Dnu_Loc ) &
-           .OR. MomentDamping(1,iES,iX) < One .OR. MomentDamping(2,iES,iX) < One &
-           .OR. MomentDamping(3,iES,iX) < One .OR. MomentDamping(4,iES,iX) < One ) THEN
+           .OR. .NOT. ( MomentDamping(1,iES,iX) >= One ) .OR. .NOT. ( MomentDamping(2,iES,iX) >= One ) &
+           .OR. .NOT. ( MomentDamping(3,iES,iX) >= One ) .OR. .NOT. ( MomentDamping(4,iES,iX) >= One ) ) THEN
         NodeError(iES,iX) = -1
       END IF
     END DO
@@ -1682,6 +1707,9 @@ CONTAINS
           EXIT
         END IF
         IF ( .NOT. IsFiniteDP( W2_Node(iES,iX) ) .OR. W2_Node(iES,iX) <= Zero &
+             .OR. .NOT. IsFiniteDP( Dnu(iES,iX) ) &
+             .OR. .NOT. IsFiniteDP( RadResidual(1,iES,iX) ) .OR. .NOT. IsFiniteDP( RadResidual(2,iES,iX) ) &
+             .OR. .NOT. IsFiniteDP( RadResidual(3,iES,iX) ) .OR. .NOT. IsFiniteDP( RadResidual(4,iES,iX) ) &
              .OR. .NOT. IsFiniteDP( MomentDamping(1,iES,iX) ) .OR. MomentDamping(1,iES,iX) < One &
              .OR. .NOT. IsFiniteDP( MomentDamping(2,iES,iX) ) .OR. MomentDamping(2,iES,iX) < One &
              .OR. .NOT. IsFiniteDP( MomentDamping(3,iES,iX) ) .OR. MomentDamping(3,iES,iX) < One &
@@ -1711,23 +1739,23 @@ CONTAINS
       DO iES = iFirst, iLast
         SqrtW = SQRT( W2_Node(iES,iX) )
         IF ( MaxDnu > Zero ) THEN
-          Term     = ( SqrtW * Dnu(iES,iX) ) / MaxDnu
+          Term     = SafeDivDP( SqrtW * Dnu(iES,iX), MaxDnu )
           SumSqDnu = SumSqDnu + Term * Term
         END IF
         IF ( MaxRes1 > Zero ) THEN
-          Term      = ( ( SqrtW * RadResidual(1,iES,iX) ) / MomentDamping(1,iES,iX) ) / MaxRes1
+          Term      = SafeDivDP( ( SqrtW * RadResidual(1,iES,iX) ) / MomentDamping(1,iES,iX), MaxRes1 )
           SumSqRes1 = SumSqRes1 + Term * Term
         END IF
         IF ( MaxRes2 > Zero ) THEN
-          Term      = ( ( SqrtW * RadResidual(2,iES,iX) ) / MomentDamping(2,iES,iX) ) / MaxRes2
+          Term      = SafeDivDP( ( SqrtW * RadResidual(2,iES,iX) ) / MomentDamping(2,iES,iX), MaxRes2 )
           SumSqRes2 = SumSqRes2 + Term * Term
         END IF
         IF ( MaxRes3 > Zero ) THEN
-          Term      = ( ( SqrtW * RadResidual(3,iES,iX) ) / MomentDamping(3,iES,iX) ) / MaxRes3
+          Term      = SafeDivDP( ( SqrtW * RadResidual(3,iES,iX) ) / MomentDamping(3,iES,iX), MaxRes3 )
           SumSqRes3 = SumSqRes3 + Term * Term
         END IF
         IF ( MaxRes4 > Zero ) THEN
-          Term      = ( ( SqrtW * RadResidual(4,iES,iX) ) / MomentDamping(4,iES,iX) ) / MaxRes4
+          Term      = SafeDivDP( ( SqrtW * RadResidual(4,iES,iX) ) / MomentDamping(4,iES,iX), MaxRes4 )
           SumSqRes4 = SumSqRes4 + Term * Term
         END IF
       END DO
@@ -1787,7 +1815,7 @@ CONTAINS
       IF ( ErrReduce /= 0 ) THEN
         StatusCode(iX)  = ErrReduce
         StageCode(iX)   = iStage_BalancedStage
-        ReasonCode(iX)  = iReason_InitialResidual
+        ReasonCode(iX)  = MERGE( iReason_InitialResidual, iReason_SourceFailed, InitEval(iX) )
         PointStatus(iX) = -1
         CYCLE
       END IF
@@ -1900,19 +1928,11 @@ CONTAINS
         Error = 1
       END IF
       DO iS = 1, nSpecies
-        IF ( SpeciesScale(iS,iX) < Zero ) Error = 1
+        IF ( .NOT. ( SpeciesScale(iS,iX) >= Zero ) ) Error = 1
       END DO
       DO iField = 1, 7
-        IF ( ConservationInv(iField,iX) < Zero .OR. SourceResScale(iField,iX) < Zero ) Error = 1
+        IF ( .NOT. ( ConservationInv(iField,iX) >= Zero .AND. SourceResScale(iField,iX) >= Zero ) ) Error = 1
       END DO
-      IF ( Error /= 0 ) THEN
-        ConservationRes(:,iX)        = Zero
-        ConservationInv(:,iX)      = Zero
-        SourceRes(:,iX)        = Zero
-        SourceResScale(:,iX)      = Zero
-        RadResNorm(:,:,iX) = Zero
-        SpeciesScale(:,iX) = Zero
-      END IF
 
       IF ( Error == 0 ) THEN
         DO iS = nSpecies + 1, 6
@@ -1959,8 +1979,6 @@ CONTAINS
                                   Zero, SourceTest(iRow,iX), Error )
           IF ( Error /= 0 ) EXIT
         END DO
-      ELSE
-        SourceResScale(:,iX) = Zero
       END IF
 
       IF ( Error == 0 ) THEN
@@ -1970,7 +1988,7 @@ CONTAINS
       IF ( Error /= 0 ) THEN
         StatusCode(iX)  = Error
         StageCode(iX)   = iStage_BalancedStage
-        ReasonCode(iX)  = iReason_InitialAccept
+        ReasonCode(iX)  = MERGE( iReason_InitialAccept, iReason_AcceptCheck, InitEval(iX) )
         PointStatus(iX) = -1
         CYCLE
       END IF
@@ -2070,46 +2088,74 @@ CONTAINS
               EXIT
             END IF
             Term = NodeReductionTerms(iES,1,iX)
+            IF ( .NOT. IsFiniteDP( Term ) ) THEN
+              C2PPass = .FALSE.
+              EXIT
+            END IF
             IF ( Term > Zero ) THEN
-              IF ( Term > MaxDiff1 ) THEN
-                ScaleRatio = MaxDiff1 / Term
+              IF ( MaxDiff1 == Zero ) THEN
+                MaxDiff1   = Term
+                SumSq1     = One
+              ELSE IF ( Term > MaxDiff1 ) THEN
+                ScaleRatio = SafeDivDP( MaxDiff1, Term )
                 SumSq1     = One + SumSq1 * ( ScaleRatio * ScaleRatio )
                 MaxDiff1   = Term
               ELSE
-                ScaleRatio = Term / MaxDiff1
+                ScaleRatio = SafeDivDP( Term, MaxDiff1 )
                 SumSq1     = SumSq1 + ScaleRatio * ScaleRatio
               END IF
             END IF
             Term = NodeReductionTerms(iES,2,iX)
+            IF ( .NOT. IsFiniteDP( Term ) ) THEN
+              C2PPass = .FALSE.
+              EXIT
+            END IF
             IF ( Term > Zero ) THEN
-              IF ( Term > MaxDiff2 ) THEN
-                ScaleRatio = MaxDiff2 / Term
+              IF ( MaxDiff2 == Zero ) THEN
+                MaxDiff2   = Term
+                SumSq2     = One
+              ELSE IF ( Term > MaxDiff2 ) THEN
+                ScaleRatio = SafeDivDP( MaxDiff2, Term )
                 SumSq2     = One + SumSq2 * ( ScaleRatio * ScaleRatio )
                 MaxDiff2   = Term
               ELSE
-                ScaleRatio = Term / MaxDiff2
+                ScaleRatio = SafeDivDP( Term, MaxDiff2 )
                 SumSq2     = SumSq2 + ScaleRatio * ScaleRatio
               END IF
             END IF
             Term = NodeReductionTerms(iES,3,iX)
+            IF ( .NOT. IsFiniteDP( Term ) ) THEN
+              C2PPass = .FALSE.
+              EXIT
+            END IF
             IF ( Term > Zero ) THEN
-              IF ( Term > MaxDiff3 ) THEN
-                ScaleRatio = MaxDiff3 / Term
+              IF ( MaxDiff3 == Zero ) THEN
+                MaxDiff3   = Term
+                SumSq3     = One
+              ELSE IF ( Term > MaxDiff3 ) THEN
+                ScaleRatio = SafeDivDP( MaxDiff3, Term )
                 SumSq3     = One + SumSq3 * ( ScaleRatio * ScaleRatio )
                 MaxDiff3   = Term
               ELSE
-                ScaleRatio = Term / MaxDiff3
+                ScaleRatio = SafeDivDP( Term, MaxDiff3 )
                 SumSq3     = SumSq3 + ScaleRatio * ScaleRatio
               END IF
             END IF
             Term = NodeReductionTerms(iES,4,iX)
+            IF ( .NOT. IsFiniteDP( Term ) ) THEN
+              C2PPass = .FALSE.
+              EXIT
+            END IF
             IF ( Term > Zero ) THEN
-              IF ( Term > MaxDiff4 ) THEN
-                ScaleRatio = MaxDiff4 / Term
+              IF ( MaxDiff4 == Zero ) THEN
+                MaxDiff4   = Term
+                SumSq4     = One
+              ELSE IF ( Term > MaxDiff4 ) THEN
+                ScaleRatio = SafeDivDP( MaxDiff4, Term )
                 SumSq4     = One + SumSq4 * ( ScaleRatio * ScaleRatio )
                 MaxDiff4   = Term
               ELSE
-                ScaleRatio = Term / MaxDiff4
+                ScaleRatio = SafeDivDP( Term, MaxDiff4 )
                 SumSq4     = SumSq4 + ScaleRatio * ScaleRatio
               END IF
             END IF
@@ -2167,9 +2213,9 @@ CONTAINS
     REAL(DP), INTENT(out) :: NodeEnergyChg, NodeLimFam
     REAL(DP), INTENT(out) :: NodeLimExch1, NodeLimExch2, NodeLimExch3, NodeLimExch4
 
-    INTEGER  :: iFP0, NodeErr
+    INTEGER  :: iFP0, NodeErr, iAdjust
     REAL(DP) :: NF1, NF2, NF3, NF4, DI1, DI2, DI3, DI4, FluxNorm
-    REAL(DP) :: CapFrac, EnergyChg, ChargeSign, PB1, PB2, PB3
+    REAL(DP) :: CapFrac, ConeScale, EnergyChg, ChargeSign, PB1, PB2, PB3
     REAL(DP) :: CapScale, dDI_Cap1, dDI_Cap2, dDI_Cap3, dDI_Cap4, BetaDotCapI
     REAL(DP) :: dNF_C1, dNF_C2, dNF_C3, dNF_C4
 
@@ -2217,7 +2263,9 @@ CONTAINS
 
     FluxNorm = ComputeVectorNorm3_Scalar( DI2, DI3, DI4 )
     Error    = 2
-    IF ( .NOT. ( DI1 >= FluxNorm ) ) RETURN
+    IF ( .NOT. ( DI1 >= Zero &
+                 .AND. ABS( DI2 ) <= DI1 .AND. ABS( DI3 ) <= DI1 .AND. ABS( DI4 ) <= DI1 &
+                 .AND. FluxNorm <= DI1 ) ) RETURN
 
     dDI(2,iES,iX) = DI2 - DI_In(2,iES,iX)
     dDI(3,iES,iX) = DI3 - DI_In(3,iES,iX)
@@ -2245,6 +2293,28 @@ CONTAINS
     DI_Capped(2,iES,iX) = CapFrac * DI2
     DI_Capped(3,iES,iX) = CapFrac * DI3
     DI_Capped(4,iES,iX) = CapFrac * DI4
+    FluxNorm = ComputeVectorNorm3_Scalar( DI_Capped(2,iES,iX), DI_Capped(3,iES,iX), DI_Capped(4,iES,iX) )
+    IF ( FluxNorm > DnuMax ) THEN
+      DO iAdjust = 1, 3
+        IF ( ABS( DI_Capped(2,iES,iX) ) > DnuMax ) DI_Capped(2,iES,iX) = SIGN( DnuMax, DI_Capped(2,iES,iX) )
+        IF ( ABS( DI_Capped(3,iES,iX) ) > DnuMax ) DI_Capped(3,iES,iX) = SIGN( DnuMax, DI_Capped(3,iES,iX) )
+        IF ( ABS( DI_Capped(4,iES,iX) ) > DnuMax ) DI_Capped(4,iES,iX) = SIGN( DnuMax, DI_Capped(4,iES,iX) )
+        FluxNorm = ComputeVectorNorm3_Scalar( DI_Capped(2,iES,iX), DI_Capped(3,iES,iX), DI_Capped(4,iES,iX) )
+        IF ( FluxNorm <= DnuMax ) EXIT
+        ConeScale = NEAREST( SafeDivDP( DnuMax, FluxNorm ), -One )
+        IF ( iAdjust >= 2 ) ConeScale = MIN( ConeScale, One - 4.0_DP * EPSILON( One ) )
+        IF ( ConeScale >= One ) ConeScale = NEAREST( One, -One )
+        DI_Capped(2,iES,iX) = ConeScale * DI_Capped(2,iES,iX)
+        DI_Capped(3,iES,iX) = ConeScale * DI_Capped(3,iES,iX)
+        DI_Capped(4,iES,iX) = ConeScale * DI_Capped(4,iES,iX)
+        FluxNorm = ComputeVectorNorm3_Scalar( DI_Capped(2,iES,iX), DI_Capped(3,iES,iX), DI_Capped(4,iES,iX) )
+        IF ( FluxNorm <= DnuMax ) EXIT
+      END DO
+      IF ( .NOT. ( FluxNorm <= DnuMax ) ) THEN
+        Error = 2
+        RETURN
+      END IF
+    END IF
     dDI_Cap1            = DnuMax - DI1
     CapScale            = dDI_Cap1 / DI1
     dDI_Cap2            = CapScale * DI2
@@ -2328,9 +2398,9 @@ CONTAINS
 
     CompSum  = Ye_Out + Ym_Out
     BetaNorm = ComputeVectorNorm3_Scalar( B1, B2, B3 )
-    IF ( Ye_Out < Ye_Min .OR. Ye_Out > Ye_Max &
-         .OR. Ym_Out < Ym_Min .OR. Ym_Out > Ym_Max &
-         .OR. CompSum < Yp_Min .OR. CompSum > Yp_Max ) RETURN
+    IF ( .NOT. ( Ye_Out >= Ye_Min .AND. Ye_Out <= Ye_Max &
+                 .AND. Ym_Out >= Ym_Min .AND. Ym_Out <= Ym_Max &
+                 .AND. CompSum >= Yp_Min .AND. CompSum <= Yp_Max ) ) RETURN
     IF ( .NOT. ( BetaNorm <= V_Max .AND. BetaNorm < One ) ) RETURN
 
     EnergyChgSum = Zero

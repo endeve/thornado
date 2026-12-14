@@ -78,7 +78,7 @@ MODULE TwoMoment_UtilitiesModule
 
 
   USE TwoMoment_ClosureModule, ONLY: &
-    ComputeFluxNorm_Scalar, ComputeVectorNorm3_Scalar, &
+    SafeDivDP, ComputeFluxNorm_Scalar, ComputeVectorNorm3_Scalar, &
     ComputeMinerboTensor_Scalar, ProjectRadiationCone_Scalar, ProjectRadiationCone_Pure, &
     ComputeMinerboPressureDotBeta_Scalar, ComputeMinerboPressureIncDotBeta_Scalar
 
@@ -172,7 +172,9 @@ CONTAINS
     END IF
 
     FluxNorm   = ComputeVectorNorm3_Scalar( Rec2, Rec3, Rec4 )
-    InsideCone = ( Rec1 >= Zero .AND. Rec1 <= DnuMax .AND. FluxNorm <= Rec1 )
+    InsideCone = ( Rec1 >= Zero .AND. Rec1 <= DnuMax &
+                   .AND. ABS( Rec2 ) <= Rec1 .AND. ABS( Rec3 ) <= Rec1 .AND. ABS( Rec4 ) <= Rec1 &
+                   .AND. FluxNorm <= Rec1 )
     IF ( InsideCone ) THEN
       DI1 = Rec1; DI2 = Rec2; DI3 = Rec3; DI4 = Rec4
     ELSE
@@ -281,9 +283,12 @@ CONTAINS
     REAL(DP), INTENT(out) :: DI1, DI2, DI3, DI4
     INTEGER,  INTENT(out) :: Iterations, Error
 
-    INTEGER  :: nIterations, AndersonError
-    REAL(DP) :: NF_Scale, InvNF_Scale, NF_S1, NF_S2, NF_S3, NF_S4
+    REAL(DP), PARAMETER :: LightconeRoundoffTolerance = 8.0_DP * EPSILON( One )
+    REAL(DP), PARAMETER :: SubnormalScale             = 18446744073709551616.0_DP
+    INTEGER  :: nIterations, AndersonError, iAdjust
+    REAL(DP) :: NF_Scale, ScaleFactor, NF_S1, NF_S2, NF_S3, NF_S4
     REAL(DP) :: DI_S1, DI_S2, DI_S3, DI_S4, Est_S1, Est_S2, Est_S3, Est_S4, BetaNorm
+    REAL(DP) :: FluxNorm, ConeScale
     LOGICAL  :: HaveScaledEstimate
 
     Error      = 1
@@ -309,18 +314,32 @@ CONTAINS
       RETURN
     END IF
 
-    NF_Scale    = MAX( ABS( NF1 ), ABS( NF2 ), ABS( NF3 ), ABS( NF4 ) )
-    InvNF_Scale = One / NF_Scale
-    NF_S1       = NF1 * InvNF_Scale
-    NF_S2       = NF2 * InvNF_Scale
-    NF_S3       = NF3 * InvNF_Scale
-    NF_S4       = NF4 * InvNF_Scale
+    NF_Scale = MAX( ABS( NF1 ), ABS( NF2 ), ABS( NF3 ), ABS( NF4 ) )
+    IF ( NF_Scale < TINY( One ) ) THEN
+      ScaleFactor = NF_Scale * SubnormalScale
+      NF_S1       = ( NF1 * SubnormalScale ) / ScaleFactor
+      NF_S2       = ( NF2 * SubnormalScale ) / ScaleFactor
+      NF_S3       = ( NF3 * SubnormalScale ) / ScaleFactor
+      NF_S4       = ( NF4 * SubnormalScale ) / ScaleFactor
+    ELSE
+      NF_S1 = NF1 / NF_Scale
+      NF_S2 = NF2 / NF_Scale
+      NF_S3 = NF3 / NF_Scale
+      NF_S4 = NF4 / NF_Scale
+    END IF
     HaveScaledEstimate = .FALSE.
     IF ( UseEstimate .AND. Est1 > Zero ) THEN
-      Est_S1 = Est1 * InvNF_Scale
-      Est_S2 = Est2 * InvNF_Scale
-      Est_S3 = Est3 * InvNF_Scale
-      Est_S4 = Est4 * InvNF_Scale
+      IF ( NF_Scale < TINY( One ) ) THEN
+        Est_S1 = ( Est1 * SubnormalScale ) / ( NF_Scale * SubnormalScale )
+        Est_S2 = ( Est2 * SubnormalScale ) / ( NF_Scale * SubnormalScale )
+        Est_S3 = ( Est3 * SubnormalScale ) / ( NF_Scale * SubnormalScale )
+        Est_S4 = ( Est4 * SubnormalScale ) / ( NF_Scale * SubnormalScale )
+      ELSE
+        Est_S1 = Est1 / NF_Scale
+        Est_S2 = Est2 / NF_Scale
+        Est_S3 = Est3 / NF_Scale
+        Est_S4 = Est4 / NF_Scale
+      END IF
       HaveScaledEstimate = IsFiniteDP( Est_S1 ) .AND. IsFiniteDP( Est_S2 ) &
                            .AND. IsFiniteDP( Est_S3 ) .AND. IsFiniteDP( Est_S4 )
     END IF
@@ -343,6 +362,32 @@ CONTAINS
     DI2 = DI_S2 * NF_Scale
     DI3 = DI_S3 * NF_Scale
     DI4 = DI_S4 * NF_Scale
+    ! Guard 1-ULP rescaling overshoot in 2D/3D (or under -h fp2=approx) when
+    ! NF_Scale multiplication rounds |DI2:4| slightly above DI1 on the light cone.
+    IF ( DI1 > Zero ) THEN
+      FluxNorm = ComputeVectorNorm3_Scalar( DI2, DI3, DI4 )
+      IF ( FluxNorm > DI1 .AND. FluxNorm <= DI1 * ( One + LightconeRoundoffTolerance ) ) THEN
+        DO iAdjust = 1, 3
+          IF ( ABS( DI2 ) > DI1 ) DI2 = SIGN( DI1, DI2 )
+          IF ( ABS( DI3 ) > DI1 ) DI3 = SIGN( DI1, DI3 )
+          IF ( ABS( DI4 ) > DI1 ) DI4 = SIGN( DI1, DI4 )
+          FluxNorm = ComputeVectorNorm3_Scalar( DI2, DI3, DI4 )
+          IF ( FluxNorm <= DI1 ) EXIT
+          IF ( FluxNorm < TINY( One ) ) THEN
+            ConeScale = NEAREST( ( DI1 * SubnormalScale ) / ( FluxNorm * SubnormalScale ), -One )
+          ELSE
+            ConeScale = NEAREST( DI1 / FluxNorm, -One )
+          END IF
+          IF ( iAdjust >= 2 ) ConeScale = MIN( ConeScale, One - 4.0_DP * EPSILON( One ) )
+          IF ( ConeScale >= One ) ConeScale = NEAREST( One, -One )
+          DI2      = ConeScale * DI2
+          DI3      = ConeScale * DI3
+          DI4      = ConeScale * DI4
+          FluxNorm = ComputeVectorNorm3_Scalar( DI2, DI3, DI4 )
+          IF ( FluxNorm <= DI1 ) EXIT
+        END DO
+      END IF
+    END IF
   END SUBROUTINE RecoverIncoming_TwoMoment_Scalar
 
 
@@ -442,14 +487,14 @@ CONTAINS
     REAL(DP) :: Gm11_loc, Gm22_loc, Gm33_loc
     REAL(DP) :: InvGm11, InvGm22, InvGm33
     REAL(DP) :: D_loc, I1_loc, I2_loc, I3_loc, Id1, Id2, Id3
-    REAL(DP) :: FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV
+    REAL(DP) :: FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV
     REAL(DP) :: A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG
     ! Pure scalar M=2 Anderson history (eliminates GPU private-stack array spill)
     REAL(DP) :: G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3
     REAL(DP) :: G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3
     REAL(DP) :: Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3
     REAL(DP) :: Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2
-    REAL(DP) :: ResidualSq, NativeSq, RtolSq
+    REAL(DP) :: ResidualSq, NativeSq, RtolSq, StateScale, AmScale
 
     RtolSq = Rtol * Rtol
 
@@ -459,26 +504,26 @@ CONTAINS
     !$OMP PRIVATE( iX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$OMP          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$OMP          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$OMP          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$OMP          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$OMP          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$OMP          ResidualSq, NativeSq )
+    !$OMP          ResidualSq, NativeSq, StateScale, AmScale )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC FIRSTPRIVATE( nZ, RtolSq ) &
     !$ACC PRIVATE( iX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$ACC          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$ACC          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$ACC          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$ACC          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$ACC          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$ACC          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$ACC          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$ACC          ResidualSq, NativeSq ) &
+    !$ACC          ResidualSq, NativeSq, StateScale, AmScale ) &
     !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
     !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
     !$ACC          PositionIndexZ, nIterations )
@@ -487,13 +532,13 @@ CONTAINS
     !$OMP PRIVATE( iX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$OMP          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$OMP          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$OMP          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$OMP          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$OMP          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$OMP          ResidualSq, NativeSq )
+    !$OMP          ResidualSq, NativeSq, StateScale, AmScale )
 #endif
     DO iZ = 1, nZ
       N_loc  = N    (iZ)
@@ -529,7 +574,15 @@ CONTAINS
         CYCLE
       END IF
 
-      NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
+      StateScale    = MAX( ABS(N_loc), ABS(G1_loc), ABS(G2_loc), ABS(G3_loc) )
+      IF ( StateScale > Zero ) THEN
+        NativeSq = SafeDivDP( N_loc,  StateScale )**2 &
+                 + SafeDivDP( G1_loc, StateScale )**2 &
+                 + SafeDivDP( G2_loc, StateScale )**2 &
+                 + SafeDivDP( G3_loc, StateScale )**2
+      ELSE
+        NativeSq = Zero
+      END IF
       N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
 
       D_loc  = N_loc
@@ -548,8 +601,12 @@ CONTAINS
       DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
         k = k + 1
 
-        FF = FluxFactor( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
-        IF ( FF <= SqrtTiny ) THEN
+        FF    = FluxFactor( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
+        INorm = ComputeVectorNorm3_Scalar &
+                  ( SQRT( MAX( Gm11_loc, Zero ) ) * I1_loc, &
+                    SQRT( MAX( Gm22_loc, Zero ) ) * I2_loc, &
+                    SQRT( MAX( Gm33_loc, Zero ) ) * I3_loc )
+        IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
           A_d_1 = Third * Gm11_loc * V1_loc
           A_d_2 = Third * Gm22_loc * V2_loc
           A_d_3 = Third * Gm33_loc * V3_loc
@@ -557,17 +614,17 @@ CONTAINS
           EF     = EddingtonFactor( D_loc, FF )
           a_Edd  = Half * ( One - EF )
           b_Edd  = Half * ( Three * EF - One )
-          InvFFD = One / ( FF * D_loc )
-          h_d_1  = Gm11_loc * I1_loc * InvFFD
-          h_d_2  = Gm22_loc * I2_loc * InvFFD
-          h_d_3  = Gm33_loc * I3_loc * InvFFD
+          h_d_1  = SafeDivDP( Gm11_loc * I1_loc, INorm )
+          h_d_2  = SafeDivDP( Gm22_loc * I2_loc, INorm )
+          h_d_3  = SafeDivDP( Gm33_loc * I3_loc, INorm )
           bhDotV = b_Edd * ( V1_loc * h_d_1 + V2_loc * h_d_2 + V3_loc * h_d_3 )
           A_d_1  = a_Edd * Gm11_loc * V1_loc + bhDotV * h_d_1
           A_d_2  = a_Edd * Gm22_loc * V2_loc + bhDotV * h_d_2
           A_d_3  = a_Edd * Gm33_loc * V3_loc + bhDotV * h_d_3
         END IF
 
-        DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        DET = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        IF ( .NOT. ( ABS( DET ) > TINY(One) ) ) EXIT
         D_Cand = N_minus_vDotG / DET
 
         G2_0 = D_Cand
@@ -591,13 +648,25 @@ CONTAINS
           Am_2 = F1_2 - F2_2
           Am_3 = F1_3 - F2_3
 
-          AA11 = Am_0*Am_0 + Am_1*Am_1 + Am_2*Am_2 + Am_3*Am_3
-          AB1  = -( Am_0*F2_0 + Am_1*F2_1 + Am_2*F2_2 + Am_3*F2_3 )
-
-          IF ( AA11 < SqrtTiny ) THEN
+          AmScale = MAX( ABS(Am_0), ABS(Am_1), ABS(Am_2), ABS(Am_3) )
+          IF ( .NOT. ( AmScale > Zero ) ) THEN
             Alpha1 = Zero
           ELSE
-            Alpha1 = AB1 / AA11
+            Am_0 = SafeDivDP( Am_0, AmScale )
+            Am_1 = SafeDivDP( Am_1, AmScale )
+            Am_2 = SafeDivDP( Am_2, AmScale )
+            Am_3 = SafeDivDP( Am_3, AmScale )
+            AA11 = Am_0*Am_0 + Am_1*Am_1 + Am_2*Am_2 + Am_3*Am_3
+            AB1  = -( Am_0*SafeDivDP( F2_0, AmScale ) &
+                    + Am_1*SafeDivDP( F2_1, AmScale ) &
+                    + Am_2*SafeDivDP( F2_2, AmScale ) &
+                    + Am_3*SafeDivDP( F2_3, AmScale ) )
+            IF ( .NOT. ( AA11 > SqrtTiny ) ) THEN
+              Alpha1 = Zero
+            ELSE
+              Alpha1 = AB1 / AA11
+              IF ( .NOT. IsFiniteDP( Alpha1 ) ) Alpha1 = Zero
+            END IF
           END IF
           Alpha2 = One - Alpha1
 
@@ -611,7 +680,15 @@ CONTAINS
         Fm_1 = Gm_1 - Id1
         Fm_2 = Gm_2 - Id2
         Fm_3 = Gm_3 - Id3
-        ResidualSq = Fm_0*Fm_0 + Fm_1*Fm_1 + Fm_2*Fm_2 + Fm_3*Fm_3
+        IF ( StateScale > Zero ) THEN
+          ResidualSq = SafeDivDP( Fm_0, StateScale )**2 &
+                     + SafeDivDP( Fm_1, StateScale )**2 &
+                     + SafeDivDP( Fm_2, StateScale )**2 &
+                     + SafeDivDP( Fm_3, StateScale )**2
+        ELSE
+          ResidualSq = Zero
+        END IF
+        IF ( .NOT. IsFiniteDP( ResidualSq ) ) EXIT
         IF ( ResidualSq <= RtolSq * NativeSq ) THEN
           CONVERGED = .TRUE.
         ELSE
@@ -659,14 +736,14 @@ CONTAINS
     REAL(DP) :: Gm11_loc, Gm22_loc, Gm33_loc
     REAL(DP) :: InvGm11, InvGm22, InvGm33
     REAL(DP) :: D_loc, I1_loc, I2_loc, I3_loc, Id1, Id2, Id3
-    REAL(DP) :: FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV
+    REAL(DP) :: FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV
     REAL(DP) :: A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG
     ! Pure scalar M=2 Anderson history (eliminates GPU private-stack array spill)
     REAL(DP) :: G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3
     REAL(DP) :: G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3
     REAL(DP) :: Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3
     REAL(DP) :: Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2
-    REAL(DP) :: ResidualSq, NativeSq, RtolSq
+    REAL(DP) :: ResidualSq, NativeSq, RtolSq, StateScale, AmScale
 
     RtolSq = Rtol * Rtol
 
@@ -676,26 +753,26 @@ CONTAINS
     !$OMP PRIVATE( iX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$OMP          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$OMP          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$OMP          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$OMP          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$OMP          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$OMP          ResidualSq, NativeSq )
+    !$OMP          ResidualSq, NativeSq, StateScale, AmScale )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC FIRSTPRIVATE( nZ, RtolSq ) &
     !$ACC PRIVATE( iX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$ACC          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$ACC          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$ACC          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$ACC          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$ACC          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$ACC          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$ACC          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$ACC          ResidualSq, NativeSq ) &
+    !$ACC          ResidualSq, NativeSq, StateScale, AmScale ) &
     !$ACC PRESENT( N, G_d_1, G_d_2, G_d_3, D, I_u_1, I_u_2, I_u_3, &
     !$ACC          V_u_1, V_u_2, V_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33, &
     !$ACC          PositionIndexZ )
@@ -704,13 +781,13 @@ CONTAINS
     !$OMP PRIVATE( iX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$OMP          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$OMP          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$OMP          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$OMP          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$OMP          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$OMP          ResidualSq, NativeSq )
+    !$OMP          ResidualSq, NativeSq, StateScale, AmScale )
 #endif
     DO iZ = 1, nZ
       N_loc  = N    (iZ)
@@ -744,7 +821,15 @@ CONTAINS
         CYCLE
       END IF
 
-      NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
+      StateScale    = MAX( ABS(N_loc), ABS(G1_loc), ABS(G2_loc), ABS(G3_loc) )
+      IF ( StateScale > Zero ) THEN
+        NativeSq = SafeDivDP( N_loc,  StateScale )**2 &
+                 + SafeDivDP( G1_loc, StateScale )**2 &
+                 + SafeDivDP( G2_loc, StateScale )**2 &
+                 + SafeDivDP( G3_loc, StateScale )**2
+      ELSE
+        NativeSq = Zero
+      END IF
       N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
 
       D_loc  = N_loc
@@ -763,8 +848,12 @@ CONTAINS
       DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
         k = k + 1
 
-        FF = FluxFactor( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
-        IF ( FF <= SqrtTiny ) THEN
+        FF    = FluxFactor( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
+        INorm = ComputeVectorNorm3_Scalar &
+                  ( SQRT( MAX( Gm11_loc, Zero ) ) * I1_loc, &
+                    SQRT( MAX( Gm22_loc, Zero ) ) * I2_loc, &
+                    SQRT( MAX( Gm33_loc, Zero ) ) * I3_loc )
+        IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
           A_d_1 = Third * Gm11_loc * V1_loc
           A_d_2 = Third * Gm22_loc * V2_loc
           A_d_3 = Third * Gm33_loc * V3_loc
@@ -772,17 +861,17 @@ CONTAINS
           EF     = EddingtonFactor( D_loc, FF )
           a_Edd  = Half * ( One - EF )
           b_Edd  = Half * ( Three * EF - One )
-          InvFFD = One / ( FF * D_loc )
-          h_d_1  = Gm11_loc * I1_loc * InvFFD
-          h_d_2  = Gm22_loc * I2_loc * InvFFD
-          h_d_3  = Gm33_loc * I3_loc * InvFFD
+          h_d_1  = SafeDivDP( Gm11_loc * I1_loc, INorm )
+          h_d_2  = SafeDivDP( Gm22_loc * I2_loc, INorm )
+          h_d_3  = SafeDivDP( Gm33_loc * I3_loc, INorm )
           bhDotV = b_Edd * ( V1_loc * h_d_1 + V2_loc * h_d_2 + V3_loc * h_d_3 )
           A_d_1  = a_Edd * Gm11_loc * V1_loc + bhDotV * h_d_1
           A_d_2  = a_Edd * Gm22_loc * V2_loc + bhDotV * h_d_2
           A_d_3  = a_Edd * Gm33_loc * V3_loc + bhDotV * h_d_3
         END IF
 
-        DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        DET = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        IF ( .NOT. ( ABS( DET ) > TINY(One) ) ) EXIT
         D_Cand = N_minus_vDotG / DET
 
         G2_0 = D_Cand
@@ -806,13 +895,25 @@ CONTAINS
           Am_2 = F1_2 - F2_2
           Am_3 = F1_3 - F2_3
 
-          AA11 = Am_0*Am_0 + Am_1*Am_1 + Am_2*Am_2 + Am_3*Am_3
-          AB1  = -( Am_0*F2_0 + Am_1*F2_1 + Am_2*F2_2 + Am_3*F2_3 )
-
-          IF ( AA11 < SqrtTiny ) THEN
+          AmScale = MAX( ABS(Am_0), ABS(Am_1), ABS(Am_2), ABS(Am_3) )
+          IF ( .NOT. ( AmScale > Zero ) ) THEN
             Alpha1 = Zero
           ELSE
-            Alpha1 = AB1 / AA11
+            Am_0 = SafeDivDP( Am_0, AmScale )
+            Am_1 = SafeDivDP( Am_1, AmScale )
+            Am_2 = SafeDivDP( Am_2, AmScale )
+            Am_3 = SafeDivDP( Am_3, AmScale )
+            AA11 = Am_0*Am_0 + Am_1*Am_1 + Am_2*Am_2 + Am_3*Am_3
+            AB1  = -( Am_0*SafeDivDP( F2_0, AmScale ) &
+                    + Am_1*SafeDivDP( F2_1, AmScale ) &
+                    + Am_2*SafeDivDP( F2_2, AmScale ) &
+                    + Am_3*SafeDivDP( F2_3, AmScale ) )
+            IF ( .NOT. ( AA11 > SqrtTiny ) ) THEN
+              Alpha1 = Zero
+            ELSE
+              Alpha1 = AB1 / AA11
+              IF ( .NOT. IsFiniteDP( Alpha1 ) ) Alpha1 = Zero
+            END IF
           END IF
           Alpha2 = One - Alpha1
 
@@ -826,7 +927,15 @@ CONTAINS
         Fm_1 = Gm_1 - Id1
         Fm_2 = Gm_2 - Id2
         Fm_3 = Gm_3 - Id3
-        ResidualSq = Fm_0*Fm_0 + Fm_1*Fm_1 + Fm_2*Fm_2 + Fm_3*Fm_3
+        IF ( StateScale > Zero ) THEN
+          ResidualSq = SafeDivDP( Fm_0, StateScale )**2 &
+                     + SafeDivDP( Fm_1, StateScale )**2 &
+                     + SafeDivDP( Fm_2, StateScale )**2 &
+                     + SafeDivDP( Fm_3, StateScale )**2
+        ELSE
+          ResidualSq = Zero
+        END IF
+        IF ( .NOT. IsFiniteDP( ResidualSq ) ) EXIT
         IF ( ResidualSq <= RtolSq * NativeSq ) THEN
           CONVERGED = .TRUE.
         ELSE
@@ -1107,76 +1216,80 @@ CONTAINS
     REAL(DP), DIMENSION(M),   INTENT(inout) :: Alpha
 
     REAL(DP) :: AA11, AA12, AA22, AB1, AB2, DET_AA
-    REAL(DP) :: A1, A2, B
+    REAL(DP) :: A1, A2, B, AmScale
     INTEGER  :: iP
 
     IF (Mk > 1) THEN
 
       IF (mk == 2) THEN
 
-        AA11 = Zero
-        AB1 = Zero
-
+        AmScale = Zero
         DO iP = 1, 4
-
-          A1 = F(iP,1) - Fm(iP)
-          B  = - Fm(iP)
-
-          AA11 = AA11 + A1 * A1
-          AB1  = AB1  + A1 * B
-
+          AmScale = MAX( AmScale, ABS( F(iP,1) - Fm(iP) ) )
         END DO
-
-        IF (AA11 < SqrtTiny) THEN
-
+        IF ( .NOT. ( AmScale > Zero ) ) THEN
           Alpha(1) = Zero
           Alpha(2) = One
-
         ELSE
-
-          Alpha(1) = AB1 / AA11
-          Alpha(2) = One - Alpha(1)
-
+          AA11 = Zero
+          AB1  = Zero
+          DO iP = 1, 4
+            A1   = SafeDivDP( F(iP,1) - Fm(iP), AmScale )
+            B    = SafeDivDP( -Fm(iP), AmScale )
+            AA11 = AA11 + A1 * A1
+            AB1  = AB1  + A1 * B
+          END DO
+          IF ( .NOT. ( AA11 > SqrtTiny ) ) THEN
+            Alpha(1) = Zero
+            Alpha(2) = One
+          ELSE
+            Alpha(1) = AB1 / AA11
+            IF ( .NOT. IsFiniteDP( Alpha(1) ) ) Alpha(1) = Zero
+            Alpha(2) = One - Alpha(1)
+          END IF
         END IF
 
       ELSE IF (Mk == 3) THEN
 
-        AA11 = Zero
-        AA12 = Zero
-        AA22 = Zero
-        AB1  = Zero
-        AB2  = Zero
-
+        AmScale = Zero
         DO iP = 1, 4
-
-          A1 = F(iP,1) - Fm(iP)
-          A2 = F(iP,2) - Fm(iP)
-          B  = - Fm(iP)
-
-          AA11 = AA11 + A1 * A1
-          AA12 = AA12 + A1 * A2
-          AA22 = AA22 + A2 * A2
-
-          AB1  = AB1  + A1 * B
-          AB2  = AB2  + A2 * B
-
+          AmScale = MAX( AmScale, ABS( F(iP,1) - Fm(iP) ), ABS( F(iP,2) - Fm(iP) ) )
         END DO
-
-        DET_AA = AA11*AA22 - AA12*AA12
-
-        IF (DET_AA < SqrtTiny) THEN
-
+        IF ( .NOT. ( AmScale > Zero ) ) THEN
           Alpha(1) = Zero
           Alpha(2) = Zero
           Alpha(3) = One
-
         ELSE
-
-          Alpha(1) = ( + AA22 * AB1 - AA12 * AB2 ) / DET_AA
-          Alpha(2) = ( - AA12 * AB1 + AA11 * AB2 ) / DET_AA
-          Alpha(3) = One - Alpha(1) - Alpha(2)
-
-       END IF
+          AA11 = Zero
+          AA12 = Zero
+          AA22 = Zero
+          AB1  = Zero
+          AB2  = Zero
+          DO iP = 1, 4
+            A1   = SafeDivDP( F(iP,1) - Fm(iP), AmScale )
+            A2   = SafeDivDP( F(iP,2) - Fm(iP), AmScale )
+            B    = SafeDivDP( -Fm(iP), AmScale )
+            AA11 = AA11 + A1 * A1
+            AA12 = AA12 + A1 * A2
+            AA22 = AA22 + A2 * A2
+            AB1  = AB1  + A1 * B
+            AB2  = AB2  + A2 * B
+          END DO
+          DET_AA = AA11*AA22 - AA12*AA12
+          IF ( .NOT. ( DET_AA > SqrtTiny ) ) THEN
+            Alpha(1) = Zero
+            Alpha(2) = Zero
+            Alpha(3) = One
+          ELSE
+            Alpha(1) = ( + AA22 * AB1 - AA12 * AB2 ) / DET_AA
+            Alpha(2) = ( - AA12 * AB1 + AA11 * AB2 ) / DET_AA
+            IF ( .NOT. ( IsFiniteDP( Alpha(1) ) .AND. IsFiniteDP( Alpha(2) ) ) ) THEN
+              Alpha(1) = Zero
+              Alpha(2) = Zero
+            END IF
+            Alpha(3) = One - Alpha(1) - Alpha(2)
+          END IF
+        END IF
 
       ELSE IF (Mk > 3) THEN
 
@@ -1199,7 +1312,7 @@ CONTAINS
     REAL(DP), DIMENSION(:,:),   INTENT(inout) :: Alpha
 
     REAL(DP) :: AA11, AA12, AA22, AB1, AB2, DET_AA
-    REAL(DP) :: A1, A2, B
+    REAL(DP) :: A1, A2, B, AmScale
     INTEGER  :: iZ, iP
 
     IF (Mk > 1) THEN
@@ -1208,41 +1321,42 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( AA11, AB1, A1, B, iP )
+    !$OMP PRIVATE( AA11, AB1, A1, B, AmScale, iP )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( AA11, AB1, A1, B, iP ) &
+    !$ACC PRIVATE( AA11, AB1, A1, B, AmScale, iP ) &
     !$ACC PRESENT( MASK, Alpha, F, Fm )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( AA11, AB1, A1, B, iP )
+    !$OMP PRIVATE( AA11, AB1, A1, B, AmScale, iP )
 #endif
         DO iZ = 1, nZ
           IF (MASK(iZ)) THEN
 
-            AA11 = Zero
-            AB1 = Zero
-
+            AmScale = Zero
             DO iP = 1, 4
-
-              A1 = F(iP,1,iZ) - Fm(iP,iZ)
-              B  = - Fm(iP,iZ)
-
-              AA11 = AA11 + A1 * A1
-              AB1  = AB1  + A1 * B
-
+              AmScale = MAX( AmScale, ABS( F(iP,1,iZ) - Fm(iP,iZ) ) )
             END DO
-
-            IF (AA11 < SqrtTiny) THEN
-
+            IF ( .NOT. ( AmScale > Zero ) ) THEN
               Alpha(1,iZ) = Zero
               Alpha(2,iZ) = One
-  
             ELSE
-
-              Alpha(1,iZ) = AB1 / AA11
-              Alpha(2,iZ) = One - Alpha(1,iZ)
-
+              AA11 = Zero
+              AB1  = Zero
+              DO iP = 1, 4
+                A1   = SafeDivDP( F(iP,1,iZ) - Fm(iP,iZ), AmScale )
+                B    = SafeDivDP( -Fm(iP,iZ), AmScale )
+                AA11 = AA11 + A1 * A1
+                AB1  = AB1  + A1 * B
+              END DO
+              IF ( .NOT. ( AA11 > SqrtTiny ) ) THEN
+                Alpha(1,iZ) = Zero
+                Alpha(2,iZ) = One
+              ELSE
+                Alpha(1,iZ) = AB1 / AA11
+                IF ( .NOT. IsFiniteDP( Alpha(1,iZ) ) ) Alpha(1,iZ) = Zero
+                Alpha(2,iZ) = One - Alpha(1,iZ)
+              END IF
             END IF
 
           END IF
@@ -1252,53 +1366,56 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA, A1, A2, B, iP )
+    !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA, A1, A2, B, AmScale, iP )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA, A1, A2, B, iP ) &
+    !$ACC PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA, A1, A2, B, AmScale, iP ) &
     !$ACC PRESENT( MASK, Alpha, F, Fm )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA, A1, A2, B, iP )
+    !$OMP PRIVATE( AA11, AA12, AA22, AB1, AB2, DET_AA, A1, A2, B, AmScale, iP )
 #endif
         DO iZ = 1, nZ
           IF (MASK(iZ)) THEN
 
-            AA11 = Zero
-            AA12 = Zero
-            AA22 = Zero
-            AB1  = Zero
-            AB2  = Zero
-
+            AmScale = Zero
             DO iP = 1, 4
-
-              A1 = F(iP,1,iZ) - Fm(iP,iZ)
-              A2 = F(iP,2,iZ) - Fm(iP,iZ)
-              B  = - Fm(iP,iZ)
-
-              AA11 = AA11 + A1 * A1
-              AA12 = AA12 + A1 * A2
-              AA22 = AA22 + A2 * A2
-
-              AB1  = AB1  + A1 * B
-              AB2  = AB2  + A2 * B
-
+              AmScale = MAX( AmScale, ABS( F(iP,1,iZ) - Fm(iP,iZ) ), ABS( F(iP,2,iZ) - Fm(iP,iZ) ) )
             END DO
-
-            DET_AA = AA11*AA22 - AA12*AA12
-
-            IF (DET_AA < SqrtTiny) THEN
-
+            IF ( .NOT. ( AmScale > Zero ) ) THEN
               Alpha(1,iZ) = Zero
               Alpha(2,iZ) = Zero
               Alpha(3,iZ) = One
-
             ELSE
-
-              Alpha(1,iZ) = ( + AA22 * AB1 - AA12 * AB2 ) / DET_AA
-              Alpha(2,iZ) = ( - AA12 * AB1 + AA11 * AB2 ) / DET_AA
-              Alpha(3,iZ) = One - Alpha(1,iZ) - Alpha(2,iZ)
-
+              AA11 = Zero
+              AA12 = Zero
+              AA22 = Zero
+              AB1  = Zero
+              AB2  = Zero
+              DO iP = 1, 4
+                A1   = SafeDivDP( F(iP,1,iZ) - Fm(iP,iZ), AmScale )
+                A2   = SafeDivDP( F(iP,2,iZ) - Fm(iP,iZ), AmScale )
+                B    = SafeDivDP( -Fm(iP,iZ), AmScale )
+                AA11 = AA11 + A1 * A1
+                AA12 = AA12 + A1 * A2
+                AA22 = AA22 + A2 * A2
+                AB1  = AB1  + A1 * B
+                AB2  = AB2  + A2 * B
+              END DO
+              DET_AA = AA11*AA22 - AA12*AA12
+              IF ( .NOT. ( DET_AA > SqrtTiny ) ) THEN
+                Alpha(1,iZ) = Zero
+                Alpha(2,iZ) = Zero
+                Alpha(3,iZ) = One
+              ELSE
+                Alpha(1,iZ) = ( + AA22 * AB1 - AA12 * AB2 ) / DET_AA
+                Alpha(2,iZ) = ( - AA12 * AB1 + AA11 * AB2 ) / DET_AA
+                IF ( .NOT. ( IsFiniteDP( Alpha(1,iZ) ) .AND. IsFiniteDP( Alpha(2,iZ) ) ) ) THEN
+                  Alpha(1,iZ) = Zero
+                  Alpha(2,iZ) = Zero
+                END IF
+                Alpha(3,iZ) = One - Alpha(1,iZ) - Alpha(2,iZ)
+              END IF
             END IF
 
           END IF
@@ -1356,7 +1473,7 @@ CONTAINS
     ! bugs under -h ipa1 while executing the exact original Anderson M=2 algorithm.
 
     LOGICAL  :: CONVERGED
-    INTEGER  :: k
+    INTEGER  :: k, iAdjust
     REAL(DP) :: I_d_1, I_d_2, I_d_3, A_d_1, A_d_2, A_d_3
     REAL(DP) :: FF, EF, a_Edd, b_Edd, h_d_1, h_d_2, h_d_3
     REAL(DP) :: k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
@@ -1446,7 +1563,7 @@ CONTAINS
       ! primitive cone; rejecting them prevents valid native inputs from
       ! reaching their physical inverse. Final convergence remains admissible.
       FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
-      IF ( FF <= SqrtTiny ) THEN
+      IF ( FF <= SqrtTiny .OR. ABS( FF * D ) <= TINY( One ) ) THEN
         a_Edd = Third
         b_Edd = Zero
         h_d_1 = Zero
@@ -1474,7 +1591,12 @@ CONTAINS
 
       ! Exact Schur-complement inversion of [1, v^T; A, I_3] * [D; I_d] = [N; G_d]:
       !   DET = 1 - v . A, D_Cand = (N - v . G_d) / DET, I_d = G_d - A * D_Cand.
-      DET    = One - ( V_u_1 * A_d_1 + V_u_2 * A_d_2 + V_u_3 * A_d_3 )
+      DET = One - ( V_u_1 * A_d_1 + V_u_2 * A_d_2 + V_u_3 * A_d_3 )
+      IF ( .NOT. IsFiniteDP( DET ) .OR. ABS( DET ) <= TINY( One ) ) THEN
+        IF ( PRESENT( Error_Option ) ) Error_Option = 4
+        IF ( PRESENT( nIterations_Option ) ) nIterations_Option = k
+        RETURN
+      END IF
       D_Cand = N_minus_vDotG / DET
 
       G2_0 = D_Cand
@@ -1486,6 +1608,12 @@ CONTAINS
       F2_1 = G2_1 - I_d_1
       F2_2 = G2_2 - I_d_2
       F2_3 = G2_3 - I_d_3
+      IF ( .NOT. ( IsFiniteDP( F2_0 ) .AND. IsFiniteDP( F2_1 ) &
+                   .AND. IsFiniteDP( F2_2 ) .AND. IsFiniteDP( F2_3 ) ) ) THEN
+        IF ( PRESENT( Error_Option ) ) Error_Option = 4
+        IF ( PRESENT( nIterations_Option ) ) nIterations_Option = k
+        RETURN
+      END IF
 
       ! The existing M=2 least-squares normal products have at most four
       ! squared differences bounded by 16*max(abs(F))**2. Return an explicit
@@ -1521,10 +1649,11 @@ CONTAINS
         AA11 = Am_0 * Am_0 + Am_1 * Am_1 + Am_2 * Am_2 + Am_3 * Am_3
         AB1  = -( Am_0 * F2_0 + Am_1 * F2_1 + Am_2 * F2_2 + Am_3 * F2_3 )
 
-        IF ( AA11 < SqrtTiny ) THEN
+        IF ( .NOT. IsFiniteDP( AA11 ) .OR. AA11 < SqrtTiny ) THEN
           Alpha1 = Zero
         ELSE
           Alpha1 = AB1 / AA11
+          IF ( .NOT. IsFiniteDP( Alpha1 ) ) Alpha1 = Zero
         END IF
         Alpha2 = One - Alpha1
 
@@ -1552,36 +1681,29 @@ CONTAINS
       ! internal closure extension is not permission to return an invalid
       ! distribution. This adds no accuracy budget or occupation cap.
       IF ( ResidualNorm <= Rtol * NativeNorm ) THEN
-        Pf1       = Gm_1 * InvMetricRoot1
-        Pf2       = Gm_2 * InvMetricRoot2
-        Pf3       = Gm_3 * InvMetricRoot3
-        NormScale = MAX( ABS( Pf1 ), ABS( Pf2 ), ABS( Pf3 ) )
-        IF ( NormScale > Zero ) THEN
-          PrimitiveFluxNorm = NormScale * SQRT( ( Pf1 / NormScale )**2 + ( Pf2 / NormScale )**2 &
-                                                + ( Pf3 / NormScale )**2 )
-        ELSE
-          PrimitiveFluxNorm = Zero
-        END IF
+        Pf1               = Gm_1 * InvMetricRoot1
+        Pf2               = Gm_2 * InvMetricRoot2
+        Pf3               = Gm_3 * InvMetricRoot3
+        PrimitiveFluxNorm = ComputeVectorNorm3_Scalar( Pf1, Pf2, Pf3 )
         IF ( Gm_0 >= PrimitiveFluxNorm ) THEN
           CONVERGED = .TRUE.
         ELSE IF ( Gm_0 > Zero .AND. PrimitiveFluxNorm <= Gm_0 * ( One + LightconeRoundoffTolerance ) ) THEN
-          ConeScale = NEAREST( Gm_0 / PrimitiveFluxNorm, -One )
-          Gm_1      = ConeScale * Gm_1
-          Gm_2      = ConeScale * Gm_2
-          Gm_3      = ConeScale * Gm_3
-          Pf1       = Gm_1 * InvMetricRoot1
-          Pf2       = Gm_2 * InvMetricRoot2
-          Pf3       = Gm_3 * InvMetricRoot3
-          NormScale = MAX( ABS( Pf1 ), ABS( Pf2 ), ABS( Pf3 ) )
-          IF ( NormScale > Zero ) THEN
-            PrimitiveFluxNorm = NormScale * SQRT( ( Pf1 / NormScale )**2 + ( Pf2 / NormScale )**2 &
-                                                  + ( Pf3 / NormScale )**2 )
-          ELSE
-            PrimitiveFluxNorm = Zero
-          END IF
-          IF ( Gm_0 >= PrimitiveFluxNorm ) THEN
-            CONVERGED = .TRUE.
-          END IF
+          DO iAdjust = 1, 3
+            ConeScale = NEAREST( Gm_0 / PrimitiveFluxNorm, -One )
+            IF ( iAdjust >= 2 ) ConeScale = MIN( ConeScale, One - 4.0_DP * EPSILON( One ) )
+            IF ( ConeScale >= One ) ConeScale = NEAREST( One, -One )
+            Gm_1              = ConeScale * Gm_1
+            Gm_2              = ConeScale * Gm_2
+            Gm_3              = ConeScale * Gm_3
+            Pf1               = Gm_1 * InvMetricRoot1
+            Pf2               = Gm_2 * InvMetricRoot2
+            Pf3               = Gm_3 * InvMetricRoot3
+            PrimitiveFluxNorm = ComputeVectorNorm3_Scalar( Pf1, Pf2, Pf3 )
+            IF ( Gm_0 >= PrimitiveFluxNorm ) THEN
+              CONVERGED = .TRUE.
+              EXIT
+            END IF
+          END DO
         END IF
       END IF
 
@@ -2081,14 +2203,14 @@ CONTAINS
     REAL(DP) :: V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc
     REAL(DP) :: InvGm11, InvGm22, InvGm33
     REAL(DP) :: D_loc, I1_loc, I2_loc, I3_loc, Id1, Id2, Id3
-    REAL(DP) :: FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV
+    REAL(DP) :: FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV
     REAL(DP) :: A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG
     ! Pure scalar M=2 Anderson history (eliminates GPU private-stack array spill)
     REAL(DP) :: G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3
     REAL(DP) :: G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3
     REAL(DP) :: Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3
     REAL(DP) :: Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2
-    REAL(DP) :: ResidualSq, NativeSq
+    REAL(DP) :: ResidualSq, NativeSq, StateScale, AmScale
 
     iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
     iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
@@ -2140,39 +2262,39 @@ CONTAINS
     !$OMP PRIVATE( iNodeX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$OMP          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$OMP          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$OMP          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$OMP          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$OMP          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$OMP          ResidualSq, NativeSq )
+    !$OMP          ResidualSq, NativeSq, StateScale, AmScale )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
     !$ACC PRIVATE( iNodeX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$ACC          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$ACC          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$ACC          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$ACC          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$ACC          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$ACC          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$ACC          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$ACC          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$ACC          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$ACC          ResidualSq, NativeSq ) &
+    !$ACC          ResidualSq, NativeSq, StateScale, AmScale ) &
     !$ACC PRESENT( CR, PR, PF, GX )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNodeX, k, CONVERGED, N_loc, G1_loc, G2_loc, G3_loc, &
     !$OMP          V1_loc, V2_loc, V3_loc, Gm11_loc, Gm22_loc, Gm33_loc, &
     !$OMP          InvGm11, InvGm22, InvGm33, D_loc, I1_loc, I2_loc, I3_loc, &
-    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, InvFFD, h_d_1, h_d_2, h_d_3, bhDotV, &
+    !$OMP          Id1, Id2, Id3, FF, EF, a_Edd, b_Edd, INorm, h_d_1, h_d_2, h_d_3, bhDotV, &
     !$OMP          A_d_1, A_d_2, A_d_3, DET, D_Cand, N_minus_vDotG, &
     !$OMP          G1_0, G1_1, G1_2, G1_3, F1_0, F1_1, F1_2, F1_3, &
     !$OMP          G2_0, G2_1, G2_2, G2_3, F2_0, F2_1, F2_2, F2_3, &
     !$OMP          Gm_0, Gm_1, Gm_2, Gm_3, Fm_0, Fm_1, Fm_2, Fm_3, &
     !$OMP          Am_0, Am_1, Am_2, Am_3, AA11, AB1, Alpha1, Alpha2, &
-    !$OMP          ResidualSq, NativeSq )
+    !$OMP          ResidualSq, NativeSq, StateScale, AmScale )
 #endif
     DO iS  = 1, nSpecies
     DO iZ4 = iZ4_B, iZ4_E
@@ -2213,7 +2335,15 @@ CONTAINS
         CYCLE
       END IF
 
-      NativeSq      = N_loc*N_loc + G1_loc*G1_loc + G2_loc*G2_loc + G3_loc*G3_loc
+      StateScale    = MAX( ABS(N_loc), ABS(G1_loc), ABS(G2_loc), ABS(G3_loc) )
+      IF ( StateScale > Zero ) THEN
+        NativeSq = SafeDivDP( N_loc,  StateScale )**2 &
+                 + SafeDivDP( G1_loc, StateScale )**2 &
+                 + SafeDivDP( G2_loc, StateScale )**2 &
+                 + SafeDivDP( G3_loc, StateScale )**2
+      ELSE
+        NativeSq = Zero
+      END IF
       N_minus_vDotG = N_loc - ( V1_loc*G1_loc + V2_loc*G2_loc + V3_loc*G3_loc )
 
       D_loc  = N_loc
@@ -2232,8 +2362,12 @@ CONTAINS
       DO WHILE( .NOT. CONVERGED .AND. k < MaxIterations )
         k = k + 1
 
-        FF = FluxFactor( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
-        IF ( FF <= SqrtTiny ) THEN
+        FF    = FluxFactor( D_loc, I1_loc, I2_loc, I3_loc, Gm11_loc, Gm22_loc, Gm33_loc )
+        INorm = ComputeVectorNorm3_Scalar &
+                  ( SQRT( MAX( Gm11_loc, Zero ) ) * I1_loc, &
+                    SQRT( MAX( Gm22_loc, Zero ) ) * I2_loc, &
+                    SQRT( MAX( Gm33_loc, Zero ) ) * I3_loc )
+        IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
           A_d_1 = Third * Gm11_loc * V1_loc
           A_d_2 = Third * Gm22_loc * V2_loc
           A_d_3 = Third * Gm33_loc * V3_loc
@@ -2241,17 +2375,17 @@ CONTAINS
           EF     = EddingtonFactor( D_loc, FF )
           a_Edd  = Half * ( One - EF )
           b_Edd  = Half * ( Three * EF - One )
-          InvFFD = One / ( FF * D_loc )
-          h_d_1  = Gm11_loc * I1_loc * InvFFD
-          h_d_2  = Gm22_loc * I2_loc * InvFFD
-          h_d_3  = Gm33_loc * I3_loc * InvFFD
+          h_d_1  = SafeDivDP( Gm11_loc * I1_loc, INorm )
+          h_d_2  = SafeDivDP( Gm22_loc * I2_loc, INorm )
+          h_d_3  = SafeDivDP( Gm33_loc * I3_loc, INorm )
           bhDotV = b_Edd * ( V1_loc * h_d_1 + V2_loc * h_d_2 + V3_loc * h_d_3 )
           A_d_1  = a_Edd * Gm11_loc * V1_loc + bhDotV * h_d_1
           A_d_2  = a_Edd * Gm22_loc * V2_loc + bhDotV * h_d_2
           A_d_3  = a_Edd * Gm33_loc * V3_loc + bhDotV * h_d_3
         END IF
 
-        DET    = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        DET = One - ( V1_loc * A_d_1 + V2_loc * A_d_2 + V3_loc * A_d_3 )
+        IF ( .NOT. ( ABS( DET ) > TINY(One) ) ) EXIT
         D_Cand = N_minus_vDotG / DET
 
         G2_0 = D_Cand
@@ -2275,13 +2409,25 @@ CONTAINS
           Am_2 = F1_2 - F2_2
           Am_3 = F1_3 - F2_3
 
-          AA11 = Am_0*Am_0 + Am_1*Am_1 + Am_2*Am_2 + Am_3*Am_3
-          AB1  = -( Am_0*F2_0 + Am_1*F2_1 + Am_2*F2_2 + Am_3*F2_3 )
-
-          IF ( AA11 < SqrtTiny ) THEN
+          AmScale = MAX( ABS(Am_0), ABS(Am_1), ABS(Am_2), ABS(Am_3) )
+          IF ( .NOT. ( AmScale > Zero ) ) THEN
             Alpha1 = Zero
           ELSE
-            Alpha1 = AB1 / AA11
+            Am_0 = SafeDivDP( Am_0, AmScale )
+            Am_1 = SafeDivDP( Am_1, AmScale )
+            Am_2 = SafeDivDP( Am_2, AmScale )
+            Am_3 = SafeDivDP( Am_3, AmScale )
+            AA11 = Am_0*Am_0 + Am_1*Am_1 + Am_2*Am_2 + Am_3*Am_3
+            AB1  = -( Am_0*SafeDivDP( F2_0, AmScale ) &
+                    + Am_1*SafeDivDP( F2_1, AmScale ) &
+                    + Am_2*SafeDivDP( F2_2, AmScale ) &
+                    + Am_3*SafeDivDP( F2_3, AmScale ) )
+            IF ( .NOT. ( AA11 > SqrtTiny ) ) THEN
+              Alpha1 = Zero
+            ELSE
+              Alpha1 = AB1 / AA11
+              IF ( .NOT. IsFiniteDP( Alpha1 ) ) Alpha1 = Zero
+            END IF
           END IF
           Alpha2 = One - Alpha1
 
@@ -2295,7 +2441,15 @@ CONTAINS
         Fm_1 = Gm_1 - Id1
         Fm_2 = Gm_2 - Id2
         Fm_3 = Gm_3 - Id3
-        ResidualSq = Fm_0*Fm_0 + Fm_1*Fm_1 + Fm_2*Fm_2 + Fm_3*Fm_3
+        IF ( StateScale > Zero ) THEN
+          ResidualSq = SafeDivDP( Fm_0, StateScale )**2 &
+                     + SafeDivDP( Fm_1, StateScale )**2 &
+                     + SafeDivDP( Fm_2, StateScale )**2 &
+                     + SafeDivDP( Fm_3, StateScale )**2
+        ELSE
+          ResidualSq = Zero
+        END IF
+        IF ( .NOT. IsFiniteDP( ResidualSq ) ) EXIT
         IF ( ResidualSq <= RtolSq * NativeSq ) THEN
           CONVERGED = .TRUE.
         ELSE
@@ -2585,10 +2739,20 @@ CONTAINS
       END DO
       END DO
 
-      GR_Loc(iGR_RMS) = E_0 * SQRT( RMS_Int5 / RMS_Int3 )
-      GR_Loc(iGR_F)   = GR_Loc(iGR_F) / GR_Loc(iGR_D)
-      GR_Loc(iGR_K)   = GR_Loc(iGR_K) / GR_Loc(iGR_D)
-      GR_Loc(iGR_Q)   = GR_Loc(iGR_Q) / GR_Loc(iGR_D)
+      IF ( RMS_Int3 > TINY(One) .AND. RMS_Int5 >= Zero ) THEN
+        GR_Loc(iGR_RMS) = E_0 * SQRT( RMS_Int5 / RMS_Int3 )
+      ELSE
+        GR_Loc(iGR_RMS) = Zero
+      END IF
+      IF ( GR_Loc(iGR_D) > TINY(One) ) THEN
+        GR_Loc(iGR_F)   = GR_Loc(iGR_F) / GR_Loc(iGR_D)
+        GR_Loc(iGR_K)   = GR_Loc(iGR_K) / GR_Loc(iGR_D)
+        GR_Loc(iGR_Q)   = GR_Loc(iGR_Q) / GR_Loc(iGR_D)
+      ELSE
+        GR_Loc(iGR_F)   = Zero
+        GR_Loc(iGR_K)   = Zero
+        GR_Loc(iGR_Q)   = Zero
+      END IF
 
       DO iGR = 1, nGR
         GR(iNodeX,iZ2,iZ3,iZ4,iGR,iS) = GR_Loc(iGR)
@@ -3043,13 +3207,17 @@ CONTAINS
     REAL(DP), INTENT(in) ::    V_u_1, V_u_2, V_u_3
     REAL(DP), INTENT(in) :: Gm_dd_11, Gm_dd_22, Gm_dd_33
 
-    REAL(DP) :: FF, EF, a, b
+    REAL(DP) :: FF, EF, a, b, INorm
     REAL(DP) :: h_u_1, h_d_1, h_d_2, h_d_3
     REAL(DP) :: K_ud_11, K_ud_12, K_ud_13
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       EF = Third
       a = Third
       b = Zero
@@ -3064,11 +3232,11 @@ CONTAINS
       a = Half * ( One - EF )
       b = Half * ( Three * EF - One )
 
-      h_u_1 = I_u_1 / ( FF * D )
+      h_u_1 = SafeDivDP( I_u_1, INorm )
 
-      h_d_1 = Gm_dd_11 * I_u_1 / ( FF * D )
-      h_d_2 = Gm_dd_22 * I_u_2 / ( FF * D )
-      h_d_3 = Gm_dd_33 * I_u_3 / ( FF * D )
+      h_d_1 = SafeDivDP( Gm_dd_11 * I_u_1, INorm )
+      h_d_2 = SafeDivDP( Gm_dd_22 * I_u_2, INorm )
+      h_d_3 = SafeDivDP( Gm_dd_33 * I_u_3, INorm )
     END IF
 
     K_ud_11 = ( a + b * h_u_1 * h_d_1 ) * D
@@ -3103,13 +3271,17 @@ CONTAINS
     REAL(DP), INTENT(in) ::    V_u_1, V_u_2, V_u_3
     REAL(DP), INTENT(in) :: Gm_dd_11, Gm_dd_22, Gm_dd_33
 
-    REAL(DP) :: FF, EF, a, b
+    REAL(DP) :: FF, EF, a, b, INorm
     REAL(DP) :: h_u_2, h_d_1, h_d_2, h_d_3
     REAL(DP) :: K_ud_21, K_ud_22, K_ud_23
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       EF = Third
       a = Third
       b = Zero
@@ -3124,11 +3296,11 @@ CONTAINS
       a = Half * ( One - EF )
       b = Half * ( Three * EF - One )
 
-      h_u_2 = I_u_2 / ( FF * D )
+      h_u_2 = SafeDivDP( I_u_2, INorm )
 
-      h_d_1 = Gm_dd_11 * I_u_1 / ( FF * D )
-      h_d_2 = Gm_dd_22 * I_u_2 / ( FF * D )
-      h_d_3 = Gm_dd_33 * I_u_3 / ( FF * D )
+      h_d_1 = SafeDivDP( Gm_dd_11 * I_u_1, INorm )
+      h_d_2 = SafeDivDP( Gm_dd_22 * I_u_2, INorm )
+      h_d_3 = SafeDivDP( Gm_dd_33 * I_u_3, INorm )
     END IF
 
     K_ud_21 = (     b * h_u_2 * h_d_1 ) * D
@@ -3163,13 +3335,17 @@ CONTAINS
     REAL(DP), INTENT(in) ::    V_u_1, V_u_2, V_u_3
     REAL(DP), INTENT(in) :: Gm_dd_11, Gm_dd_22, Gm_dd_33
 
-    REAL(DP) :: FF, EF, a, b
+    REAL(DP) :: FF, EF, a, b, INorm
     REAL(DP) :: h_u_3, h_d_1, h_d_2, h_d_3
     REAL(DP) :: K_ud_31, K_ud_32, K_ud_33
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       EF = Third
       a = Third
       b = Zero
@@ -3184,11 +3360,11 @@ CONTAINS
       a = Half * ( One - EF )
       b = Half * ( Three * EF - One )
 
-      h_u_3 = I_u_3 / ( FF * D )
+      h_u_3 = SafeDivDP( I_u_3, INorm )
 
-      h_d_1 = Gm_dd_11 * I_u_1 / ( FF * D )
-      h_d_2 = Gm_dd_22 * I_u_2 / ( FF * D )
-      h_d_3 = Gm_dd_33 * I_u_3 / ( FF * D )
+      h_d_1 = SafeDivDP( Gm_dd_11 * I_u_1, INorm )
+      h_d_2 = SafeDivDP( Gm_dd_22 * I_u_2, INorm )
+      h_d_3 = SafeDivDP( Gm_dd_33 * I_u_3, INorm )
     END IF
 
     K_ud_31 = (     b * h_u_3 * h_d_1 ) * D
@@ -3223,13 +3399,17 @@ CONTAINS
       k_uu(3,3)
 
     INTEGER  :: i, j
-    REAL(DP) :: FF, EF, a, b
+    REAL(DP) :: FF, EF, a, b, INorm
     REAL(DP) :: h_u(3), Gm_uu(3,3)
 
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       EF = Third
       a = Third
       b = Zero
@@ -3240,7 +3420,9 @@ CONTAINS
       a = Half * ( One - EF )
       b = Half * ( Three * EF - One )
 
-      h_u = [ I_u_1, I_u_2, I_u_3 ] / ( FF * D )
+      h_u(1) = SafeDivDP( I_u_1, INorm )
+      h_u(2) = SafeDivDP( I_u_2, INorm )
+      h_u(3) = SafeDivDP( I_u_3, INorm )
     END IF
 
     Gm_uu      = Zero
@@ -3275,13 +3457,17 @@ CONTAINS
     REAL(DP), INTENT(out) :: &
       k_dd_11, k_dd_12, k_dd_13, k_dd_22, k_dd_23, k_dd_33
 
-    REAL(DP) :: FF, EF, a, b
+    REAL(DP) :: FF, EF, a, b, INorm
     REAL(DP) :: h_d_1, h_d_2, h_d_3
 
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       EF = Third
       a = Third
       b = Zero
@@ -3294,9 +3480,9 @@ CONTAINS
       a = Half * ( One - EF )
       b = Half * ( Three * EF - One )
 
-      h_d_1 = Gm_dd_11 * I_u_1 / ( FF * D )
-      h_d_2 = Gm_dd_22 * I_u_2 / ( FF * D )
-      h_d_3 = Gm_dd_33 * I_u_3 / ( FF * D )
+      h_d_1 = SafeDivDP( Gm_dd_11 * I_u_1, INorm )
+      h_d_2 = SafeDivDP( Gm_dd_22 * I_u_2, INorm )
+      h_d_3 = SafeDivDP( Gm_dd_33 * I_u_3, INorm )
     END IF
 
     ! --- Diagonal Eddington Tensor Components ---
@@ -3330,13 +3516,17 @@ CONTAINS
       EddingtonTensorComponents_dd(3,3)
 
     INTEGER  :: i, j
-    REAL(DP) :: FF, EF, a, b
+    REAL(DP) :: FF, EF, a, b, INorm
     REAL(DP) :: h_d(3), Gm_dd(3,3)
 
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       EF = Third
       a = Third
       b = Zero
@@ -3347,9 +3537,9 @@ CONTAINS
       a = Half * ( One - EF )
       b = Half * ( Three * EF - One )
 
-      h_d(1) = Gm_dd_11 * I_u_1 / ( FF * D )
-      h_d(2) = Gm_dd_22 * I_u_2 / ( FF * D )
-      h_d(3) = Gm_dd_33 * I_u_3 / ( FF * D )
+      h_d(1) = SafeDivDP( Gm_dd_11 * I_u_1, INorm )
+      h_d(2) = SafeDivDP( Gm_dd_22 * I_u_2, INorm )
+      h_d(3) = SafeDivDP( Gm_dd_33 * I_u_3, INorm )
     END IF
 
     Gm_dd = Zero
@@ -3385,14 +3575,18 @@ CONTAINS
     REAL(DP), INTENT(out) :: &
       k_ud_11, k_ud_12, k_ud_13, k_ud_22, k_ud_23, k_ud_33
 
-    REAL(DP) :: FF, EF, a, b
+    REAL(DP) :: FF, EF, a, b, INorm
     REAL(DP) :: h_u_1, h_u_2, h_u_3
     REAL(DP) :: h_d_1, h_d_2, h_d_3
 
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       EF = Third
       a = Third
       b = Zero
@@ -3405,9 +3599,9 @@ CONTAINS
       a = Half * ( One - EF )
       b = Half * ( Three * EF - One )
 
-      h_u_1 = I_u_1 / ( FF * D )
-      h_u_2 = I_u_2 / ( FF * D )
-      h_u_3 = I_u_3 / ( FF * D )
+      h_u_1 = SafeDivDP( I_u_1, INorm )
+      h_u_2 = SafeDivDP( I_u_2, INorm )
+      h_u_3 = SafeDivDP( I_u_3, INorm )
     END IF
 
     h_d_1 = Gm_dd_11 * h_u_1
@@ -3445,12 +3639,16 @@ CONTAINS
       l_uuu(3,3,3)
 
     INTEGER  :: i, j, k
-    REAL(DP) :: FF, HF, a, b
+    REAL(DP) :: FF, HF, a, b, INorm
     REAL(DP) :: h_u(3), Gm_uu(3,3)
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       HF = Zero
       a = Zero
       b = Zero
@@ -3461,7 +3659,9 @@ CONTAINS
       a = Half * ( FF - HF )
       b = Half * ( Five * HF - Three * FF )
 
-      h_u = [ I_u_1, I_u_2, I_u_3 ] / ( FF * D )
+      h_u(1) = SafeDivDP( I_u_1, INorm )
+      h_u(2) = SafeDivDP( I_u_2, INorm )
+      h_u(3) = SafeDivDP( I_u_3, INorm )
     END IF
 
     Gm_uu      = Zero
@@ -3505,13 +3705,17 @@ CONTAINS
       l_uud_222, l_uud_223, &
       l_uud_333, l_uud_332
 
-    REAL(DP) :: FF, HF, a, b
+    REAL(DP) :: FF, HF, a, b, INorm
     REAL(DP) :: h_u_1, h_u_2, h_u_3
     REAL(DP) :: h_d_1, h_d_2, h_d_3
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       HF = Zero
       a = Zero
       b = Zero
@@ -3524,9 +3728,9 @@ CONTAINS
       a = Half * ( FF - HF )
       b = Half * ( Five * HF - Three * FF )
 
-      h_u_1 = I_u_1 / ( FF * D )
-      h_u_2 = I_u_2 / ( FF * D )
-      h_u_3 = I_u_3 / ( FF * D )
+      h_u_1 = SafeDivDP( I_u_1, INorm )
+      h_u_2 = SafeDivDP( I_u_2, INorm )
+      h_u_3 = SafeDivDP( I_u_3, INorm )
     END IF
 
     h_d_1 = Gm_dd_11 * h_u_1
@@ -3581,13 +3785,17 @@ CONTAINS
       l_udd_222, l_udd_223, &
       l_udd_333, l_udd_332
 
-    REAL(DP) :: FF, HF, a, b
+    REAL(DP) :: FF, HF, a, b, INorm
     REAL(DP) :: h_u_1, h_u_2, h_u_3
     REAL(DP) :: h_d_1, h_d_2, h_d_3
 
-    FF = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    FF    = FluxFactor( D, I_u_1, I_u_2, I_u_3, Gm_dd_11, Gm_dd_22, Gm_dd_33 )
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
 
-    IF (FF <= SqrtTiny) THEN
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       HF = Zero
       a = Zero
       b = Zero
@@ -3600,9 +3808,9 @@ CONTAINS
       a = Half * ( FF - HF )
       b = Half * ( Five * HF - Three * FF )
 
-      h_u_1 = I_u_1 / ( FF * D )
-      h_u_2 = I_u_2 / ( FF * D )
-      h_u_3 = I_u_3 / ( FF * D )
+      h_u_1 = SafeDivDP( I_u_1, INorm )
+      h_u_2 = SafeDivDP( I_u_2, INorm )
+      h_u_3 = SafeDivDP( I_u_3, INorm )
     END IF
 
     h_d_1 = Gm_dd_11 * h_u_1
@@ -5352,13 +5560,18 @@ CONTAINS
     REAL(DP), INTENT(out) :: E, P_d_1, P_d_2, P_d_3
     REAL(DP), INTENT(out) :: S_uu_11, S_uu_12, S_uu_13, S_uu_22, S_uu_23, S_uu_33
 
-    REAL(DP) :: EF, a, b
+    REAL(DP) :: EF, a, b, INorm
     REAL(DP) :: h_u_1, h_u_2, h_u_3
     REAL(DP) :: h_d_1, h_d_2, h_d_3
     REAL(DP) :: K_dd_11, K_dd_12, K_dd_13, K_dd_22, K_dd_23, K_dd_33
     REAL(DP) :: K_uu_11, K_uu_12, K_uu_13, K_uu_22, K_uu_23, K_uu_33
 
-    IF (FF <= SqrtTiny) THEN
+    INorm = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_u_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_u_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_u_3 )
+
+    IF ( .NOT. ( FF > SqrtTiny ) .OR. .NOT. ( INorm > Zero ) ) THEN
       EF = Third
       a = Third
       b = Zero
@@ -5375,9 +5588,9 @@ CONTAINS
       a = Half * ( One - EF )
       b = Half * ( Three * EF - One )
 
-      h_u_1 = I_u_1 / ( FF * D )
-      h_u_2 = I_u_2 / ( FF * D )
-      h_u_3 = I_u_3 / ( FF * D )
+      h_u_1 = SafeDivDP( I_u_1, INorm )
+      h_u_2 = SafeDivDP( I_u_2, INorm )
+      h_u_3 = SafeDivDP( I_u_3, INorm )
 
       h_d_1 = Gm_dd_11 * h_u_1
       h_d_2 = Gm_dd_22 * h_u_2

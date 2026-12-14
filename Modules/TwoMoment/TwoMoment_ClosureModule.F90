@@ -70,10 +70,30 @@ MODULE TwoMoment_ClosureModule
 
   PUBLIC :: ComputeMinerboTensor_Scalar, ComputeMinerboPressure_Scalar
   PUBLIC :: ComputeMinerboPressureAndRatio_Scalar, ComputeMinerboPressureIncrement_Scalar
-  PUBLIC :: ComputeVectorNorm3_Scalar, ProjectRadiationCone_Pure
+  PUBLIC :: SafeDivDP, ComputeVectorNorm3_Scalar, ProjectRadiationCone_Pure
   PUBLIC :: ComputeMinerboPressureDotBeta_Scalar, ComputeMinerboPressureIncDotBeta_Scalar
 
 CONTAINS
+
+  PURE REAL(DP) FUNCTION SafeDivDP( Num, Den ) RESULT( Quotient )
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    ! Subnormal-safe binary64 quotient Num / Den (exact power-of-two 2**64
+    ! rescaling when |Den| < TINY(1) prevents rcp(subnormal) = Inf under
+    ! approximate reciprocal-multiply compiler modes such as CCE -h fp2=approx).
+    REAL(DP), INTENT(in) :: Num, Den
+    REAL(DP), PARAMETER  :: SubnormalScale = 18446744073709551616.0_DP
+
+    IF ( ABS( Den ) < TINY( One ) ) THEN
+      Quotient = ( Num * SubnormalScale ) / ( Den * SubnormalScale )
+    ELSE
+      Quotient = Num / Den
+    END IF
+  END FUNCTION SafeDivDP
+
 
   PURE REAL(DP) FUNCTION ComputeVectorNorm3_Scalar( X1, X2, X3 ) RESULT( Norm )
 #if defined(THORNADO_OMP_OL)
@@ -82,15 +102,33 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     ! Overflow/underflow-safe Euclidean 3-norm of scalar components (X1, X2, X3).
+    ! Propagates non-finite inputs explicitly, evaluates single-axis vectors
+    ! without division or SQRT so 1D light-cone checks are exact under
+    ! approximate div/sqrt flags (e.g. Cray CCE -h fp2=approx), uses
+    ! subnormal-safe scaling in 2D/3D, and enforces Norm >= MAX(|X1|,|X2|,|X3|).
     REAL(DP), INTENT(in) :: X1, X2, X3
-    REAL(DP) :: MagnitudeScale
+    REAL(DP) :: A1, A2, A3, MagnitudeScale, R1, R2, R3
 
-    MagnitudeScale = MAX( ABS( X1 ), ABS( X2 ), ABS( X3 ) )
+    A1 = ABS( X1 )
+    A2 = ABS( X2 )
+    A3 = ABS( X3 )
+    IF ( .NOT. ( IsFiniteDP( X1 ) .AND. IsFiniteDP( X2 ) .AND. IsFiniteDP( X3 ) ) ) THEN
+      Norm = A1 + A2 + A3
+      RETURN
+    END IF
+    MagnitudeScale = MAX( A1, A2, A3 )
     Norm = Zero
     IF ( MagnitudeScale > Zero ) THEN
-      Norm = MagnitudeScale * SQRT( ( X1 / MagnitudeScale )**2 &
-                                  + ( X2 / MagnitudeScale )**2 &
-                                  + ( X3 / MagnitudeScale )**2 )
+      IF ( ( A2 == Zero .AND. A3 == Zero ) &
+           .OR. ( A1 == Zero .AND. A3 == Zero ) &
+           .OR. ( A1 == Zero .AND. A2 == Zero ) ) THEN
+        Norm = MagnitudeScale
+      ELSE
+        R1   = SafeDivDP( A1, MagnitudeScale )
+        R2   = SafeDivDP( A2, MagnitudeScale )
+        R3   = SafeDivDP( A3, MagnitudeScale )
+        Norm = MAX( MagnitudeScale, MagnitudeScale * SQRT( R1 * R1 + R2 * R2 + R3 * R3 ) )
+      END IF
     END IF
   END FUNCTION ComputeVectorNorm3_Scalar
 
@@ -102,10 +140,13 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     ! Pure-scalar Euclidean projection onto 0 <= D <= Cap, |I| <= D (zero local stack arrays).
+    ! Avoids 1/R overflow on subnormal R and guarantees |PI| <= PD even under
+    ! approximate division/sqrt compiler modes.
     REAL(DP), INTENT(in)  :: D, I1, I2, I3, Cap
     REAL(DP), INTENT(out) :: PD, PI1, PI2, PI3
 
-    REAL(DP) :: R, T, InvR
+    REAL(DP) :: R, T, ProjNorm, ConeScale
+    INTEGER  :: iAdjust
 
     R = ComputeVectorNorm3_Scalar( I1, I2, I3 )
     IF ( D >= Zero .AND. D <= Cap .AND. R <= D ) THEN
@@ -127,11 +168,31 @@ CONTAINS
     PI1 = Zero
     PI2 = Zero
     PI3 = Zero
-    IF ( R == Zero ) RETURN
-    InvR = One / R
-    PI1  = T * ( I1 * InvR )
-    PI2  = T * ( I2 * InvR )
-    PI3  = T * ( I3 * InvR )
+    IF ( T == Zero .OR. R == Zero ) RETURN
+    IF ( I2 == Zero .AND. I3 == Zero ) THEN
+      PI1 = SIGN( T, I1 )
+    ELSE IF ( I1 == Zero .AND. I3 == Zero ) THEN
+      PI2 = SIGN( T, I2 )
+    ELSE IF ( I1 == Zero .AND. I2 == Zero ) THEN
+      PI3 = SIGN( T, I3 )
+    ELSE
+      PI1 = T * SafeDivDP( I1, R )
+      PI2 = T * SafeDivDP( I2, R )
+      PI3 = T * SafeDivDP( I3, R )
+      DO iAdjust = 1, 3
+        IF ( ABS( PI1 ) > T ) PI1 = SIGN( T, PI1 )
+        IF ( ABS( PI2 ) > T ) PI2 = SIGN( T, PI2 )
+        IF ( ABS( PI3 ) > T ) PI3 = SIGN( T, PI3 )
+        ProjNorm = ComputeVectorNorm3_Scalar( PI1, PI2, PI3 )
+        IF ( ProjNorm <= T ) EXIT
+        ConeScale = NEAREST( SafeDivDP( T, ProjNorm ), -One )
+        IF ( iAdjust >= 2 ) ConeScale = MIN( ConeScale, One - Four * EPSILON( One ) )
+        IF ( ConeScale >= One ) ConeScale = NEAREST( One, -One )
+        PI1 = ConeScale * PI1
+        PI2 = ConeScale * PI2
+        PI3 = ConeScale * PI3
+      END DO
+    END IF
   END SUBROUTINE ProjectRadiationCone_Pure
 
 
@@ -142,10 +203,7 @@ CONTAINS
     !$ACC ROUTINE SEQ
 #endif
     REAL(DP), INTENT(in) :: X(3)
-    REAL(DP) :: MagnitudeScale
-    MagnitudeScale=MAXVAL(ABS(X))
-    Norm=0.0_DP
-    IF(MagnitudeScale>0.0_DP)Norm=MagnitudeScale*SQRT(SUM((X/MagnitudeScale)**2))
+    Norm = ComputeVectorNorm3_Scalar( X(1), X(2), X(3) )
   END FUNCTION ComputeFluxNorm_Scalar
 
   PURE SUBROUTINE ProjectRadiationCone_Scalar(D,I,Cap,PD,PI,Jac)
@@ -162,8 +220,8 @@ CONTAINS
     REAL(DP), INTENT(in)            :: D,I(3),Cap
     REAL(DP), INTENT(out)           :: PD,PI(3)
     REAL(DP), INTENT(out), OPTIONAL :: Jac(4,4)
-    REAL(DP) :: R,T,Unit(3),Radial,Tangent
-    INTEGER :: J,L
+    REAL(DP) :: R,T,Unit(3),Radial,Tangent,ProjNorm,ConeScale
+    INTEGER :: J,L,iAdjust
     R=ComputeFluxNorm_Scalar(I)
     IF(PRESENT(Jac))Jac=0.0_DP
     IF((D>=0.0_DP).AND.((D<=Cap).AND.(R<=D)))THEN
@@ -189,9 +247,22 @@ CONTAINS
     T=MAX(0.0_DP,MIN(Cap,0.5_DP*(D+R)))
     PD=T
     PI=0.0_DP
-    IF(R==0.0_DP)RETURN
-    Unit=I/R
+    IF(T==0.0_DP.OR.R==0.0_DP)RETURN
+    Unit(1)=SafeDivDP(I(1),R)
+    Unit(2)=SafeDivDP(I(2),R)
+    Unit(3)=SafeDivDP(I(3),R)
     PI=T*Unit
+    DO iAdjust=1,3
+      DO J=1,3
+        IF(ABS(PI(J))>T)PI(J)=SIGN(T,PI(J))
+      END DO
+      ProjNorm=ComputeFluxNorm_Scalar(PI)
+      IF(ProjNorm<=T)EXIT
+      ConeScale=NEAREST(SafeDivDP(T,ProjNorm),-One)
+      IF(iAdjust>=2)ConeScale=MIN(ConeScale,One-Four*EPSILON(One))
+      IF(ConeScale>=One)ConeScale=NEAREST(One,-One)
+      PI=ConeScale*PI
+    END DO
     IF(.NOT.PRESENT(Jac))RETURN
     Radial=0.0_DP
     IF((T>0.0_DP).AND.(T<Cap))THEN
@@ -327,14 +398,18 @@ CONTAINS
     REAL(DP), INTENT(in) :: D, I_1, I_2, I_3
     REAL(DP), INTENT(in) :: Gm_dd_11, Gm_dd_22, Gm_dd_33
     REAL(DP) :: FluxFactor
+    REAL(DP) :: NormI, Denom
 
-    FluxFactor &
-      = MIN( MAX( SQRT( Gm_dd_11 * I_1**2 &
-                        + Gm_dd_22 * I_2**2 &
-                        + Gm_dd_33 * I_3**2 ) &
-                    / MAX( D, SqrtTiny ), &
-                  SqrtTiny ), &
-             One )
+    NormI = ComputeVectorNorm3_Scalar &
+              ( SQRT( MAX( Gm_dd_11, Zero ) ) * I_1, &
+                SQRT( MAX( Gm_dd_22, Zero ) ) * I_2, &
+                SQRT( MAX( Gm_dd_33, Zero ) ) * I_3 )
+    IF ( .NOT. IsFiniteDP( NormI ) .OR. .NOT. IsFiniteDP( D ) ) THEN
+      FluxFactor = NormI + D ! propagate NaN/Inf instead of swallowing via MIN/MAX
+      RETURN
+    END IF
+    Denom = MAX( D, SqrtTiny )
+    FluxFactor = MIN( MAX( SafeDivDP( NormI, Denom ), SqrtTiny ), One )
 
     RETURN
   END FUNCTION FluxFactor_Scalar
@@ -352,14 +427,13 @@ CONTAINS
     REAL(DP), INTENT(in) :: D(:), I_1(:), I_2(:), I_3(:)
     REAL(DP), INTENT(in) :: Gm_dd_11(:), Gm_dd_22(:), Gm_dd_33(:)
     REAL(DP) :: FluxFactor(SIZE(D))
+    INTEGER  :: i
 
-    FluxFactor &
-      = MIN( MAX( SQRT( Gm_dd_11 * I_1**2 &
-                        + Gm_dd_22 * I_2**2 &
-                        + Gm_dd_33 * I_3**2 ) &
-                    / MAX( D, SqrtTiny ), &
-                  SqrtTiny ), &
-             One )
+    DO i = 1, SIZE(D)
+      FluxFactor(i) = FluxFactor_Scalar &
+                        ( D(i), I_1(i), I_2(i), I_3(i), &
+                          Gm_dd_11(i), Gm_dd_22(i), Gm_dd_33(i) )
+    END DO
 
     RETURN
   END FUNCTION FluxFactor_Vector
@@ -1080,11 +1154,10 @@ CONTAINS
     INTEGER,  INTENT(out) :: Error
 
     INTEGER  :: iDim
-    REAL(DP) :: LargestRatio
 
-    ! Unit-sphere Euclidean norm roundoff tolerance (4*EPSILON(1)) for valid
-    ! boundary vectors with |Inu_Ortho(i)| <= Dnu whose 3-norm rounds above 1.
-    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = Four * EPSILON( One )
+    ! Unit-sphere Euclidean norm roundoff tolerance (8*EPSILON(1), aligned with
+    ! LightconeRoundoffTolerance) for valid boundary vectors under IEEE-754 or -h fp2=approx.
+    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = 8.0_DP * EPSILON( One )
 
     FluxRatio     = Zero
     FluxRatioNorm = Zero
@@ -1101,17 +1174,16 @@ CONTAINS
       Error = 0
       RETURN
     END IF
-    IF ( ABS( Inu_Ortho(1) ) > Dnu .OR. ABS( Inu_Ortho(2) ) > Dnu .OR. ABS( Inu_Ortho(3) ) > Dnu ) RETURN
+    IF ( MAX( ABS( Inu_Ortho(1) ), ABS( Inu_Ortho(2) ), ABS( Inu_Ortho(3) ) ) &
+         > Dnu * ( One + UnitNormRoundoffTolerance ) ) RETURN
 
-    FluxRatio    = Inu_Ortho / Dnu
-    LargestRatio = MAX( ABS( FluxRatio(1) ), ABS( FluxRatio(2) ), ABS( FluxRatio(3) ) )
-    IF ( LargestRatio > Zero ) &
-      FluxRatioNorm = LargestRatio * SQRT( ( FluxRatio(1) / LargestRatio )**2 &
-                                         + ( FluxRatio(2) / LargestRatio )**2 &
-                                         + ( FluxRatio(3) / LargestRatio )**2 )
+    FluxRatio(1)  = SafeDivDP( Inu_Ortho(1), Dnu )
+    FluxRatio(2)  = SafeDivDP( Inu_Ortho(2), Dnu )
+    FluxRatio(3)  = SafeDivDP( Inu_Ortho(3), Dnu )
+    FluxRatioNorm = ComputeVectorNorm3_Scalar( FluxRatio(1), FluxRatio(2), FluxRatio(3) )
     IF ( FluxRatioNorm > One ) THEN
       IF ( FluxRatioNorm > One + UnitNormRoundoffTolerance ) RETURN
-      FluxRatio     = FluxRatio / FluxRatioNorm
+      FluxRatio     = MAX( -One, MIN( One, FluxRatio / FluxRatioNorm ) )
       FluxRatioNorm = One
     END IF
     Error = 0
@@ -1334,9 +1406,13 @@ CONTAINS
       END DO
     END IF
     IF ( DnuNew >= DnuOld ) THEN
-      RatioChange = ( dInu_Ortho - RatioOld * dDnu ) / DnuNew
+      DO iDim = 1, 3
+        RatioChange(iDim) = SafeDivDP( dInu_Ortho(iDim) - RatioOld(iDim) * dDnu, DnuNew )
+      END DO
     ELSE
-      RatioChange = ( dInu_Ortho - RatioNew * dDnu ) / DnuOld
+      DO iDim = 1, 3
+        RatioChange(iDim) = SafeDivDP( dInu_Ortho(iDim) - RatioNew(iDim) * dDnu, DnuOld )
+      END DO
       IF ( PRESENT( UnitTensorOld_Option ) ) THEN
         UnitPressureOld = UnitTensorOld_Option
       ELSE
@@ -1346,7 +1422,7 @@ CONTAINS
 
     SquareChange = DOT_PRODUCT( RatioChange, RatioNew + RatioOld )
     NormChange   = Zero
-    IF ( NormOld + NormNew > Zero ) NormChange = SquareChange / ( NormOld + NormNew )
+    IF ( NormOld + NormNew > Zero ) NormChange = SafeDivDP( SquareChange, NormOld + NormNew )
     CoefficientNew    = ( Three - NormNew + Three * NormNew * NormNew ) / Five
     CoefficientChange = NormChange * ( -One + Three * ( NormOld + NormNew ) ) / Five
 
@@ -1390,8 +1466,8 @@ CONTAINS
     REAL(DP), INTENT(out) :: PB1, PB2, PB3
     INTEGER,  INTENT(out) :: Error
 
-    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = Four * EPSILON( One )
-    REAL(DP) :: R1, R2, R3, LargestRatio, FluxRatioNorm, FluxRatioSquared
+    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = 8.0_DP * EPSILON( One )
+    REAL(DP) :: R1, R2, R3, FluxRatioNorm, FluxRatioSquared
     REAL(DP) :: ClosureCoefficient, DiagBase
     REAL(DP) :: P11, P12, P13, P22, P23, P33
 
@@ -1400,7 +1476,8 @@ CONTAINS
     PB3   = Zero
     Error = 1
     IF ( .NOT. ( IsFiniteDP( Dnu ) .AND. IsFiniteDP( I1 ) &
-                 .AND. IsFiniteDP( I2 ) .AND. IsFiniteDP( I3 ) ) ) RETURN
+                 .AND. IsFiniteDP( I2 ) .AND. IsFiniteDP( I3 ) &
+                 .AND. IsFiniteDP( B1 ) .AND. IsFiniteDP( B2 ) .AND. IsFiniteDP( B3 ) ) ) RETURN
     Error = 2
     IF ( Dnu < Zero ) RETURN
     IF ( Dnu == Zero ) THEN
@@ -1408,23 +1485,17 @@ CONTAINS
       Error = 0
       RETURN
     END IF
-    IF ( ABS( I1 ) > Dnu .OR. ABS( I2 ) > Dnu .OR. ABS( I3 ) > Dnu ) RETURN
+    IF ( MAX( ABS( I1 ), ABS( I2 ), ABS( I3 ) ) > Dnu * ( One + UnitNormRoundoffTolerance ) ) RETURN
 
-    R1            = I1 / Dnu
-    R2            = I2 / Dnu
-    R3            = I3 / Dnu
-    LargestRatio  = MAX( ABS( R1 ), ABS( R2 ), ABS( R3 ) )
-    FluxRatioNorm = Zero
-    IF ( LargestRatio > Zero ) THEN
-      FluxRatioNorm = LargestRatio * SQRT( ( R1 / LargestRatio )**2 &
-                                         + ( R2 / LargestRatio )**2 &
-                                         + ( R3 / LargestRatio )**2 )
-    END IF
+    R1            = SafeDivDP( I1, Dnu )
+    R2            = SafeDivDP( I2, Dnu )
+    R3            = SafeDivDP( I3, Dnu )
+    FluxRatioNorm = ComputeVectorNorm3_Scalar( R1, R2, R3 )
     IF ( FluxRatioNorm > One ) THEN
       IF ( FluxRatioNorm > One + UnitNormRoundoffTolerance ) RETURN
-      R1            = R1 / FluxRatioNorm
-      R2            = R2 / FluxRatioNorm
-      R3            = R3 / FluxRatioNorm
+      R1            = MAX( -One, MIN( One, R1 / FluxRatioNorm ) )
+      R2            = MAX( -One, MIN( One, R2 / FluxRatioNorm ) )
+      R3            = MAX( -One, MIN( One, R3 / FluxRatioNorm ) )
       FluxRatioNorm = One
     END IF
 
@@ -1438,9 +1509,13 @@ CONTAINS
     P23 = Dnu * ( ClosureCoefficient * ( R3 * R2 ) )
     P33 = Dnu * ( DiagBase + ClosureCoefficient * ( R3 * R3 ) )
 
-    PB1   = P11 * B1 + P12 * B2 + P13 * B3
-    PB2   = P12 * B1 + P22 * B2 + P23 * B3
-    PB3   = P13 * B1 + P23 * B2 + P33 * B3
+    PB1 = P11 * B1 + P12 * B2 + P13 * B3
+    PB2 = P12 * B1 + P22 * B2 + P23 * B3
+    PB3 = P13 * B1 + P23 * B2 + P33 * B3
+    IF ( .NOT. ( IsFiniteDP( PB1 ) .AND. IsFiniteDP( PB2 ) .AND. IsFiniteDP( PB3 ) ) ) THEN
+      Error = 4
+      RETURN
+    END IF
     Error = 0
   END SUBROUTINE ComputeMinerboPressureDotBeta_Scalar
 
@@ -1466,8 +1541,8 @@ CONTAINS
     INTEGER,  INTENT(out)           :: Error
     REAL(DP), INTENT(out), OPTIONAL :: UnitPB1_Option, UnitPB2_Option, UnitPB3_Option
 
-    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = Four * EPSILON( One )
-    REAL(DP) :: RO1, RO2, RO3, NormO, RN1, RN2, RN3, NormN, Largest
+    REAL(DP), PARAMETER :: UnitNormRoundoffTolerance = 8.0_DP * EPSILON( One )
+    REAL(DP) :: RO1, RO2, RO3, NormO, RN1, RN2, RN3, NormN
     REAL(DP) :: RC1, RC2, RC3, SqO, SqN, SqChg, NormChg
     REAL(DP) :: CoeffO, DiagO, CoeffN, DiagN, CoeffChg
     REAL(DP) :: TO11, TO12, TO13, TO22, TO23, TO33
@@ -1483,7 +1558,10 @@ CONTAINS
     IF ( PRESENT( UnitPB3_Option ) ) UnitPB3_Option = Zero
     Error  = 1
     IF ( .NOT. ( IsFiniteDP( DnuOld ) .AND. IsFiniteDP( I1Old ) .AND. IsFiniteDP( I2Old ) .AND. IsFiniteDP( I3Old ) &
-                 .AND. IsFiniteDP( DnuNew ) .AND. IsFiniteDP( I1New ) .AND. IsFiniteDP( I2New ) .AND. IsFiniteDP( I3New ) ) ) RETURN
+                 .AND. IsFiniteDP( dDnu ) .AND. IsFiniteDP( dI1 ) .AND. IsFiniteDP( dI2 ) .AND. IsFiniteDP( dI3 ) &
+                 .AND. IsFiniteDP( DnuNew ) .AND. IsFiniteDP( I1New ) .AND. IsFiniteDP( I2New ) .AND. IsFiniteDP( I3New ) &
+                 .AND. IsFiniteDP( B1 ) .AND. IsFiniteDP( B2 ) .AND. IsFiniteDP( B3 ) &
+                 .AND. IsFiniteDP( dB1 ) .AND. IsFiniteDP( dB2 ) .AND. IsFiniteDP( dB3 ) ) ) RETURN
     Error = 2
     IF ( DnuOld < Zero .OR. DnuNew < Zero ) RETURN
 
@@ -1492,19 +1570,16 @@ CONTAINS
     IF ( DnuOld == Zero ) THEN
       IF ( I1Old /= Zero .OR. I2Old /= Zero .OR. I3Old /= Zero ) RETURN
     ELSE
-      IF ( ABS( I1Old ) > DnuOld .OR. ABS( I2Old ) > DnuOld .OR. ABS( I3Old ) > DnuOld ) RETURN
-      RO1     = I1Old / DnuOld
-      RO2     = I2Old / DnuOld
-      RO3     = I3Old / DnuOld
-      Largest = MAX( ABS( RO1 ), ABS( RO2 ), ABS( RO3 ) )
-      IF ( Largest > Zero ) THEN
-        NormO = Largest * SQRT( ( RO1 / Largest )**2 + ( RO2 / Largest )**2 + ( RO3 / Largest )**2 )
-      END IF
+      IF ( MAX( ABS( I1Old ), ABS( I2Old ), ABS( I3Old ) ) > DnuOld * ( One + UnitNormRoundoffTolerance ) ) RETURN
+      RO1   = SafeDivDP( I1Old, DnuOld )
+      RO2   = SafeDivDP( I2Old, DnuOld )
+      RO3   = SafeDivDP( I3Old, DnuOld )
+      NormO = ComputeVectorNorm3_Scalar( RO1, RO2, RO3 )
       IF ( NormO > One ) THEN
         IF ( NormO > One + UnitNormRoundoffTolerance ) RETURN
-        RO1   = RO1 / NormO
-        RO2   = RO2 / NormO
-        RO3   = RO3 / NormO
+        RO1   = MAX( -One, MIN( One, RO1 / NormO ) )
+        RO2   = MAX( -One, MIN( One, RO2 / NormO ) )
+        RO3   = MAX( -One, MIN( One, RO3 / NormO ) )
         NormO = One
       END IF
     END IF
@@ -1514,19 +1589,16 @@ CONTAINS
     IF ( DnuNew == Zero ) THEN
       IF ( I1New /= Zero .OR. I2New /= Zero .OR. I3New /= Zero ) RETURN
     ELSE
-      IF ( ABS( I1New ) > DnuNew .OR. ABS( I2New ) > DnuNew .OR. ABS( I3New ) > DnuNew ) RETURN
-      RN1     = I1New / DnuNew
-      RN2     = I2New / DnuNew
-      RN3     = I3New / DnuNew
-      Largest = MAX( ABS( RN1 ), ABS( RN2 ), ABS( RN3 ) )
-      IF ( Largest > Zero ) THEN
-        NormN = Largest * SQRT( ( RN1 / Largest )**2 + ( RN2 / Largest )**2 + ( RN3 / Largest )**2 )
-      END IF
+      IF ( MAX( ABS( I1New ), ABS( I2New ), ABS( I3New ) ) > DnuNew * ( One + UnitNormRoundoffTolerance ) ) RETURN
+      RN1   = SafeDivDP( I1New, DnuNew )
+      RN2   = SafeDivDP( I2New, DnuNew )
+      RN3   = SafeDivDP( I3New, DnuNew )
+      NormN = ComputeVectorNorm3_Scalar( RN1, RN2, RN3 )
       IF ( NormN > One ) THEN
         IF ( NormN > One + UnitNormRoundoffTolerance ) RETURN
-        RN1   = RN1 / NormN
-        RN2   = RN2 / NormN
-        RN3   = RN3 / NormN
+        RN1   = MAX( -One, MIN( One, RN1 / NormN ) )
+        RN2   = MAX( -One, MIN( One, RN2 / NormN ) )
+        RN3   = MAX( -One, MIN( One, RN3 / NormN ) )
         NormN = One
       END IF
     END IF
@@ -1567,17 +1639,17 @@ CONTAINS
       dP31 = -PO13; dP32 = -PO23; dP33 = -PO33
     ELSE
       IF ( DnuNew >= DnuOld ) THEN
-        RC1 = ( dI1 - RO1 * dDnu ) / DnuNew
-        RC2 = ( dI2 - RO2 * dDnu ) / DnuNew
-        RC3 = ( dI3 - RO3 * dDnu ) / DnuNew
+        RC1 = SafeDivDP( dI1 - RO1 * dDnu, DnuNew )
+        RC2 = SafeDivDP( dI2 - RO2 * dDnu, DnuNew )
+        RC3 = SafeDivDP( dI3 - RO3 * dDnu, DnuNew )
       ELSE
-        RC1 = ( dI1 - RN1 * dDnu ) / DnuOld
-        RC2 = ( dI2 - RN2 * dDnu ) / DnuOld
-        RC3 = ( dI3 - RN3 * dDnu ) / DnuOld
+        RC1 = SafeDivDP( dI1 - RN1 * dDnu, DnuOld )
+        RC2 = SafeDivDP( dI2 - RN2 * dDnu, DnuOld )
+        RC3 = SafeDivDP( dI3 - RN3 * dDnu, DnuOld )
       END IF
       SqChg   = RC1 * ( RN1 + RO1 ) + RC2 * ( RN2 + RO2 ) + RC3 * ( RN3 + RO3 )
       NormChg = Zero
-      IF ( NormO + NormN > Zero ) NormChg = SqChg / ( NormO + NormN )
+      IF ( NormO + NormN > Zero ) NormChg = SafeDivDP( SqChg, NormO + NormN )
       CoeffChg = NormChg * ( -One + Three * ( NormO + NormN ) ) / Five
 
       IF ( DnuNew >= DnuOld ) THEN
@@ -1619,6 +1691,10 @@ CONTAINS
     Kappa1 = ( dP11 * B1 + dP12 * B2 + dP13 * B3 ) + ( PO11 * dB1 + PO12 * dB2 + PO13 * dB3 )
     Kappa2 = ( dP21 * B1 + dP22 * B2 + dP23 * B3 ) + ( PO12 * dB1 + PO22 * dB2 + PO23 * dB3 )
     Kappa3 = ( dP31 * B1 + dP32 * B2 + dP33 * B3 ) + ( PO13 * dB1 + PO23 * dB2 + PO33 * dB3 )
+    IF ( .NOT. ( IsFiniteDP( Kappa1 ) .AND. IsFiniteDP( Kappa2 ) .AND. IsFiniteDP( Kappa3 ) ) ) THEN
+      Error = 4
+      RETURN
+    END IF
     Error  = 0
   END SUBROUTINE ComputeMinerboPressureIncDotBeta_Scalar
 

@@ -223,6 +223,25 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
 CONTAINS
 
 
+  PURE REAL(DP) FUNCTION SafeDivDP( Num, Den ) RESULT( Quotient )
+    ! Subnormal-safe binary64 quotient Num / Den (2**64 power-of-two rescaling
+    ! when |Den| < TINY(1) prevents rcp(subnormal) = Inf under -h fp2=approx).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(in) :: Num, Den
+    REAL(DP), PARAMETER  :: SubnormalScale = 18446744073709551616.0_DP
+
+    IF ( ABS( Den ) < TINY( One ) ) THEN
+      Quotient = ( Num * SubnormalScale ) / ( Den * SubnormalScale )
+    ELSE
+      Quotient = Num / Den
+    END IF
+  END FUNCTION SafeDivDP
+
+
   PURE ELEMENTAL LOGICAL FUNCTION IsFiniteDP( X )
     ! Module-local IEEE-754 binary64 finiteness bitmask (identical to
     ! ArrayUtilitiesModule%IsFiniteDP) so CCE 21 inlines it in device kernels
@@ -709,6 +728,9 @@ CONTAINS
     Gain  = Zero
     Loss  = Zero
     Error = 1
+    IF ( .NOT. ( IsFiniteDP( InputGain ) .AND. IsFiniteDP( InputLoss ) &
+                 .AND. IsFiniteDP( F0_1 ) .AND. IsFiniteDP( F0_2 ) &
+                 .AND. IsFiniteDP( OneMinusF0_1 ) .AND. IsFiniteDP( OneMinusF0_2 ) ) ) RETURN
     IF ( MIN( InputGain, InputLoss, F0_1, F0_2, OneMinusF0_1, OneMinusF0_2 ) < Zero ) RETURN
     IF ( MAX( F0_1, F0_2, OneMinusF0_1, OneMinusF0_2 ) > One ) RETURN
     IF ( IsPair .AND. PreserveGain ) RETURN
@@ -789,17 +811,18 @@ CONTAINS
       RETURN
     END IF
 
-    IF ( InputRate >= TINY( One ) / Num ) THEN
+    IF ( InputRate >= SafeDivDP( TINY( One ), Num ) ) THEN
       NumberProduction = InputRate * Num
       IF ( NumberProduction > HUGE( One ) * Den ) RETURN
-      Val = NumberProduction / Den
+      Val = SafeDivDP( NumberProduction, Den )
     ELSE
-      Val = ( MIN( InputRate, Num ) / Den ) * MAX( InputRate, Num )
+      Val = SafeDivDP( MIN( InputRate, Num ), Den ) * MAX( InputRate, Num )
     END IF
     IF ( OneMinusRatio > One ) THEN
       IF ( Val > HUGE( One ) / OneMinusRatio ) RETURN
     END IF
     Val = Val * OneMinusRatio
+    IF ( .NOT. IsFiniteDP( Val ) ) RETURN
     IF ( PreserveGain ) THEN
       Loss = Val
     ELSE
@@ -932,10 +955,14 @@ CONTAINS
 
       WorkCounts(iWork_CoefficientCalls,iX) = WorkCounts(iWork_CoefficientCalls,iX) + 1
 
-      V2_Loc = V(1,iX) * V(1,iX) + V(2,iX) * V(2,iX) + V(3,iX) * V(3,iX)
-      IF ( D_Loc < Min_D .OR. D_Loc > Max_D .OR. T_Loc < Min_T .OR. T_Loc > Max_T &
-           .OR. Ye_Loc + Ym_Loc < Min_Y .OR. Ye_Loc + Ym_Loc > Max_Y .OR. V2_Loc >= One &
-           .OR. Cap <= Zero .OR. Cap > One ) THEN
+      V2_Loc = ComputeVectorNorm3_Scalar( V(1,iX), V(2,iX), V(3,iX) )
+      IF ( .NOT. ( IsFiniteDP( D_Loc ) .AND. IsFiniteDP( T_Loc ) &
+                   .AND. IsFiniteDP( Ye_Loc ) .AND. IsFiniteDP( Ym_Loc ) .AND. IsFiniteDP( Cap ) &
+                   .AND. D_Loc >= Min_D .AND. D_Loc <= Max_D &
+                   .AND. T_Loc >= Min_T .AND. T_Loc <= Max_T &
+                   .AND. Ye_Loc + Ym_Loc >= Min_Y .AND. Ye_Loc + Ym_Loc <= Max_Y &
+                   .AND. V2_Loc < One &
+                   .AND. Cap > Zero .AND. Cap <= One ) ) THEN
         StatusCode(iX)  = 2
         StageCode(iX)   = iStage_EvalCoefficients
         ReasonCode(iX)  = iReason_OutOfDomain
@@ -1162,10 +1189,12 @@ CONTAINS
             LowerBound       = ElementMeans_2D(iE+1,iS,iX)
             UpperOneMinusDnu = OneMinusMean_2D(iE+1,iS,iX)
           ELSE IF ( nElems > 1 ) THEN
-            IF ( ElementMeans_2D(nElems-1,iS,iX) > Zero ) &
+            IF ( ElementMeans_2D(nElems-1,iS,iX) > Zero .AND. ElementMeans_2D(nElems,iS,iX) > Zero ) THEN
               LowerBound = ElementMeans_2D(nElems,iS,iX) &
-                         * ( ElementMeans_2D(nElems,iS,iX) / ElementMeans_2D(nElems-1,iS,iX) )
-            UpperOneMinusDnu = One - LowerBound
+                         * SafeDivDP( ElementMeans_2D(nElems,iS,iX), ElementMeans_2D(nElems-1,iS,iX) )
+              LowerBound = MIN( ElementMeans_2D(nElems,iS,iX), LowerBound )
+            END IF
+            UpperOneMinusDnu = MAX( OneMinusMean_2D(nElems,iS,iX), One - LowerBound )
           ELSE
             UpperOneMinusDnu = One
           END IF
@@ -1870,7 +1899,12 @@ CONTAINS
                 EXIT
               END IF
               Emissivity_Loc  = ( EC_Prefactor(iX) * SpecVal_Loc ) * NuclearCapturePrefactor
-              Chi_EC(iN_E,iX) = Emissivity_Loc / Dnu0_EC_Loc
+              Chi_EC(iN_E,iX) = SafeDivDP( Emissivity_Loc, Dnu0_EC_Loc )
+              IF ( .NOT. IsFiniteDP( Chi_EC(iN_E,iX) ) .OR. Chi_EC(iN_E,iX) < Zero ) THEN
+                Chi_EC(iN_E,iX) = Zero
+                StageErr        = 4
+                EXIT
+              END IF
             END DO
           END IF
         END IF
@@ -2664,7 +2698,7 @@ CONTAINS
             ! NNS
             IF ( StageErr == 0 .AND. DoNNS ) THEN
               K_Val = MERGE( K_NNS_Nu, K_NNS_NuBar, MOD( iS, 2 ) == 1 )
-              IF ( K_Val < Zero ) THEN
+              IF ( .NOT. ( K_Val >= Zero ) ) THEN
                 StageErr = 2
               ELSE
                 KernelScale = GetCollisionKernelScale( iProc_NNS )
@@ -2747,7 +2781,7 @@ CONTAINS
             ! General NES
             IF ( StageErr == 0 .AND. DoGenNES ) THEN
               K_Val = LeptonScatKernel_Work(iLo,iHi,iS,1,iX)
-              IF ( K_Val < Zero ) THEN
+              IF ( .NOT. ( K_Val >= Zero ) ) THEN
                 StageErr = 2
               ELSE
                 InputLoss = K_Val * ( W2_Node(iES_1,iX) * wLo )
@@ -2781,7 +2815,7 @@ CONTAINS
             ! NMS
             IF ( StageErr == 0 .AND. DoNMS ) THEN
               K_Val = LeptonScatKernel_Work(iLo,iHi,iS,2,iX)
-              IF ( K_Val < Zero ) THEN
+              IF ( .NOT. ( K_Val >= Zero ) ) THEN
                 StageErr = 2
               ELSE
                 InputLoss = K_Val * ( W2_Node(iES_1,iX) * wLo )
@@ -2970,7 +3004,7 @@ CONTAINS
               InputLoss   = Zero
               IF ( Coup_1 /= Zero ) THEN
                 K_Val = MERGE( K_Pair_B, K_Pair_A, SwapPair )
-                IF ( K_Val < Zero ) THEN
+                IF ( .NOT. ( K_Val >= Zero ) ) THEN
                   StageErr = 2
                 ELSE
                   InputLoss = InputLoss + ( ( K_Val * Coup_1 ) * KernelScale ) * ( W2_Node(iES_1,iX) * wE2 )
@@ -2978,7 +3012,7 @@ CONTAINS
               END IF
               IF ( StageErr == 0 .AND. Coup_2 /= Zero ) THEN
                 K_Val = MERGE( K_Pair_A, K_Pair_B, SwapPair )
-                IF ( K_Val < Zero ) THEN
+                IF ( .NOT. ( K_Val >= Zero ) ) THEN
                   StageErr = 2
                 ELSE
                   InputLoss = InputLoss + ( ( K_Val * Coup_2 ) * KernelScale ) * ( W2_Node(iES_1,iX) * wE2 )
@@ -3113,7 +3147,7 @@ CONTAINS
                   FlavorLoss(iE1,iE2,iChiral,iFlavor,iMuonPoint) = Zero
                   CYCLE
                 END IF
-                IF ( K_Val < Zero ) THEN
+                IF ( .NOT. ( K_Val >= Zero ) ) THEN
                   StageErr = 2
                   CYCLE
                 END IF
@@ -3169,7 +3203,7 @@ CONTAINS
                     FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = Zero
                     CYCLE
                   END IF
-                  IF ( K_Val < Zero ) THEN
+                  IF ( .NOT. ( K_Val >= Zero ) ) THEN
                     StageErr = 2
                     CYCLE
                   END IF
@@ -3228,6 +3262,7 @@ CONTAINS
                     END IF
                     FlavorGain(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = EXP( LogGain )
                     FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = Zero
+                    IF ( .NOT. IsFiniteDP( FlavorGain(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) ) ) StageErr = 4
                     CYCLE
                   END IF
                   Dnu_0_Ratio_1    = Dnu_0_Node(iES_1,iX) / OneMinusDnu_0(iES_1,iX)
@@ -3280,6 +3315,10 @@ CONTAINS
                     FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = Zero
                   ELSE
                     FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = EXP( SelectedLogLoss )
+                  END IF
+                  IF ( .NOT. ( IsFiniteDP( FlavorGain(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) ) &
+                               .AND. IsFiniteDP( FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) ) ) ) THEN
+                    StageErr = 4
                   END IF
                 END DO
               END IF
@@ -3494,6 +3533,7 @@ CONTAINS
                     Chi(iES,iX) = Zero
                   ELSE
                     Chi(iES,iX) = EXP( SelectedLogChi )
+                    IF ( .NOT. IsFiniteDP( Chi(iES,iX) ) ) StageErr = 4
                   END IF
                 END IF
               END IF

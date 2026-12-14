@@ -52,6 +52,25 @@ MODULE TwoMoment_BalancedStepModule_OrderV
 
 CONTAINS
 
+  PURE REAL(DP) FUNCTION SafeDivDP( Num, Den ) RESULT( Quotient )
+    ! Subnormal-safe binary64 quotient Num / Den (2**64 power-of-two rescaling
+    ! when |Den| < TINY(1) prevents rcp(subnormal) = Inf under -h fp2=approx).
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(in) :: Num, Den
+    REAL(DP), PARAMETER  :: SubnormalScale = 18446744073709551616.0_DP
+
+    IF ( ABS( Den ) < TINY( One ) ) THEN
+      Quotient = ( Num * SubnormalScale ) / ( Den * SubnormalScale )
+    ELSE
+      Quotient = Num / Den
+    END IF
+  END FUNCTION SafeDivDP
+
+
   PURE LOGICAL FUNCTION IsFiniteDP( X )
     ! Module-local IEEE-754 binary64 finiteness bitmask (identical to
     ! ArrayUtilitiesModule%IsFiniteDP) so CCE 21 inlines it in device kernels
@@ -173,7 +192,7 @@ CONTAINS
     REAL(DP) :: AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal
     REAL(DP) :: AlphaCol, U_Base1, U_Base2, U_Base3, U_Base4, dU_Step1, dU_Step2, dU_Step3, dU_Step4
     REAL(DP) :: NF_Base1, NF_Base2, NF_Base3, NF_Base4, NF_End1, NF_End2, NF_End3, NF_End4
-    REAL(DP) :: FluxNorm, Margin, ScaleT, Off1, Off2, LeptonCharge1, LeptonCharge2, Outward
+    REAL(DP) :: FluxNorm, Margin, ScaleT, Off1, Off2, ConeSlope1, ConeSlope2, Outward
     REAL(DP) :: LocalCoeffFrac, CoefficientFraction, ValB
     INTEGER  :: iFirst, iLast
     LOGICAL  :: RanKernel4
@@ -376,7 +395,7 @@ CONTAINS
           MuonDeg = ABS( Mu_mu(iX) ) / ( BoltzmannConstant * T(iX) )
           TanhDeg = TANH( MuonDeg )
           IF ( TanhDeg > Zero ) THEN
-            IF ( ABS( Ym(iX) ) < HUGE( One ) * TanhDeg ) MuonCap = ABS( Ym(iX) ) / TanhDeg
+            IF ( ABS( Ym(iX) ) < HUGE( One ) * TanhDeg ) MuonCap = SafeDivDP( ABS( Ym(iX) ), TanhDeg )
           END IF
         END IF
         MuonDestr1 = dt * MuonDestructionRate(1,iX)
@@ -974,7 +993,7 @@ CONTAINS
         GroupDnuSum  = StepFamilyDnuSum(iFamily,iX)
         DnuFraction  = Zero
         IF ( GroupDnuSum > Zero ) THEN
-          DnuFraction = W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX) / GroupDnuSum
+          DnuFraction = SafeDivDP( W2_Node(iES,iX) * dN_dDnu(iES,iX) * Dnu_Cap(iES,iX), GroupDnuSum )
         END IF
         LeptonNodeChargeWeight(iES,iX) = W2_Node(iES,iX) * dN_dDnu(iES,iX) &
           * Dnu(iES,iX) * ( One - Dnu(iES,iX) ) + GroupResNorm * DnuFraction
@@ -1005,8 +1024,8 @@ CONTAINS
           IF ( .NOT. IsFiniteDP( DnuDirLocal ) .OR. DnuDirLocal == Zero ) THEN
             Error = 3
           ELSE
-            LeptonMultiplierBreakpoint(2*iLocal-1,iFamily,iX) = -Dnu_Map(iES,iX) / DnuDirLocal
-            LeptonMultiplierBreakpoint(2*iLocal  ,iFamily,iX) = ( DnuMax - Dnu_Map(iES,iX) ) / DnuDirLocal
+            LeptonMultiplierBreakpoint(2*iLocal-1,iFamily,iX) = SafeDivDP( -Dnu_Map(iES,iX), DnuDirLocal )
+            LeptonMultiplierBreakpoint(2*iLocal  ,iFamily,iX) = SafeDivDP( DnuMax - Dnu_Map(iES,iX), DnuDirLocal )
             BreakpointNodeIndex(2*iLocal-1,iFamily,iX) = iLocal
             BreakpointBoundType(2*iLocal-1,iFamily,iX) = iBound_LowerZero
             BreakpointNodeIndex(2*iLocal  ,iFamily,iX) = iLocal
@@ -1385,7 +1404,7 @@ CONTAINS
                 IF ( ABS( RawExch ) >= HUGE( One ) * StepMuonChargeWeight(iX) ) THEN
                   MappedExch = SIGN( HUGE( One ), RawExch )
                 ELSE
-                  MappedExch = RawExch / StepMuonChargeWeight(iX)
+                  MappedExch = SafeDivDP( RawExch, StepMuonChargeWeight(iX) )
                 END IF
                 E_Max = MIN( E_Max, MappedExch )
               ELSE IF ( FamilyChargeAtBreakpoint(1,2,iX) > Zero ) THEN
@@ -1398,7 +1417,7 @@ CONTAINS
                 IF ( ABS( RawExch ) >= HUGE( One ) * StepMuonChargeWeight(iX) ) THEN
                   MappedExch = SIGN( HUGE( One ), RawExch )
                 ELSE
-                  MappedExch = RawExch / StepMuonChargeWeight(iX)
+                  MappedExch = SafeDivDP( RawExch, StepMuonChargeWeight(iX) )
                 END IF
                 E_Min = MAX( E_Min, MappedExch )
               ELSE IF ( FamilyChargeAtBreakpoint(nBreak_m,2,iX) < Zero ) THEN
@@ -1827,7 +1846,7 @@ CONTAINS
                     IF ( ABS( RawExch ) >= HUGE( One ) * StepMuonChargeWeight(iX) ) THEN
                       E_Break_m = SIGN( HUGE( One ), RawExch )
                     ELSE
-                      E_Break_m = RawExch / StepMuonChargeWeight(iX)
+                      E_Break_m = SafeDivDP( RawExch, StepMuonChargeWeight(iX) )
                     END IF
                     IF ( Dir_E > Zero ) THEN
                       IF ( E_Break_m <= E_Lo ) THEN
@@ -3019,7 +3038,7 @@ CONTAINS
           ELSE
             RowSumSq = Zero
             DO iES = iFirst, iLast
-              RowTerm  = Scale_FP((iES-1)*nConservedMoments + 2, iX) / RowMax
+              RowTerm  = SafeDivDP( Scale_FP((iES-1)*nConservedMoments + 2, iX), RowMax )
               RowSumSq = RowSumSq + RowTerm * RowTerm
             END DO
             ProdNorm = RowMax * SQRT( RowSumSq )
@@ -3063,10 +3082,10 @@ CONTAINS
               LS_A(iFP,iM,iX) = Zero
             END DO
           ELSE
-            FmVal        = FVEC(iFP,HistoryIndex,iX) / Scale_FP(iFP,iX)
+            FmVal        = SafeDivDP( FVEC(iFP,HistoryIndex,iX), Scale_FP(iFP,iX) )
             LS_B(iFP,iX) = -FmVal
             DO iM = 1, nCol
-              LS_A(iFP,iM,iX) = ( FVEC(iFP,iM,iX) / Scale_FP(iFP,iX) ) - FmVal
+              LS_A(iFP,iM,iX) = SafeDivDP( FVEC(iFP,iM,iX), Scale_FP(iFP,iX) ) - FmVal
             END DO
           END IF
         END DO
@@ -3095,7 +3114,7 @@ CONTAINS
               AA11 = AA11 + LS_A(iFP,1,iX) * LS_A(iFP,1,iX)
               AB1  = AB1  + LS_A(iFP,1,iX) * LS_B(iFP,iX)
             END DO
-            IF ( ABS( AA11 ) < SqrtTiny ) THEN
+            IF ( .NOT. IsFiniteDP( AA11 ) .OR. ABS( AA11 ) < SqrtTiny ) THEN
               LS_B(1,iX) = Zero
             ELSE
               LS_B(1,iX) = AB1 / AA11
@@ -3111,7 +3130,7 @@ CONTAINS
               AB2  = AB2  + LS_A(iFP,2,iX) * LS_B(iFP,iX)
             END DO
             DET_AA = AA11 * AA22 - AA12 * AA12
-            IF ( ABS( DET_AA ) < SqrtTiny ) THEN
+            IF ( .NOT. IsFiniteDP( DET_AA ) .OR. ABS( DET_AA ) < SqrtTiny ) THEN
               LS_B(1,iX) = Zero
               LS_B(2,iX) = Zero
             ELSE
@@ -3125,7 +3144,7 @@ CONTAINS
                 NormSq = NormSq + LS_A(iFP,kM,iX) * LS_A(iFP,kM,iX)
               END DO
               NormCol = SQRT( NormSq )
-              IF ( NormCol < SqrtTiny ) THEN
+              IF ( .NOT. IsFiniteDP( NormCol ) .OR. NormCol < SqrtTiny ) THEN
                 DO iM = 1, nCol
                   LS_B(iM,iX) = Zero
                 END DO
@@ -3160,7 +3179,7 @@ CONTAINS
                 DO jM = kM + 1, nCol
                   SUM1 = SUM1 - LS_A(kM,jM,iX) * LS_B(jM,iX)
                 END DO
-                IF ( ABS( LS_A(kM,kM,iX) ) < SqrtTiny ) THEN
+                IF ( .NOT. IsFiniteDP( LS_A(kM,kM,iX) ) .OR. ABS( LS_A(kM,kM,iX) ) < SqrtTiny ) THEN
                   DO iM = 1, nCol
                     LS_B(iM,iX) = Zero
                   END DO
@@ -3177,6 +3196,22 @@ CONTAINS
             SUM1            = SUM1 + LS_B(iM,iX)
           END DO
           Alpha_FP(HistoryIndex,iX) = One - SUM1
+          IF ( .NOT. IsFiniteDP( Alpha_FP(HistoryIndex,iX) ) ) THEN
+            DO iM = 1, nCol
+              Alpha_FP(iM,iX) = Zero
+            END DO
+            Alpha_FP(HistoryIndex,iX) = One
+          ELSE
+            DO iM = 1, nCol
+              IF ( .NOT. IsFiniteDP( Alpha_FP(iM,iX) ) ) THEN
+                DO jM = 1, nCol
+                  Alpha_FP(jM,iX) = Zero
+                END DO
+                Alpha_FP(HistoryIndex,iX) = One
+                EXIT
+              END IF
+            END DO
+          END IF
         END DO
 
         ! --- Kernel 8: Parallel per-(iX,iES) radiation Anderson ray & pure-scalar flux-cone bound ---
@@ -3185,7 +3220,7 @@ CONTAINS
         !$OMP PRIVATE( iX, iES, iFP0, iCol, HistoryIndex, AlphaCol, &
         !$OMP          U_Base1, U_Base2, U_Base3, U_Base4, dU_Step1, dU_Step2, dU_Step3, dU_Step4, &
         !$OMP          NF_Base1, NF_Base2, NF_Base3, NF_Base4, NF_End1, NF_End2, NF_End3, NF_End4, &
-        !$OMP          ScaleT, FluxNorm, Margin, Outward, Off1, Off2, LeptonCharge1, LeptonCharge2, &
+        !$OMP          ScaleT, FluxNorm, Margin, Outward, Off1, Off2, ConeSlope1, ConeSlope2, &
         !$OMP          LocalCoeffFrac, ConeErr ) &
         !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES )
 #elif defined(THORNADO_OACC)
@@ -3193,7 +3228,7 @@ CONTAINS
         !$ACC PRIVATE( iX, iES, iFP0, iCol, HistoryIndex, AlphaCol, &
         !$ACC          U_Base1, U_Base2, U_Base3, U_Base4, dU_Step1, dU_Step2, dU_Step3, dU_Step4, &
         !$ACC          NF_Base1, NF_Base2, NF_Base3, NF_Base4, NF_End1, NF_End2, NF_End3, NF_End4, &
-        !$ACC          ScaleT, FluxNorm, Margin, Outward, Off1, Off2, LeptonCharge1, LeptonCharge2, &
+        !$ACC          ScaleT, FluxNorm, Margin, Outward, Off1, Off2, ConeSlope1, ConeSlope2, &
         !$ACC          LocalCoeffFrac, ConeErr ) &
         !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES )
 #endif
@@ -3241,31 +3276,31 @@ CONTAINS
             ScaleT = MAX( MAX( ABS( NF_Base1 ), ABS( NF_Base2 ), ABS( NF_Base3 ), ABS( NF_Base4 ) ), &
                           MAX( ABS( dU_Step1  ), ABS( dU_Step2  ), ABS( dU_Step3  ), ABS( dU_Step4  ) ) )
             IF ( ScaleT > Zero ) THEN
-              Margin = Margin / ScaleT
-              NF_Base1   = NF_Base1   / ScaleT
-              NF_Base2   = NF_Base2   / ScaleT
-              NF_Base3   = NF_Base3   / ScaleT
-              NF_Base4   = NF_Base4   / ScaleT
-              dU_Step1    = dU_Step1    / ScaleT
-              dU_Step2    = dU_Step2    / ScaleT
-              dU_Step3    = dU_Step3    / ScaleT
-              dU_Step4    = dU_Step4    / ScaleT
+              Margin    = SafeDivDP( Margin, ScaleT )
+              NF_Base1  = SafeDivDP( NF_Base1, ScaleT )
+              NF_Base2  = SafeDivDP( NF_Base2, ScaleT )
+              NF_Base3  = SafeDivDP( NF_Base3, ScaleT )
+              NF_Base4  = SafeDivDP( NF_Base4, ScaleT )
+              dU_Step1  = SafeDivDP( dU_Step1, ScaleT )
+              dU_Step2  = SafeDivDP( dU_Step2, ScaleT )
+              dU_Step3  = SafeDivDP( dU_Step3, ScaleT )
+              dU_Step4  = SafeDivDP( dU_Step4, ScaleT )
               NF_End1   = NF_Base1 + dU_Step1
               NF_End2   = NF_Base2 + dU_Step2
               NF_End3   = NF_Base3 + dU_Step3
               NF_End4   = NF_Base4 + dU_Step4
-              FluxNorm = ComputeVectorNorm3_Scalar( NF_End2, NF_End3, NF_End4 )
+              FluxNorm  = ComputeVectorNorm3_Scalar( NF_End2, NF_End3, NF_End4 )
               IF ( .NOT. ( NF_End1 >= FluxNorm ) ) THEN
                 IF ( NF_Base3 == Zero .AND. NF_Base4 == Zero .AND. dU_Step3 == Zero .AND. dU_Step4 == Zero ) THEN
-                  Off1 = NF_Base1 - NF_Base2
-                  Off2 = NF_Base1 + NF_Base2
-                  LeptonCharge1 = dU_Step1 - dU_Step2
-                  LeptonCharge2 = dU_Step1 + dU_Step2
-                  IF ( LeptonCharge1 < Zero ) LocalCoeffFrac = MIN( LocalCoeffFrac, Off1 / ( -LeptonCharge1 ) )
-                  IF ( LeptonCharge2 < Zero ) LocalCoeffFrac = MIN( LocalCoeffFrac, Off2 / ( -LeptonCharge2 ) )
+                  Off1       = MAX( Zero, NF_Base1 - NF_Base2 )
+                  Off2       = MAX( Zero, NF_Base1 + NF_Base2 )
+                  ConeSlope1 = dU_Step1 - dU_Step2
+                  ConeSlope2 = dU_Step1 + dU_Step2
+                  IF ( ConeSlope1 < Zero ) LocalCoeffFrac = MIN( LocalCoeffFrac, SafeDivDP( Off1, -ConeSlope1 ) )
+                  IF ( ConeSlope2 < Zero ) LocalCoeffFrac = MIN( LocalCoeffFrac, SafeDivDP( Off2, -ConeSlope2 ) )
                 ELSE
                   Outward = ComputeVectorNorm3_Scalar( dU_Step2, dU_Step3, dU_Step4 ) - dU_Step1
-                  IF ( Outward > Zero ) LocalCoeffFrac = MIN( LocalCoeffFrac, Margin / Outward )
+                  IF ( Outward > Zero ) LocalCoeffFrac = MIN( LocalCoeffFrac, SafeDivDP( Margin, Outward ) )
                 END IF
               END IF
             END IF
@@ -3551,10 +3586,10 @@ CONTAINS
 
             CompSum  = Ye(iX) + Ym(iX)
             BetaNorm = ComputeVectorNorm3_Scalar( Beta1, Beta2, Beta3 )
-            IF ( Ye(iX) < Ye_Min .OR. Ye(iX) > Ye_Max &
-                 .OR. Ym(iX) < Ym_Min .OR. Ym(iX) > Ym_Max &
-                 .OR. CompSum < Yp_Min .OR. CompSum > Yp_Max &
-                 .OR. .NOT. ( BetaNorm <= V_Max .AND. BetaNorm < One ) ) THEN
+            IF ( .NOT. ( Ye(iX) >= Ye_Min .AND. Ye(iX) <= Ye_Max &
+                         .AND. Ym(iX) >= Ym_Min .AND. Ym(iX) <= Ym_Max &
+                         .AND. CompSum >= Yp_Min .AND. CompSum <= Yp_Max &
+                         .AND. BetaNorm <= V_Max .AND. BetaNorm < One ) ) THEN
               Error = 1
             ELSE
               StepBetaNorm(iX) = BetaNorm
@@ -3822,7 +3857,7 @@ CONTAINS
           WorkCounts(iWork_AdmissibilityRejections,iX) = WorkCounts(iWork_AdmissibilityRejections,iX) + 1
           NextFrac = Half * StepFrac
           IF ( NextFrac <= Zero .OR. NextFrac == StepFrac .OR. .NOT. AnyChanged ) THEN
-            StepPointError(iX)  = 2
+            StepPointError(iX)  = MAX( 1, Error )
             StepPhaseActive(iX) = -1
           ELSE
             StepFraction(iX)   = NextFrac
@@ -3910,7 +3945,8 @@ CONTAINS
     REAL(DP), INTENT(out) :: Dnu_Map_Out, IMap1, IMap2, IMap3, dDnu_Out, dI1_Out, dI2_Out, dI3_Out
     INTEGER,  INTENT(out) :: Error
 
-    REAL(DP) :: BetaNorm, FluxNorm, VelRel, NumRHS, NumScale
+    INTEGER  :: iAdjust
+    REAL(DP) :: BetaNorm, FluxNorm, VelRel, NumRHS, NumScale, FluxCancelTol
     REAL(DP) :: FluxRHS1, FluxRHS2, FluxRHS3, ImpNumLoss, ImpFluxLoss
     REAL(DP) :: CapFrac, CapFracChg, dDnu, dN_RHS, Margin_Cap, ScaleCone, DenomFlux
 
@@ -3959,20 +3995,38 @@ CONTAINS
     IMap2     = FluxRHS2 / DenomFlux
     IMap3     = FluxRHS3 / DenomFlux
     IF ( .NOT. ( IsFiniteDP( IMap1 ) .AND. IsFiniteDP( IMap2 ) .AND. IsFiniteDP( IMap3 ) ) ) RETURN
-    FluxNorm = ComputeVectorNorm3_Scalar( IMap1, IMap2, IMap3 )
+    FluxNorm      = ComputeVectorNorm3_Scalar( IMap1, IMap2, IMap3 )
+    FluxCancelTol = NumRHSRoundoffFactor * EPSILON( One ) * ( NumScale / DenomFlux )
     IF ( FluxNorm > Dnu_Map_Out ) THEN
-      IF ( Dnu_Map_Out > Zero .AND. FluxNorm <= Dnu_Map_Out * ( One + LightconeRoundoffTolerance ) ) THEN
-        ScaleCone = Dnu_Map_Out / FluxNorm
+      IF ( Dnu_Map_Out == Zero ) THEN
+        IF ( FluxNorm <= FluxCancelTol ) THEN
+          IMap1    = Zero
+          IMap2    = Zero
+          IMap3    = Zero
+          FluxNorm = Zero
+        END IF
+      ELSE IF ( FluxNorm - Dnu_Map_Out <= MAX( LightconeRoundoffTolerance * Dnu_Map_Out, FluxCancelTol ) ) THEN
+        ScaleCone = SafeDivDP( Dnu_Map_Out, FluxNorm )
         IMap1     = ScaleCone * IMap1
         IMap2     = ScaleCone * IMap2
         IMap3     = ScaleCone * IMap3
         FluxNorm  = ComputeVectorNorm3_Scalar( IMap1, IMap2, IMap3 )
         IF ( FluxNorm > Dnu_Map_Out ) THEN
-          ScaleCone = NEAREST( Dnu_Map_Out / FluxNorm, -One )
-          IMap1     = ScaleCone * IMap1
-          IMap2     = ScaleCone * IMap2
-          IMap3     = ScaleCone * IMap3
-          FluxNorm  = ComputeVectorNorm3_Scalar( IMap1, IMap2, IMap3 )
+          DO iAdjust = 1, 3
+            IF ( ABS( IMap1 ) > Dnu_Map_Out ) IMap1 = SIGN( Dnu_Map_Out, IMap1 )
+            IF ( ABS( IMap2 ) > Dnu_Map_Out ) IMap2 = SIGN( Dnu_Map_Out, IMap2 )
+            IF ( ABS( IMap3 ) > Dnu_Map_Out ) IMap3 = SIGN( Dnu_Map_Out, IMap3 )
+            FluxNorm = ComputeVectorNorm3_Scalar( IMap1, IMap2, IMap3 )
+            IF ( FluxNorm <= Dnu_Map_Out ) EXIT
+            ScaleCone = NEAREST( SafeDivDP( Dnu_Map_Out, FluxNorm ), -One )
+            IF ( iAdjust >= 2 ) ScaleCone = MIN( ScaleCone, One - 4.0_DP * EPSILON( One ) )
+            IF ( ScaleCone >= One ) ScaleCone = NEAREST( One, -One )
+            IMap1     = ScaleCone * IMap1
+            IMap2     = ScaleCone * IMap2
+            IMap3     = ScaleCone * IMap3
+            FluxNorm  = ComputeVectorNorm3_Scalar( IMap1, IMap2, IMap3 )
+            IF ( FluxNorm <= Dnu_Map_Out ) EXIT
+          END DO
         END IF
       END IF
     END IF
@@ -4318,17 +4372,17 @@ CONTAINS
             Error = 2
             RETURN
           END IF
-          BaseFr1   = BaseSl1 / ColSc1
-          BaseFr2   = BaseSl2 / ColSc2
-          PairFr1   = PairSl1 / ColSc1
-          PairFr2   = PairSl2 / ColSc2
+          BaseFr1   = SafeDivDP( BaseSl1, ColSc1 )
+          BaseFr2   = SafeDivDP( BaseSl2, ColSc2 )
+          PairFr1   = SafeDivDP( PairSl1, ColSc1 )
+          PairFr2   = SafeDivDP( PairSl2, ColSc2 )
           ScaledDet = BaseFr1 * BaseFr2 + BaseFr1 * PairFr2 + BaseFr2 * PairFr1
           IF ( .NOT. IsFiniteDP( ScaledDet ) .OR. ScaledDet <= Zero ) THEN
             Error = 2
             RETURN
           END IF
-          Step1 = ( ( -SpRes1 + PairFr2 * SpRes2 ) / ScaledDet ) / ColSc1
-          Step2 = ( ( -SpRes2 + PairFr1 * SpRes1 ) / ScaledDet ) / ColSc2
+          Step1 = SafeDivDP( SafeDivDP( -SpRes1 + PairFr2 * SpRes2, ScaledDet ), ColSc1 )
+          Step2 = SafeDivDP( SafeDivDP( -SpRes2 + PairFr1 * SpRes1, ScaledDet ), ColSc2 )
           IF ( .NOT. ( IsFiniteDP( Step1 ) .AND. IsFiniteDP( Step2 ) ) ) THEN
             Error = 2
             RETURN
@@ -4609,8 +4663,8 @@ CONTAINS
         Error = 3
         RETURN
       END IF
-      SB1 = -Dnu_Map(iES,iX) / DnuDirLocal
-      SB2 = ( DnuMax - Dnu_Map(iES,iX) ) / DnuDirLocal
+      SB1 = SafeDivDP( -Dnu_Map(iES,iX), DnuDirLocal )
+      SB2 = SafeDivDP( DnuMax - Dnu_Map(iES,iX), DnuDirLocal )
       SN1 = 1; SC1 = .FALSE.
       SN2 = 1; SC2 = .TRUE.
       IF ( .NOT. ( IsFiniteDP( SB1 ) .AND. IsFiniteDP( SB2 ) ) ) THEN
@@ -4744,10 +4798,10 @@ CONTAINS
       END IF
       TargetChargeParam = SB_Ref
     ELSE
-      InvSlope     = One / SSl_Piece
-      TargetChargeParam = SB_Ref + ( Zero - SV_Ref ) * InvSlope
+      TargetChargeParam = SB_Ref + SafeDivDP( -SV_Ref, SSl_Piece )
+      IF ( ABS( SSl_Piece ) >= TINY( One ) ) InvSlope = One / SSl_Piece
     END IF
-    IF ( .NOT. ( IsFiniteDP( TargetChargeParam ) .AND. IsFiniteDP( InvSlope ) ) ) Error = 3
+    IF ( .NOT. IsFiniteDP( TargetChargeParam ) ) Error = 3
   END SUBROUTINE SolveSingleNodeLeptonBalance_Point
 
 
@@ -4778,9 +4832,9 @@ CONTAINS
     LocQ   = QuadraticValue
     ScaleC = MAX( ABS( LocC ), ABS( LocL ), ABS( LocQ ) )
     IF ( ScaleC < TINY( One ) ) THEN
-      LocC = LocC / ScaleC
-      LocL = LocL / ScaleC
-      LocQ = LocQ / ScaleC
+      LocC = SafeDivDP( LocC, ScaleC )
+      LocL = SafeDivDP( LocL, ScaleC )
+      LocQ = SafeDivDP( LocQ, ScaleC )
     END IF
 
     CMag = -LocC
@@ -4807,6 +4861,7 @@ CONTAINS
       RootFraction = CMag / LocL
     END IF
 
+    IF ( RootFraction > One .AND. RootFraction <= One + 16.0_DP * EPSILON( One ) ) RootFraction = One
     Error = 2
     IF ( .NOT. ( RootFraction >= Zero .AND. RootFraction <= One ) ) RETURN
     Error = 0
@@ -4861,12 +4916,14 @@ CONTAINS
       IF ( RequestedCharge /= FamilyChargeAtBreakpoint(RefBreak,iFamily,iX) ) RETURN
       ChargeParameter = LeptonMultiplierBreakpoint(RefBreak,iFamily,iX)
     ELSE
-      InverseSlope    = One / FamilyChargeSegmentSlope(Piece+1,iFamily,iX)
       ChargeParameter = LeptonMultiplierBreakpoint(RefBreak,iFamily,iX) &
-                      + ( RequestedCharge - FamilyChargeAtBreakpoint(RefBreak,iFamily,iX) ) * InverseSlope
+                      + SafeDivDP( RequestedCharge - FamilyChargeAtBreakpoint(RefBreak,iFamily,iX), &
+                                   FamilyChargeSegmentSlope(Piece+1,iFamily,iX) )
+      IF ( ABS( FamilyChargeSegmentSlope(Piece+1,iFamily,iX) ) >= TINY( One ) ) &
+        InverseSlope = One / FamilyChargeSegmentSlope(Piece+1,iFamily,iX)
     END IF
     Error = 3
-    IF ( .NOT. ( IsFiniteDP( ChargeParameter ) .AND. IsFiniteDP( InverseSlope ) ) ) RETURN
+    IF ( .NOT. IsFiniteDP( ChargeParameter ) ) RETURN
     Error = 0
   END SUBROUTINE InvertLeptonChargePath_Point
 

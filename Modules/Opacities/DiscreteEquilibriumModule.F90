@@ -78,8 +78,8 @@ CONTAINS
     IF ( TotalWeight <= Zero ) RETURN
 
     MinOneMinusDnu  = One - DnuMax
-    ElementMean     = Dnu_0(1) + MeanCorrection / TotalWeight
-    RawOneMinusMean = OneMinusDnu_0(1) + OneMinusMeanCorr / TotalWeight
+    ElementMean     = MAX( Zero, Dnu_0(1) + MeanCorrection / TotalWeight )
+    RawOneMinusMean = MAX( Zero, OneMinusDnu_0(1) + OneMinusMeanCorr / TotalWeight )
 
     IF ( RawOneMinusMean < Half ) THEN
       IF ( RawOneMinusMean < MinOneMinusDnu ) THEN
@@ -166,7 +166,7 @@ CONTAINS
 
     IF ( CurrOneMinusMean < Half ) THEN
       Error = 2
-      IF ( CurrOneMinusMean < MinOneMinusDnu .OR. CurrOneMinusMean > UpperOneMinusDnu ) RETURN
+      IF ( .NOT. ( CurrOneMinusMean >= MinOneMinusDnu .AND. CurrOneMinusMean <= UpperOneMinusDnu ) ) RETURN
 
       MinimumValue = MinOneMinusDnu
       MaximumValue = UpperOneMinusDnu
@@ -227,7 +227,7 @@ CONTAINS
             FaceValue = FaceValue &
               + Reconstruction(iFace,iNodeE) * ( OneMinusDnu_0_Out(iNodeE) - OneMinusDnu_0_Out(1) )
           END DO
-          IF ( FaceValue < MinOneMinusDnu .OR. FaceValue > UpperOneMinusDnu ) Error = 4
+          IF ( .NOT. ( FaceValue >= MinOneMinusDnu .AND. FaceValue <= UpperOneMinusDnu ) ) Error = 4
         END DO
         IF ( Error == 0 .OR. iCheck == nLimiterChecks ) EXIT
 
@@ -275,7 +275,7 @@ CONTAINS
       END DO
     ELSE
       Error = 2
-      IF ( ElementMean < LowerBound .OR. ElementMean > DnuMax ) RETURN
+      IF ( .NOT. ( ElementMean >= LowerBound .AND. ElementMean <= DnuMax ) ) RETURN
 
       MinimumValue = LowerBound
       MaximumValue = DnuMax
@@ -336,7 +336,7 @@ CONTAINS
             FaceValue = FaceValue &
               + Reconstruction(iFace,iNodeE) * ( Dnu_0_Out(iNodeE) - Dnu_0_Out(1) )
           END DO
-          IF ( FaceValue < LowerBound .OR. FaceValue > DnuMax ) Error = 4
+          IF ( .NOT. ( FaceValue >= LowerBound .AND. FaceValue <= DnuMax ) ) Error = 4
         END DO
         IF ( Error == 0 .OR. iCheck == nLimiterChecks ) EXIT
 

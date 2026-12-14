@@ -20,6 +20,10 @@ else
 COLLISION_FP_FLAGS ?= -fno-fast-math -fprotect-parens
 endif
 
+TwoMoment_ClosureModule.o \
+TwoMoment_PositivityLimiterModule.o \
+TwoMoment_DiscretizationModule_Streaming.o \
+TwoMoment_UtilitiesModule.o \
 TwoMoment_BalancedWorkspaceModule_OrderV.o \
 TwoMoment_BalancedOpacitiesModule_OrderV.o \
 TwoMoment_BalancedCollisionModule_OrderV.o \

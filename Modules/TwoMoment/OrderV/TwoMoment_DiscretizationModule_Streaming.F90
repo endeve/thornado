@@ -463,9 +463,9 @@ CONTAINS
       Gm22_Vol(iX_V) = GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22)
       Gm33_Vol(iX_V) = GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33)
 
-      uV1_Vol(iX_V) = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S1) / ( Gm11_Vol(iX_V) * U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) )
-      uV2_Vol(iX_V) = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S2) / ( Gm22_Vol(iX_V) * U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) )
-      uV3_Vol(iX_V) = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S3) / ( Gm33_Vol(iX_V) * U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) )
+      uV1_Vol(iX_V) = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S1) / MAX( Gm11_Vol(iX_V) * U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D), SqrtTiny )
+      uV2_Vol(iX_V) = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S2) / MAX( Gm22_Vol(iX_V) * U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D), SqrtTiny )
+      uV3_Vol(iX_V) = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S3) / MAX( Gm33_Vol(iX_V) * U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D), SqrtTiny )
 
     END DO
     END DO
@@ -861,13 +861,13 @@ CONTAINS
         S3_R = S3_R + wDn * uCF_K(jNodeX,iZ3,iZ4,iZ2  ,iCF_S3)
       END DO
 
-      uV1_L = S1_L / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) * D_L )
-      uV2_L = S2_L / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) * D_L )
-      uV3_L = S3_L / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) * D_L )
+      uV1_L = S1_L / MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) * D_L, SqrtTiny )
+      uV2_L = S2_L / MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) * D_L, SqrtTiny )
+      uV3_L = S3_L / MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) * D_L, SqrtTiny )
 
-      uV1_R = S1_R / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) * D_R )
-      uV2_R = S2_R / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) * D_R )
-      uV3_R = S3_R / ( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) * D_R )
+      uV1_R = S1_R / MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_11) * D_R, SqrtTiny )
+      uV2_R = S2_R / MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_22) * D_R, SqrtTiny )
+      uV3_R = S3_R / MAX( uGF_F(iNodeX,iZ3,iZ4,iZ2,iGF_Gm_dd_33) * D_R, SqrtTiny )
 
       iX_F = iNodeX + nDOFX_X1 * ( ( iZ3 - iZ3_B ) + nX3 * ( ( iZ4 - iZ4_B ) + nX4 * ( iZ2 - iZ2_B ) ) )
       CALL FaceVelocity_X1 &
@@ -1483,13 +1483,13 @@ CONTAINS
         S3_R = S3_R + wDn * uCF_K(jNodeX,iZ2,iZ4,iZ3  ,iCF_S3)
       END DO
 
-      uV1_L = S1_L / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) * D_L )
-      uV2_L = S2_L / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) * D_L )
-      uV3_L = S3_L / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) * D_L )
+      uV1_L = S1_L / MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) * D_L, SqrtTiny )
+      uV2_L = S2_L / MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) * D_L, SqrtTiny )
+      uV3_L = S3_L / MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) * D_L, SqrtTiny )
 
-      uV1_R = S1_R / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) * D_R )
-      uV2_R = S2_R / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) * D_R )
-      uV3_R = S3_R / ( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) * D_R )
+      uV1_R = S1_R / MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_11) * D_R, SqrtTiny )
+      uV2_R = S2_R / MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_22) * D_R, SqrtTiny )
+      uV3_R = S3_R / MAX( uGF_F(iNodeX,iZ2,iZ4,iZ3,iGF_Gm_dd_33) * D_R, SqrtTiny )
 
       iX_F = iNodeX + nDOFX_X2 * ( ( iZ2 - iZ2_B ) + nX2 * ( ( iZ4 - iZ4_B ) + nX4 * ( iZ3 - iZ3_B ) ) )
       CALL FaceVelocity_X2 &
@@ -2102,13 +2102,13 @@ CONTAINS
         S3_R = S3_R + wDn * uCF_K(jNodeX,iZ2,iZ3,iZ4  ,iCF_S3)
       END DO
 
-      uV1_L = S1_L / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) * D_L )
-      uV2_L = S2_L / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) * D_L )
-      uV3_L = S3_L / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) * D_L )
+      uV1_L = S1_L / MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) * D_L, SqrtTiny )
+      uV2_L = S2_L / MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) * D_L, SqrtTiny )
+      uV3_L = S3_L / MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) * D_L, SqrtTiny )
 
-      uV1_R = S1_R / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) * D_R )
-      uV2_R = S2_R / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) * D_R )
-      uV3_R = S3_R / ( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) * D_R )
+      uV1_R = S1_R / MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) * D_R, SqrtTiny )
+      uV2_R = S2_R / MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) * D_R, SqrtTiny )
+      uV3_R = S3_R / MAX( uGF_F(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) * D_R, SqrtTiny )
 
       iX_F = iNodeX + nDOFX_X3 * ( ( iZ2 - iZ2_B ) + nX2 * ( ( iZ3 - iZ3_B ) + nX3 * ( iZ4 - iZ4_B ) ) )
       CALL FaceVelocity_X3 &

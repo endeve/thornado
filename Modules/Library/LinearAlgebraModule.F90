@@ -1838,8 +1838,33 @@ CONTAINS
     REAL(DP) :: B11, B22, B33
     REAL(DP) :: B12, B13, B21, B23, B31, B32
     REAL(DP) :: P1, P2, P, Q, R, PHI, DETB
+    REAL(DP) :: ScaleA, InvScaleA
+    REAL(DP) :: A11, A22, A33, A12, A13, A23
 
-    P1 = A(1,2)**2 + A(1,3)**2 + A(2,3)**2
+    ! Propagate NaN explicitly instead of letting P1 > SqrtTiny evaluate .FALSE.
+    ! and silently returning the diagonal entries.
+    IF ( .NOT. ( A(1,1) == A(1,1) .AND. A(2,2) == A(2,2) .AND. A(3,3) == A(3,3) &
+           .AND. A(1,2) == A(1,2) .AND. A(1,3) == A(1,3) .AND. A(2,3) == A(2,3) ) ) THEN
+      Lambda = A(1,1) + A(2,2) + A(3,3) + A(1,2) + A(1,3) + A(2,3)
+      RETURN
+    END IF
+
+    ScaleA = MAX( ABS(A(1,1)), ABS(A(2,2)), ABS(A(3,3)), &
+                  ABS(A(1,2)), ABS(A(1,3)), ABS(A(2,3)) )
+    IF ( ScaleA == Zero ) THEN
+      Lambda = Zero
+      RETURN
+    END IF
+
+    InvScaleA = One / ScaleA
+    A11 = A(1,1) * InvScaleA
+    A22 = A(2,2) * InvScaleA
+    A33 = A(3,3) * InvScaleA
+    A12 = A(1,2) * InvScaleA
+    A13 = A(1,3) * InvScaleA
+    A23 = A(2,3) * InvScaleA
+
+    P1 = A12**2 + A13**2 + A23**2
 
     Lambda(1) = A(1,1)
     Lambda(2) = A(2,2)
@@ -1847,19 +1872,19 @@ CONTAINS
 
     IF ( P1 .gt. SqrtTiny ) THEN
 
-      Q = ( A(1,1) + A(2,2) + A(3,3) ) / 3.0_DP
+      Q = ( A11 + A22 + A33 ) / 3.0_DP
       P2 = 2.0_DP * P1 &
-           + ( A(1,1) - Q )**2 &
-           + ( A(2,2) - Q )**2 &
-           + ( A(3,3) - Q )**2
+           + ( A11 - Q )**2 &
+           + ( A22 - Q )**2 &
+           + ( A33 - Q )**2
       P = SQRT( P2 / 6.0_DP )
 
-      B11 = ( A(1,1) - Q ) / P
-      B22 = ( A(2,2) - Q ) / P
-      B33 = ( A(3,3) - Q ) / P
-      B12 = A(1,2) / P ; B21 = B12
-      B13 = A(1,3) / P ; B31 = B13
-      B23 = A(2,3) / P ; B32 = B23
+      B11 = ( A11 - Q ) / P
+      B22 = ( A22 - Q ) / P
+      B33 = ( A33 - Q ) / P
+      B12 = A12 / P ; B21 = B12
+      B13 = A13 / P ; B31 = B13
+      B23 = A23 / P ; B32 = B23
       DETB =   B11 * B22 * B33  &
              - B11 * B23 * B32  &
              - B12 * B21 * B33  &
@@ -1875,9 +1900,9 @@ CONTAINS
         PHI = ACOS( R ) / 3.0_DP
       END IF
 
-      Lambda(1) = Q + 2.0_DP * P * COS( PHI )
-      Lambda(3) = Q + 2.0_DP * P * COS( PHI + ( 2.0_DP * Pi / 3.0_DP ) )
-      Lambda(2) = 3.0_DP * Q - Lambda(1) - Lambda(3)
+      Lambda(1) = ScaleA * ( Q + 2.0_DP * P * COS( PHI ) )
+      Lambda(3) = ScaleA * ( Q + 2.0_DP * P * COS( PHI + ( 2.0_DP * Pi / 3.0_DP ) ) )
+      Lambda(2) = ScaleA * ( 3.0_DP * Q ) - Lambda(1) - Lambda(3)
 
     END IF
 

@@ -24,7 +24,7 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: &
     INT64
   USE TwoMoment_ClosureModule, ONLY: &
-    ComputeMinerboPressure_Scalar
+    ComputeMinerboPressure_Scalar, ComputeVectorNorm3_Scalar
 
   IMPLICIT NONE
   PUBLIC
@@ -164,7 +164,8 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
     iReason_NumberMomentCorrection = 23, &
     iReason_WorkspaceNotReady      = 24, &
     iReason_InteractionsDisabled   = 25, &
-    iReason_Accepted               = 26
+    iReason_Accepted               = 26, &
+    iReason_AcceptCheck            = 27
 
   ! sec:acceptanceexact binary64 conservation roundoff allowance (128 * EPSILON(1))
   ! and exact-zero inventory floor in native residual units.
@@ -1669,6 +1670,8 @@ CONTAINS
       Reason = 'Initial conserved residual evaluation failed.'
     CASE ( iReason_InitialAccept )
       Reason = 'Initial acceptance check failed.'
+    CASE ( iReason_AcceptCheck )
+      Reason = 'Candidate acceptance check failed.'
     CASE ( iReason_MapFailed )
       Reason = 'Conserved fixed-point map evaluation failed.'
     CASE ( iReason_RestrictFailed )
