@@ -181,7 +181,8 @@ CONTAINS
     ( nActive, dt, Cap, Rtol, SourceTolerance, &
       Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
       CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
-      MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, nStillActive )
+      MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, nStillActive, &
+      SkipColdRecovery_Option )
     ! Execute one fixed-point iteration over contiguous chunk 1:nActive using
     ! flat GPU/CPU kernels with ZERO host-device array transfers and a single
     ! scalar reduction on nStillActive.
@@ -190,10 +191,14 @@ CONTAINS
     REAL(DP), INTENT(in)  :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
     LOGICAL,  INTENT(in)  :: CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
     INTEGER,  INTENT(out) :: nStillActive
+    LOGICAL,  INTENT(in), OPTIONAL :: SkipColdRecovery_Option
 
     INTEGER :: nE_G, nS, nNeedEval
+    LOGICAL :: SkipColdRecovery
 
-    nStillActive = 0
+    nStillActive     = 0
+    SkipColdRecovery = .FALSE.
+    IF ( PRESENT( SkipColdRecovery_Option ) ) SkipColdRecovery = SkipColdRecovery_Option
     IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > nX_P_Mod ) RETURN
     nE_G = nE_G_Mod
     nS   = nSpecies_Mod
@@ -201,7 +206,8 @@ CONTAINS
     ! --- Recover primitive state (if needed), EOS T(E) & potentials, discrete Dnu_0_Node ---
     CALL RecoverStateAndEquilibrium_Range &
       ( 1, nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
-        MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEval )
+        MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEval, &
+        SkipColdRecovery_Option = SkipColdRecovery )
 
     ! --- Evaluate EmAb/EC/Iso, scattering, pair, leptonic, muon-2D, and flavor rates ---
     IF ( nNeedEval > 0 ) THEN
@@ -259,7 +265,8 @@ CONTAINS
         ( nX_B, dt, Cap, Rtol, SourceTolerance, &
           Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
           CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
-          MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, nStillActive )
+          MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, nStillActive, &
+          SkipColdRecovery_Option = ( iIter >= 1 ) )
       IF ( nStillActive == 0 ) EXIT
 
       IF ( TickRate > 0_INT64 .AND. MaxWallTime > Zero ) THEN
@@ -327,7 +334,8 @@ CONTAINS
 
       CALL RecoverStateAndEquilibrium_Range &
         ( iX, iX, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
-          MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEvalLoc )
+          MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEvalLoc, &
+          SkipColdRecovery_Option = ( iIter >= 1 ) )
       IF ( PointStatus(iX) /= 1 ) EXIT
 
       IF ( NeedEval(iX) == 1 ) THEN

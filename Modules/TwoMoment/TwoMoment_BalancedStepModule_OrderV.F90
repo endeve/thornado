@@ -271,25 +271,21 @@ CONTAINS
     END DO
 
     ! --- Kernel 2a: Per-point stiff-pair correction & muon-weight setup (calls=0) ---
-    nPhaseActive    = 0
-    MaxGroupPasses  = 0
-    nNeedSingleEmAb = 0
+    nPhaseActive = 0
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( iES, iS, iFP, Error, HasSingleEmAb, MuonCap, MuonDestr1, MuonDestr2, &
+    !$OMP PRIVATE( iES, iS, iFP, Error, MuonCap, MuonDestr1, MuonDestr2, &
     !$OMP          MuonDeg, TanhDeg, MaxMuonScale, CapNorm, DestrNorm1, DestrNorm2, &
     !$OMP          Denom1, DenomAll ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax ) &
-    !$OMP REDUCTION( +: nPhaseActive, nNeedSingleEmAb ) &
-    !$OMP REDUCTION( MAX: MaxGroupPasses )
+    !$OMP REDUCTION( +: nPhaseActive )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iES, iS, iFP, Error, HasSingleEmAb, MuonCap, MuonDestr1, MuonDestr2, &
+    !$ACC PRIVATE( iES, iS, iFP, Error, MuonCap, MuonDestr1, MuonDestr2, &
     !$ACC          MuonDeg, TanhDeg, MaxMuonScale, CapNorm, DestrNorm1, DestrNorm2, &
     !$ACC          Denom1, DenomAll ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax ) &
-    !$ACC REDUCTION( +: nPhaseActive, nNeedSingleEmAb ) &
-    !$ACC REDUCTION( MAX: MaxGroupPasses )
+    !$ACC REDUCTION( +: nPhaseActive )
 #endif
     DO iX = iX_Start, iX_End
       StepPhaseActive(iX) = 0
@@ -384,17 +380,25 @@ CONTAINS
       StepFamChg(2,iX) = Zero
       StepFamChg(3,iX) = Zero
 
-      HasSingleEmAb = .FALSE.
-      DO iS = 1, nSpecies
-        IF ( SpeciesGroup(iS,iX) == 0 ) HasSingleEmAb = .TRUE.
-      END DO
-      IF ( HasSingleEmAb ) nNeedSingleEmAb = nNeedSingleEmAb + 1
-      MaxGroupPasses      = MAX( MaxGroupPasses, nGroupPasses(iX) )
       StepPhaseActive(iX) = 1
       nPhaseActive        = nPhaseActive + 1
     END DO
 
     IF ( nPhaseActive == 0 ) RETURN
+
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    MaxGroupPasses  = ChunkMaxGroupPasses
+    nNeedSingleEmAb = MERGE( 1, 0, ChunkHasSingleEmAb )
+#else
+    IF ( iX_Start == iX_End ) THEN
+      MaxGroupPasses  = nGroupPasses(iX_Start)
+      HasSingleEmAb   = ANY( SpeciesGroup(1:nSpecies,iX_Start) == 0 )
+      nNeedSingleEmAb = MERGE( 1, 0, HasSingleEmAb )
+    ELSE
+      MaxGroupPasses  = MAXVAL( nGroupPasses(iX_Start:iX_End) )
+      nNeedSingleEmAb = MERGE( 1, 0, ANY( SpeciesGroup(1:nSpecies,iX_Start:iX_End) == 0 ) )
+    END IF
+#endif
 
     ! --- Coupled species groups: family-disjoint pass loop (1 pass for all Pair/NuPair/Brem runs) ---
     nRowsFlav      = 4 * nE_G
@@ -1091,6 +1095,15 @@ CONTAINS
           END IF
           SlopeSum                         = SlopeSum + ( NewSlope - dDnu_Work(iES,iX) )
           dDnu_Work(iES,iX)                = NewSlope
+          IF ( SlopeSum < Zero ) THEN
+            ! Incremental subtraction of nonnegative node slopes down to zero
+            ! (e.g. Pass 2 when all ChargeSign < 0 nodes hit Dnu=0) can leave
+            ! tiny negative roundoff; recompute the exact nonnegative sum directly.
+            SlopeSum = Zero
+            DO iLocal = 1, nFamNodes
+              SlopeSum = SlopeSum + dDnu_Work(FamilyNode(iLocal,iFamily,iX),iX)
+            END DO
+          END IF
           ChargeSlope(iBreak+1,iFamily,iX) = SlopeSum
         END DO
 
@@ -3631,6 +3644,10 @@ CONTAINS
 #endif
         DO iX = iX_Start, iX_End
           IF ( StepPhaseActive(iX) /= 1 .OR. StepPointError(iX) /= 0 ) CYCLE
+          IF ( E(iX) == E_old(iX) .AND. Ye(iX) == Ye_old(iX) .AND. Ym(iX) == Ym_old(iX) ) THEN
+            T(iX) = T_old(iX)
+            CYCLE
+          END IF
           TempGuess = StepTempGuess(iX)
           Error     = 0
           CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
@@ -3761,6 +3778,7 @@ CONTAINS
         CYCLE
       END IF
       InitEval(iX)                 = .FALSE.
+      NeedPrimitiveRecovery(iX)    = 0
       IterCount(iX)                = IterCount(iX) + 1
       WorkCounts(iWork_Updates,iX) = WorkCounts(iWork_Updates,iX) + 1
     END DO

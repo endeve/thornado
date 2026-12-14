@@ -1096,29 +1096,35 @@ CONTAINS
       C(1:nDOFX,iX_B1(1):iX_E1(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCF)
 
     INTEGER :: iNodeX, iX1, iX2, iX3, iFF
+    INTEGER :: iX_B_1, iX_B_2, iX_B_3, iX_E_1, iX_E_2, iX_E_3
 
     CALL TimersStart( Timer_AddFieldsF )
 
+    iX_B_1 = iX_B(1); iX_B_2 = iX_B(2); iX_B_3 = iX_B(3)
+    iX_E_1 = iX_E(1); iX_E_2 = iX_E(2); iX_E_3 = iX_E(3)
+
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: A, B, C, iX_B, iX_E )
+    !$OMP MAP( to: A, B, C )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA &
-    !$ACC COPYIN( A, B, C, iX_B, iX_E )
+    !$ACC COPYIN( A, B, C )
 #endif
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( alpha, beta, iX_B_1, iX_B_2, iX_B_3, iX_E_1, iX_E_2, iX_E_3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( A, B, C, iX_B, iX_E )
+    !$ACC FIRSTPRIVATE( alpha, beta, iX_B_1, iX_B_2, iX_B_3, iX_E_1, iX_E_2, iX_E_3 ) &
+    !$ACC PRESENT( A, B, C )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
     DO iFF = 1, nCF
-    DO iX3 = iX_B(3), iX_E(3)
-    DO iX2 = iX_B(2), iX_E(2)
-    DO iX1 = iX_B(1), iX_E(1)
+    DO iX3 = iX_B_3, iX_E_3
+    DO iX2 = iX_B_2, iX_E_2
+    DO iX1 = iX_B_1, iX_E_1
     DO iNodeX = 1, nDOFX
 
       C(iNodeX,iX1,iX2,iX3,iFF) &
@@ -1133,12 +1139,10 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from: A, B, C ) &
-    !$OMP MAP( release: iX_B, iX_E )
+    !$OMP MAP( from: A, B, C )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA &
-    !$ACC COPYOUT( A, B, C ) &
-    !$ACC DELETE( iX_B, iX_E )
+    !$ACC COPYOUT( A, B, C )
 #endif
 
     CALL TimersStop( Timer_AddFieldsF )
@@ -1160,31 +1164,37 @@ CONTAINS
       C(1:nDOF,iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2),iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4),1:nCR,1:nSpecies)
 
     INTEGER :: iNode, iZ1, iZ2, iZ3, iZ4, iRF, iS
+    INTEGER :: iZ_B_1, iZ_B_2, iZ_B_3, iZ_B_4, iZ_E_1, iZ_E_2, iZ_E_3, iZ_E_4
 
     CALL TimersStart( Timer_AddFieldsR )
 
+    iZ_B_1 = iZ_B(1); iZ_B_2 = iZ_B(2); iZ_B_3 = iZ_B(3); iZ_B_4 = iZ_B(4)
+    iZ_E_1 = iZ_E(1); iZ_E_2 = iZ_E(2); iZ_E_3 = iZ_E(3); iZ_E_4 = iZ_E(4)
+
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: A, B, C, iZ_B, iZ_E )
+    !$OMP MAP( to: A, B, C )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA &
-    !$ACC COPYIN( A, B, C, iZ_B, iZ_E )
+    !$ACC COPYIN( A, B, C )
 #endif
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( alpha, beta, iZ_B_1, iZ_B_2, iZ_B_3, iZ_B_4, iZ_E_1, iZ_E_2, iZ_E_3, iZ_E_4 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) &
-    !$ACC PRESENT( A, B, C, iZ_B, iZ_E )
+    !$ACC FIRSTPRIVATE( alpha, beta, iZ_B_1, iZ_B_2, iZ_B_3, iZ_B_4, iZ_E_1, iZ_E_2, iZ_E_3, iZ_E_4 ) &
+    !$ACC PRESENT( A, B, C )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
     DO iS = 1, nSpecies
     DO iRF = 1, nCR
-    DO iZ4 = iZ_B(4), iZ_E(4)
-    DO iZ3 = iZ_B(3), iZ_E(3)
-    DO iZ2 = iZ_B(2), iZ_E(2)
-    DO iZ1 = iZ_B(1), iZ_E(1)
+    DO iZ4 = iZ_B_4, iZ_E_4
+    DO iZ3 = iZ_B_3, iZ_E_3
+    DO iZ2 = iZ_B_2, iZ_E_2
+    DO iZ1 = iZ_B_1, iZ_E_1
     DO iNode = 1, nDOF
 
       C(iNode,iZ1,iZ2,iZ3,iZ4,iRF,iS) &
@@ -1201,12 +1211,10 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from: A, B, C ) &
-    !$OMP MAP( release: iZ_B, iZ_E )
+    !$OMP MAP( from: A, B, C )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA &
-    !$ACC COPYOUT( A, B, C ) &
-    !$ACC DELETE( iZ_B, iZ_E )
+    !$ACC COPYOUT( A, B, C )
 #endif
 
     CALL TimersStop( Timer_AddFieldsR )
@@ -1263,6 +1271,10 @@ CONTAINS
         iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4), &
         1:nCR,1:nSpecies)
 
+    IF( .NOT. ( ( bcX(1) /= 0 .AND. ( ApplyInnerBC(iApplyBC(1)) .OR. ApplyOuterBC(iApplyBC(1)) ) ) .OR. &
+                ( bcX(2) /= 0 .AND. ( ApplyInnerBC(iApplyBC(2)) .OR. ApplyOuterBC(iApplyBC(2)) ) ) .OR. &
+                ( bcX(3) /= 0 .AND. ( ApplyInnerBC(iApplyBC(3)) .OR. ApplyOuterBC(iApplyBC(3)) ) ) ) ) RETURN
+
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: U, iZ_B0, iZ_E0, iZ_B1, iZ_E1, swZ, bcX, iApplyBC )
@@ -1300,6 +1312,10 @@ CONTAINS
       iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3), swZ(4), bcX(3), iApplyBC(3)
     REAL(DP), INTENT(inout)        :: &
       U(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
+
+    IF( .NOT. ( ( bcX(1) /= 0 .AND. ( ApplyInnerBC(iApplyBC(1)) .OR. ApplyOuterBC(iApplyBC(1)) ) ) .OR. &
+                ( bcX(2) /= 0 .AND. ( ApplyInnerBC(iApplyBC(2)) .OR. ApplyOuterBC(iApplyBC(2)) ) ) .OR. &
+                ( bcX(3) /= 0 .AND. ( ApplyInnerBC(iApplyBC(3)) .OR. ApplyOuterBC(iApplyBC(3)) ) ) ) ) RETURN
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &

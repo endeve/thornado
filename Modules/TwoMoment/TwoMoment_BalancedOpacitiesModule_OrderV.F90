@@ -774,7 +774,8 @@ CONTAINS
     REAL(DP), INTENT(in)  :: Cap
     INTEGER,  INTENT(out) :: nNeedEval
 
-    INTEGER  :: nRangePoints, nPointElems, iPointElem, iPointSpec, nNeedEq
+    INTEGER        :: nRangePoints, nPointElems, iPointElem, iPointSpec, nNeedEq
+    INTEGER(INT64) :: PackedEqEval
     INTEGER  :: nE_G, nS, nNodes, nElems, nFaces
     INTEGER  :: iX, iS, iE, iNodeE, iES, iFirst, iES_Start, iES_End, iFamily, ErrLoc
     REAL(DP) :: D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, f0_Max
@@ -788,6 +789,7 @@ CONTAINS
 
     nNeedEval    = 0
     nNeedEq      = 0
+    PackedEqEval = 0_INT64
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
     IF ( .NOT. OpacitiesInitialized .OR. nRangePoints == 0 ) RETURN
 
@@ -808,13 +810,13 @@ CONTAINS
     !$OMP PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
     !$OMP          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc, iS ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nS ) &
-    !$OMP REDUCTION( +: nNeedEq, nNeedEval )
+    !$OMP REDUCTION( +: PackedEqEval )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
     !$ACC          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc, iS ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nS ) &
-    !$ACC REDUCTION( +: nNeedEq, nNeedEval )
+    !$ACC REDUCTION( +: PackedEqEval )
 #endif
     DO iX = iX_Start, iX_End
       NeedEval(iX)            = 0
@@ -939,7 +941,7 @@ CONTAINS
       IF ( NeedEq .OR. NeedRates ) THEN
         WorkCounts(iWork_TargetEvaluations,iX) = WorkCounts(iWork_TargetEvaluations,iX) + 1
         NeedEquilibriumFlag(iX)                = 1
-        nNeedEq                                = nNeedEq + 1
+        PackedEqEval                           = PackedEqEval + 1_INT64
       END IF
 
       HasGuessT(iX) = .FALSE.
@@ -954,7 +956,7 @@ CONTAINS
         END IF
         WorkCounts(iWork_CoefficientEvaluations,iX) = WorkCounts(iWork_CoefficientEvaluations,iX) + 1
         NeedEval(iX) = 1
-        nNeedEval    = nNeedEval + 1
+        PackedEqEval = PackedEqEval + ISHFT( 1_INT64, 30 )
       ELSE
         ValuesReady(iX)    = .TRUE.
         LastCoeffT(iX)     = T_Loc
@@ -964,6 +966,9 @@ CONTAINS
         HaveCoeffState(iX) = .TRUE.
       END IF
     END DO
+
+    nNeedEq   = INT( IAND( PackedEqEval, 1073741823_INT64 ) )
+    nNeedEval = INT( ISHFT( PackedEqEval, -30 ) )
 
     ! --- Kernels 2a & 2b: Parallel per-(iX, iS, iE) 2-pass equilibrium limiter ---
     ! Exposes nRangePoints * nS * nElems independent work items with explicit
@@ -1233,7 +1238,7 @@ CONTAINS
     INTEGER  :: nECActive, nECPresent, iFine, EC_iD, EC_iT, EC_iYe, nECFineLoc
     REAL(DP) :: EC_dD, EC_dT, EC_dYe, Xh_Loc, Ah_Loc, CaptureRate_Loc
     REAL(DP) :: Rho_CGS_Loc, InvAh_Loc, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc
-    INTEGER(INT64) :: ValueFailure
+    INTEGER(INT64) :: ValueFailure, PackedEC
     LOGICAL  :: NeedLogRatio, DoNNS, DoLegacyNES, DoGenNES, DoNMS
     LOGICAL  :: EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, LFC_IsTransposed
     LOGICAL  :: GridOK, ChargedChannel, RowOverflow, RunMixedLeptonTable
@@ -1600,8 +1605,7 @@ CONTAINS
     ! =========================================================================
     IF ( EC_nE > 0 ) THEN
       nECFineLoc = EC_nE
-      nECActive  = 0
-      nECPresent = 0
+      PackedEC   = 0_INT64
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
       !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
@@ -1609,20 +1613,20 @@ CONTAINS
       !$OMP          EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, &
       !$OMP          Rho_CGS_Loc, InvAh_Loc ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G ) &
-      !$OMP REDUCTION( +: nECActive, nECPresent )
+      !$OMP REDUCTION( +: PackedEC )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC PRIVATE( StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
       !$ACC          EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, &
       !$ACC          Rho_CGS_Loc, InvAh_Loc ) &
       !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G ) &
-      !$ACC REDUCTION( +: nECActive, nECPresent )
+      !$ACC REDUCTION( +: PackedEC )
 #endif
       DO iX = iX_Start, iX_End
         EC_NeedSpec(iX) = 0
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
-        nECPresent = nECPresent + 1
+        PackedEC = PackedEC + ISHFT( 1_INT64, 30 )
         IF ( ReuseNonMuon(iX) ) CYCLE
 
         DO iN_E = 1, nE_G
@@ -1662,8 +1666,11 @@ CONTAINS
         EC_CellD(3,iX)   = EC_dYe
         EC_Prefactor(iX) = ( ( Rho_CGS_Loc * Xh_Loc ) * InvAh_Loc ) * CaptureRate_Loc
         EC_NeedSpec(iX)  = 1
-        nECActive        = nECActive + 1
+        PackedEC         = PackedEC + 1_INT64
       END DO
+
+      nECActive  = INT( IAND( PackedEC, 1073741823_INT64 ) )
+      nECPresent = INT( ISHFT( PackedEC, -30 ) )
 
       IF ( nECActive > 0 ) THEN
 #if defined(THORNADO_OMP_OL)

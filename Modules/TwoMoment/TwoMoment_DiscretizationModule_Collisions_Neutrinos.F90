@@ -28,6 +28,7 @@ MODULE TwoMoment_DiscretizationModule_Collisions_Neutrinos
     nGF, iGF_SqrtGm, iGF_Gm_dd_11, iGF_Gm_dd_22, iGF_Gm_dd_33, &
     iGF_Alpha, iGF_Beta_1, iGF_Beta_2, iGF_Beta_3
   USE FluidFieldsModule, ONLY: &
+    uAF, &
     nCF, iCF_D, iCF_S1, iCF_S2, iCF_S3, iCF_E, iCF_Ne, iCF_Nm, &
     nPF, iPF_D, iPF_V1, iPF_V2, iPF_V3, iPF_E, iPF_Ne, iPF_Nm, &
     nAF, iAF_T, iAF_E , iAF_Ye, iAF_Ym, iAF_P
@@ -550,6 +551,11 @@ CONTAINS
            ( nX_G, nDOFX, PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), &
              AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
              Opacity_Mask_Diagnostic )
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE FROM( Opacity_Mask_Diagnostic )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE HOST( Opacity_Mask_Diagnostic )
+#endif
 
     CALL ComputeOpacities_Packed &
            ( PF_N(1:nX_G,iPF_D), AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
@@ -824,7 +830,9 @@ CONTAINS
 
 #endif
 
-    CALL MapDataForCollisions( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R )
+    CALL MapDataForCollisions &
+           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+             SeedWarmTemperature_Option = ( .NOT. AccumulateMatterCoupling_Mask ) )
 
     ! --- Compute Primitive Fluid ---
 
@@ -980,14 +988,14 @@ CONTAINS
     CALL TimersStop( Timer_Collisions_PrimitiveTwoMoment )
 
     ! --- EOS Table Lookup ---
-    ! On IMEX Stage 2 (AccumulateMatterCoupling_Mask = .TRUE.), AF_N(:,iAF_T)
-    ! still holds the converged Stage-1 temperature of the exact same block on
-    ! device/host; use it as a warm bracket guess (2 vs ~10 Helmholtz evals).
+    ! Stage 1 seeds AF_N(:,iAF_T) from Flash-X TEMP_VAR (via uAF) when present;
+    ! Stage 2 reuses Stage 1's converged AF_N(:,iAF_T) on device/host. Out-of-
+    ! range or uninitialized guesses safely fall back to cold-start bracketing.
 
     CALL ComputeThermodynamicStates_Auxiliary_TABLE &
            ( PF_N(1:nX_G,iPF_D), PF_N(1:nX_G,iPF_E), PF_N(1:nX_G,iPF_Ne), PF_N(1:nX_G,iPF_Nm), &
              AF_N(1:nX_G,iAF_T), AF_N(1:nX_G,iAF_E), AF_N(1:nX_G,iAF_Ye), AF_N(1:nX_G,iAF_Ym), &
-             UseWarmGuess_Option = AccumulateMatterCoupling_Mask )
+             UseWarmGuess_Option = .TRUE. )
 
 #if defined( TWOMOMENT_ORDER_V )
     IF( RetainSolverConvergenceDiagnostics ) &
@@ -1900,13 +1908,22 @@ CONTAINS
 #endif
     END IF
 
-    ! Zero per-stage diagnostic arrays directly on device (avoids 14 HtoD copies per call).
+    ! Zero per-stage diagnostic arrays directly on device (fused into 1 kernel).
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD FIRSTPRIVATE( nX_G )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nX_G, RetainSolverConvergenceDiagnostics )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_G ) &
+    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_G, RetainSolverConvergenceDiagnostics ) &
     !$ACC PRESENT( nIterations_Inner, nIterations_Outer, nIterations_Inner_Final, &
-    !$ACC          nIterations_Outer_Final, RelativeResidual_Inner_First )
+    !$ACC          nIterations_Outer_Final, RelativeResidual_Inner_First &
+#if defined( TWOMOMENT_ORDER_V )
+    !$ACC          , MatterEquationResidual_Rate_Final, InitialRadiationLimiter_Rate_Final, &
+    !$ACC          RadiationResidual_Relative_Final, &
+    !$ACC          CollisionRecoveryRadiationResidual_Relative_Final, &
+    !$ACC          CollisionRecoveryMatterHeating_Rate_Final, &
+    !$ACC          CollisionRecoveryStatus_Final, LeptonFlavorCheck_Rate_Final, &
+    !$ACC          CollisionConservationCheck_Rate_Final &
+#endif
+    !$ACC        )
 #endif
     DO iN_X = 1, nX_G
       nIterations_Inner(iN_X)            = 0
@@ -1914,20 +1931,7 @@ CONTAINS
       nIterations_Inner_Final(iN_X)      = 0
       nIterations_Outer_Final(iN_X)      = 0
       RelativeResidual_Inner_First(iN_X) = Zero
-    END DO
-
 #if defined( TWOMOMENT_ORDER_V )
-#if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nX_G )
-#elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_G ) &
-    !$ACC PRESENT( MatterEquationResidual_Rate_Final, InitialRadiationLimiter_Rate_Final, &
-    !$ACC          RadiationResidual_Relative_Final, &
-    !$ACC          CollisionRecoveryRadiationResidual_Relative_Final, &
-    !$ACC          CollisionRecoveryMatterHeating_Rate_Final, &
-    !$ACC          CollisionRecoveryStatus_Final, LeptonFlavorCheck_Rate_Final )
-#endif
-    DO iN_X = 1, nX_G
       MatterEquationResidual_Rate_Final(:,iN_X)                  = Zero
       InitialRadiationLimiter_Rate_Final(:,iN_X)                 = Zero
       RadiationResidual_Relative_Final(iN_X)                     = Zero
@@ -1935,20 +1939,11 @@ CONTAINS
       CollisionRecoveryMatterHeating_Rate_Final(iN_X)            = Zero
       CollisionRecoveryStatus_Final(iN_X)                        = -2
       LeptonFlavorCheck_Rate_Final(:,:,iN_X)                     = Zero
-    END DO
-
-    IF ( RetainSolverConvergenceDiagnostics ) THEN
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nX_G )
-#elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_G ) &
-      !$ACC PRESENT( CollisionConservationCheck_Rate_Final )
-#endif
-      DO iN_X = 1, nX_G
+      IF ( RetainSolverConvergenceDiagnostics ) THEN
         CollisionConservationCheck_Rate_Final(:,iN_X) = Zero
-      END DO
-    END IF
+      END IF
 #endif
+    END DO
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD FIRSTPRIVATE( nZ_G )
@@ -2104,7 +2099,8 @@ CONTAINS
 
 
   SUBROUTINE MapDataForCollisions &
-    ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R )
+    ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, GE, GX, U_F, U_R, &
+      SeedWarmTemperature_Option )
 
     INTEGER,  INTENT(in) :: &
       iZ_B0(4), iZ_E0(4), iZ_B1(4), iZ_E1(4)
@@ -2132,20 +2128,48 @@ CONTAINS
            iZ_B1(4):iZ_E1(4), &
            1:nCR, &
            1:nSpecies)
+    LOGICAL, INTENT(in), OPTIONAL :: SeedWarmTemperature_Option
 
     INTEGER :: iGE, iGF, iCF, iCR, iS
     INTEGER :: iE, iX1, iX2, iX3
     INTEGER :: iNodeE, iNodeX, iNodeZ
     INTEGER :: iN_E, iN_X
+    INTEGER :: nE_Loc, iE_B0_Loc
+    INTEGER :: nX1_Loc, nX2_Loc, nX3_Loc, iX1_B0_Loc, iX2_B0_Loc, iX3_B0_Loc
+    LOGICAL :: SeedWarmTemperature
+
+    nE_Loc     = nZ(1)
+    iE_B0_Loc  = iE_B0
+    nX1_Loc    = nX(1)
+    nX2_Loc    = nX(2)
+    nX3_Loc    = nX(3)
+    iX1_B0_Loc = iX_B0(1)
+    iX2_B0_Loc = iX_B0(2)
+    iX3_B0_Loc = iX_B0(3)
+
+    SeedWarmTemperature = .FALSE.
+    IF ( PRESENT( SeedWarmTemperature_Option ) ) THEN
+      IF ( SeedWarmTemperature_Option .AND. ALLOCATED( uAF ) ) THEN
+        IF ( LBOUND( uAF, 1 ) <= 1       .AND. UBOUND( uAF, 1 ) >= nDOFX    .AND. &
+             LBOUND( uAF, 2 ) <= iX_B0(1) .AND. UBOUND( uAF, 2 ) >= iX_E0(1) .AND. &
+             LBOUND( uAF, 3 ) <= iX_B0(2) .AND. UBOUND( uAF, 3 ) >= iX_E0(2) .AND. &
+             LBOUND( uAF, 4 ) <= iX_B0(3) .AND. UBOUND( uAF, 4 ) >= iX_E0(3) .AND. &
+             LBOUND( uAF, 5 ) <= iAF_T    .AND. UBOUND( uAF, 5 ) >= iAF_T ) THEN
+          SeedWarmTemperature = .TRUE.
+        END IF
+      END IF
+    END IF
 
     ! --- Momentum Space Geometry ---
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( iE, iNodeE )
+    !$OMP PRIVATE( iE, iNodeE ) &
+    !$OMP FIRSTPRIVATE( nE_Loc, iE_B0_Loc, nE_G )
 #elif defined(THORNADO_OACC  )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
     !$ACC PRIVATE( iE, iNodeE ) &
+    !$ACC FIRSTPRIVATE( nE_Loc, iE_B0_Loc, nE_G ) &
     !$ACC PRESENT( GE_N, GE )
 #elif defined(THORNADO_OMP   )
     !$OMP PARALLEL DO COLLAPSE(2) &
@@ -2154,75 +2178,86 @@ CONTAINS
     DO iGE  = 1, nGE
     DO iN_E = 1, nE_G
 
-      iE     = MOD( (iN_E-1) / nDOFE, nE    ) + iE_B0
-      iNodeE = MOD( (iN_E-1)        , nDOFE ) + 1
+      iE     = MOD( (iN_E-1) / nDOFE, nE_Loc ) + iE_B0_Loc
+      iNodeE = MOD( (iN_E-1)        , nDOFE  ) + 1
 
       GE_N(iN_E,iGE) = GE(iNodeE,iE,iGE)
 
     END DO
     END DO
 
-    ! --- Position Space Geometry ---
+    ! --- Position Space Geometry, Fluid Fields, and Optional Warm Temperature ---
 
+    IF ( SeedWarmTemperature ) THEN
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( iNodeX, iX1, iX2, iX3 )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iGF, iCF, iNodeX, iX1, iX2, iX3 ) &
+      !$OMP FIRSTPRIVATE( nX_G, nX1_Loc, nX2_Loc, nX3_Loc, iX1_B0_Loc, iX2_B0_Loc, iX3_B0_Loc )
 #elif defined(THORNADO_OACC  )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC PRIVATE( iNodeX, iX1, iX2, iX3 ) &
-    !$ACC PRESENT( nX, iX_B0, GX_N, GX )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iGF, iCF, iNodeX, iX1, iX2, iX3 ) &
+      !$ACC FIRSTPRIVATE( nX_G, nX1_Loc, nX2_Loc, nX3_Loc, iX1_B0_Loc, iX2_B0_Loc, iX3_B0_Loc ) &
+      !$ACC PRESENT( GX_N, GX, CF_N, U_F, AF_N, uAF )
 #elif defined(THORNADO_OMP   )
-    !$OMP PARALLEL DO COLLAPSE(2) &
-    !$OMP PRIVATE( iNodeX, iX1, iX2, iX3 )
+      !$OMP PARALLEL DO PRIVATE( iGF, iCF, iNodeX, iX1, iX2, iX3 )
 #endif
-    DO iGF  = 1, nGF
-    DO iN_X = 1, nX_G
+      DO iN_X = 1, nX_G
 
-      iX3    = MOD( (iN_X-1) / ( nDOFX * nX(1) * nX(2) ), nX(3) ) + iX_B0(3)
-      iX2    = MOD( (iN_X-1) / ( nDOFX * nX(1)         ), nX(2) ) + iX_B0(2)
-      iX1    = MOD( (iN_X-1) / ( nDOFX                 ), nX(1) ) + iX_B0(1)
-      iNodeX = MOD( (iN_X-1)                            , nDOFX ) + 1
+        iX3    = MOD( (iN_X-1) / ( nDOFX * nX1_Loc * nX2_Loc ), nX3_Loc ) + iX3_B0_Loc
+        iX2    = MOD( (iN_X-1) / ( nDOFX * nX1_Loc           ), nX2_Loc ) + iX2_B0_Loc
+        iX1    = MOD( (iN_X-1) / ( nDOFX                     ), nX1_Loc ) + iX1_B0_Loc
+        iNodeX = MOD( (iN_X-1)                                , nDOFX   ) + 1
 
-      GX_N(iN_X,iGF) = GX(iNodeX,iX1,iX2,iX3,iGF)
+        DO iGF = 1, nGF
+          GX_N(iN_X,iGF) = GX(iNodeX,iX1,iX2,iX3,iGF)
+        END DO
+        DO iCF = 1, nCF
+          CF_N(iN_X,iCF) = U_F(iNodeX,iX1,iX2,iX3,iCF)
+        END DO
+        AF_N(iN_X,iAF_T) = uAF(iNodeX,iX1,iX2,iX3,iAF_T)
 
-    END DO
-    END DO
-
-    ! --- Fluid Fields ---
-
+      END DO
+    ELSE
 #if   defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
-    !$OMP PRIVATE( iNodeX, iX1, iX2, iX3 )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iGF, iCF, iNodeX, iX1, iX2, iX3 ) &
+      !$OMP FIRSTPRIVATE( nX_G, nX1_Loc, nX2_Loc, nX3_Loc, iX1_B0_Loc, iX2_B0_Loc, iX3_B0_Loc )
 #elif defined(THORNADO_OACC  )
-    !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC PRIVATE( iNodeX, iX1, iX2, iX3 ) &
-    !$ACC PRESENT( nX, iX_B0, CF_N, U_F )
-#elif defined(THORNADO_OMP  )
-    !$OMP PARALLEL DO COLLAPSE(2) &
-    !$OMP PRIVATE( iNodeX, iX1, iX2, iX3 )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iGF, iCF, iNodeX, iX1, iX2, iX3 ) &
+      !$ACC FIRSTPRIVATE( nX_G, nX1_Loc, nX2_Loc, nX3_Loc, iX1_B0_Loc, iX2_B0_Loc, iX3_B0_Loc ) &
+      !$ACC PRESENT( GX_N, GX, CF_N, U_F )
+#elif defined(THORNADO_OMP   )
+      !$OMP PARALLEL DO PRIVATE( iGF, iCF, iNodeX, iX1, iX2, iX3 )
 #endif
-    DO iCF  = 1, nCF
-    DO iN_X = 1, nX_G
+      DO iN_X = 1, nX_G
 
-      iX3    = MOD( (iN_X-1) / ( nDOFX * nX(1) * nX(2) ), nX(3) ) + iX_B0(3)
-      iX2    = MOD( (iN_X-1) / ( nDOFX * nX(1)         ), nX(2) ) + iX_B0(2)
-      iX1    = MOD( (iN_X-1) / ( nDOFX                 ), nX(1) ) + iX_B0(1)
-      iNodeX = MOD( (iN_X-1)                            , nDOFX ) + 1
+        iX3    = MOD( (iN_X-1) / ( nDOFX * nX1_Loc * nX2_Loc ), nX3_Loc ) + iX3_B0_Loc
+        iX2    = MOD( (iN_X-1) / ( nDOFX * nX1_Loc           ), nX2_Loc ) + iX2_B0_Loc
+        iX1    = MOD( (iN_X-1) / ( nDOFX                     ), nX1_Loc ) + iX1_B0_Loc
+        iNodeX = MOD( (iN_X-1)                                , nDOFX   ) + 1
 
-      CF_N(iN_X,iCF) = U_F(iNodeX,iX1,iX2,iX3,iCF)
+        DO iGF = 1, nGF
+          GX_N(iN_X,iGF) = GX(iNodeX,iX1,iX2,iX3,iGF)
+        END DO
+        DO iCF = 1, nCF
+          CF_N(iN_X,iCF) = U_F(iNodeX,iX1,iX2,iX3,iCF)
+        END DO
 
-    END DO
-    END DO
+      END DO
+    END IF
 
     ! --- Radiation Fields ---
 
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
-    !$OMP PRIVATE( iNodeZ, iNodeX, iNodeE, iE, iX1, iX2, iX3 )
+    !$OMP PRIVATE( iNodeZ, iNodeX, iNodeE, iE, iX1, iX2, iX3 ) &
+    !$OMP FIRSTPRIVATE( nE_Loc, iE_B0_Loc, nE_G, nX_G, nX1_Loc, nX2_Loc, nX3_Loc, iX1_B0_Loc, iX2_B0_Loc, iX3_B0_Loc )
 #elif defined(THORNADO_OACC  )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
     !$ACC PRIVATE( iNodeZ, iNodeX, iNodeE, iE, iX1, iX2, iX3 ) &
-    !$ACC PRESENT( nZ, nX, iX_B0, CR_N, U_R )
+    !$ACC FIRSTPRIVATE( nE_Loc, iE_B0_Loc, nE_G, nX_G, nX1_Loc, nX2_Loc, nX3_Loc, iX1_B0_Loc, iX2_B0_Loc, iX3_B0_Loc ) &
+    !$ACC PRESENT( CR_N, U_R )
 #elif defined(THORNADO_OMP   )
     !$OMP PARALLEL DO COLLAPSE(4) &
     !$OMP PRIVATE( iNodeZ, iNodeX, iNodeE, iE, iX1, iX2, iX3 )
@@ -2232,13 +2267,13 @@ CONTAINS
     DO iN_X = 1, nX_G
     DO iN_E = 1, nE_G
 
-      iE     = MOD( (iN_E-1) / nDOFE, nZ(1) ) + iE_B0
-      iNodeE = MOD( (iN_E-1)        , nDOFE ) + 1
+      iE     = MOD( (iN_E-1) / nDOFE, nE_Loc ) + iE_B0_Loc
+      iNodeE = MOD( (iN_E-1)        , nDOFE  ) + 1
 
-      iX3    = MOD( (iN_X-1) / ( nDOFX * nX(1) * nX(2) ), nX(3) ) + iX_B0(3)
-      iX2    = MOD( (iN_X-1) / ( nDOFX * nX(1)         ), nX(2) ) + iX_B0(2)
-      iX1    = MOD( (iN_X-1) / ( nDOFX                 ), nX(1) ) + iX_B0(1)
-      iNodeX = MOD( (iN_X-1)                            , nDOFX ) + 1
+      iX3    = MOD( (iN_X-1) / ( nDOFX * nX1_Loc * nX2_Loc ), nX3_Loc ) + iX3_B0_Loc
+      iX2    = MOD( (iN_X-1) / ( nDOFX * nX1_Loc           ), nX2_Loc ) + iX2_B0_Loc
+      iX1    = MOD( (iN_X-1) / ( nDOFX                     ), nX1_Loc ) + iX1_B0_Loc
+      iNodeX = MOD( (iN_X-1)                                , nDOFX   ) + 1
 
       iNodeZ = ( iNodeX - 1 ) * nDOFE + iNodeE
 

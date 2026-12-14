@@ -1297,43 +1297,57 @@ CONTAINS
 
 
   SUBROUTINE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Vector &
-    ( D, E, Ye, Ym, T, Guess_Option, Error_Option, DisplayErrors_Option )
+    ( D, E, Ye, Ym, T, Guess_Option, Error_Option, DisplayErrors_Option, &
+      UseWarmGuess_Option )
 
-    REAL(DP), INTENT(in )           :: D(1:), E(1:), Ye(1:), Ym(1:)
-    REAL(DP), INTENT(out)           :: T(1:)
-    REAL(DP), INTENT(in ), OPTIONAL :: Guess_Option(1:)
-    INTEGER,  INTENT(out), OPTIONAL :: Error_Option(1:)
-    LOGICAL,  INTENT(in ), OPTIONAL :: DisplayErrors_Option
+    REAL(DP), INTENT(in   )           :: D(1:), E(1:), Ye(1:), Ym(1:)
+    REAL(DP), INTENT(inout)           :: T(1:)
+    REAL(DP), INTENT(in   ), OPTIONAL :: Guess_Option(1:)
+    INTEGER,  INTENT(out  ), OPTIONAL :: Error_Option(1:)
+    LOGICAL,  INTENT(in   ), OPTIONAL :: DisplayErrors_Option
+    LOGICAL,  INTENT(in   ), OPTIONAL :: UseWarmGuess_Option
 
     INTEGER  :: iP, nP
     INTEGER  :: Error(SIZE(D))
-    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess
-    LOGICAL  :: DisplayErrors
+    REAL(DP) :: D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess, T_Min_K, T_Max_K
+    LOGICAL  :: DisplayErrors, UseWarmGuess
+#if defined(THORNADO_OMP_OL)
+    INTEGER  :: nChunk, nTeams
+#endif
 
     Error = 0
     DisplayErrors = .TRUE.
     IF( PRESENT(DisplayErrors_Option) ) &
       DisplayErrors = DisplayErrors_Option
+    UseWarmGuess = .FALSE.
+    IF( PRESENT(UseWarmGuess_Option) ) &
+      UseWarmGuess = UseWarmGuess_Option
 
 #ifdef MICROPHYSICS_WEAKLIB
 
     nP = SIZE( D )
+    T_Min_K = Min_T / Kelvin
+    T_Max_K = Max_T / Kelvin
 
     IF( PRESENT( Guess_Option ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
-    !$OMP MAP( to: D, E, Ye, Ym, Guess_Option ) &
-    !$OMP MAP( from: T, Error )
+      nChunk = MERGE( 1, 64, nP <= 256 )
+      nTeams = ( MAX( 1, nP ) + nChunk - 1 ) / nChunk
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) DIST_SCHEDULE(STATIC, nChunk) &
+      !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
+      !$OMP FIRSTPRIVATE( nP, T_Min_K, T_Max_K ) &
+      !$OMP MAP( to: D, E, Ye, Ym, Guess_Option ) &
+      !$OMP MAP( from: T, Error )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
-    !$ACC COPYIN( D, E, Ye, Ym, Guess_Option ) &
-    !$ACC COPYOUT( T, Error )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
+      !$ACC FIRSTPRIVATE( nP, T_Min_K, T_Max_K ) &
+      !$ACC COPYIN( D, E, Ye, Ym, Guess_Option ) &
+      !$ACC COPYOUT( T, Error )
 #elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess )
+      !$OMP PARALLEL DO &
+      !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess )
 #endif
       DO iP = 1, nP
 
@@ -1345,11 +1359,66 @@ CONTAINS
         T_Guess = Guess_Option(iP) / Kelvin
 
         IF ( D_P >= Eos_MinD ) THEN
-          CALL ComputeTemperatureWith_DEYpYl_Single_Guess_Error &
-                ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
-                T_Lookup, T_Guess, Error(iP), EOS_HelmTableElectrons, EOS_HelmTableMuons )
+          IF ( T_Guess >= T_Min_K .AND. T_Guess <= T_Max_K ) THEN
+            CALL ComputeTemperatureWith_DEYpYl_Single_Guess_Error &
+                  ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+                    T_Lookup, T_Guess, Error(iP), EOS_HelmTableElectrons, EOS_HelmTableMuons )
+          ELSE
+            CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_Error &
+                  ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+                    T_Lookup, Error(iP), EOS_HelmTableElectrons, EOS_HelmTableMuons )
+          END IF
         ELSE
           T_Lookup = T_Guess
+          Error(iP) = 0
+        END IF
+
+        T(iP) = T_Lookup * Kelvin
+
+      END DO
+
+    ELSE IF( UseWarmGuess )THEN
+
+#if defined(THORNADO_OMP_OL)
+      nChunk = MERGE( 1, 64, nP <= 256 )
+      nTeams = ( MAX( 1, nP ) + nChunk - 1 ) / nChunk
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) DIST_SCHEDULE(STATIC, nChunk) &
+      !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
+      !$OMP FIRSTPRIVATE( nP, T_Min_K, T_Max_K ) &
+      !$OMP MAP( to: D, E, Ye, Ym ) &
+      !$OMP MAP( tofrom: T ) &
+      !$OMP MAP( from: Error )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess ) &
+      !$ACC FIRSTPRIVATE( nP, T_Min_K, T_Max_K ) &
+      !$ACC COPYIN( D, E, Ye, Ym ) &
+      !$ACC COPY( T ) &
+      !$ACC COPYOUT( Error )
+#elif defined(THORNADO_OMP)
+      !$OMP PARALLEL DO &
+      !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup, T_Guess )
+#endif
+      DO iP = 1, nP
+
+        D_P = D(iP) / UnitD
+        E_P = E(iP) / UnitE
+        Ye_P = Ye(iP)
+        Ym_P = Ym(iP)
+        T_Guess = T(iP) / Kelvin
+
+        IF ( D_P >= Eos_MinD ) THEN
+          IF ( T_Guess >= T_Min_K .AND. T_Guess <= T_Max_K ) THEN
+            CALL ComputeTemperatureWith_DEYpYl_Single_Guess_Error &
+                  ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+                    T_Lookup, T_Guess, Error(iP), EOS_HelmTableElectrons, EOS_HelmTableMuons )
+          ELSE
+            CALL ComputeTemperatureWith_DEYpYl_Single_NoGuess_Error &
+                  ( D_P, E_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+                    T_Lookup, Error(iP), EOS_HelmTableElectrons, EOS_HelmTableMuons )
+          END IF
+        ELSE
+          T_Lookup = Zero
           Error(iP) = 0
         END IF
 
@@ -1360,18 +1429,22 @@ CONTAINS
     ELSE
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup ) &
-    !$OMP MAP( to: D, E, Ye, Ym ) &
-    !$OMP MAP( from: T, Error )
+      nChunk = MERGE( 1, 64, nP <= 256 )
+      nTeams = ( MAX( 1, nP ) + nChunk - 1 ) / nChunk
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeams) DIST_SCHEDULE(STATIC, nChunk) &
+      !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup ) &
+      !$OMP FIRSTPRIVATE( nP ) &
+      !$OMP MAP( to: D, E, Ye, Ym ) &
+      !$OMP MAP( from: T, Error )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup ) &
-    !$ACC COPYIN( D, E, Ye, Ym ) &
-    !$ACC COPYOUT( T, Error )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup ) &
+      !$ACC FIRSTPRIVATE( nP ) &
+      !$ACC COPYIN( D, E, Ye, Ym ) &
+      !$ACC COPYOUT( T, Error )
 #elif defined(THORNADO_OMP)
-    !$OMP PARALLEL DO &
-    !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup )
+      !$OMP PARALLEL DO &
+      !$OMP PRIVATE( D_P, E_P, Ye_P, Ym_P, T_Lookup )
 #endif
       DO iP = 1, nP
 

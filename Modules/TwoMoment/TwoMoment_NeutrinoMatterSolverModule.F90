@@ -118,7 +118,7 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
     EnsureGeneralKernelWorkspace, &
     FinalizeNeutrinoLeptonInteractionKernels, &
     ComputeNeutrinoLeptonKernels, ComputeNeutrinoLeptonRates, GetGeneralLeptonCoefficient, &
-    Chi_GL, R_GL, Source_GL, nGL, iGL_NMS, iGL_LFE, iGL_LFC, iGL_IMD
+    Chi_GL, ChiLoss_GL, R_GL, Source_GL, nGL, iGL_NMS, iGL_LFE, iGL_LFC, iGL_IMD
   USE TwoMoment_UtilitiesModule, ONLY: &
     ComputeEddingtonTensorComponents_dd, &
     ComputeConserved_TwoMoment
@@ -2202,9 +2202,11 @@ CONTAINS
     REAL(DP), INTENT(out) :: MeanInvMFP(:,:,:)
 
     INTEGER :: iChiral, iN_E, iN_X, iProcess, iS
+    LOGICAL :: UseFirstMoment
     REAL(DP) :: Denominator, IdotI, IdotL, InvW2_Ref, WeightE
     REAL(DP) :: Numerator(nC)
     IF ( .NOT. NestedSolverStorageAllocated ) CALL AllocateNestedSolverStorage()
+    UseFirstMoment = UseFirstMomentRates
     CALL SetOpacityMask( nX_G, nDOFX, D, T, Ye, Ym, Opacity_Mask )
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET UPDATE FROM( Opacity_Mask )
@@ -2240,16 +2242,19 @@ CONTAINS
 #if   defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(2) &
     !$OMP PRIVATE( iChiral, iN_E, iProcess, IdotI, IdotL, WeightE, &
-    !$OMP          Denominator, Numerator )
+    !$OMP          Denominator, Numerator ) &
+    !$OMP FIRSTPRIVATE( InvW2_Ref, UseFirstMoment )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
     !$ACC PRIVATE( iChiral, iN_E, iProcess, IdotI, IdotL, WeightE, &
     !$ACC          Denominator, Numerator ) &
+    !$ACC FIRSTPRIVATE( InvW2_Ref, UseFirstMoment ) &
     !$ACC PRESENT( MeanInvMFP, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
     !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, Dnu_0, &
     !$ACC          Chi_EmAb, Phi_0_Iso, Phi_1_Iso, &
     !$ACC          Chi_NNS, Chi_NES, Chi_Pair, Chi_NuPair, Chi_Brem, &
     !$ACC          Eta_NNS, Eta_NES, Eta_Pair, Eta_NuPair, Eta_Brem, &
+    !$ACC          ChiLoss_GL, &
     !$ACC          L_NNS__Out_u_1, L_NNS__Out_u_2, L_NNS__Out_u_3, &
     !$ACC          L_NES__Out_u_1, L_NES__Out_u_2, L_NES__Out_u_3, &
     !$ACC          L_Pair_Ann_u_1, L_Pair_Ann_u_2, L_Pair_Ann_u_3, &
@@ -2259,7 +2264,8 @@ CONTAINS
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(2) &
     !$OMP PRIVATE( iChiral, iN_E, iProcess, IdotI, IdotL, WeightE, &
-    !$OMP          Denominator, Numerator )
+    !$OMP          Denominator, Numerator ) &
+    !$OMP FIRSTPRIVATE( InvW2_Ref, UseFirstMoment )
 #endif
     DO iN_X = 1, nX_G
     DO iS   = 1, nSpecies
@@ -2295,7 +2301,7 @@ CONTAINS
 
         IF(Include_NNS)THEN
           IdotL = Zero
-          IF(Include_LinCorr)THEN
+          IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
                       * L_NNS__Out_u_1(iN_E,iS,iN_X) &
                   + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
@@ -2311,7 +2317,7 @@ CONTAINS
 
         IF(Include_NES)THEN
           IdotL = Zero
-          IF(Include_LinCorr)THEN
+          IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
                       * L_NES__Out_u_1(iN_E,iS,iN_X) &
                   + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
@@ -2327,7 +2333,7 @@ CONTAINS
 
         IF(Include_Pair)THEN
           IdotL = Zero
-          IF(Include_LinCorr)THEN
+          IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
                       * L_Pair_Ann_u_1(iN_E,iS,iN_X) &
                   + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
@@ -2343,7 +2349,7 @@ CONTAINS
 
         IF(Include_NuPair)THEN
           IdotL = Zero
-          IF(Include_LinCorr)THEN
+          IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
                       * L_NuPair_Ann_u_1(iN_E,iS,iN_X) &
                   + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
@@ -2360,7 +2366,7 @@ CONTAINS
 
         IF(Include_Brem)THEN
           IdotL = Zero
-          IF(Include_LinCorr)THEN
+          IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
                       * L_Brem_Ann_u_1(iN_E,iS,iN_X) &
                   + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X) &
@@ -2374,13 +2380,15 @@ CONTAINS
                 + IdotL )
         END IF
 
-        IF(Include_NMS)Numerator(iC_NMS) = Numerator(iC_NMS) + WeightE * Dnu(iN_E,iS,iN_X) * Chi_GL(iN_E,iS,iN_X,iGL_NMS)
+        ! Loss-only rates ChiLoss_GL match the (Chi - Eta) loss-only form used
+        ! for NNS/NES/Pair/NuPair/Brem (Fischer et al. Eqs. 9-18).
+        IF(Include_NMS)Numerator(iC_NMS) = Numerator(iC_NMS) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_NMS)
 
-        IF(Include_LFE)Numerator(iC_LFE) = Numerator(iC_LFE) + WeightE * Dnu(iN_E,iS,iN_X) * Chi_GL(iN_E,iS,iN_X,iGL_LFE)
+        IF(Include_LFE)Numerator(iC_LFE) = Numerator(iC_LFE) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_LFE)
 
-        IF(Include_LFC)Numerator(iC_LFC) = Numerator(iC_LFC) + WeightE * Dnu(iN_E,iS,iN_X) * Chi_GL(iN_E,iS,iN_X,iGL_LFC)
+        IF(Include_LFC)Numerator(iC_LFC) = Numerator(iC_LFC) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_LFC)
 
-        IF(Include_IMD)Numerator(iC_IMD) = Numerator(iC_IMD) + WeightE * Dnu(iN_E,iS,iN_X) * Chi_GL(iN_E,iS,iN_X,iGL_IMD)
+        IF(Include_IMD)Numerator(iC_IMD) = Numerator(iC_IMD) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_IMD)
 
       END DO
 
@@ -3878,7 +3886,8 @@ CONTAINS
           ( nChunk, Loc_dt, Loc_DnuMax, Loc_Rtol, Loc_SrcTol, &
             Zero, One, -One, One, Loc_YpMin, Loc_YpMax, Loc_VMax, &
             Loc_CollectChecks, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
-            MaxUpdates, MaxCoeffEvals, MaxRecoveryIters, nStillActive )
+            MaxUpdates, MaxCoeffEvals, MaxRecoveryIters, nStillActive, &
+            SkipColdRecovery_Option = ( iIter >= 1 ) )
         IF ( nStillActive == 0 ) EXIT
 
         IF ( TickRate > 0_INT64 .AND. MaxWallTime > Zero ) THEN
@@ -6056,10 +6065,12 @@ CONTAINS
     IF(PRESENT(DisplayErrors_Option))THEN
       CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
              ( D_P, E_P, Ye_P, Ym_P, T_P, Error_Option = Error_P, &
-               DisplayErrors_Option = DisplayErrors_Option )
+               DisplayErrors_Option = DisplayErrors_Option, &
+               UseWarmGuess_Option = .TRUE. )
     ELSE
       CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
-             ( D_P, E_P, Ye_P, Ym_P, T_P, Error_Option = Error_P )
+             ( D_P, E_P, Ye_P, Ym_P, T_P, Error_Option = Error_P, &
+               UseWarmGuess_Option = .TRUE. )
     END IF
 
     IF(nX < nX_G)THEN

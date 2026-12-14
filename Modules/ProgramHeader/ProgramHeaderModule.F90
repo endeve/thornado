@@ -65,6 +65,23 @@ MODULE ProgramHeaderModule
   REAL(DP), PUBLIC, PARAMETER :: NewtonTol = 1.0d-12
 
   LOGICAL :: Verbose
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+  LOGICAL  :: DeviceHeaderXSynced = .FALSE.
+  LOGICAL  :: DeviceHeaderESynced = .FALSE.
+  LOGICAL  :: DeviceHeaderZSynced = .FALSE.
+  INTEGER  :: Cached_nX(3), Cached_nNodesX(3), Cached_nDimsX, Cached_nDOFX
+  INTEGER  :: Cached_swX(3), Cached_bcX(3)
+  INTEGER  :: Cached_iX_B0(3), Cached_iX_E0(3), Cached_iX_B1(3), Cached_iX_E1(3)
+  REAL(DP) :: Cached_xL(3), Cached_xR(3), Cached_zoomX(3)
+  INTEGER  :: Cached_nE, Cached_nNodesE, Cached_nDimsE, Cached_nDOFE
+  INTEGER  :: Cached_swE, Cached_bcE
+  INTEGER  :: Cached_iE_B0, Cached_iE_E0, Cached_iE_B1, Cached_iE_E1
+  REAL(DP) :: Cached_eL, Cached_eR, Cached_ZoomE
+  INTEGER  :: Cached_nZ(4), Cached_nNodesZ(4), Cached_nDimsZ, Cached_nDOFZ
+  INTEGER  :: Cached_swZ(4), Cached_bcZ(4)
+  INTEGER  :: Cached_iZ_B0(4), Cached_iZ_E0(4), Cached_iZ_B1(4), Cached_iZ_E1(4)
+  REAL(DP) :: Cached_zL(4), Cached_zR(4), Cached_zoomZ(4)
+#endif
 
   PUBLIC :: InitializeProgramHeader
   PUBLIC :: InitializeProgramHeaderX
@@ -267,14 +284,37 @@ CONTAINS
       CALL InitializeProgramHeaderZ
     END IF
 
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    IF( ( .NOT. DeviceHeaderXSynced ) .OR. &
+        ANY( Cached_nX /= nX ) .OR. ANY( Cached_nNodesX /= nNodesX ) .OR. &
+        ( Cached_nDimsX /= nDimsX ) .OR. ( Cached_nDOFX /= nDOFX ) .OR. &
+        ANY( Cached_swX /= swX ) .OR. ANY( Cached_bcX /= bcX ) .OR. &
+        ANY( Cached_zoomX /= zoomX ) .OR. &
+        ANY( Cached_iX_B0 /= iX_B0 ) .OR. ANY( Cached_iX_E0 /= iX_E0 ) .OR. &
+        ANY( Cached_iX_B1 /= iX_B1 ) .OR. ANY( Cached_iX_E1 /= iX_E1 ) )THEN
+      Cached_nX = nX; Cached_nNodesX = nNodesX; Cached_nDimsX = nDimsX
+      Cached_nDOFX = nDOFX; Cached_swX = swX; Cached_bcX = bcX
+      Cached_xL = xL; Cached_xR = xR; Cached_zoomX = zoomX
+      Cached_iX_B0 = iX_B0; Cached_iX_E0 = iX_E0
+      Cached_iX_B1 = iX_B1; Cached_iX_E1 = iX_E1
+      DeviceHeaderXSynced = .TRUE.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE &
-    !$OMP TO( nX, nNodesX, nDimsX, nDOFX, swX, bcX, xL, xR, zoomX, &
-    !$OMP     iX_B0, iX_E0, iX_B1, iX_E1 )
+      !$OMP TARGET UPDATE &
+      !$OMP TO( nX, nNodesX, nDimsX, nDOFX, swX, bcX, xL, xR, zoomX, &
+      !$OMP     iX_B0, iX_E0, iX_B1, iX_E1 )
 #elif defined(THORNADO_OACC)
-    !$ACC UPDATE &
-    !$ACC DEVICE( nX, nNodesX, nDimsX, nDOFX, swX, bcX, xL, xR, zoomX, &
-    !$ACC         iX_B0, iX_E0, iX_B1, iX_E1 )
+      !$ACC UPDATE &
+      !$ACC DEVICE( nX, nNodesX, nDimsX, nDOFX, swX, bcX, xL, xR, zoomX, &
+      !$ACC         iX_B0, iX_E0, iX_B1, iX_E1 )
+#endif
+    ELSE IF( ANY( Cached_xL /= xL ) .OR. ANY( Cached_xR /= xR ) )THEN
+      Cached_xL = xL; Cached_xR = xR
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE TO( xL, xR )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE DEVICE( xL, xR )
+#endif
+    END IF
 #endif
 
   END SUBROUTINE InitializeProgramHeaderX
@@ -352,14 +392,31 @@ CONTAINS
       CALL InitializeProgramHeaderZ
     END IF
 
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    IF( ( .NOT. DeviceHeaderESynced ) .OR. &
+        ( Cached_nE /= nE ) .OR. ( Cached_nNodesE /= nNodesE ) .OR. &
+        ( Cached_nDimsE /= nDimsE ) .OR. ( Cached_nDOFE /= nDOFE ) .OR. &
+        ( Cached_swE /= swE ) .OR. ( Cached_bcE /= bcE ) .OR. &
+        ( Cached_eL /= eL ) .OR. ( Cached_eR /= eR ) .OR. &
+        ( Cached_ZoomE /= ZoomE ) .OR. &
+        ( Cached_iE_B0 /= iE_B0 ) .OR. ( Cached_iE_E0 /= iE_E0 ) .OR. &
+        ( Cached_iE_B1 /= iE_B1 ) .OR. ( Cached_iE_E1 /= iE_E1 ) )THEN
+      Cached_nE = nE; Cached_nNodesE = nNodesE; Cached_nDimsE = nDimsE
+      Cached_nDOFE = nDOFE; Cached_swE = swE; Cached_bcE = bcE
+      Cached_eL = eL; Cached_eR = eR; Cached_ZoomE = ZoomE
+      Cached_iE_B0 = iE_B0; Cached_iE_E0 = iE_E0
+      Cached_iE_B1 = iE_B1; Cached_iE_E1 = iE_E1
+      DeviceHeaderESynced = .TRUE.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE &
-    !$OMP TO( nE, nNodesE, nDimsE, nDOFE, swE, bcE, eL, eR, ZoomE, &
-    !$OMP     iE_B0, iE_E0, iE_B1, iE_E1 )
+      !$OMP TARGET UPDATE &
+      !$OMP TO( nE, nNodesE, nDimsE, nDOFE, swE, bcE, eL, eR, ZoomE, &
+      !$OMP     iE_B0, iE_E0, iE_B1, iE_E1 )
 #elif defined(THORNADO_OACC)
-    !$ACC UPDATE &
-    !$ACC DEVICE( nE, nNodesE, nDimsE, nDOFE, swE, bcE, eL, eR, ZoomE, &
-    !$ACC         iE_B0, iE_E0, iE_B1, iE_E1 )
+      !$ACC UPDATE &
+      !$ACC DEVICE( nE, nNodesE, nDimsE, nDOFE, swE, bcE, eL, eR, ZoomE, &
+      !$ACC         iE_B0, iE_E0, iE_B1, iE_E1 )
+#endif
+    END IF
 #endif
 
   END SUBROUTINE InitializeProgramHeaderE
@@ -385,14 +442,37 @@ CONTAINS
     nDims = nDimsX + nDimsE
     nDOF  = nNodes**nDims
 
+#if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
+    IF( ( .NOT. DeviceHeaderZSynced ) .OR. &
+        ANY( Cached_nZ /= nZ ) .OR. ANY( Cached_nNodesZ /= nNodesZ ) .OR. &
+        ( Cached_nDimsZ /= nDimsZ ) .OR. ( Cached_nDOFZ /= nDOFZ ) .OR. &
+        ANY( Cached_swZ /= swZ ) .OR. ANY( Cached_bcZ /= bcZ ) .OR. &
+        ANY( Cached_zoomZ /= zoomZ ) .OR. &
+        ANY( Cached_iZ_B0 /= iZ_B0 ) .OR. ANY( Cached_iZ_E0 /= iZ_E0 ) .OR. &
+        ANY( Cached_iZ_B1 /= iZ_B1 ) .OR. ANY( Cached_iZ_E1 /= iZ_E1 ) )THEN
+      Cached_nZ = nZ; Cached_nNodesZ = nNodesZ; Cached_nDimsZ = nDimsZ
+      Cached_nDOFZ = nDOFZ; Cached_swZ = swZ; Cached_bcZ = bcZ
+      Cached_zL = zL; Cached_zR = zR; Cached_zoomZ = zoomZ
+      Cached_iZ_B0 = iZ_B0; Cached_iZ_E0 = iZ_E0
+      Cached_iZ_B1 = iZ_B1; Cached_iZ_E1 = iZ_E1
+      DeviceHeaderZSynced = .TRUE.
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE &
-    !$OMP TO( nZ, nNodesZ, nDimsZ, nDOFZ, swZ, bcZ, zL, zR, zoomZ, &
-    !$OMP     iZ_B0, iZ_E0, iZ_B1, iZ_E1 )
+      !$OMP TARGET UPDATE &
+      !$OMP TO( nZ, nNodesZ, nDimsZ, nDOFZ, swZ, bcZ, zL, zR, zoomZ, &
+      !$OMP     iZ_B0, iZ_E0, iZ_B1, iZ_E1 )
 #elif defined(THORNADO_OACC)
-    !$ACC UPDATE &
-    !$ACC DEVICE( nZ, nNodesZ, nDimsZ, nDOFZ, swZ, bcZ, zL, zR, zoomZ, &
-    !$ACC         iZ_B0, iZ_E0, iZ_B1, iZ_E1 )
+      !$ACC UPDATE &
+      !$ACC DEVICE( nZ, nNodesZ, nDimsZ, nDOFZ, swZ, bcZ, zL, zR, zoomZ, &
+      !$ACC         iZ_B0, iZ_E0, iZ_B1, iZ_E1 )
+#endif
+    ELSE IF( ANY( Cached_zL /= zL ) .OR. ANY( Cached_zR /= zR ) )THEN
+      Cached_zL = zL; Cached_zR = zR
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET UPDATE TO( zL, zR )
+#elif defined(THORNADO_OACC)
+      !$ACC UPDATE DEVICE( zL, zR )
+#endif
+    END IF
 #endif
 
   END SUBROUTINE InitializeProgramHeaderZ

@@ -103,6 +103,11 @@ CONTAINS
     IF( PRESENT( iApplyBC_Option ) ) &
       iApplyBC = iApplyBC_Option
 
+    IF( bcZ(1) == 0 .AND. &
+        .NOT. ( ( bcZ(2) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(1)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(1)) ) ) .OR. &
+                ( bcZ(3) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(2)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(2)) ) ) .OR. &
+                ( bcZ(4) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(3)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(3)) ) ) ) ) RETURN
+
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( to: U, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )

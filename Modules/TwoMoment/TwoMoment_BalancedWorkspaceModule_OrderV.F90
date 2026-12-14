@@ -143,8 +143,10 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   INTEGER :: FamilyOffset = 0, MomentumOffset = 0, MaxFamilyNodes = 0, nBreakpoints_Max = 0
   LOGICAL :: HasDiagnostics = .FALSE.
   ! Host-only chunk-level launch gates set once per chunk in InitializeBalancedPoints_Range
-  ! under GPU offload (default .TRUE. on CPU so OpenMP per-point threads stay race-free).
+  ! under GPU offload (default conservative values on CPU so OpenMP per-point threads stay race-free).
   LOGICAL :: ChunkHasMuonEmAb = .TRUE., ChunkHasFlavor = .TRUE.
+  LOGICAL :: ChunkHasSingleEmAb = .TRUE.
+  INTEGER :: ChunkMaxGroupPasses = 2
 
   REAL(DP), ALLOCATABLE :: ChargeSign_ES(:)
 

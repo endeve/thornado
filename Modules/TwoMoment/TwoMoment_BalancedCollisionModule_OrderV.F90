@@ -25,6 +25,8 @@ MODULE TwoMoment_BalancedCollisionModule_OrderV
   ! DECLARE TARGET boundaries; zero dynamic indexing of small local arrays;
   ! zero runtime THREAD_LIMIT clauses; zero GOTO/STOP statements.
 
+  USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: &
+    INT64
   USE KindModule, ONLY: &
     DP, Zero, Half, One, Two
   USE ArrayUtilitiesModule, ONLY: &
@@ -220,17 +222,17 @@ CONTAINS
     REAL(DP) :: LimExch1, LimExch2, LimExch3, LimExch4
     REAL(DP) :: dLim1, dLim2, dLim3, dLim4
     INTEGER  :: nRangePoints, nPointNodes, iPointNode, nActiveInit, NodeErrLoc, NodeIterLoc
-    INTEGER  :: nChunkMuonEmAb, nChunkFlavor
-    LOGICAL  :: HasInvalidNode
+    INTEGER  :: nChunkMuonEmAb, nChunkFlavor, nSingleEmAb, nPass1, nPass2
+    INTEGER(INT64) :: PackedInit1, PackedInit2
+    LOGICAL  :: HasInvalidNode, HasSingleEmAb
 #if defined(THORNADO_OMP_OL)
     INTEGER  :: nChunkPt, nTeamsPt
 #endif
 
     nES            = nE_G * nSpecies
     nRangePoints   = MAX( 0, iX_End - iX_Start + 1 )
-    nActiveInit    = 0
-    nChunkMuonEmAb = 0
-    nChunkFlavor   = 0
+    PackedInit1    = 0_INT64
+    PackedInit2    = 0_INT64
 
     ! --- Kernel 0A: Per-point metadata, reaction-group topology, and bypass check ---
 #if defined(THORNADO_OMP_OL)
@@ -239,17 +241,17 @@ CONTAINS
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, iPass, &
-    !$OMP          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
+    !$OMP          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor, HasSingleEmAb ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$OMP               CollectProcessSources, MaxUpdates ) &
-    !$OMP REDUCTION( +: nActiveInit, nChunkMuonEmAb, nChunkFlavor )
+    !$OMP REDUCTION( +: PackedInit1, PackedInit2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, iPass, &
-    !$ACC          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor ) &
+    !$ACC          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor, HasSingleEmAb ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$ACC               CollectProcessSources, MaxUpdates ) &
-    !$ACC REDUCTION( +: nActiveInit, nChunkMuonEmAb, nChunkFlavor )
+    !$ACC REDUCTION( +: PackedInit1, PackedInit2 )
 #endif
     DO iX = iX_Start, iX_End
       IF ( PointStatus(iX) /= 1 ) CYCLE
@@ -355,13 +357,28 @@ CONTAINS
         END DO
       END IF
 
+      IF ( ActiveMatter(2,iX) .AND. ( EmAbECIso(2,iX) .OR. HasFlavor ) .AND. nSpecies >= 4 ) THEN
+        ! Muon matter-lepton destruction couples nu_mu (3) and nubar_mu (4)
+        ! through Ym even when Pair/NuPair/Brem are disabled.
+        gA = SpeciesGroup(3, iX)
+        gB = SpeciesGroup(4, iX)
+        IF ( gA /= gB ) THEN
+          gKeep = MIN( gA, gB )
+          gDrop = MAX( gA, gB )
+          DO iS2 = 1, nSpecies
+            IF ( SpeciesGroup(iS2,iX) == gDrop ) SpeciesGroup(iS2,iX) = gKeep
+          END DO
+        END IF
+      END IF
+
       nGroups(iX)             = 0
       GroupSpeciesCount(:,iX) = 0
       GroupSpecies(:,:,iX)    = 0
       GroupHasPair(:,iX)      = .FALSE.
       GroupHasFlavor(:,iX)    = .FALSE.
       DO iS = 1, nSpecies
-        IsSpeciesActive = HasScat .OR. HasPair .OR. ( HasFlavor .AND. nSpecies >= 4 .AND. iS <= 4 )
+        IsSpeciesActive = HasScat .OR. HasPair .OR. ( HasFlavor .AND. nSpecies >= 4 .AND. iS <= 4 ) &
+          .OR. ( ActiveMatter(2,iX) .AND. EmAbECIso(2,iX) .AND. nSpecies >= 4 .AND. ( iS == 3 .OR. iS == 4 ) )
         IF ( .NOT. IsSpeciesActive ) THEN
           SpeciesGroup(iS,iX) = 0
           CYCLE
@@ -459,14 +476,30 @@ CONTAINS
         PointStatus(iX) = 2
         CYCLE
       END IF
-      nActiveInit = nActiveInit + 1
-      IF ( EmAbECIso(2,iX) ) nChunkMuonEmAb = nChunkMuonEmAb + 1
-      IF ( HasFlavor )       nChunkFlavor   = nChunkFlavor   + 1
+      PackedInit1 = PackedInit1 + 1_INT64
+      IF ( EmAbECIso(2,iX) ) PackedInit1 = PackedInit1 + ISHFT( 1_INT64, 20 )
+      IF ( HasFlavor )       PackedInit1 = PackedInit1 + ISHFT( 1_INT64, 40 )
+      HasSingleEmAb = .FALSE.
+      DO iS = 1, nSpecies
+        IF ( SpeciesGroup(iS,iX) == 0 ) HasSingleEmAb = .TRUE.
+      END DO
+      IF ( HasSingleEmAb )        PackedInit2 = PackedInit2 + 1_INT64
+      IF ( nGroupPasses(iX) >= 1 ) PackedInit2 = PackedInit2 + ISHFT( 1_INT64, 20 )
+      IF ( nGroupPasses(iX) >= 2 ) PackedInit2 = PackedInit2 + ISHFT( 1_INT64, 40 )
     END DO
 
+    nActiveInit    = INT( IAND( PackedInit1, 1048575_INT64 ) )
+    nChunkMuonEmAb = INT( IAND( ISHFT( PackedInit1, -20 ), 1048575_INT64 ) )
+    nChunkFlavor   = INT( ISHFT( PackedInit1, -40 ) )
+    nSingleEmAb    = INT( IAND( PackedInit2, 1048575_INT64 ) )
+    nPass1         = INT( IAND( ISHFT( PackedInit2, -20 ), 1048575_INT64 ) )
+    nPass2         = INT( ISHFT( PackedInit2, -40 ) )
+
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
-    ChunkHasMuonEmAb = ( nChunkMuonEmAb > 0 )
-    ChunkHasFlavor   = ( nChunkFlavor   > 0 )
+    ChunkHasMuonEmAb    = ( nChunkMuonEmAb > 0 )
+    ChunkHasFlavor      = ( nChunkFlavor   > 0 )
+    ChunkHasSingleEmAb  = ( nSingleEmAb    > 0 )
+    ChunkMaxGroupPasses = MERGE( 2, MERGE( 1, 0, nPass1 > 0 ), nPass2 > 0 )
 #endif
 
     IF ( nActiveInit == 0 ) RETURN
@@ -602,103 +635,112 @@ CONTAINS
 
   SUBROUTINE RecoverStateAndEquilibrium_Range &
     ( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
-      MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEval )
+      MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEval, SkipColdRecovery_Option )
     ! Recover primitive state and EOS T(E) on the cold path (if needed), then
     ! evaluate chemical potentials and discrete Fermi-Dirac equilibrium Dnu_0_Node.
     INTEGER,  INTENT(in)  :: iX_Start, iX_End, nE_G, nSpecies, MaxCoefficientEvaluations, MaxRecoveryIterations
     REAL(DP), INTENT(in)  :: Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
     INTEGER,  INTENT(out) :: nNeedEval
+    LOGICAL,  INTENT(in), OPTIONAL :: SkipColdRecovery_Option
 
-    INTEGER  :: iX, RecIters, Error, nRangePoints, nNeedRec, nNeedTemp
-    REAL(DP) :: TempGuess
+    INTEGER        :: iX, RecIters, Error, nRangePoints, nNeedRec, nNeedTemp
+    INTEGER(INT64) :: PackedCounts
+    LOGICAL        :: SkipColdRecovery
+    REAL(DP)       :: TempGuess
 #if defined(THORNADO_OMP_OL)
-    INTEGER  :: nChunkPt, nTeamsPt
+    INTEGER        :: nChunkPt, nTeamsPt
 #endif
 
-    nNeedEval    = 0
-    nNeedRec     = 0
-    nNeedTemp    = 0
-    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
+    nNeedEval        = 0
+    SkipColdRecovery = .FALSE.
+    IF ( PRESENT( SkipColdRecovery_Option ) ) SkipColdRecovery = SkipColdRecovery_Option
+
+    IF ( .NOT. SkipColdRecovery ) THEN
+      PackedCounts = 0_INT64
+      nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
 #if defined(THORNADO_OMP_OL)
-    nChunkPt = ComputeDistChunkSize( nRangePoints )
-    nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
+      nChunkPt = ComputeDistChunkSize( nRangePoints )
+      nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
 #endif
 
-    ! --- Kernel 1R-a: Identify cold-path primitive-recovery and EOS T(E) points ---
+      ! --- Kernel 1R-a: Identify cold-path primitive-recovery and EOS T(E) points ---
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-    !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End ) REDUCTION( +: nNeedRec, nNeedTemp )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End ) REDUCTION( +: PackedCounts )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End ) REDUCTION( +: nNeedRec, nNeedTemp )
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End ) REDUCTION( +: PackedCounts )
 #endif
-    DO iX = iX_Start, iX_End
-      IF ( PointStatus(iX) /= 1 ) THEN
-        NeedPrimitiveRecovery(iX) = 0
-      ELSE IF ( ( .NOT. InitEval(iX) ) .AND. ( .NOT. HasGuessT(iX) ) ) THEN
-        NeedPrimitiveRecovery(iX) = 1
-        nNeedRec                  = nNeedRec + 1
-        nNeedTemp                 = nNeedTemp + 1
-      ELSE IF ( InitEval(iX) .AND. E(iX) /= E_old(iX) ) THEN
-        NeedPrimitiveRecovery(iX) = 2
-        nNeedTemp                 = nNeedTemp + 1
-      ELSE
-        NeedPrimitiveRecovery(iX) = 0
+      DO iX = iX_Start, iX_End
+        IF ( PointStatus(iX) /= 1 ) THEN
+          NeedPrimitiveRecovery(iX) = 0
+        ELSE IF ( ( .NOT. InitEval(iX) ) .AND. ( .NOT. HasGuessT(iX) ) ) THEN
+          NeedPrimitiveRecovery(iX) = 1
+          PackedCounts              = PackedCounts + 1_INT64 + ISHFT( 1_INT64, 30 )
+        ELSE IF ( InitEval(iX) .AND. E(iX) /= E_old(iX) ) THEN
+          NeedPrimitiveRecovery(iX) = 2
+          PackedCounts              = PackedCounts + ISHFT( 1_INT64, 30 )
+        ELSE
+          NeedPrimitiveRecovery(iX) = 0
+        END IF
+      END DO
+
+      nNeedRec  = INT( IAND( PackedCounts, 1073741823_INT64 ) )
+      nNeedTemp = INT( ISHFT( PackedCounts, -30 ) )
+
+      ! --- Kernel 1R-b: Cold-path RecoverPrimitiveState ---
+      IF ( nNeedRec > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+        !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+        !$OMP PRIVATE( RecIters, Error ) &
+        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
+        !$OMP               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( RecIters, Error ) &
+        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
+        !$ACC               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
+#endif
+        DO iX = iX_Start, iX_End
+          IF ( NeedPrimitiveRecovery(iX) /= 1 ) CYCLE
+          CALL RecoverPrimitiveState &
+            ( iX, nE_G, nSpecies, Cap, D_old(iX), Ye_old(iX), Ym_old(iX), &
+              E_old(iX), V_old(:,iX), &
+              Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
+              Ye(iX), Ym(iX), V(:,iX), &
+              E(iX), dMatter(:,iX), dLim_Cap(:,iX), RecIters, Error )
+          IF ( Error /= 0 ) THEN
+            StatusCode(iX)  = Error
+            StageCode(iX)   = iStage_BalancedStage
+            ReasonCode(iX)  = iReason_PrimitiveRecovery
+            PointStatus(iX) = -1
+          END IF
+        END DO
       END IF
-    END DO
 
-    ! --- Kernel 1R-b: Cold-path RecoverPrimitiveState ---
-    IF ( nNeedRec > 0 ) THEN
+      ! --- Kernel 1R-b2: Cold-path EOS T(E) inversion ---
+      IF ( nNeedTemp > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( RecIters, Error ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
-      !$OMP               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+        !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+        !$OMP PRIVATE( TempGuess, Error ) FIRSTPRIVATE( iX_Start, iX_End )
 #elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( RecIters, Error ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, &
-      !$ACC               Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations )
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( TempGuess, Error ) FIRSTPRIVATE( iX_Start, iX_End )
 #endif
-      DO iX = iX_Start, iX_End
-        IF ( NeedPrimitiveRecovery(iX) /= 1 ) CYCLE
-        CALL RecoverPrimitiveState &
-          ( iX, nE_G, nSpecies, Cap, D_old(iX), Ye_old(iX), Ym_old(iX), &
-            E_old(iX), V_old(:,iX), &
-            Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, MaxRecoveryIterations, &
-            Ye(iX), Ym(iX), V(:,iX), &
-            E(iX), dMatter(:,iX), dLim_Cap(:,iX), RecIters, Error )
-        IF ( Error /= 0 ) THEN
-          StatusCode(iX)  = Error
-          StageCode(iX)   = iStage_BalancedStage
-          ReasonCode(iX)  = iReason_PrimitiveRecovery
-          PointStatus(iX) = -1
-        END IF
-      END DO
-    END IF
-
-    ! --- Kernel 1R-b2: Cold-path EOS T(E) inversion ---
-    IF ( nNeedTemp > 0 ) THEN
-#if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( TempGuess, Error ) FIRSTPRIVATE( iX_Start, iX_End )
-#elif defined(THORNADO_OACC)
-      !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( TempGuess, Error ) FIRSTPRIVATE( iX_Start, iX_End )
-#endif
-      DO iX = iX_Start, iX_End
-        IF ( PointStatus(iX) /= 1 .OR. NeedPrimitiveRecovery(iX) == 0 ) CYCLE
-        TempGuess = T(iX)
-        CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
-          ( D_old(iX), E(iX), Ye(iX), Ym(iX), T(iX), TempGuess, Error )
-        IF ( Error /= 0 ) THEN
-          StatusCode(iX)  = Error
-          StageCode(iX)   = MERGE( iStage_EOSRecovery, iStage_BalancedStage, InitEval(iX) )
-          ReasonCode(iX)  = MERGE( iReason_EOSRecovery, iReason_PrimitiveRecovery, InitEval(iX) )
-          PointStatus(iX) = -1
-        END IF
-      END DO
+        DO iX = iX_Start, iX_End
+          IF ( PointStatus(iX) /= 1 .OR. NeedPrimitiveRecovery(iX) == 0 ) CYCLE
+          TempGuess = T(iX)
+          CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
+            ( D_old(iX), E(iX), Ye(iX), Ym(iX), T(iX), TempGuess, Error )
+          IF ( Error /= 0 ) THEN
+            StatusCode(iX)  = Error
+            StageCode(iX)   = MERGE( iStage_EOSRecovery, iStage_BalancedStage, InitEval(iX) )
+            ReasonCode(iX)  = MERGE( iReason_EOSRecovery, iReason_PrimitiveRecovery, InitEval(iX) )
+            PointStatus(iX) = -1
+          END IF
+        END DO
+      END IF
     END IF
 
     ! --- Chemical potentials + parallel per-(iX,iS) discrete Fermi-Dirac equilibrium ---
@@ -726,7 +768,8 @@ CONTAINS
     INTEGER  :: Error, ErrReduce, nAcceptBad
     INTEGER  :: nRangePoints, nPointNodes, iPointNode, nPointComps, iPointComp
     INTEGER  :: nPointFlavNodes, iPointFlavNode
-    INTEGER  :: nPointSpecies, iPointSpecies, nNeedC2P, nFatalNode, nBadNorm
+    INTEGER        :: nPointSpecies, iPointSpecies, nNeedC2P, nBadNorm
+    INTEGER(INT64) :: PackedActiveC2P
     LOGICAL  :: ResidualAccepted, C2PPass, AnyEnabled, BadNode
     LOGICAL  :: GroupFamilyValues, InSterbenz_My, UseSterbenz, FactorProd
     REAL(DP) :: ChargeSign, ChSign, InvW_My, E_My, Dnu_My, OneMinusDnu_My
@@ -1529,30 +1572,21 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsSp) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkSp) &
-    !$OMP PRIVATE( iX, iS, iFirst, iLast, iES, nFatalNode, nBadNorm, SqrtW, Term, &
+    !$OMP PRIVATE( iX, iS, iFirst, iLast, iES, nBadNorm, SqrtW, Term, &
     !$OMP          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
     !$OMP          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, InitNormLoc ) &
-    !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, nES )
+    !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, iS, iFirst, iLast, iES, nFatalNode, nBadNorm, SqrtW, Term, &
+    !$ACC PRIVATE( iX, iS, iFirst, iLast, iES, nBadNorm, SqrtW, Term, &
     !$ACC          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
     !$ACC          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, InitNormLoc ) &
-    !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, nES )
+    !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies )
 #endif
     DO iPointSpecies = 1, nPointSpecies
       iX = iX_Start + ( iPointSpecies - 1 ) / nSpecies
       iS = iPointSpecies - ( iX - iX_Start ) * nSpecies
       IF ( PointStatus(iX) /= 1 ) CYCLE
-
-      nFatalNode = 0
-      DO iES = 1, nES
-        IF ( NodeError(iES,iX) > 0 ) THEN
-          nFatalNode = 1
-          EXIT
-        END IF
-      END DO
-      IF ( nFatalNode > 0 ) CYCLE
 
       iFirst   = ( iS - 1 ) * nE_G + 1
       iLast    = iS * nE_G
@@ -1563,6 +1597,10 @@ CONTAINS
       MaxRes3  = Zero
       MaxRes4  = Zero
       DO iES = iFirst, iLast
+        IF ( NodeError(iES,iX) > 0 ) THEN
+          nBadNorm = 2
+          EXIT
+        END IF
         IF ( .NOT. IsFiniteDP( W2_Node(iES,iX) ) .OR. W2_Node(iES,iX) <= Zero &
              .OR. .NOT. IsFiniteDP( Damp(1,iES,iX) ) .OR. Damp(1,iES,iX) < One &
              .OR. .NOT. IsFiniteDP( Damp(2,iES,iX) ) .OR. Damp(2,iES,iX) < One &
@@ -1579,7 +1617,8 @@ CONTAINS
           MaxRes4 = MAX( MaxRes4, ABS( ( SqrtW * RadRes(4,iES,iX) ) / Damp(4,iES,iX) ) )
         END IF
       END DO
-      IF ( nBadNorm > 0 ) THEN
+      IF ( nBadNorm == 2 ) CYCLE
+      IF ( nBadNorm == 1 ) THEN
         SpeciesScale(iS,iX) = -One
         CYCLE
       END IF
@@ -1627,6 +1666,7 @@ CONTAINS
     END DO
 
     ! --- Kernel 2C-b: Per-point matter/source algebra and acceptance check ---
+    PackedActiveC2P = 0_INT64
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
@@ -1636,7 +1676,7 @@ CONTAINS
     !$OMP          FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3, &
     !$OMP          Y_Cur_Row, Y_Old_Row, MomentumScale ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Rtol, SourceTolerance, MaxUpdates ) &
-    !$OMP REDUCTION( +: nStillActive, nNeedC2P )
+    !$OMP REDUCTION( +: PackedActiveC2P )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
     !$ACC PRIVATE( iS, iES, iField, iRow, iMuonPoint, nFamilies, &
@@ -1645,7 +1685,7 @@ CONTAINS
     !$ACC          FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3, &
     !$ACC          Y_Cur_Row, Y_Old_Row, MomentumScale ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Rtol, SourceTolerance, MaxUpdates ) &
-    !$ACC REDUCTION( +: nStillActive, nNeedC2P )
+    !$ACC REDUCTION( +: PackedActiveC2P )
 #endif
     DO iX = iX_Start, iX_End
       NeedC2PCheck(iX) = 0
@@ -1870,7 +1910,7 @@ CONTAINS
       IF ( InitEval(iX) ) FirstRadScale(:,iX) = SpeciesScale(:,iX)
       IF ( ResidualAccepted ) THEN
         NeedC2PCheck(iX) = 1
-        nNeedC2P         = nNeedC2P + 1
+        PackedActiveC2P  = PackedActiveC2P + ISHFT( 1_INT64, 30 )
         CYCLE
       END IF
       IF ( IterCount(iX) == MaxUpdates ) THEN
@@ -1880,8 +1920,11 @@ CONTAINS
         PointStatus(iX) = -1
         CYCLE
       END IF
-      nStillActive = nStillActive + 1
+      PackedActiveC2P = PackedActiveC2P + 1_INT64
     END DO
+
+    nStillActive = INT( IAND( PackedActiveC2P, 1073741823_INT64 ) )
+    nNeedC2P     = INT( ISHFT( PackedActiveC2P, -30 ) )
 
     ! --- Kernel 2D: Lazy pure-scalar forward-map C2P compatibility check ---
     IF ( nNeedC2P > 0 ) THEN

@@ -56,6 +56,7 @@ MODULE NeutrinoLeptonInteractionsModule
 
   LOGICAL :: Initialized = .FALSE.
   LOGICAL :: GeneralKernelWorkspaceInitialized = .FALSE.
+  LOGICAL :: GeneralLeptonRatesClean = .TRUE.
   INTEGER :: nE_Global = 0, nX_Global = 0, nSpecies_Global = 0
   INTEGER :: GeneralKernelQuadratureOrder = 0
   INTEGER,  ALLOCATABLE :: IdentityIndex(:)
@@ -75,6 +76,7 @@ MODULE NeutrinoLeptonInteractionsModule
   REAL(DP), ALLOCATABLE :: Phi_IMD_F(:,:,:,:), Phi_IMD_R(:,:,:,:)
 
   REAL(DP), ALLOCATABLE, PUBLIC :: Chi_GL(:,:,:,:)
+  REAL(DP), ALLOCATABLE, PUBLIC :: ChiLoss_GL(:,:,:,:)
   REAL(DP), ALLOCATABLE, PUBLIC :: R_GL(:,:,:,:)
   ! Fluid-gain electron/muon number and comoving energy in code units.
   ! Accumulated from shared events, not from separately reduced species.
@@ -85,13 +87,13 @@ MODULE NeutrinoLeptonInteractionsModule
     !$OMP   IdentityIndex, EnergyGrid, KernelTemperature, &
     !$OMP   KernelMuElectron, KernelMuMuon, &
     !$OMP   Phi_NMS, Phi_LFE_F, Phi_LFE_R, Phi_LFC_F, Phi_LFC_R, &
-    !$OMP   Phi_IMD_F, Phi_IMD_R, Chi_GL, R_GL, Source_GL )
+    !$OMP   Phi_IMD_F, Phi_IMD_R, Chi_GL, ChiLoss_GL, R_GL, Source_GL )
 #elif defined(THORNADO_OACC)
     !$ACC DECLARE CREATE( nE_Global, nX_Global, nSpecies_Global, &
     !$ACC   IdentityIndex, EnergyGrid, KernelTemperature, &
     !$ACC   KernelMuElectron, KernelMuMuon, &
     !$ACC   Phi_NMS, Phi_LFE_F, Phi_LFE_R, Phi_LFC_F, Phi_LFC_R, &
-    !$ACC   Phi_IMD_F, Phi_IMD_R, Chi_GL, R_GL, Source_GL )
+    !$ACC   Phi_IMD_F, Phi_IMD_R, Chi_GL, ChiLoss_GL, R_GL, Source_GL )
 #endif
 
   PUBLIC :: InitializeNeutrinoLeptonInteractions
@@ -193,13 +195,15 @@ CONTAINS
     DO iX = 1, nX_Global
       IdentityIndex(iX) = iX
     END DO
-    ALLOCATE( Chi_GL(nE_Global,nSpecies_Global,nX_Global,nGL) )
-    ALLOCATE( R_GL  (nE_Global,nSpecies_Global,nX_Global,nGL) )
-    ALLOCATE( Source_GL(3,nGL,nX_Global) )
+    ALLOCATE( Chi_GL    (nE_Global,nSpecies_Global,nX_Global,nGL) )
+    ALLOCATE( ChiLoss_GL(nE_Global,nSpecies_Global,nX_Global,nGL) )
+    ALLOCATE( R_GL      (nE_Global,nSpecies_Global,nX_Global,nGL) )
+    ALLOCATE( Source_GL (3,nGL,nX_Global) )
 
-    Chi_GL    = Zero
-    R_GL      = Zero
-    Source_GL = Zero
+    Chi_GL     = Zero
+    ChiLoss_GL = Zero
+    R_GL       = Zero
+    Source_GL  = Zero
 
     IF( EnableGeneralInteractions )THEN
       ALLOCATE( KernelTemperature(nX_Global) )
@@ -235,7 +239,7 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA MAP( to: IdentityIndex, EnergyGrid, &
-    !$OMP   nE_Global, nX_Global, nSpecies_Global, Chi_GL, R_GL, Source_GL )
+    !$OMP   nE_Global, nX_Global, nSpecies_Global, Chi_GL, ChiLoss_GL, R_GL, Source_GL )
     IF( EnableGeneralInteractions )THEN
     !$OMP TARGET ENTER DATA &
     !$OMP MAP( alloc: KernelTemperature, KernelMuElectron, KernelMuMuon ) &
@@ -244,10 +248,11 @@ CONTAINS
     END IF
 #elif defined(THORNADO_OACC)
     !$ACC UPDATE DEVICE( IdentityIndex, EnergyGrid, &
-    !$ACC   nE_Global, nX_Global, nSpecies_Global, Chi_GL, R_GL, Source_GL )
+    !$ACC   nE_Global, nX_Global, nSpecies_Global, Chi_GL, ChiLoss_GL, R_GL, Source_GL )
 #endif
 
     Initialized = .TRUE.
+    GeneralLeptonRatesClean = .TRUE.
 
   END SUBROUTINE InitializeNeutrinoLeptonInteractions
 
@@ -258,7 +263,7 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA MAP( delete: IdentityIndex, EnergyGrid, &
-    !$OMP   Chi_GL, R_GL, Source_GL )
+    !$OMP   Chi_GL, ChiLoss_GL, R_GL, Source_GL )
     IF( ALLOCATED(KernelTemperature) )THEN
     !$OMP TARGET EXIT DATA MAP( delete: KernelTemperature, &
     !$OMP   KernelMuElectron, KernelMuMuon, Phi_NMS, &
@@ -268,13 +273,14 @@ CONTAINS
 #elif defined(THORNADO_OACC)
 #endif
 
-    DEALLOCATE( IdentityIndex, EnergyGrid, Chi_GL, R_GL, Source_GL )
+    DEALLOCATE( IdentityIndex, EnergyGrid, Chi_GL, ChiLoss_GL, R_GL, Source_GL )
     IF( ALLOCATED(KernelTemperature) )THEN
       DEALLOCATE( KernelTemperature, KernelMuElectron, KernelMuMuon )
       DEALLOCATE( Phi_NMS, Phi_LFE_F, Phi_LFE_R )
       DEALLOCATE( Phi_LFC_F, Phi_LFC_R, Phi_IMD_F, Phi_IMD_R )
     END IF
     Initialized = .FALSE.
+    GeneralLeptonRatesClean = .TRUE.
     nE_Global = 0
     nX_Global = 0
     nSpecies_Global = 0
@@ -378,6 +384,14 @@ CONTAINS
     LOGICAL,  INTENT(in) :: IncludeNMS, IncludeLFE, IncludeLFC, IncludeIMD
     INTEGER,  INTENT(in) :: nActive
     INTEGER,  INTENT(in), OPTIONAL :: UnpackIndex(:)
+    LOGICAL :: HasActive
+
+    HasActive = &
+      ( IncludeNMS .AND. ANY( ActiveNMS(1:nX_Global) ) ) .OR. &
+      ( IncludeLFE .AND. ANY( ActiveLFE(1:nX_Global) ) ) .OR. &
+      ( IncludeLFC .AND. ANY( ActiveLFC(1:nX_Global) ) ) .OR. &
+      ( IncludeIMD .AND. ANY( ActiveIMD(1:nX_Global) ) )
+    IF( .NOT. HasActive ) RETURN
 
     IF( PRESENT(UnpackIndex) )THEN
       CALL ComputeNeutrinoLeptonKernels_Mapped &
@@ -709,6 +723,35 @@ CONTAINS
     LOGICAL,  INTENT(in) :: IncludeNMS, IncludeLFE, IncludeLFC, IncludeIMD
     INTEGER,  INTENT(in) :: nActive
     INTEGER,  INTENT(in), OPTIONAL :: UnpackIndex(:)
+    LOGICAL :: HasActive
+    INTEGER :: iX
+
+    HasActive = &
+      ( IncludeNMS .AND. ANY( ActiveNMS(1:nX_Global) ) ) .OR. &
+      ( IncludeLFE .AND. ANY( ActiveLFE(1:nX_Global) ) ) .OR. &
+      ( IncludeLFC .AND. ANY( ActiveLFC(1:nX_Global) ) ) .OR. &
+      ( IncludeIMD .AND. ANY( ActiveIMD(1:nX_Global) ) )
+    IF( .NOT. HasActive )THEN
+      IF( .NOT. GeneralLeptonRatesClean )THEN
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( nX_Global )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( nX_Global ) &
+        !$ACC PRESENT( Chi_GL, ChiLoss_GL, R_GL, Source_GL )
+#elif defined(THORNADO_OMP)
+        !$OMP PARALLEL DO
+#endif
+        DO iX = 1, nX_Global
+          Chi_GL    (:,:,iX,:) = Zero
+          ChiLoss_GL(:,:,iX,:) = Zero
+          R_GL      (:,:,iX,:) = Zero
+          Source_GL (:,:,iX)   = Zero
+        END DO
+        GeneralLeptonRatesClean = .TRUE.
+      END IF
+      RETURN
+    END IF
+    GeneralLeptonRatesClean = .FALSE.
 
     IF( PRESENT(UnpackIndex) )THEN
       CALL ComputeNeutrinoLeptonRates_Mapped &
@@ -748,7 +791,7 @@ CONTAINS
     !$ACC FIRSTPRIVATE( nActive, IncludeNMS, IncludeLFE, IncludeLFC, IncludeIMD ) &
     !$ACC PRESENT( T, W2, Dnu, F0, ActiveNMS, ActiveLFE, ActiveLFC, ActiveIMD, &
     !$ACC          UnpackIndex, &
-    !$ACC          Chi_GL, R_GL, Source_GL, Phi_NMS, Phi_LFE_F, Phi_LFE_R, &
+    !$ACC          Chi_GL, ChiLoss_GL, R_GL, Source_GL, Phi_NMS, Phi_LFE_F, Phi_LFE_R, &
     !$ACC          Phi_LFC_F, Phi_LFC_R, Phi_IMD_F, Phi_IMD_R )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO PRIVATE( iX ) &
@@ -756,9 +799,10 @@ CONTAINS
 #endif
     DO iActive = 1, nActive
       iX = UnpackIndex(iActive)
-      Chi_GL(:,:,iX,:) = Zero
-      R_GL  (:,:,iX,:) = Zero
-      Source_GL(:,:,iX) = Zero
+      Chi_GL    (:,:,iX,:) = Zero
+      ChiLoss_GL(:,:,iX,:) = Zero
+      R_GL      (:,:,iX,:) = Zero
+      Source_GL (:,:,iX)   = Zero
 
       IF( IncludeNMS .AND. ActiveNMS(iX) ) &
         CALL ComputeNMSPoint( iX, T(iX), W2, Dnu, F0 )
@@ -785,7 +829,7 @@ CONTAINS
     INTEGER,  INTENT(in) :: iX
     REAL(DP), INTENT(in) :: T, W2(:), Dnu(:,:,:), F0(:,:,:)
     INTEGER :: iE1, iE2, iS
-    REAL(DP) :: DetBal, PhiIn, PhiOut, SumChi, SumR, Event
+    REAL(DP) :: DetBal, PhiIn, PhiOut, SumChi, SumChiLoss, SumR, Event
     REAL(DP) :: EnergySource, EnergyCorrection
 
     EnergySource = Zero
@@ -793,6 +837,7 @@ CONTAINS
     DO iS = 1, nSpecies_Global
     DO iE2 = 1, nE_Global
       SumChi = Zero
+      SumChiLoss = Zero
       SumR = Zero
       DO iE1 = 1, nE_Global
         DetBal = DiscreteScatteringBalance &
@@ -808,6 +853,7 @@ CONTAINS
         SumChi = SumChi + W2(iE1) &
           * ( PhiIn*Dnu(iE1,iS,iX) &
               + PhiOut*(One-Dnu(iE1,iS,iX)) )
+        SumChiLoss = SumChiLoss + W2(iE1) * PhiOut * (One-Dnu(iE1,iS,iX))
         Event = PhiIn*Dnu(iE1,iS,iX)*(One-Dnu(iE2,iS,iX)) &
                   - PhiOut*(One-Dnu(iE1,iS,iX))*Dnu(iE2,iS,iX)
         SumR = SumR + W2(iE1)*Event
@@ -816,8 +862,9 @@ CONTAINS
                    * ((W2(iE2)*PhaseNormalization)*W2(iE1))*Event, &
                  EnergySource, EnergyCorrection )
       END DO
-      Chi_GL(iE2,iS,iX,iGL_NMS) = SumChi
-      R_GL  (iE2,iS,iX,iGL_NMS) = SumR
+      Chi_GL    (iE2,iS,iX,iGL_NMS) = SumChi
+      ChiLoss_GL(iE2,iS,iX,iGL_NMS) = SumChiLoss
+      R_GL      (iE2,iS,iX,iGL_NMS) = SumR
     END DO
     END DO
     Source_GL(3,iGL_NMS,iX) = EnergySource + EnergyCorrection
@@ -876,6 +923,10 @@ CONTAINS
             + W2(iEb)*( Kf*(One-Fb) + Kr*Fb )
           Chi_GL(iEb,iSb,iX,iProcess) = Chi_GL(iEb,iSb,iX,iProcess) &
             + W2(iEa)*( Kr*(One-Fa) + Kf*Fa )
+          ChiLoss_GL(iEa,iSa,iX,iProcess) = ChiLoss_GL(iEa,iSa,iX,iProcess) &
+            + W2(iEb)*( Kf*(One-Fb) )
+          ChiLoss_GL(iEb,iSb,iX,iProcess) = ChiLoss_GL(iEb,iSb,iX,iProcess) &
+            + W2(iEa)*( Kr*(One-Fa) )
         END DO
       END DO
     END DO
@@ -906,8 +957,8 @@ CONTAINS
     INTEGER :: iChannel,iE1,iE3,iS1,iS3
     REAL(DP) :: ChargeSign,Kf,Kr,F1,F3,Current,NumberCurrent,RowWeight
     REAL(DP) :: NumberSource,NumberCorrection,EnergySource,EnergyCorrection
-    REAL(DP) :: Rate1,Rate1Correction,EnergyRow,EnergyRowCorrection,Chi1
-    REAL(DP) :: Rate3(nE_Global),Rate3Correction(nE_Global),Chi3(nE_Global)
+    REAL(DP) :: Rate1,Rate1Correction,EnergyRow,EnergyRowCorrection,Chi1,ChiLoss1
+    REAL(DP) :: Rate3,Rate3Correction,Chi3,ChiLoss3
     NumberSource=Zero
     NumberCorrection=Zero
     EnergySource=Zero
@@ -922,9 +973,6 @@ CONTAINS
         iS3=iNuM_Bar
       END IF
       IF(iS1>nSpecies_Global.OR.iS3>nSpecies_Global)CYCLE
-      Rate3=Zero
-      Rate3Correction=Zero
-      Chi3=Zero
       DO iE1=1,nE_Global
         F1=Dnu(iE1,iS1,iX)
         Rate1=Zero
@@ -933,6 +981,7 @@ CONTAINS
         EnergyRowCorrection=Zero
         RowWeight=W2(iE1)*PhaseNormalization
         Chi1=Zero
+        ChiLoss1=Zero
         DO iE3=1,nE_Global
           F3=Dnu(iE3,iS3,iX)
           Kf=Phi_IMD_F(iE1,iE3,iChannel,iX)
@@ -941,9 +990,8 @@ CONTAINS
           NumberCurrent=W2(iE3)*Current
           CALL AddInteractionSource(EnergyGrid(iE3)*NumberCurrent,EnergyRow,EnergyRowCorrection)
           CALL AddInteractionSource(-NumberCurrent,Rate1,Rate1Correction)
-          CALL AddInteractionSource(-W2(iE1)*Current,Rate3(iE3),Rate3Correction(iE3))
           Chi1=Chi1+W2(iE3)*(Kf*F3+Kr*(One-F3))
-          Chi3(iE3)=Chi3(iE3)+W2(iE1)*(Kf*F1+Kr*(One-F1))
+          ChiLoss1=ChiLoss1+W2(iE3)*(Kf*F3)
         END DO
         Rate1=Rate1+Rate1Correction
         EnergyRow=EnergyRow+EnergyRowCorrection
@@ -951,10 +999,28 @@ CONTAINS
         CALL AddInteractionSource(RowWeight*(EnergyRow-EnergyGrid(iE1)*Rate1),EnergySource,EnergyCorrection)
         R_GL(iE1,iS1,iX,iGL_IMD)=Rate1
         Chi_GL(iE1,iS1,iX,iGL_IMD)=Chi1
+        ChiLoss_GL(iE1,iS1,iX,iGL_IMD)=ChiLoss1
       END DO
+      ! Accumulate iS3 with scalar temporaries (same ascending iE1 order) to
+      ! avoid runtime-sized automatic arrays in GPU device code.
       DO iE3=1,nE_Global
-        R_GL(iE3,iS3,iX,iGL_IMD)=Rate3(iE3)+Rate3Correction(iE3)
-        Chi_GL(iE3,iS3,iX,iGL_IMD)=Chi3(iE3)
+        F3=Dnu(iE3,iS3,iX)
+        Rate3=Zero
+        Rate3Correction=Zero
+        Chi3=Zero
+        ChiLoss3=Zero
+        DO iE1=1,nE_Global
+          F1=Dnu(iE1,iS1,iX)
+          Kf=Phi_IMD_F(iE1,iE3,iChannel,iX)
+          Kr=Phi_IMD_R(iE1,iE3,iChannel,iX)
+          Current=((Kf*F1)*F3)-(Kr*(One-F1))*(One-F3)
+          CALL AddInteractionSource(-W2(iE1)*Current,Rate3,Rate3Correction)
+          Chi3=Chi3+W2(iE1)*(Kf*F1+Kr*(One-F1))
+          ChiLoss3=ChiLoss3+W2(iE1)*(Kf*F1)
+        END DO
+        R_GL(iE3,iS3,iX,iGL_IMD)=Rate3+Rate3Correction
+        Chi_GL(iE3,iS3,iX,iGL_IMD)=Chi3
+        ChiLoss_GL(iE3,iS3,iX,iGL_IMD)=ChiLoss3
       END DO
     END DO
     Source_GL(2,iGL_IMD,iX)=NumberSource+NumberCorrection
