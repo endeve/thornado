@@ -30,8 +30,6 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
     DP, Zero, One, Pi
   USE, INTRINSIC :: ISO_FORTRAN_ENV, ONLY: &
     INT64
-  USE ArrayUtilitiesModule, ONLY: &
-    IsFiniteDP
   USE RadiationFieldsModule, ONLY: &
     iNuE, iNuE_Bar
   USE UnitsModule, ONLY: &
@@ -94,9 +92,26 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   REAL(DP), PARAMETER :: ExpZeroUnderflowLogBound  = -746.0_DP
   REAL(DP), PARAMETER :: DeepZeroRatioLogThreshold = -1000.0_DP
   REAL(DP), PARAMETER :: DeepZeroInputLossLimit    = 1.0e100_DP
-  ! Per-point 2D aligned opacity table cells:
-  ! 1=NNS n, 2=NNS p, 3=legacy NES, 4=Pair, 5=NuPair, 6=Brem pp, 7=Brem nn, 8=Brem np.
-  INTEGER,  PARAMETER :: nAlignedTableCells = 8
+  ! Per-point 2D aligned opacity table cell indices (AlignedPrimary/AlignedFraction).
+  INTEGER, PARAMETER :: &
+    iAligned_NNS_n     = 1, &
+    iAligned_NNS_p     = 2, &
+    iAligned_NES       = 3, &
+    iAligned_Pair      = 4, &
+    iAligned_NuPair    = 5, &
+    iAligned_Brem_pp   = 6, &
+    iAligned_Brem_nn   = 7, &
+    iAligned_Brem_np   = 8, &
+    nAlignedTableCells = 8
+
+  ! Thermodynamic table-dimension indices for EmAb/Iso (4D: D, T, Ye, Yp) and EC (3D: D, T, Ye).
+  INTEGER, PARAMETER :: &
+    iTableDim_D        = 1, &
+    iTableDim_T        = 2, &
+    iTableDim_Ye       = 3, &
+    iTableDim_Yp       = 4, &
+    nEmAbIsoTableDims  = 4, &
+    nECTableDims       = 3
 
   ! Stage-shared energy grid, DG limiter operators, and coupling configuration.
   LOGICAL :: OpacitiesInitialized = .FALSE.
@@ -121,29 +136,29 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   INTEGER,  ALLOCATABLE :: NeedEquilibriumFlag(:), SpeciesEquilibriumError(:,:)
   REAL(DP), ALLOCATABLE :: Dnu_0_2D(:,:,:,:), OneMinusDnu_0_2D(:,:,:,:)
   REAL(DP), ALLOCATABLE :: ElementMeans_2D(:,:,:), OneMinusMean_2D(:,:,:)
-  INTEGER,  ALLOCATABLE :: EmAbIsoCellI(:,:)
-  REAL(DP), ALLOCATABLE :: EmAbIsoCellD(:,:)
-  REAL(DP), ALLOCATABLE :: Chi_Electron(:,:,:), Chi_Muon(:,:,:), MuonAbs2D_Tmp(:,:,:)
+  INTEGER,  ALLOCATABLE :: EmAbIsoTableIdx(:,:)
+  REAL(DP), ALLOCATABLE :: EmAbIsoTableFrac(:,:)
+  REAL(DP), ALLOCATABLE :: Chi_Electron(:,:,:), Chi_Muon(:,:,:), MuonAbs2D_Work(:,:,:)
   REAL(DP), ALLOCATABLE :: MuonE2Min(:,:,:), MuonE2Max(:,:,:), MuonP4Max(:,:,:)
-  INTEGER,  ALLOCATABLE :: MuonHasPS(:,:,:)
+  INTEGER,  ALLOCATABLE :: MuonHasPhaseSpace(:,:,:)
   REAL(DP), ALLOCATABLE :: MuonRowSum(:,:,:,:)
   REAL(DP), ALLOCATABLE :: FlavorRowBound(:,:,:,:)
   INTEGER,  ALLOCATABLE :: FlavorRowOverflow(:,:,:,:)
-  REAL(DP), ALLOCATABLE :: Phi_Iso(:,:,:,:), Chi_EC(:,:), CaptureFine(:,:)
-  INTEGER,  ALLOCATABLE :: EC_CellI(:,:), EC_NeedSpec(:)
-  REAL(DP), ALLOCATABLE :: EC_CellD(:,:), EC_Prefactor(:)
-  REAL(DP), ALLOCATABLE :: LeptonScat_Tmp(:,:,:,:,:), Flavor_Tmp(:,:,:,:,:)
-  REAL(DP), ALLOCATABLE :: FlavorRev_Tmp(:,:,:,:,:)
-  REAL(DP), ALLOCATABLE :: LeptonDiag_Tmp(:,:,:,:)
+  REAL(DP), ALLOCATABLE :: Phi_Iso(:,:,:,:), Chi_EC(:,:), EC_FineGridSpectrum(:,:)
+  INTEGER,  ALLOCATABLE :: EC_TableIdx(:,:), EC_NeedSpectrum(:)
+  REAL(DP), ALLOCATABLE :: EC_TableFrac(:,:), EC_Prefactor(:)
+  REAL(DP), ALLOCATABLE :: LeptonScatKernel_Work(:,:,:,:,:), FlavorKernelFwd_Work(:,:,:,:,:)
+  REAL(DP), ALLOCATABLE :: FlavorKernelRev_Work(:,:,:,:,:)
+  REAL(DP), ALLOCATABLE :: LeptonDiagKernel_Work(:,:,:,:)
   REAL(DP), ALLOCATABLE :: Dnu_0_Ratio(:,:), InvDnu_0_Ratio(:,:), LogDnu_0_Ratio(:,:)
-  REAL(DP), ALLOCATABLE :: Muon_MassN(:), Muon_MassP(:), Muon_UN(:), Muon_UP(:)
-  TYPE(AmpCoeffsType), ALLOCATABLE :: Muon_Coeffs1(:), Muon_Coeffs23(:)
+  REAL(DP), ALLOCATABLE :: Muon_EffMassN(:), Muon_EffMassP(:), Muon_PotentialN(:), Muon_PotentialP(:)
+  TYPE(AmpCoeffsType), ALLOCATABLE :: Muon_AmpCoeffs_Channel1(:), Muon_AmpCoeffs_Channel23(:)
   INTEGER,  ALLOCATABLE :: AlignedPrimary(:,:,:)
   REAL(DP), ALLOCATABLE :: AlignedFraction(:,:,:), NNS_Response(:)
-  LOGICAL,  ALLOCATABLE :: NuPair_Swap(:), Brem_ChannelActive(:,:)
-  INTEGER,  ALLOCATABLE :: ChargedCellIT(:,:), ChargedCellIH(:,:), ChargedCellSwap(:,:)
-  REAL(DP), ALLOCATABLE :: ChargedCellW(:,:,:)
-  LOGICAL,  ALLOCATABLE :: ChargedCellActive(:,:)
+  LOGICAL,  ALLOCATABLE :: NuPair_SwapSpeciesOrder(:), Brem_ChannelActive(:,:)
+  INTEGER,  ALLOCATABLE :: ChargedTableIdxT(:,:), ChargedTableIdxEta(:,:), ChargedTableSwapped(:,:)
+  REAL(DP), ALLOCATABLE :: ChargedTableWeight(:,:,:)
+  LOGICAL,  ALLOCATABLE :: ChargedTableActive(:,:)
 
 #if defined(THORNADO_OMP_OL)
   !$OMP DECLARE TARGET &
@@ -161,14 +176,15 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$OMP   Couplings_Op, NuPairCouplings_Op, &
   !$OMP   NeedEquilibriumFlag, SpeciesEquilibriumError, &
   !$OMP   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
-  !$OMP   EmAbIsoCellI, EmAbIsoCellD, &
-  !$OMP   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
-  !$OMP   EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
-  !$OMP   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
+  !$OMP   EmAbIsoTableIdx, EmAbIsoTableFrac, &
+  !$OMP   Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, MuonRowSum, &
+  !$OMP   FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, EC_FineGridSpectrum, &
+  !$OMP   EC_TableIdx, EC_NeedSpectrum, EC_TableFrac, EC_Prefactor, &
+  !$OMP   LeptonScatKernel_Work, FlavorKernelFwd_Work, FlavorKernelRev_Work, LeptonDiagKernel_Work, &
   !$OMP   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
-  !$OMP   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
-  !$OMP   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
-  !$OMP   ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
+  !$OMP   Muon_EffMassN, Muon_EffMassP, Muon_PotentialN, Muon_PotentialP, Muon_AmpCoeffs_Channel1, Muon_AmpCoeffs_Channel23, &
+  !$OMP   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_SwapSpeciesOrder, Brem_ChannelActive, &
+  !$OMP   ChargedTableIdxT, ChargedTableIdxEta, ChargedTableSwapped, ChargedTableWeight, ChargedTableActive )
 #elif defined(THORNADO_OACC)
   !$ACC DECLARE CREATE &
   !$ACC ( OpacitiesInitialized, nE_G_Op, nSpecies_Op, nDOFE_Op, nE_Op, &
@@ -185,14 +201,15 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$ACC   Couplings_Op, NuPairCouplings_Op, &
   !$ACC   NeedEquilibriumFlag, SpeciesEquilibriumError, &
   !$ACC   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
-  !$ACC   EmAbIsoCellI, EmAbIsoCellD, &
-  !$ACC   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
-  !$ACC   EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
-  !$ACC   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
+  !$ACC   EmAbIsoTableIdx, EmAbIsoTableFrac, &
+  !$ACC   Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, MuonRowSum, &
+  !$ACC   FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, EC_FineGridSpectrum, &
+  !$ACC   EC_TableIdx, EC_NeedSpectrum, EC_TableFrac, EC_Prefactor, &
+  !$ACC   LeptonScatKernel_Work, FlavorKernelFwd_Work, FlavorKernelRev_Work, LeptonDiagKernel_Work, &
   !$ACC   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
-  !$ACC   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
-  !$ACC   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
-  !$ACC   ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
+  !$ACC   Muon_EffMassN, Muon_EffMassP, Muon_PotentialN, Muon_PotentialP, Muon_AmpCoeffs_Channel1, Muon_AmpCoeffs_Channel23, &
+  !$ACC   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_SwapSpeciesOrder, Brem_ChannelActive, &
+  !$ACC   ChargedTableIdxT, ChargedTableIdxEta, ChargedTableSwapped, ChargedTableWeight, ChargedTableActive )
 #endif
 
   PUBLIC :: EstimateBalancedOpacitiesBytesPerPoint
@@ -203,6 +220,22 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   PUBLIC :: ComputeCollisionOpacities_Range
 
 CONTAINS
+
+
+  PURE ELEMENTAL LOGICAL FUNCTION IsFiniteDP( X )
+    ! Module-local IEEE-754 binary64 finiteness bitmask (identical to
+    ! ArrayUtilitiesModule%IsFiniteDP) so CCE 21 inlines it in device kernels
+    ! without cross-module call/spill overhead.
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+    REAL(DP), INTENT(in) :: X
+    INTEGER(INT64), PARAMETER :: ExponentMask = ISHFT( 2047_INT64, 52 )
+
+    IsFiniteDP = ( IAND( TRANSFER( X, 0_INT64 ), ExponentMask ) /= ExponentMask )
+  END FUNCTION IsFiniteDP
 
 
   INTEGER(INT64) FUNCTION EstimateBalancedOpacitiesBytesPerPoint &
@@ -219,7 +252,7 @@ CONTAINS
     nECFine64 = INT( MAX( 1, EC_nE ), INT64 )
 
     ! Dnu_0_2D + OneMinusDnu_0_2D (2*nE_G*nS), ElementMeans_2D (nE*nS),
-    ! Chi_Electron (2*nE_G), Phi_Iso (4*nE_G), Chi_EC (nE_G), CaptureFine (nECFine),
+    ! Chi_Electron (2*nE_G), Phi_Iso (4*nE_G), Chi_EC (nE_G), EC_FineGridSpectrum (nECFine),
     ! Dnu_0_Ratio + InvDnu_0_Ratio (2*nE_G*nS).
     RealCount = 7_INT64 * nE64 + 4_INT64 * nE64 * nS64 + INT( MAX( 1, nE ), INT64 ) * nS64 + nECFine64
     IF ( GeneralNES .OR. nSpecies >= 4 ) RealCount = RealCount + 2_INT64 * nE2 * nS64 + 2_INT64 * nE64 * nS64
@@ -289,37 +322,37 @@ CONTAINS
                 NeedEquilibriumFlag(nX_P), SpeciesEquilibriumError(nSpecies,nX_P), &
                 Dnu_0_2D(nDOFE,nE,nSpecies,nX_P), OneMinusDnu_0_2D(nDOFE,nE,nSpecies,nX_P), &
                 ElementMeans_2D(nE,nSpecies,nX_P), OneMinusMean_2D(nE,nSpecies,nX_P), &
-                EmAbIsoCellI(4,nX_P), EmAbIsoCellD(4,nX_P), &
+                EmAbIsoTableIdx(nEmAbIsoTableDims,nX_P), EmAbIsoTableFrac(nEmAbIsoTableDims,nX_P), &
                 Chi_Electron(nE_G,2,nX_P), Chi_Muon(nE_G,2,nMuonPoints), &
-                MuonAbs2D_Tmp(3,nE_G,nMuonPoints), &
+                MuonAbs2D_Work(3,nE_G,nMuonPoints), &
                 MuonE2Min(3,nE_G,nMuonPoints), MuonE2Max(3,nE_G,nMuonPoints), &
-                MuonP4Max(3,nE_G,nMuonPoints), MuonHasPS(3,nE_G,nMuonPoints), &
+                MuonP4Max(3,nE_G,nMuonPoints), MuonHasPhaseSpace(3,nE_G,nMuonPoints), &
                 MuonRowSum(nMuonQuad,3,nE_G,nMuonPoints), &
                 FlavorRowBound(nE_G,2,nFlavorChannels,nMuonPoints), &
                 FlavorRowOverflow(nE_G,2,nFlavorChannels,nMuonPoints), &
-                Phi_Iso(nE_G,2,2,nX_P), Chi_EC(nE_G,nX_P), CaptureFine(nECFine,nX_P), &
-                EC_CellI(3,nX_P), EC_NeedSpec(nX_P), EC_CellD(3,nX_P), EC_Prefactor(nX_P), &
-                LeptonScat_Tmp(nE_G,nE_G,nSpecies,2,nLeptonScatPoints), &
-                Flavor_Tmp(nE_G,nE_G,2,3,nMuonPoints), &
-                FlavorRev_Tmp(nE_G,nE_G,2,2,nMuonPoints), &
-                LeptonDiag_Tmp(nE_G,nSpecies,2,nLeptonScatPoints), &
+                Phi_Iso(nE_G,2,2,nX_P), Chi_EC(nE_G,nX_P), EC_FineGridSpectrum(nECFine,nX_P), &
+                EC_TableIdx(nECTableDims,nX_P), EC_NeedSpectrum(nX_P), EC_TableFrac(nECTableDims,nX_P), EC_Prefactor(nX_P), &
+                LeptonScatKernel_Work(nE_G,nE_G,nSpecies,2,nLeptonScatPoints), &
+                FlavorKernelFwd_Work(nE_G,nE_G,2,3,nMuonPoints), &
+                FlavorKernelRev_Work(nE_G,nE_G,2,2,nMuonPoints), &
+                LeptonDiagKernel_Work(nE_G,nSpecies,2,nLeptonScatPoints), &
                 Dnu_0_Ratio(nE_G*nSpecies,nX_P), InvDnu_0_Ratio(nE_G*nSpecies,nX_P), &
                 LogDnu_0_Ratio(nE_G*nSpecies,nMuonPoints), &
-                Muon_MassN(nMuonPoints), Muon_MassP(nMuonPoints), &
-                Muon_UN(nMuonPoints), Muon_UP(nMuonPoints), &
-                Muon_Coeffs1(nMuonPoints), Muon_Coeffs23(nMuonPoints), &
+                Muon_EffMassN(nMuonPoints), Muon_EffMassP(nMuonPoints), &
+                Muon_PotentialN(nMuonPoints), Muon_PotentialP(nMuonPoints), &
+                Muon_AmpCoeffs_Channel1(nMuonPoints), Muon_AmpCoeffs_Channel23(nMuonPoints), &
                 AlignedPrimary(2,nAlignedTableCells,nX_P), &
                 AlignedFraction(2,nAlignedTableCells,nX_P), &
-                NNS_Response(nX_P), NuPair_Swap(nX_P), Brem_ChannelActive(3,nX_P), &
-                ChargedCellIT(2,nChargedTablePoints), ChargedCellIH(2,nChargedTablePoints), &
-                ChargedCellSwap(2,nChargedTablePoints), ChargedCellW(6,2,nChargedTablePoints), &
-                ChargedCellActive(2,nX_P), &
+                NNS_Response(nX_P), NuPair_SwapSpeciesOrder(nX_P), Brem_ChannelActive(3,nX_P), &
+                ChargedTableIdxT(2,nChargedTablePoints), ChargedTableIdxEta(2,nChargedTablePoints), &
+                ChargedTableSwapped(2,nChargedTablePoints), ChargedTableWeight(6,2,nChargedTablePoints), &
+                ChargedTableActive(2,nX_P), &
                 STAT=iStat )
       IF ( iStat /= 0 ) THEN
         CALL FinalizeBalancedOpacities()
         RETURN
       END IF
-      FlavorRev_Tmp      = Zero
+      FlavorKernelRev_Work      = Zero
       nE_G_Op            = nE_G
       nSpecies_Op        = nSpecies
       nDOFE_Op           = nDOFE
@@ -441,17 +474,19 @@ CONTAINS
       !$OMP          Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$OMP          EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
       !$OMP          ElementWidthsMeV_Op, OpacityWeights_Op, &
-      !$OMP          Couplings_Op, NuPairCouplings_Op, FlavorRev_Tmp ) &
+      !$OMP          Couplings_Op, NuPairCouplings_Op, FlavorKernelRev_Work ) &
       !$OMP MAP( alloc: NeedEquilibriumFlag, SpeciesEquilibriumError, &
       !$OMP             Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
-      !$OMP             EmAbIsoCellI, EmAbIsoCellD, &
-      !$OMP             Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
-      !$OMP             EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
-      !$OMP             LeptonScat_Tmp, Flavor_Tmp, LeptonDiag_Tmp, &
+      !$OMP             EmAbIsoTableIdx, EmAbIsoTableFrac, &
+      !$OMP             Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, MuonRowSum, &
+      !$OMP   FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, EC_FineGridSpectrum, &
+      !$OMP             EC_TableIdx, EC_NeedSpectrum, EC_TableFrac, EC_Prefactor, &
+      !$OMP             LeptonScatKernel_Work, FlavorKernelFwd_Work, LeptonDiagKernel_Work, &
       !$OMP             Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
-      !$OMP             Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
-      !$OMP             AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
-      !$OMP             ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
+      !$OMP             Muon_EffMassN, Muon_EffMassP, Muon_PotentialN, Muon_PotentialP, Muon_AmpCoeffs_Channel1, &
+      !$OMP   Muon_AmpCoeffs_Channel23, &
+      !$OMP             AlignedPrimary, AlignedFraction, NNS_Response, NuPair_SwapSpeciesOrder, Brem_ChannelActive, &
+      !$OMP             ChargedTableIdxT, ChargedTableIdxEta, ChargedTableSwapped, ChargedTableWeight, ChargedTableActive )
 #elif defined(THORNADO_OACC)
       !$ACC UPDATE DEVICE( OpacitiesInitialized, nE_G_Op, nSpecies_Op, nDOFE_Op, nE_Op, &
       !$ACC                nFaces_Op, nX_P_Op, nECFine_Op, nUpperPairs_Op, &
@@ -465,17 +500,19 @@ CONTAINS
       !$ACC         Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
       !$ACC         EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
       !$ACC         ElementWidthsMeV_Op, OpacityWeights_Op, &
-      !$ACC         Couplings_Op, NuPairCouplings_Op, FlavorRev_Tmp ) &
+      !$ACC         Couplings_Op, NuPairCouplings_Op, FlavorKernelRev_Work ) &
       !$ACC CREATE( NeedEquilibriumFlag, SpeciesEquilibriumError, &
       !$ACC         Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
-      !$ACC         EmAbIsoCellI, EmAbIsoCellD, &
-      !$ACC         Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
-      !$ACC         EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
-      !$ACC         LeptonScat_Tmp, Flavor_Tmp, LeptonDiag_Tmp, &
+      !$ACC         EmAbIsoTableIdx, EmAbIsoTableFrac, &
+      !$ACC         Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, MuonRowSum, &
+      !$ACC   FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, EC_FineGridSpectrum, &
+      !$ACC         EC_TableIdx, EC_NeedSpectrum, EC_TableFrac, EC_Prefactor, &
+      !$ACC         LeptonScatKernel_Work, FlavorKernelFwd_Work, LeptonDiagKernel_Work, &
       !$ACC         Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
-      !$ACC         Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
-      !$ACC         AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
-      !$ACC         ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
+      !$ACC         Muon_EffMassN, Muon_EffMassP, Muon_PotentialN, Muon_PotentialP, Muon_AmpCoeffs_Channel1, &
+      !$ACC   Muon_AmpCoeffs_Channel23, &
+      !$ACC         AlignedPrimary, AlignedFraction, NNS_Response, NuPair_SwapSpeciesOrder, Brem_ChannelActive, &
+      !$ACC         ChargedTableIdxT, ChargedTableIdxEta, ChargedTableSwapped, ChargedTableWeight, ChargedTableActive )
 #endif
     ELSE
 #if defined(THORNADO_OMP_OL)
@@ -517,14 +554,16 @@ CONTAINS
       !$OMP               Couplings_Op, NuPairCouplings_Op, &
       !$OMP               NeedEquilibriumFlag, SpeciesEquilibriumError, &
       !$OMP               Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
-      !$OMP               EmAbIsoCellI, EmAbIsoCellD, &
-      !$OMP               Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
-      !$OMP               EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
-      !$OMP               LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
+      !$OMP               EmAbIsoTableIdx, EmAbIsoTableFrac, &
+      !$OMP               Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, &
+      !$OMP   MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, EC_FineGridSpectrum, &
+      !$OMP               EC_TableIdx, EC_NeedSpectrum, EC_TableFrac, EC_Prefactor, &
+      !$OMP               LeptonScatKernel_Work, FlavorKernelFwd_Work, FlavorKernelRev_Work, LeptonDiagKernel_Work, &
       !$OMP               Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
-      !$OMP               Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
-      !$OMP               AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
-      !$OMP               ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
+      !$OMP               Muon_EffMassN, Muon_EffMassP, Muon_PotentialN, Muon_PotentialP, Muon_AmpCoeffs_Channel1, &
+      !$OMP   Muon_AmpCoeffs_Channel23, &
+      !$OMP               AlignedPrimary, AlignedFraction, NNS_Response, NuPair_SwapSpeciesOrder, Brem_ChannelActive, &
+      !$OMP               ChargedTableIdxT, ChargedTableIdxEta, ChargedTableSwapped, ChargedTableWeight, ChargedTableActive )
 #elif defined(THORNADO_OACC)
       !$ACC EXIT DATA DELETE( EnergyCell_Op, IsoEnergyCell_Op, UpperPairE1, UpperPairE3, &
       !$ACC                   Energy_G, EnergyMeV_G, EnergyFrac_G, IsoEnergyFrac_G, &
@@ -533,14 +572,16 @@ CONTAINS
       !$ACC                   Couplings_Op, NuPairCouplings_Op, &
       !$ACC                   NeedEquilibriumFlag, SpeciesEquilibriumError, &
       !$ACC                   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
-      !$ACC                   EmAbIsoCellI, EmAbIsoCellD, &
-      !$ACC                   Chi_Electron, Chi_Muon, MuonAbs2D_Tmp, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPS, MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, CaptureFine, &
-      !$ACC                   EC_CellI, EC_NeedSpec, EC_CellD, EC_Prefactor, &
-      !$ACC                   LeptonScat_Tmp, Flavor_Tmp, FlavorRev_Tmp, LeptonDiag_Tmp, &
+      !$ACC                   EmAbIsoTableIdx, EmAbIsoTableFrac, &
+      !$ACC                   Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, &
+      !$ACC   MuonRowSum, FlavorRowBound, FlavorRowOverflow, Phi_Iso, Chi_EC, EC_FineGridSpectrum, &
+      !$ACC                   EC_TableIdx, EC_NeedSpectrum, EC_TableFrac, EC_Prefactor, &
+      !$ACC                   LeptonScatKernel_Work, FlavorKernelFwd_Work, FlavorKernelRev_Work, LeptonDiagKernel_Work, &
       !$ACC                   Dnu_0_Ratio, InvDnu_0_Ratio, LogDnu_0_Ratio, &
-      !$ACC                   Muon_MassN, Muon_MassP, Muon_UN, Muon_UP, Muon_Coeffs1, Muon_Coeffs23, &
-      !$ACC                   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_Swap, Brem_ChannelActive, &
-      !$ACC                   ChargedCellIT, ChargedCellIH, ChargedCellSwap, ChargedCellW, ChargedCellActive )
+      !$ACC                   Muon_EffMassN, Muon_EffMassP, Muon_PotentialN, Muon_PotentialP, Muon_AmpCoeffs_Channel1, &
+      !$ACC   Muon_AmpCoeffs_Channel23, &
+      !$ACC                   AlignedPrimary, AlignedFraction, NNS_Response, NuPair_SwapSpeciesOrder, Brem_ChannelActive, &
+      !$ACC                   ChargedTableIdxT, ChargedTableIdxEta, ChargedTableSwapped, ChargedTableWeight, ChargedTableActive )
 #endif
     END IF
 
@@ -565,48 +606,48 @@ CONTAINS
     IF ( ALLOCATED(OneMinusDnu_0_2D) )        DEALLOCATE( OneMinusDnu_0_2D )
     IF ( ALLOCATED(ElementMeans_2D) )         DEALLOCATE( ElementMeans_2D )
     IF ( ALLOCATED(OneMinusMean_2D) )         DEALLOCATE( OneMinusMean_2D )
-    IF ( ALLOCATED(EmAbIsoCellI) )            DEALLOCATE( EmAbIsoCellI )
-    IF ( ALLOCATED(EmAbIsoCellD) )            DEALLOCATE( EmAbIsoCellD )
+    IF ( ALLOCATED(EmAbIsoTableIdx) )            DEALLOCATE( EmAbIsoTableIdx )
+    IF ( ALLOCATED(EmAbIsoTableFrac) )            DEALLOCATE( EmAbIsoTableFrac )
     IF ( ALLOCATED(Chi_Electron) )            DEALLOCATE( Chi_Electron )
     IF ( ALLOCATED(Chi_Muon) )                DEALLOCATE( Chi_Muon )
-    IF ( ALLOCATED(MuonAbs2D_Tmp) )           DEALLOCATE( MuonAbs2D_Tmp )
+    IF ( ALLOCATED(MuonAbs2D_Work) )           DEALLOCATE( MuonAbs2D_Work )
     IF ( ALLOCATED(MuonE2Min) )               DEALLOCATE( MuonE2Min )
     IF ( ALLOCATED(MuonE2Max) )               DEALLOCATE( MuonE2Max )
     IF ( ALLOCATED(MuonP4Max) )               DEALLOCATE( MuonP4Max )
-    IF ( ALLOCATED(MuonHasPS) )               DEALLOCATE( MuonHasPS )
+    IF ( ALLOCATED(MuonHasPhaseSpace) )               DEALLOCATE( MuonHasPhaseSpace )
     IF ( ALLOCATED(MuonRowSum) )              DEALLOCATE( MuonRowSum )
     IF ( ALLOCATED(FlavorRowBound) )          DEALLOCATE( FlavorRowBound )
     IF ( ALLOCATED(FlavorRowOverflow) )       DEALLOCATE( FlavorRowOverflow )
     IF ( ALLOCATED(Phi_Iso) )                 DEALLOCATE( Phi_Iso )
     IF ( ALLOCATED(Chi_EC) )                  DEALLOCATE( Chi_EC )
-    IF ( ALLOCATED(CaptureFine) )             DEALLOCATE( CaptureFine )
-    IF ( ALLOCATED(EC_CellI) )                DEALLOCATE( EC_CellI )
-    IF ( ALLOCATED(EC_NeedSpec) )             DEALLOCATE( EC_NeedSpec )
-    IF ( ALLOCATED(EC_CellD) )                DEALLOCATE( EC_CellD )
+    IF ( ALLOCATED(EC_FineGridSpectrum) )             DEALLOCATE( EC_FineGridSpectrum )
+    IF ( ALLOCATED(EC_TableIdx) )                DEALLOCATE( EC_TableIdx )
+    IF ( ALLOCATED(EC_NeedSpectrum) )             DEALLOCATE( EC_NeedSpectrum )
+    IF ( ALLOCATED(EC_TableFrac) )                DEALLOCATE( EC_TableFrac )
     IF ( ALLOCATED(EC_Prefactor) )            DEALLOCATE( EC_Prefactor )
-    IF ( ALLOCATED(LeptonScat_Tmp) )          DEALLOCATE( LeptonScat_Tmp )
-    IF ( ALLOCATED(Flavor_Tmp) )              DEALLOCATE( Flavor_Tmp )
-    IF ( ALLOCATED(FlavorRev_Tmp) )           DEALLOCATE( FlavorRev_Tmp )
-    IF ( ALLOCATED(LeptonDiag_Tmp) )          DEALLOCATE( LeptonDiag_Tmp )
+    IF ( ALLOCATED(LeptonScatKernel_Work) )          DEALLOCATE( LeptonScatKernel_Work )
+    IF ( ALLOCATED(FlavorKernelFwd_Work) )              DEALLOCATE( FlavorKernelFwd_Work )
+    IF ( ALLOCATED(FlavorKernelRev_Work) )           DEALLOCATE( FlavorKernelRev_Work )
+    IF ( ALLOCATED(LeptonDiagKernel_Work) )          DEALLOCATE( LeptonDiagKernel_Work )
     IF ( ALLOCATED(Dnu_0_Ratio) )             DEALLOCATE( Dnu_0_Ratio )
     IF ( ALLOCATED(InvDnu_0_Ratio) )          DEALLOCATE( InvDnu_0_Ratio )
     IF ( ALLOCATED(LogDnu_0_Ratio) )          DEALLOCATE( LogDnu_0_Ratio )
-    IF ( ALLOCATED(Muon_MassN) )              DEALLOCATE( Muon_MassN )
-    IF ( ALLOCATED(Muon_MassP) )              DEALLOCATE( Muon_MassP )
-    IF ( ALLOCATED(Muon_UN) )                 DEALLOCATE( Muon_UN )
-    IF ( ALLOCATED(Muon_UP) )                 DEALLOCATE( Muon_UP )
-    IF ( ALLOCATED(Muon_Coeffs1) )            DEALLOCATE( Muon_Coeffs1 )
-    IF ( ALLOCATED(Muon_Coeffs23) )           DEALLOCATE( Muon_Coeffs23 )
+    IF ( ALLOCATED(Muon_EffMassN) )              DEALLOCATE( Muon_EffMassN )
+    IF ( ALLOCATED(Muon_EffMassP) )              DEALLOCATE( Muon_EffMassP )
+    IF ( ALLOCATED(Muon_PotentialN) )                 DEALLOCATE( Muon_PotentialN )
+    IF ( ALLOCATED(Muon_PotentialP) )                 DEALLOCATE( Muon_PotentialP )
+    IF ( ALLOCATED(Muon_AmpCoeffs_Channel1) )            DEALLOCATE( Muon_AmpCoeffs_Channel1 )
+    IF ( ALLOCATED(Muon_AmpCoeffs_Channel23) )           DEALLOCATE( Muon_AmpCoeffs_Channel23 )
     IF ( ALLOCATED(AlignedPrimary) )          DEALLOCATE( AlignedPrimary )
     IF ( ALLOCATED(AlignedFraction) )         DEALLOCATE( AlignedFraction )
     IF ( ALLOCATED(NNS_Response) )            DEALLOCATE( NNS_Response )
-    IF ( ALLOCATED(NuPair_Swap) )             DEALLOCATE( NuPair_Swap )
+    IF ( ALLOCATED(NuPair_SwapSpeciesOrder) )             DEALLOCATE( NuPair_SwapSpeciesOrder )
     IF ( ALLOCATED(Brem_ChannelActive) )      DEALLOCATE( Brem_ChannelActive )
-    IF ( ALLOCATED(ChargedCellIT) )           DEALLOCATE( ChargedCellIT )
-    IF ( ALLOCATED(ChargedCellIH) )           DEALLOCATE( ChargedCellIH )
-    IF ( ALLOCATED(ChargedCellSwap) )         DEALLOCATE( ChargedCellSwap )
-    IF ( ALLOCATED(ChargedCellW) )            DEALLOCATE( ChargedCellW )
-    IF ( ALLOCATED(ChargedCellActive) )       DEALLOCATE( ChargedCellActive )
+    IF ( ALLOCATED(ChargedTableIdxT) )           DEALLOCATE( ChargedTableIdxT )
+    IF ( ALLOCATED(ChargedTableIdxEta) )           DEALLOCATE( ChargedTableIdxEta )
+    IF ( ALLOCATED(ChargedTableSwapped) )         DEALLOCATE( ChargedTableSwapped )
+    IF ( ALLOCATED(ChargedTableWeight) )            DEALLOCATE( ChargedTableWeight )
+    IF ( ALLOCATED(ChargedTableActive) )       DEALLOCATE( ChargedTableActive )
 
     OpacitiesInitialized = .FALSE.
     nE_G_Op              = 0
@@ -642,7 +683,7 @@ CONTAINS
   END FUNCTION GetAcceptedEmAbChi
 
 
-  PURE SUBROUTINE BalanceReactionPair_Scalar &
+  PURE SUBROUTINE ApplyDetailedBalancePair_Scalar &
     ( IsPair, PreserveGain, Zero1, Zero2, InputGain, InputLoss, &
       F0_1, F0_2, OneMinusF0_1, OneMinusF0_2, Gain, Loss, Error )
     ! Scalar detailed-balance boundary handler (design eq:processbalance):
@@ -659,7 +700,7 @@ CONTAINS
     REAL(DP), INTENT(out) :: Gain, Loss
     INTEGER,  INTENT(out) :: Error
 
-    REAL(DP) :: InputRate, Ratio1, Ratio2, LargeR, SmallR, Num, Den, OneMinusRatio, Prod, Val
+    REAL(DP) :: InputRate, Ratio1, Ratio2, LargeR, SmallR, Num, Den, OneMinusRatio, NumberProduction, Val
 
     Gain  = Zero
     Loss  = Zero
@@ -704,15 +745,15 @@ CONTAINS
       IF ( LargeR > One ) THEN
         IF ( InputRate > HUGE( One ) / LargeR ) THEN
           IF ( SmallR >= One ) RETURN
-          Prod = InputRate * SmallR
-          IF ( Prod > HUGE( One ) / LargeR ) RETURN
-          Val = Prod * LargeR
+          NumberProduction = InputRate * SmallR
+          IF ( NumberProduction > HUGE( One ) / LargeR ) RETURN
+          Val = NumberProduction * LargeR
         ELSE
-          Prod = InputRate * LargeR
+          NumberProduction = InputRate * LargeR
           IF ( SmallR > One ) THEN
-            IF ( Prod > HUGE( One ) / SmallR ) RETURN
+            IF ( NumberProduction > HUGE( One ) / SmallR ) RETURN
           END IF
-          Val = Prod * SmallR
+          Val = NumberProduction * SmallR
         END IF
       ELSE
         Val = ( InputRate * LargeR ) * SmallR
@@ -745,9 +786,9 @@ CONTAINS
     END IF
 
     IF ( InputRate >= TINY( One ) / Num ) THEN
-      Prod = InputRate * Num
-      IF ( Prod > HUGE( One ) * Den ) RETURN
-      Val = Prod / Den
+      NumberProduction = InputRate * Num
+      IF ( NumberProduction > HUGE( One ) * Den ) RETURN
+      Val = NumberProduction / Den
     ELSE
       Val = ( MIN( InputRate, Num ) / Den ) * MAX( InputRate, Num )
     END IF
@@ -761,11 +802,11 @@ CONTAINS
       Gain = Val
     END IF
     Error = 0
-  END SUBROUTINE BalanceReactionPair_Scalar
+  END SUBROUTINE ApplyDetailedBalancePair_Scalar
 
 
   SUBROUTINE ComputeMatterEquilibrium_Range &
-    ( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nNeedEval )
+    ( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nNeedEval, nNeedMuonEval_Option )
     ! Split EOS chemical-potential interpolation and parallel per-(iX, iS)
     ! discrete Fermi-Dirac equilibrium computation across iX_Start..iX_End.
     ! Separates WeakLib EOS calls from LimitEquilibriumValues to keep register
@@ -773,8 +814,9 @@ CONTAINS
     INTEGER,  INTENT(in)  :: iX_Start, iX_End, MaxCoefficientEvaluations
     REAL(DP), INTENT(in)  :: Cap
     INTEGER,  INTENT(out) :: nNeedEval
+    INTEGER,  INTENT(out), OPTIONAL :: nNeedMuonEval_Option
 
-    INTEGER        :: nRangePoints, nPointElems, iPointElem, iPointSpec, nNeedEq
+    INTEGER        :: nRangePoints, nPointElems, iPointElem, iPointSpec, nNeedEq, nNeedMuonEval
     INTEGER(INT64) :: PackedEqEval
     INTEGER  :: nE_G, nS, nNodes, nElems, nFaces
     INTEGER  :: iX, iS, iE, iNodeE, iES, iFirst, iES_Start, iES_End, iFamily, ErrLoc
@@ -787,10 +829,12 @@ CONTAINS
     INTEGER  :: nChunkPt, nTeamsPt
 #endif
 
-    nNeedEval    = 0
-    nNeedEq      = 0
-    PackedEqEval = 0_INT64
-    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
+    nNeedEval     = 0
+    nNeedEq       = 0
+    nNeedMuonEval = 0
+    PackedEqEval  = 0_INT64
+    IF ( PRESENT( nNeedMuonEval_Option ) ) nNeedMuonEval_Option = 0
+    nRangePoints  = MAX( 0, iX_End - iX_Start + 1 )
     IF ( .NOT. OpacitiesInitialized .OR. nRangePoints == 0 ) RETURN
 
     nE_G   = nE_G_Op
@@ -803,8 +847,8 @@ CONTAINS
     ! --- Kernel 1: Cache check, domain validation, and EOS chemical potentials ---
     nPointElems = nRangePoints * nS * nElems
 #if defined(THORNADO_OMP_OL)
-    nChunkPt = ComputeDistChunkSize( nRangePoints )
-    nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
+    nChunkPt = ComputeOMPTeamChunkSize( nRangePoints )
+    nTeamsPt = ComputeOMPTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
@@ -956,7 +1000,11 @@ CONTAINS
         END IF
         WorkCounts(iWork_CoefficientEvaluations,iX) = WorkCounts(iWork_CoefficientEvaluations,iX) + 1
         NeedEval(iX) = 1
-        PackedEqEval = PackedEqEval + ISHFT( 1_INT64, 30 )
+        PackedEqEval = PackedEqEval + ISHFT( 1_INT64, 20 )
+        IF ( .NOT. ReuseMuon(iX) .AND. ( EmAbECIso(2,iX) .OR. Enabled(iProc_NMS,iX) &
+             .OR. Enabled(iProc_LFE,iX) .OR. Enabled(iProc_LFC,iX) .OR. Enabled(iProc_IMD,iX) ) ) THEN
+          PackedEqEval = PackedEqEval + ISHFT( 1_INT64, 40 )
+        END IF
       ELSE
         ValuesReady(iX)    = .TRUE.
         LastCoeffT(iX)     = T_Loc
@@ -967,8 +1015,10 @@ CONTAINS
       END IF
     END DO
 
-    nNeedEq   = INT( IAND( PackedEqEval, 1073741823_INT64 ) )
-    nNeedEval = INT( ISHFT( PackedEqEval, -30 ) )
+    nNeedEq       = INT( IAND( PackedEqEval, 1048575_INT64 ) )
+    nNeedEval     = INT( IAND( ISHFT( PackedEqEval, -20 ), 1048575_INT64 ) )
+    nNeedMuonEval = INT( ISHFT( PackedEqEval, -40 ) )
+    IF ( PRESENT( nNeedMuonEval_Option ) ) nNeedMuonEval_Option = nNeedMuonEval
 
     ! --- Kernels 2a & 2b: Parallel per-(iX, iS, iE) 2-pass equilibrium limiter ---
     ! Exposes nRangePoints * nS * nElems independent work items with explicit
@@ -1136,37 +1186,36 @@ CONTAINS
           END IF
 
           DO iNodeE = 0, nNodes - 1
-            EqIsZero(iES_Start + iNodeE, iX) = .FALSE.
+            EquilibriumIsZero(iES_Start + iNodeE, iX) = .FALSE.
           END DO
         END DO
       END IF
 
       ! Mark Dnu_0_Ready on succeeded points and record any equilibrium failure.
-      CALL FinalizeMatterEquilibrium_Range( iX_Start, iX_End, nS, nNeedEval )
+      ! Reuse nNeedEval already returned by Kernel 1 PackedEqEval without a
+      ! second host-syncing REDUCTION; ComputeCollisionOpacities_Range guards
+      ! every point on NeedEval(iX) == 1.
+      CALL FinalizeMatterEquilibrium_Range( iX_Start, iX_End, nS )
     END IF
   END SUBROUTINE ComputeMatterEquilibrium_Range
 
 
-  SUBROUTINE FinalizeMatterEquilibrium_Range( iX_Start, iX_End, nS, nNeedEval )
+  SUBROUTINE FinalizeMatterEquilibrium_Range( iX_Start, iX_End, nS )
     ! Finalize limited discrete equilibrium across spatial points iX_Start..iX_End:
     ! inspect SpeciesEquilibriumError(1:nS,iX) for points with
     ! NeedEquilibriumFlag(iX) == 1, mark Dnu_0_Ready(iX) = .TRUE. when all species
     ! succeeded or record StatusCode/StageCode/ReasonCode/PointStatus failure and
-    ! clear NeedEval(iX), and recount active points with NeedEval(iX) == 1 into
-    ! nNeedEval.
+    ! clear NeedEval(iX).
     !
     ! Arguments:
     !   iX_Start, iX_End (in): inclusive workspace spatial-point range.
     !   nS               (in): number of neutrino species (2, 4, or 6).
-    !   nNeedEval       (out): count of points with NeedEval(iX) == 1 after
-    !                          equilibrium failure filtering.
     !
     ! Workspace mutation: reads NeedEquilibriumFlag, SpeciesEquilibriumError;
     ! updates Dnu_0_Ready, StatusCode, StageCode, ReasonCode, PointStatus, NeedEval.
     ! Callers: ComputeMatterEquilibrium_Range (kept in a separate host procedure
     ! so the two per-point TARGET loops do not share one host CFG).
     INTEGER, INTENT(in)  :: iX_Start, iX_End, nS
-    INTEGER, INTENT(out) :: nNeedEval
 
     INTEGER :: iX, iS, iE, iES_Start, ErrLoc, nRangePoints, nElems, nNodes, nE_G
 #if defined(THORNADO_OMP_OL)
@@ -1177,19 +1226,16 @@ CONTAINS
     nElems       = nE_Op
     nNodes       = nDOFE_Op
     nE_G         = nE_G_Op
-    nNeedEval    = 0
 #if defined(THORNADO_OMP_OL)
-    nChunkPt = ComputeDistChunkSize( nRangePoints )
-    nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
+    nChunkPt = ComputeOMPTeamChunkSize( nRangePoints )
+    nTeamsPt = ComputeOMPTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( iS, iE, iES_Start, ErrLoc ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G ) &
-    !$OMP REDUCTION( +: nNeedEval )
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS, iE, iES_Start, ErrLoc ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G ) &
-    !$ACC REDUCTION( +: nNeedEval )
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G )
 #endif
     DO iX = iX_Start, iX_End
       IF ( NeedEquilibriumFlag(iX) == 1 ) THEN
@@ -1216,18 +1262,19 @@ CONTAINS
           Dnu_0_Ready(iX) = .TRUE.
         END IF
       END IF
-      IF ( NeedEval(iX) == 1 ) nNeedEval = nNeedEval + 1
     END DO
   END SUBROUTINE FinalizeMatterEquilibrium_Range
 
 
   SUBROUTINE ComputeCollisionOpacities_Range &
-    ( iX_Start, iX_End, dt, CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D )
+    ( iX_Start, iX_End, dt, CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
+      nNeedMuonEval_Option )
     ! Unified GPU/CPU evaluation and assembly of all enabled collision opacities
     ! and rates for points iX_Start..iX_End with NeedEval(iX) == 1.
     INTEGER,  INTENT(in) :: iX_Start, iX_End
     REAL(DP), INTENT(in) :: dt
     LOGICAL,  INTENT(in) :: CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
+    INTEGER,  INTENT(in), OPTIONAL :: nNeedMuonEval_Option
 
     INTEGER  :: nRangePoints, nE_G, nS, nES, nFamilies, nUpperPairs
     INTEGER  :: iX, iS, iE1, iE2, iE3, iN_E, iES, iES_1, iES_2, iPair
@@ -1235,14 +1282,14 @@ CONTAINS
     INTEGER  :: iDiagnosticPoint, iMuonPoint, StageErr, ErrReduce, iRow, iCol
     INTEGER  :: nPointFlavors, iPointFlavor, nPointFlavorRows, iPointFlavorRow
     INTEGER  :: nOverflow, nMuonSingle, nMuonQuad, iQ1, iQ2, iReaction, NodeErr
-    INTEGER  :: nECActive, nECPresent, iFine, EC_iD, EC_iT, EC_iYe, nECFineLoc
+    INTEGER  :: iFine, EC_iD, EC_iT, EC_iYe, nECFineLoc, nNeedMuonEval_Loc
     REAL(DP) :: EC_dD, EC_dT, EC_dYe, Xh_Loc, Ah_Loc, CaptureRate_Loc
     REAL(DP) :: Rho_CGS_Loc, InvAh_Loc, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc
-    INTEGER(INT64) :: ValueFailure, PackedEC
+    INTEGER(INT64) :: ValueFailure
     LOGICAL  :: NeedLogRatio, DoNNS, DoLegacyNES, DoGenNES, DoNMS
     LOGICAL  :: EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, LFC_IsTransposed
     LOGICAL  :: GridOK, ChargedChannel, RowOverflow, RunMixedLeptonTable
-    LOGICAL  :: RunMuonEmAb2D_Loc, RunFlavor_Loc
+    LOGICAL  :: RunMuonEmAb2D_Loc, RunFlavor_Loc, RunDirectScat_Loc, RunDirectFlav_Loc
     TYPE(CC2D_CallData) :: CallData
     TYPE(CC2D_RowData)  :: RowData
     REAL(DP) :: p2min_Loc, p2max_Loc, p4max_Loc, RowSum_Loc, NodeVal_Loc
@@ -1284,17 +1331,23 @@ CONTAINS
     nUpperPairs = nUpperPairs_Op
     nMuonSingle = nRangePoints * nE_G
     nMuonQuad   = nE_Muon_2D
+    nNeedMuonEval_Loc   = nRangePoints
+    IF ( PRESENT( nNeedMuonEval_Option ) ) nNeedMuonEval_Loc = nNeedMuonEval_Option
     KernelUnitScale     = One / ( Centimeter * MeV**3 )
-    RunMuonEmAb2D_Loc   = RunMuonEmAb2D .AND. ChunkHasMuonEmAb .AND. ( nMuonQuad >= 1 )
+    RunMuonEmAb2D_Loc   = RunMuonEmAb2D .AND. ChunkHasMuonEmAb .AND. ( nMuonQuad >= 1 ) .AND. ( nNeedMuonEval_Loc > 0 )
     RunFlavor_Loc       = ( nS >= 4 ) .AND. ChunkHasFlavor
-    RunMixedLeptonTable = RunLeptonTables .AND. RunFlavor_Loc .AND. ( UseLeptonTable_LFE .OR. UseLeptonTable_LFC .OR. UseLeptonTable_IMD )
+    RunDirectScat_Loc   = RunLeptonDirect .AND. ( ( UseGeneralNES_Op .AND. .NOT. UseLeptonTable_NES ) &
+                                                  .OR. ( nNeedMuonEval_Loc > 0 ) )
+    RunDirectFlav_Loc   = RunLeptonDirect .AND. RunFlavor_Loc .AND. ( nNeedMuonEval_Loc > 0 )
+    RunMixedLeptonTable = RunLeptonTables .AND. RunFlavor_Loc .AND. ( nNeedMuonEval_Loc > 0 ) &
+                          .AND. ( UseLeptonTable_LFE .OR. UseLeptonTable_LFC .OR. UseLeptonTable_IMD )
 
     ! =========================================================================
     ! Kernel 1a: Per-point scalar table-cell location & muon 2D prep
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
-    nChunkPt = ComputeDistChunkSize( nRangePoints )
-    nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
+    nChunkPt = ComputeOMPTeamChunkSize( nRangePoints )
+    nTeamsPt = ComputeOMPTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
     !$OMP PRIVATE( StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
@@ -1336,14 +1389,14 @@ CONTAINS
             MinEmAbCell_Op, MaxEmAbCell_Op, MinIsoCell_Op, MaxIsoCell_Op, &
             EmAb_iD, EmAb_iT, EmAb_iYe, EmAb_iYp, &
             EmAb_dD, EmAb_dT, EmAb_dYe, EmAb_dYp, StageErr )
-        EmAbIsoCellI(1,iX) = EmAb_iD
-        EmAbIsoCellI(2,iX) = EmAb_iT
-        EmAbIsoCellI(3,iX) = EmAb_iYe
-        EmAbIsoCellI(4,iX) = EmAb_iYp
-        EmAbIsoCellD(1,iX) = EmAb_dD
-        EmAbIsoCellD(2,iX) = EmAb_dT
-        EmAbIsoCellD(3,iX) = EmAb_dYe
-        EmAbIsoCellD(4,iX) = EmAb_dYp
+        EmAbIsoTableIdx(iTableDim_D,iX)  = EmAb_iD
+        EmAbIsoTableIdx(iTableDim_T,iX)  = EmAb_iT
+        EmAbIsoTableIdx(iTableDim_Ye,iX) = EmAb_iYe
+        EmAbIsoTableIdx(iTableDim_Yp,iX) = EmAb_iYp
+        EmAbIsoTableFrac(iTableDim_D,iX)  = EmAb_dD
+        EmAbIsoTableFrac(iTableDim_T,iX)  = EmAb_dT
+        EmAbIsoTableFrac(iTableDim_Ye,iX) = EmAb_dYe
+        EmAbIsoTableFrac(iTableDim_Yp,iX) = EmAb_dYp
       END IF
 
       IF ( StageErr == 0 .AND. EmAbECIso(3,iX) .AND. EC_nE <= 0 ) THEN
@@ -1373,11 +1426,11 @@ CONTAINS
           Coord1           = Log10T_Loc
           Coord2           = MuN_Loc / MeV
           CALL LocateAlignedOpacityCell( 1, iNeutron_NNS, Coord1, Coord2, &
-            AlignedPrimary(:,1,iX), AlignedFraction(:,1,iX), StageErr )
+            AlignedPrimary(:,iAligned_NNS_n,iX), AlignedFraction(:,iAligned_NNS_n,iX), StageErr )
           IF ( StageErr == 0 ) THEN
             Coord2 = MuP_Loc / MeV
             CALL LocateAlignedOpacityCell( 1, iProton_NNS, Coord1, Coord2, &
-              AlignedPrimary(:,2,iX), AlignedFraction(:,2,iX), StageErr )
+              AlignedPrimary(:,iAligned_NNS_p,iX), AlignedFraction(:,iAligned_NNS_p,iX), StageErr )
           END IF
         END IF
       END IF
@@ -1391,7 +1444,7 @@ CONTAINS
           Coord1 = Log10T_Loc
           Coord2 = LOG10( MuE_Loc / kT_Loc )
           CALL LocateAlignedOpacityCell( 2, 1, Coord1, Coord2, &
-            AlignedPrimary(:,3,iX), AlignedFraction(:,3,iX), StageErr )
+            AlignedPrimary(:,iAligned_NES,iX), AlignedFraction(:,iAligned_NES,iX), StageErr )
         END IF
       END IF
 
@@ -1404,7 +1457,7 @@ CONTAINS
           Coord1 = Log10T_Loc
           Coord2 = LOG10( MuE_Loc / kT_Loc )
           CALL LocateAlignedOpacityCell( 3, 1, Coord1, Coord2, &
-            AlignedPrimary(:,4,iX), AlignedFraction(:,4,iX), StageErr )
+            AlignedPrimary(:,iAligned_Pair,iX), AlignedFraction(:,iAligned_Pair,iX), StageErr )
         END IF
       END IF
 
@@ -1413,15 +1466,15 @@ CONTAINS
           StageErr = 1
         ELSE
           Mu_Table        = MuE_Loc + MuP_Loc - MuN_Loc
-          NuPair_Swap(iX) = ( Mu_Table < Zero )
-          IF ( NuPair_Swap(iX) ) Mu_Table = -Mu_Table
+          NuPair_SwapSpeciesOrder(iX) = ( Mu_Table < Zero )
+          IF ( NuPair_SwapSpeciesOrder(iX) ) Mu_Table = -Mu_Table
           IF ( Mu_Table <= Zero ) THEN
             StageErr = 2
           ELSE
             Coord1 = Log10T_Loc
             Coord2 = LOG10( Mu_Table / kT_Loc )
             CALL LocateAlignedOpacityCell( 4, 1, Coord1, Coord2, &
-              AlignedPrimary(:,5,iX), AlignedFraction(:,5,iX), StageErr )
+              AlignedPrimary(:,iAligned_NuPair,iX), AlignedFraction(:,iAligned_NuPair,iX), StageErr )
           END IF
         END IF
       END IF
@@ -1440,51 +1493,51 @@ CONTAINS
           IF ( StageErr == 0 .AND. Brem_ChannelActive(1,iX) ) THEN
             Coord1 = LOG10( D_Loc * Xp / ( Gram / Centimeter**3 ) )
             CALL LocateAlignedOpacityCell( 5, 1, Coord1, Coord2, &
-              AlignedPrimary(:,6,iX), AlignedFraction(:,6,iX), StageErr )
+              AlignedPrimary(:,iAligned_Brem_pp,iX), AlignedFraction(:,iAligned_Brem_pp,iX), StageErr )
           END IF
           IF ( StageErr == 0 .AND. Brem_ChannelActive(2,iX) ) THEN
             Coord1 = LOG10( D_Loc * Xn / ( Gram / Centimeter**3 ) )
             CALL LocateAlignedOpacityCell( 5, 1, Coord1, Coord2, &
-              AlignedPrimary(:,7,iX), AlignedFraction(:,7,iX), StageErr )
+              AlignedPrimary(:,iAligned_Brem_nn,iX), AlignedFraction(:,iAligned_Brem_nn,iX), StageErr )
           END IF
           IF ( StageErr == 0 .AND. Brem_ChannelActive(3,iX) ) THEN
             Coord1 = LOG10( D_Loc * Xnp / ( Gram / Centimeter**3 ) )
             CALL LocateAlignedOpacityCell( 5, 1, Coord1, Coord2, &
-              AlignedPrimary(:,8,iX), AlignedFraction(:,8,iX), StageErr )
+              AlignedPrimary(:,iAligned_Brem_np,iX), AlignedFraction(:,iAligned_Brem_np,iX), StageErr )
           END IF
         END IF
       END IF
 
       ! 1e. Table-backed charged-lepton scattering (NES/NMS) cell setup
       IF ( StageErr == 0 .AND. RunLeptonTables ) THEN
-        ChargedCellActive(1,iX) = .FALSE.
-        ChargedCellActive(2,iX) = .FALSE.
+        ChargedTableActive(1,iX) = .FALSE.
+        ChargedTableActive(2,iX) = .FALSE.
         EnableNES = Enabled(iProc_NES,iX) .AND. UseGeneralNES_Op .AND. ( .NOT. ReuseNonMuon(iX) ) .AND. UseLeptonTable_NES
         EnableNMS = Enabled(iProc_NMS,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_NMS
         IF ( EnableNES ) THEN
           MuMeV = MuE_Loc / MeV
           CALL LocateChargedLeptonScatteringCell_Point &
             ( 1, T_MeV_Loc, MuMeV, &
-              ChargedCellIT(1,iX), ChargedCellIH(1,iX), ChargedCellSwap(1,iX), &
-              ChargedCellW(1,1,iX), ChargedCellW(2,1,iX), ChargedCellW(3,1,iX), &
-              ChargedCellW(4,1,iX), ChargedCellW(5,1,iX), ChargedCellW(6,1,iX), ValueFailure )
+              ChargedTableIdxT(1,iX), ChargedTableIdxEta(1,iX), ChargedTableSwapped(1,iX), &
+              ChargedTableWeight(1,1,iX), ChargedTableWeight(2,1,iX), ChargedTableWeight(3,1,iX), &
+              ChargedTableWeight(4,1,iX), ChargedTableWeight(5,1,iX), ChargedTableWeight(6,1,iX), ValueFailure )
           IF ( ValueFailure /= 0_INT64 ) THEN
             StageErr = 2
           ELSE
-            ChargedCellActive(1,iX) = .TRUE.
+            ChargedTableActive(1,iX) = .TRUE.
           END IF
         END IF
         IF ( StageErr == 0 .AND. EnableNMS ) THEN
           MuMeV = MuM_Loc / MeV
           CALL LocateChargedLeptonScatteringCell_Point &
             ( 2, T_MeV_Loc, MuMeV, &
-              ChargedCellIT(2,iX), ChargedCellIH(2,iX), ChargedCellSwap(2,iX), &
-              ChargedCellW(1,2,iX), ChargedCellW(2,2,iX), ChargedCellW(3,2,iX), &
-              ChargedCellW(4,2,iX), ChargedCellW(5,2,iX), ChargedCellW(6,2,iX), ValueFailure )
+              ChargedTableIdxT(2,iX), ChargedTableIdxEta(2,iX), ChargedTableSwapped(2,iX), &
+              ChargedTableWeight(1,2,iX), ChargedTableWeight(2,2,iX), ChargedTableWeight(3,2,iX), &
+              ChargedTableWeight(4,2,iX), ChargedTableWeight(5,2,iX), ChargedTableWeight(6,2,iX), ValueFailure )
           IF ( ValueFailure /= 0_INT64 ) THEN
             StageErr = 2
           ELSE
-            ChargedCellActive(2,iX) = .TRUE.
+            ChargedTableActive(2,iX) = .TRUE.
           END IF
         END IF
       END IF
@@ -1511,12 +1564,12 @@ CONTAINS
           IF ( T_MeV_Loc <= Zero .OR. MIN( MassN, MassP ) <= Zero ) THEN
             StageErr = 1
           ELSE
-            Muon_MassN(iX) = MassN
-            Muon_MassP(iX) = MassP
-            Muon_UN(iX)    = SelfEnergyN
-            Muon_UP(iX)    = SelfEnergyP
-            CALL Calc_AmpCoeffs( MassN, MassP, SelfEnergyN, SelfEnergyP,  One, MuonCCCorrections, Muon_Coeffs1(iX)  )
-            CALL Calc_AmpCoeffs( MassP, MassN, SelfEnergyP, SelfEnergyN, -One, MuonCCCorrections, Muon_Coeffs23(iX) )
+            Muon_EffMassN(iX) = MassN
+            Muon_EffMassP(iX) = MassP
+            Muon_PotentialN(iX)    = SelfEnergyN
+            Muon_PotentialP(iX)    = SelfEnergyP
+            CALL Calc_AmpCoeffs( MassN, MassP, SelfEnergyN, SelfEnergyP,  One, MuonCCCorrections, Muon_AmpCoeffs_Channel1(iX)  )
+            CALL Calc_AmpCoeffs( MassP, MassN, SelfEnergyP, SelfEnergyN, -One, MuonCCCorrections, Muon_AmpCoeffs_Channel23(iX) )
           END IF
         END IF
       END IF
@@ -1547,7 +1600,7 @@ CONTAINS
           iES = ( iS - 1 ) * nE_G + iN_E
           Chi(iES,iX)   = Zero
           Sigma(iES,iX) = Zero
-          IF ( CollectProcessSources ) SigmaByProc(iES,:,iDiagnosticPoint) = Zero
+          IF ( CollectProcessSources ) OpacityByProcess(iES,:,iDiagnosticPoint) = Zero
         END DO
         IF ( nS >= 4 ) THEN
           IF ( EmAbECIso(2,iX) .AND. .NOT. ReuseMuon(iX) ) THEN
@@ -1557,19 +1610,21 @@ CONTAINS
         END IF
         IF ( Enabled(iProc_NES,iX) .AND. UseGeneralNES_Op .AND. .NOT. ReuseNonMuon(iX) ) THEN
           DO iS = 1, nS
-            LeptonDiag_Tmp(iN_E,iS,1,iX) = Zero
+            LeptonDiagKernel_Work(iN_E,iS,1,iX) = Zero
           END DO
         END IF
         IF ( Enabled(iProc_NMS,iX) .AND. .NOT. ReuseMuon(iX) ) THEN
           DO iS = 1, nS
-            LeptonDiag_Tmp(iN_E,iS,2,iX) = Zero
+            LeptonDiagKernel_Work(iN_E,iS,2,iX) = Zero
           END DO
         END IF
 
         IF ( ( EmAbECIso(1,iX) .OR. EmAbECIso(4,iX) ) .AND. .NOT. ReuseNonMuon(iX) ) THEN
           CALL EvaluateEmAbIsoTableEnergy &
-            ( EmAbIsoCellI(1,iX), EmAbIsoCellI(2,iX), EmAbIsoCellI(3,iX), EmAbIsoCellI(4,iX), &
-              EmAbIsoCellD(1,iX), EmAbIsoCellD(2,iX), EmAbIsoCellD(3,iX), EmAbIsoCellD(4,iX), &
+            ( EmAbIsoTableIdx(iTableDim_D,iX), EmAbIsoTableIdx(iTableDim_T,iX), &
+              EmAbIsoTableIdx(iTableDim_Ye,iX), EmAbIsoTableIdx(iTableDim_Yp,iX), &
+              EmAbIsoTableFrac(iTableDim_D,iX), EmAbIsoTableFrac(iTableDim_T,iX), &
+              EmAbIsoTableFrac(iTableDim_Ye,iX), EmAbIsoTableFrac(iTableDim_Yp,iX), &
               EnergyCell_Op(iN_E), EnergyFrac_G(iN_E), &
               IsoEnergyCell_Op(iN_E), IsoEnergyFrac_G(iN_E), &
               EmAbECIso(1,iX), EmAbECIso(4,iX), &
@@ -1591,7 +1646,7 @@ CONTAINS
             iChiral       = 1 + MOD( iS + 1, 2 )
             iES           = ( iS - 1 ) * nE_G + iN_E
             Sigma(iES,iX) = FourPiE2 * Phi_Iso(iN_E,iChiral,1,iX)
-            IF ( CollectProcessSources ) SigmaByProc(iES,iC_Iso,iDiagnosticPoint) = Sigma(iES,iX)
+            IF ( CollectProcessSources ) OpacityByProcess(iES,iC_Iso,iDiagnosticPoint) = Sigma(iES,iX)
           END DO
         END IF
       END DO
@@ -1602,31 +1657,28 @@ CONTAINS
     ! Split into 3 lightweight kernels so the fine-energy table lookup runs
     ! in parallel over (iFine, iX) with coalesced EmAb_EC_spec_T reads across
     ! all CUs in 1D, 2D, and 3D instead of serially per spatial point.
+    ! Gated on ChunkHasEC (computed once per chunk) with zero host REDUCTION.
     ! =========================================================================
-    IF ( EC_nE > 0 ) THEN
+    IF ( EC_nE > 0 .AND. ChunkHasEC ) THEN
       nECFineLoc = EC_nE
-      PackedEC   = 0_INT64
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
       !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
       !$OMP PRIVATE( StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
       !$OMP          EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, &
       !$OMP          Rho_CGS_Loc, InvAh_Loc ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G ) &
-      !$OMP REDUCTION( +: PackedEC )
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC PRIVATE( StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
       !$ACC          EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, &
       !$ACC          Rho_CGS_Loc, InvAh_Loc ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G ) &
-      !$ACC REDUCTION( +: PackedEC )
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
 #endif
       DO iX = iX_Start, iX_End
-        EC_NeedSpec(iX) = 0
+        EC_NeedSpectrum(iX) = 0
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
-        PackedEC = PackedEC + ISHFT( 1_INT64, 30 )
         IF ( ReuseNonMuon(iX) ) CYCLE
 
         DO iN_E = 1, nE_G
@@ -1658,87 +1710,79 @@ CONTAINS
           StageError(iX) = 1
           CYCLE
         END IF
-        EC_CellI(1,iX)   = EC_iD
-        EC_CellI(2,iX)   = EC_iT
-        EC_CellI(3,iX)   = EC_iYe
-        EC_CellD(1,iX)   = EC_dD
-        EC_CellD(2,iX)   = EC_dT
-        EC_CellD(3,iX)   = EC_dYe
+        EC_TableIdx(iTableDim_D,iX)  = EC_iD
+        EC_TableIdx(iTableDim_T,iX)  = EC_iT
+        EC_TableIdx(iTableDim_Ye,iX) = EC_iYe
+        EC_TableFrac(iTableDim_D,iX)  = EC_dD
+        EC_TableFrac(iTableDim_T,iX)  = EC_dT
+        EC_TableFrac(iTableDim_Ye,iX) = EC_dYe
         EC_Prefactor(iX) = ( ( Rho_CGS_Loc * Xh_Loc ) * InvAh_Loc ) * CaptureRate_Loc
-        EC_NeedSpec(iX)  = 1
-        PackedEC         = PackedEC + 1_INT64
+        EC_NeedSpectrum(iX)  = 1
       END DO
 
-      nECActive  = INT( IAND( PackedEC, 1073741823_INT64 ) )
-      nECPresent = INT( ISHFT( PackedEC, -30 ) )
-
-      IF ( nECActive > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nECFineLoc )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nECFineLoc )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nECFineLoc )
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nECFineLoc )
 #endif
-        DO iFine = 1, nECFineLoc
-          DO iX = iX_Start, iX_End
-            IF ( EC_NeedSpec(iX) /= 1 ) CYCLE
-            CALL EvaluateNuclearCaptureFine &
-              ( EC_CellI(1,iX), EC_CellI(2,iX), EC_CellI(3,iX), &
-                EC_CellD(1,iX), EC_CellD(2,iX), EC_CellD(3,iX), &
-                iFine, CaptureFine(iFine,iX) )
-          END DO
-        END DO
-      END IF
-
-      IF ( nECPresent > 0 ) THEN
-#if defined(THORNADO_OMP_OL)
-        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-        !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
-#elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
-#endif
+      DO iFine = 1, nECFineLoc
         DO iX = iX_Start, iX_End
-          IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
-          IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
-          StageErr = 0
-          IF ( EC_NeedSpec(iX) == 1 ) THEN
-            CALL ProjectNuclearCaptureSpectrum &
-              ( EnergyMeV_G, ElementWidthsMeV_Op, QuadWeights_Op, &
-                CaptureFine(:,iX), Chi_EC(1:nE_G,iX), StageErr )
-            IF ( StageErr == 0 ) THEN
-              DO iN_E = 1, nE_G
-                SpecVal_Loc     = Chi_EC(iN_E,iX)
-                Chi_EC(iN_E,iX) = Zero
-                IF ( SpecVal_Loc == Zero ) CYCLE
-                Dnu0_EC_Loc = Dnu_0_Node(iN_E,iX)
-                IF ( .NOT. IsFiniteDP( SpecVal_Loc ) .OR. SpecVal_Loc < Zero &
-                     .OR. .NOT. IsFiniteDP( Dnu0_EC_Loc ) .OR. Dnu0_EC_Loc < Zero .OR. Dnu0_EC_Loc > One ) THEN
-                  StageErr = 1
-                  EXIT
-                END IF
-                IF ( Dnu0_EC_Loc == Zero ) THEN
-                  StageErr = 4
-                  EXIT
-                END IF
-                Emissivity_Loc  = ( EC_Prefactor(iX) * SpecVal_Loc ) * NuclearCapturePrefactor
-                Chi_EC(iN_E,iX) = Emissivity_Loc / Dnu0_EC_Loc
-              END DO
-            END IF
-          END IF
-          IF ( StageErr /= 0 ) THEN
-            StageError(iX) = StageErr
-          ELSE
+          IF ( EC_NeedSpectrum(iX) /= 1 ) CYCLE
+          CALL EvaluateNuclearCaptureFine &
+            ( EC_TableIdx(iTableDim_D,iX), EC_TableIdx(iTableDim_T,iX), EC_TableIdx(iTableDim_Ye,iX), &
+              EC_TableFrac(iTableDim_D,iX), EC_TableFrac(iTableDim_T,iX), EC_TableFrac(iTableDim_Ye,iX), &
+              iFine, EC_FineGridSpectrum(iFine,iX) )
+        END DO
+      END DO
+
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+      !$OMP PRIVATE( StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+#endif
+      DO iX = iX_Start, iX_End
+        IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+        IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
+        StageErr = 0
+        IF ( EC_NeedSpectrum(iX) == 1 ) THEN
+          CALL ProjectNuclearCaptureSpectrum &
+            ( EnergyMeV_G, ElementWidthsMeV_Op, QuadWeights_Op, &
+              EC_FineGridSpectrum(:,iX), Chi_EC(1:nE_G,iX), StageErr )
+          IF ( StageErr == 0 ) THEN
             DO iN_E = 1, nE_G
-              Chi(iN_E,iX) = Chi(iN_E,iX) + Chi_EC(iN_E,iX)
+              SpecVal_Loc     = Chi_EC(iN_E,iX)
+              Chi_EC(iN_E,iX) = Zero
+              IF ( SpecVal_Loc == Zero ) CYCLE
+              Dnu0_EC_Loc = Dnu_0_Node(iN_E,iX)
+              IF ( .NOT. IsFiniteDP( SpecVal_Loc ) .OR. SpecVal_Loc < Zero &
+                   .OR. .NOT. IsFiniteDP( Dnu0_EC_Loc ) .OR. Dnu0_EC_Loc < Zero .OR. Dnu0_EC_Loc > One ) THEN
+                StageErr = 1
+                EXIT
+              END IF
+              IF ( Dnu0_EC_Loc == Zero ) THEN
+                StageErr = 4
+                EXIT
+              END IF
+              Emissivity_Loc  = ( EC_Prefactor(iX) * SpecVal_Loc ) * NuclearCapturePrefactor
+              Chi_EC(iN_E,iX) = Emissivity_Loc / Dnu0_EC_Loc
             END DO
           END IF
-        END DO
-      END IF
+        END IF
+        IF ( StageErr /= 0 ) THEN
+          StageError(iX) = StageErr
+        ELSE
+          DO iN_E = 1, nE_G
+            Chi(iN_E,iX) = Chi(iN_E,iX) + Chi_EC(iN_E,iX)
+          END DO
+        END IF
+      END DO
     END IF
 
     ! =========================================================================
@@ -1765,8 +1809,8 @@ CONTAINS
           CALL LookupMixedLeptonKernelGrid &
             ( nE_G, EnergyMeV_G, T_MeV(iX), Mu_e(iX) / MeV, Mu_mu(iX) / MeV, &
               EnableLFE, EnableLFC, EnableIMD, &
-              Flavor_Tmp(:,:,:,:,iX), GridOK, MagnitudeScale_Option=KernelUnitScale, &
-              Dnu0_Elec_Option=Dnu_0_Node(1:2*nE_G,iX), ReverseKernel_Option=FlavorRev_Tmp(:,:,:,:,iX) )
+              FlavorKernelFwd_Work(:,:,:,:,iX), GridOK, MagnitudeScale_Option=KernelUnitScale, &
+              Dnu0_Elec_Option=Dnu_0_Node(1:2*nE_G,iX), ReverseKernel_Option=FlavorKernelRev_Work(:,:,:,:,iX) )
           IF ( .NOT. GridOK ) StageError(iX) = 2
         END IF
       END DO
@@ -1790,7 +1834,7 @@ CONTAINS
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
 
         StageErr = 0
-        IF ( .NOT. EqIsZero(iES,iX) &
+        IF ( .NOT. EquilibriumIsZero(iES,iX) &
              .AND. Dnu_0_Node(iES,iX) >= NodeMinFloor .AND. Dnu_0_Node(iES,iX) <= One &
              .AND. OneMinusDnu_0(iES,iX) >= NodeMinFloor .AND. OneMinusDnu_0(iES,iX) <= One ) THEN
           Dnu_0_Ratio(iES,iX)    = Dnu_0_Node(iES,iX) / OneMinusDnu_0(iES,iX)
@@ -1838,19 +1882,19 @@ CONTAINS
       DO iX = iX_Start, iX_End
         DO iPair = 1, nUpperPairs
           IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
-          IF ( .NOT. ( ChargedCellActive(1,iX) .OR. ChargedCellActive(2,iX) ) ) CYCLE
+          IF ( .NOT. ( ChargedTableActive(1,iX) .OR. ChargedTableActive(2,iX) ) ) CYCLE
 
           iLo   = UpperPairE3(iPair)
           iHi   = UpperPairE1(iPair)
           OpW_J = OpacityWeights_Op(iHi)
           DO iChannel = 1, 2
-            IF ( .NOT. ChargedCellActive(iChannel,iX) ) CYCLE
+            IF ( .NOT. ChargedTableActive(iChannel,iX) ) CYCLE
             CALL InterpolateChargedLeptonScatteringTable_Pair &
               ( iChannel, iLo, iHi, 4, &
-                ChargedCellIT(iChannel,iX), ChargedCellIH(iChannel,iX), ChargedCellSwap(iChannel,iX), &
-                ChargedCellW(1,iChannel,iX), ChargedCellW(2,iChannel,iX), &
-                ChargedCellW(3,iChannel,iX), ChargedCellW(4,iChannel,iX), &
-                ChargedCellW(5,iChannel,iX), ChargedCellW(6,iChannel,iX), &
+                ChargedTableIdxT(iChannel,iX), ChargedTableIdxEta(iChannel,iX), ChargedTableSwapped(iChannel,iX), &
+                ChargedTableWeight(1,iChannel,iX), ChargedTableWeight(2,iChannel,iX), &
+                ChargedTableWeight(3,iChannel,iX), ChargedTableWeight(4,iChannel,iX), &
+                ChargedTableWeight(5,iChannel,iX), ChargedTableWeight(6,iChannel,iX), &
                 KernelUnitScale, Phi1, Phi2, Phi3, Phi4 )
             DO iS = 1, nS
               ChargedChannel = ( iChannel == 1 .AND. iS <= 2 ) .OR. ( iChannel == 2 .AND. iS >= 3 .AND. iS <= 4 )
@@ -1869,8 +1913,8 @@ CONTAINS
               ELSE
                 PhiVal = Phi4
               END IF
-              LeptonScat_Tmp(iLo,iHi,iS,iChannel,iX) = PhiVal
-              IF ( iLo == iHi ) LeptonDiag_Tmp(iHi,iS,iChannel,iX) = PhiVal * OpW_J
+              LeptonScatKernel_Work(iLo,iHi,iS,iChannel,iX) = PhiVal
+              IF ( iLo == iHi ) LeptonDiagKernel_Work(iHi,iS,iChannel,iX) = PhiVal * OpW_J
             END DO
           END DO
         END DO
@@ -1880,7 +1924,7 @@ CONTAINS
     ! =========================================================================
     ! Kernels 4a & 4b (optional): Direct on-the-fly NES/NMS/IMD & LFE/LFC
     ! =========================================================================
-    IF ( RunLeptonDirect ) THEN
+    IF ( RunDirectScat_Loc ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
       !$OMP PRIVATE( EnableNES, EnableNMS, EnableIMD, iE1, iE3, &
@@ -1917,77 +1961,78 @@ CONTAINS
               IMD1, IMD2, IMD_T1, IMD_T2 )
           IF ( EnableNES ) THEN
             IF ( nS >= 1 ) THEN
-              LeptonScat_Tmp(iE3,iE1,1,1,iX) = NES1
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,1,1,iX) = NES1 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,1,1,iX) = NES1
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,1,1,iX) = NES1 * OpW_J
             END IF
             IF ( nS >= 2 ) THEN
-              LeptonScat_Tmp(iE3,iE1,2,1,iX) = NES2
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,2,1,iX) = NES2 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,2,1,iX) = NES2
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,2,1,iX) = NES2 * OpW_J
             END IF
             IF ( nS >= 3 ) THEN
-              LeptonScat_Tmp(iE3,iE1,3,1,iX) = NES3
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,3,1,iX) = NES3 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,3,1,iX) = NES3
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,3,1,iX) = NES3 * OpW_J
             END IF
             IF ( nS >= 4 ) THEN
-              LeptonScat_Tmp(iE3,iE1,4,1,iX) = NES4
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,4,1,iX) = NES4 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,4,1,iX) = NES4
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,4,1,iX) = NES4 * OpW_J
             END IF
             IF ( nS >= 5 ) THEN
-              LeptonScat_Tmp(iE3,iE1,5,1,iX) = NES5
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,5,1,iX) = NES5 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,5,1,iX) = NES5
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,5,1,iX) = NES5 * OpW_J
             END IF
             IF ( nS >= 6 ) THEN
-              LeptonScat_Tmp(iE3,iE1,6,1,iX) = NES6
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,6,1,iX) = NES6 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,6,1,iX) = NES6
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,6,1,iX) = NES6 * OpW_J
             END IF
           END IF
           IF ( EnableNMS ) THEN
             IF ( nS >= 1 ) THEN
-              LeptonScat_Tmp(iE3,iE1,1,2,iX) = NMS1
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,1,2,iX) = NMS1 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,1,2,iX) = NMS1
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,1,2,iX) = NMS1 * OpW_J
             END IF
             IF ( nS >= 2 ) THEN
-              LeptonScat_Tmp(iE3,iE1,2,2,iX) = NMS2
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,2,2,iX) = NMS2 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,2,2,iX) = NMS2
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,2,2,iX) = NMS2 * OpW_J
             END IF
             IF ( nS >= 3 ) THEN
-              LeptonScat_Tmp(iE3,iE1,3,2,iX) = NMS3
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,3,2,iX) = NMS3 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,3,2,iX) = NMS3
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,3,2,iX) = NMS3 * OpW_J
             END IF
             IF ( nS >= 4 ) THEN
-              LeptonScat_Tmp(iE3,iE1,4,2,iX) = NMS4
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,4,2,iX) = NMS4 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,4,2,iX) = NMS4
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,4,2,iX) = NMS4 * OpW_J
             END IF
             IF ( nS >= 5 ) THEN
-              LeptonScat_Tmp(iE3,iE1,5,2,iX) = NMS5
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,5,2,iX) = NMS5 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,5,2,iX) = NMS5
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,5,2,iX) = NMS5 * OpW_J
             END IF
             IF ( nS >= 6 ) THEN
-              LeptonScat_Tmp(iE3,iE1,6,2,iX) = NMS6
-              IF ( iE1 == iE3 ) LeptonDiag_Tmp(iE1,6,2,iX) = NMS6 * OpW_J
+              LeptonScatKernel_Work(iE3,iE1,6,2,iX) = NMS6
+              IF ( iE1 == iE3 ) LeptonDiagKernel_Work(iE1,6,2,iX) = NMS6 * OpW_J
             END IF
           END IF
           IF ( EnableIMD ) THEN
-            Flavor_Tmp(iE1,iE3,1,3,iX) = IMD1
-            Flavor_Tmp(iE1,iE3,2,3,iX) = IMD2
+            FlavorKernelFwd_Work(iE1,iE3,1,3,iX) = IMD1
+            FlavorKernelFwd_Work(iE1,iE3,2,3,iX) = IMD2
             IF ( iE1 /= iE3 ) THEN
-              Flavor_Tmp(iE3,iE1,1,3,iX) = IMD_T1
-              Flavor_Tmp(iE3,iE1,2,3,iX) = IMD_T2
+              FlavorKernelFwd_Work(iE3,iE1,1,3,iX) = IMD_T1
+              FlavorKernelFwd_Work(iE3,iE1,2,3,iX) = IMD_T2
             END IF
           END IF
         END DO
       END DO
+    END IF
 
-      IF ( RunFlavor_Loc ) THEN
+    IF ( RunDirectFlav_Loc ) THEN
+      ! Kernel 4b-fwd: Forward direct LFE/LFC pair evaluation (isolated from the
+      ! rare Dnu_0_Node == Zero reverse-kernel path to reduce VGPR pressure).
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( EnableLFE, EnableLFC, LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed, &
-      !$OMP          iFlavor, iChiral, iES_1, ReverseKernel, StageErr ) &
+      !$OMP PRIVATE( EnableLFE, EnableLFC, LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed ) &
       !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( EnableLFE, EnableLFC, LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed, &
-      !$ACC          iFlavor, iChiral, iES_1, ReverseKernel, StageErr ) &
+      !$ACC PRIVATE( EnableLFE, EnableLFC, LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed ) &
       !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
 #endif
       DO iX = iX_Start, iX_End
@@ -2003,17 +2048,49 @@ CONTAINS
                 T_MeV(iX), Mu_e(iX) / MeV, Mu_mu(iX) / MeV, EnableLFE, EnableLFC, KernelUnitScale, &
                 LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed )
             IF ( EnableLFE ) THEN
-              Flavor_Tmp(iE1,iE3,1,1,iX) = LFE1
-              Flavor_Tmp(iE1,iE3,2,1,iX) = LFE2
+              FlavorKernelFwd_Work(iE1,iE3,1,1,iX) = LFE1
+              FlavorKernelFwd_Work(iE1,iE3,2,1,iX) = LFE2
             END IF
             IF ( EnableLFC ) THEN
               IF ( LFC_IsTransposed ) THEN
-                Flavor_Tmp(iE3,iE1,1,2,iX) = LFC1
-                Flavor_Tmp(iE3,iE1,2,2,iX) = LFC2
+                FlavorKernelFwd_Work(iE3,iE1,1,2,iX) = LFC1
+                FlavorKernelFwd_Work(iE3,iE1,2,2,iX) = LFC2
               ELSE
-                Flavor_Tmp(iE1,iE3,1,2,iX) = LFC1
-                Flavor_Tmp(iE1,iE3,2,2,iX) = LFC2
+                FlavorKernelFwd_Work(iE1,iE3,1,2,iX) = LFC1
+                FlavorKernelFwd_Work(iE1,iE3,2,2,iX) = LFC2
               END IF
+            END IF
+          END DO
+        END DO
+      END DO
+
+      ! Kernel 4b-rev: Reverse LFE/LFC kernel only at rare Dnu_0_Node == Zero bins
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
+      !$OMP PRIVATE( EnableLFE, EnableLFC, iFlavor, iChiral, iES_1, ReverseKernel, StageErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
+      !$ACC PRIVATE( EnableLFE, EnableLFC, iFlavor, iChiral, iES_1, ReverseKernel, StageErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+#endif
+      DO iX = iX_Start, iX_End
+        DO iE3 = 1, nE_G
+          DO iE1 = 1, nE_G
+            IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
+            EnableLFE = Enabled(iProc_LFE,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. ( .NOT. UseLeptonTable_LFE )
+            EnableLFC = Enabled(iProc_LFC,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. ( .NOT. UseLeptonTable_LFC )
+            IF ( .NOT. ( EnableLFE .OR. EnableLFC ) ) CYCLE
+            IF ( Dnu_0_Node(iE1,iX) /= Zero .AND. Dnu_0_Node(nE_G + iE1,iX) /= Zero ) THEN
+              IF ( EnableLFE ) THEN
+                FlavorKernelRev_Work(iE1,iE3,1,1,iX) = Zero
+                FlavorKernelRev_Work(iE1,iE3,2,1,iX) = Zero
+              END IF
+              IF ( EnableLFC ) THEN
+                FlavorKernelRev_Work(iE1,iE3,1,2,iX) = Zero
+                FlavorKernelRev_Work(iE1,iE3,2,2,iX) = Zero
+              END IF
+              CYCLE
             END IF
 
             StageErr = 0
@@ -2022,7 +2099,7 @@ CONTAINS
               DO iChiral = 1, 2
                 iES_1 = ( iChiral - 1 ) * nE_G + iE1
                 IF ( Dnu_0_Node(iES_1,iX) /= Zero ) THEN
-                  FlavorRev_Tmp(iE1,iE3,iChiral,iFlavor,iX) = Zero
+                  FlavorKernelRev_Work(iE1,iE3,iChiral,iFlavor,iX) = Zero
                   CYCLE
                 END IF
                 CALL CalculateReverseFlavorKernelPair_L0 &
@@ -2031,7 +2108,7 @@ CONTAINS
                 IF ( .NOT. IsFiniteDP( ReverseKernel ) .OR. ReverseKernel < Zero ) THEN
                   StageErr = 4
                 ELSE
-                  FlavorRev_Tmp(iE1,iE3,iChiral,iFlavor,iX) = ReverseKernel
+                  FlavorKernelRev_Work(iE1,iE3,iChiral,iFlavor,iX) = ReverseKernel
                 END IF
               END DO
             END DO
@@ -2047,7 +2124,6 @@ CONTAINS
           END DO
         END DO
       END DO
-      END IF
     END IF
 
     ! =========================================================================
@@ -2072,40 +2148,40 @@ CONTAINS
         DO iN_E = 1, nE_G
           DO iReaction = 1, 3
             EnergyNodeError(iReaction,iN_E,iX) = 0
-            MuonHasPS(iReaction,iN_E,iX)       = 0
-            MuonAbs2D_Tmp(iReaction,iN_E,iX)   = Zero
+            MuonHasPhaseSpace(iReaction,iN_E,iX)       = 0
+            MuonAbs2D_Work(iReaction,iN_E,iX)   = Zero
             IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
             IF ( .NOT. EmAbECIso(2,iX) .OR. ReuseMuon(iX) ) CYCLE
 
             p4max_Loc = Zero
             IF ( iReaction == 1 ) THEN
               CALL Range_pn( EnergyMeV_G(iN_E), T_MeV(iX), &
-                Muon_MassN(iX), mmu, Muon_MassP(iX), Muon_UN(iX), Muon_UP(iX), &
+                Muon_EffMassN(iX), mmu, Muon_EffMassP(iX), Muon_PotentialN(iX), Muon_PotentialP(iX), &
                 Mu_n(iX) / MeV, p2min_Loc, p2max_Loc )
               IF ( p2min_Loc <= p2max_Loc ) THEN
-                MuonHasPS(1,iN_E,iX) = 1
-                MuonE2Min(1,iN_E,iX) = SQRT( p2min_Loc**2 + Muon_MassN(iX)**2 ) + Muon_UN(iX)
-                MuonE2Max(1,iN_E,iX) = SQRT( p2max_Loc**2 + Muon_MassN(iX)**2 ) + Muon_UN(iX)
+                MuonHasPhaseSpace(1,iN_E,iX) = 1
+                MuonE2Min(1,iN_E,iX) = SQRT( p2min_Loc**2 + Muon_EffMassN(iX)**2 ) + Muon_PotentialN(iX)
+                MuonE2Max(1,iN_E,iX) = SQRT( p2max_Loc**2 + Muon_EffMassN(iX)**2 ) + Muon_PotentialN(iX)
                 MuonP4Max(1,iN_E,iX) = Zero
               END IF
             ELSE IF ( iReaction == 2 ) THEN
               CALL Range_pn( EnergyMeV_G(iN_E), T_MeV(iX), &
-                Muon_MassP(iX), mmu, Muon_MassN(iX), Muon_UP(iX), Muon_UN(iX), &
+                Muon_EffMassP(iX), mmu, Muon_EffMassN(iX), Muon_PotentialP(iX), Muon_PotentialN(iX), &
                 Mu_p(iX) / MeV, p2min_Loc, p2max_Loc )
               IF ( p2min_Loc <= p2max_Loc ) THEN
-                MuonHasPS(2,iN_E,iX) = 1
-                MuonE2Min(2,iN_E,iX) = SQRT( p2min_Loc**2 + Muon_MassP(iX)**2 ) + Muon_UP(iX)
-                MuonE2Max(2,iN_E,iX) = SQRT( p2max_Loc**2 + Muon_MassP(iX)**2 ) + Muon_UP(iX)
+                MuonHasPhaseSpace(2,iN_E,iX) = 1
+                MuonE2Min(2,iN_E,iX) = SQRT( p2min_Loc**2 + Muon_EffMassP(iX)**2 ) + Muon_PotentialP(iX)
+                MuonE2Max(2,iN_E,iX) = SQRT( p2max_Loc**2 + Muon_EffMassP(iX)**2 ) + Muon_PotentialP(iX)
                 MuonP4Max(2,iN_E,iX) = Zero
               END IF
             ELSE
               CALL Range_pn_D( EnergyMeV_G(iN_E), T_MeV(iX), &
-                Muon_MassP(iX), mmu, Muon_MassN(iX), Muon_UP(iX), Muon_UN(iX), &
+                Muon_EffMassP(iX), mmu, Muon_EffMassN(iX), Muon_PotentialP(iX), Muon_PotentialN(iX), &
                 Mu_p(iX) / MeV, Mu_n(iX) / MeV, 3, p2min_Loc, p2max_Loc, p4max_Loc )
               IF ( p2min_Loc <= p2max_Loc ) THEN
-                MuonHasPS(3,iN_E,iX) = 1
-                MuonE2Min(3,iN_E,iX) = SQRT( p2min_Loc**2 + Muon_MassP(iX)**2 ) + Muon_UP(iX)
-                MuonE2Max(3,iN_E,iX) = SQRT( p2max_Loc**2 + Muon_MassP(iX)**2 ) + Muon_UP(iX)
+                MuonHasPhaseSpace(3,iN_E,iX) = 1
+                MuonE2Min(3,iN_E,iX) = SQRT( p2min_Loc**2 + Muon_EffMassP(iX)**2 ) + Muon_PotentialP(iX)
+                MuonE2Max(3,iN_E,iX) = SQRT( p2max_Loc**2 + Muon_EffMassP(iX)**2 ) + Muon_PotentialP(iX)
                 MuonP4Max(3,iN_E,iX) = p4max_Loc
               END IF
             END IF
@@ -2126,7 +2202,7 @@ CONTAINS
       DO iX = iX_Start, iX_End
         DO iN_E = 1, nE_G
           DO iQ1 = 1, nMuonQuad
-            IF ( MuonHasPS(1,iN_E,iX) == 0 ) THEN
+            IF ( MuonHasPhaseSpace(1,iN_E,iX) == 0 ) THEN
               MuonRowSum(iQ1,1,iN_E,iX) = Zero
               CYCLE
             END IF
@@ -2134,11 +2210,11 @@ CONTAINS
             CallData%IncludeCorrections = MuonCCCorrections
             CallData%Enu                = EnergyMeV_G(iN_E)
             CallData%T                  = T_MeV(iX)
-            CallData%Mass2              = Muon_MassN(iX)
+            CallData%Mass2              = Muon_EffMassN(iX)
             CallData%Mass3              = mmu
-            CallData%Mass4              = Muon_MassP(iX)
-            CallData%U2                 = Muon_UN(iX)
-            CallData%U4                 = Muon_UP(iX)
+            CallData%Mass4              = Muon_EffMassP(iX)
+            CallData%U2                 = Muon_PotentialN(iX)
+            CallData%U4                 = Muon_PotentialP(iX)
             CallData%Mu2                = Mu_n(iX) / MeV
             CallData%Mu3                = Mu_mu(iX) / MeV
             CallData%Mu4                = Mu_p(iX) / MeV
@@ -2146,7 +2222,7 @@ CONTAINS
             CallData%E2_max             = MuonE2Max(1,iN_E,iX)
             CallData%p4max              = Zero
             CallData%HasPhaseSpace      = .TRUE.
-            CallData%Coeffs             = Muon_Coeffs1(iX)
+            CallData%Coeffs             = Muon_AmpCoeffs_Channel1(iX)
 
             CALL CC2D_RowSetup( CallData, MuonCC_QuadratureNodes(iQ1), &
                                 MuonCC_QuadratureWeights(iQ1), RowData )
@@ -2180,7 +2256,7 @@ CONTAINS
       DO iX = iX_Start, iX_End
         DO iN_E = 1, nE_G
           DO iQ1 = 1, nMuonQuad
-            IF ( MuonHasPS(2,iN_E,iX) == 0 ) THEN
+            IF ( MuonHasPhaseSpace(2,iN_E,iX) == 0 ) THEN
               MuonRowSum(iQ1,2,iN_E,iX) = Zero
               CYCLE
             END IF
@@ -2188,11 +2264,11 @@ CONTAINS
             CallData%IncludeCorrections = MuonCCCorrections
             CallData%Enu                = EnergyMeV_G(iN_E)
             CallData%T                  = T_MeV(iX)
-            CallData%Mass2              = Muon_MassP(iX)
+            CallData%Mass2              = Muon_EffMassP(iX)
             CallData%Mass3              = mmu
-            CallData%Mass4              = Muon_MassN(iX)
-            CallData%U2                 = Muon_UP(iX)
-            CallData%U4                 = Muon_UN(iX)
+            CallData%Mass4              = Muon_EffMassN(iX)
+            CallData%U2                 = Muon_PotentialP(iX)
+            CallData%U4                 = Muon_PotentialN(iX)
             CallData%Mu2                = Mu_p(iX) / MeV
             CallData%Mu3                = -( Mu_mu(iX) / MeV )
             CallData%Mu4                = Mu_n(iX) / MeV
@@ -2200,7 +2276,7 @@ CONTAINS
             CallData%E2_max             = MuonE2Max(2,iN_E,iX)
             CallData%p4max              = Zero
             CallData%HasPhaseSpace      = .TRUE.
-            CallData%Coeffs             = Muon_Coeffs23(iX)
+            CallData%Coeffs             = Muon_AmpCoeffs_Channel23(iX)
 
             CALL CC2D_RowSetup( CallData, MuonCC_QuadratureNodes(iQ1), &
                                 MuonCC_QuadratureWeights(iQ1), RowData )
@@ -2234,7 +2310,7 @@ CONTAINS
       DO iX = iX_Start, iX_End
         DO iN_E = 1, nE_G
           DO iQ1 = 1, nMuonQuad
-            IF ( MuonHasPS(3,iN_E,iX) == 0 ) THEN
+            IF ( MuonHasPhaseSpace(3,iN_E,iX) == 0 ) THEN
               MuonRowSum(iQ1,3,iN_E,iX) = Zero
               CYCLE
             END IF
@@ -2242,11 +2318,11 @@ CONTAINS
             CallData%IncludeCorrections = MuonCCCorrections
             CallData%Enu                = EnergyMeV_G(iN_E)
             CallData%T                  = T_MeV(iX)
-            CallData%Mass2              = Muon_MassP(iX)
+            CallData%Mass2              = Muon_EffMassP(iX)
             CallData%Mass3              = mmu
-            CallData%Mass4              = Muon_MassN(iX)
-            CallData%U2                 = Muon_UP(iX)
-            CallData%U4                 = Muon_UN(iX)
+            CallData%Mass4              = Muon_EffMassN(iX)
+            CallData%U2                 = Muon_PotentialP(iX)
+            CallData%U4                 = Muon_PotentialN(iX)
             CallData%Mu2                = Mu_p(iX) / MeV
             CallData%Mu3                = Mu_mu(iX) / MeV
             CallData%Mu4                = Mu_n(iX) / MeV
@@ -2254,7 +2330,7 @@ CONTAINS
             CallData%E2_max             = MuonE2Max(3,iN_E,iX)
             CallData%p4max              = MuonP4Max(3,iN_E,iX)
             CallData%HasPhaseSpace      = .TRUE.
-            CallData%Coeffs             = Muon_Coeffs23(iX)
+            CallData%Coeffs             = Muon_AmpCoeffs_Channel23(iX)
 
             CALL CC2D_RowSetup( CallData, MuonCC_QuadratureNodes(iQ1), &
                                 MuonCC_QuadratureWeights(iQ1), RowData )
@@ -2288,7 +2364,7 @@ CONTAINS
       DO iX = iX_Start, iX_End
         DO iN_E = 1, nE_G
           DO iReaction = 1, 3
-            IF ( MuonHasPS(iReaction,iN_E,iX) == 0 ) CYCLE
+            IF ( MuonHasPhaseSpace(iReaction,iN_E,iX) == 0 ) CYCLE
             Absorption = Zero
             StageErr   = 0
             DO iQ1 = 1, nMuonQuad
@@ -2307,7 +2383,7 @@ CONTAINS
               IF ( Absorption < Zero .OR. .NOT. IsFiniteDP( Absorption ) ) THEN
                 EnergyNodeError(iReaction,iN_E,iX) = 4
               ELSE
-                MuonAbs2D_Tmp(iReaction,iN_E,iX) = Absorption
+                MuonAbs2D_Work(iReaction,iN_E,iX) = Absorption
               END IF
             END IF
           END DO
@@ -2353,9 +2429,9 @@ CONTAINS
         IF ( DoNNS ) THEN
           Resp = NNS_Response(iX)
           Kn   = Resp * EvaluateAlignedOpacityEntry( 1, iNeutron_NNS, &
-            AlignedPrimary(:,1,iX), AlignedFraction(:,1,iX), iLo, iHi )
+            AlignedPrimary(:,iAligned_NNS_n,iX), AlignedFraction(:,iAligned_NNS_n,iX), iLo, iHi )
           Kp   = Resp * EvaluateAlignedOpacityEntry( 1, iProton_NNS, &
-            AlignedPrimary(:,2,iX), AlignedFraction(:,2,iX), iLo, iHi )
+            AlignedPrimary(:,iAligned_NNS_p,iX), AlignedFraction(:,iAligned_NNS_p,iX), iLo, iHi )
           IF ( NNSWeakMagnetism_Op ) THEN
             WM_Nu_N    = NNS_Xi_Nu_N(iHi)
             WM_NuBar_N = NNS_Xi_NuBar_N(iHi)
@@ -2372,8 +2448,10 @@ CONTAINS
         END IF
 
         IF ( DoLegacyNES ) THEN
-          K_NES_1 = EvaluateAlignedOpacityEntry( 2, 1, AlignedPrimary(:,3,iX), AlignedFraction(:,3,iX), iLo, iHi )
-          K_NES_2 = EvaluateAlignedOpacityEntry( 2, 2, AlignedPrimary(:,3,iX), AlignedFraction(:,3,iX), iLo, iHi )
+          K_NES_1 = EvaluateAlignedOpacityEntry &
+            ( 2, 1, AlignedPrimary(:,iAligned_NES,iX), AlignedFraction(:,iAligned_NES,iX), iLo, iHi )
+          K_NES_2 = EvaluateAlignedOpacityEntry &
+            ( 2, 2, AlignedPrimary(:,iAligned_NES,iX), AlignedFraction(:,iAligned_NES,iX), iLo, iHi )
         END IF
 
         IF ( iHi == iLo ) THEN
@@ -2385,13 +2463,13 @@ CONTAINS
               K_Val       = MERGE( K_NNS_Nu, K_NNS_NuBar, MOD( iS, 2 ) == 1 )
               KernelScale = GetCollisionKernelScale( iProc_NNS )
               DiagVal     = ( K_Val * KernelScale ) * wLo
-              IF ( CollectProcessSources ) SigmaByProc(iES_1,iC_NNS,iDiagnosticPoint) = DiagVal
+              IF ( CollectProcessSources ) OpacityByProcess(iES_1,iC_NNS,iDiagnosticPoint) = DiagVal
               Sigma(iES_1,iX) = Sigma(iES_1,iX) + DiagVal
             END IF
             IF ( DoLegacyNES ) THEN
               KernelScale = GetCollisionKernelScale( iProc_NES )
               DiagVal     = ( ( K_NES_1 * Couplings_Op(1,iS) + K_NES_2 * Couplings_Op(2,iS) ) * KernelScale ) * wLo
-              IF ( CollectProcessSources ) SigmaByProc(iES_1,iC_NES,iDiagnosticPoint) = DiagVal
+              IF ( CollectProcessSources ) OpacityByProcess(iES_1,iC_NES,iDiagnosticPoint) = DiagVal
               Sigma(iES_1,iX) = Sigma(iES_1,iX) + DiagVal
             END IF
           END DO
@@ -2421,8 +2499,8 @@ CONTAINS
                     DetailedBalanceRatio = DiscreteScatteringBalance( Zero, Zero, Energy_G(iLo), Energy_G(iHi), T(iX) )
                     InputGain            = InputLoss * DetailedBalanceRatio
                   END IF
-                  CALL BalanceReactionPair_Scalar &
-                    ( .FALSE., .FALSE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                  CALL ApplyDetailedBalancePair_Scalar &
+                    ( .FALSE., .FALSE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                       InputGain, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                       OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
                 END IF
@@ -2469,8 +2547,8 @@ CONTAINS
                     DetailedBalanceRatio = DiscreteScatteringBalance( Zero, Zero, Energy_G(iLo), Energy_G(iHi), T(iX) )
                     InputGain            = InputLoss * DetailedBalanceRatio
                   END IF
-                  CALL BalanceReactionPair_Scalar &
-                    ( .FALSE., .FALSE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                  CALL ApplyDetailedBalancePair_Scalar &
+                    ( .FALSE., .FALSE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                       InputGain, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                       OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
                 END IF
@@ -2487,7 +2565,7 @@ CONTAINS
 
             ! General NES
             IF ( StageErr == 0 .AND. DoGenNES ) THEN
-              K_Val = LeptonScat_Tmp(iLo,iHi,iS,1,iX)
+              K_Val = LeptonScatKernel_Work(iLo,iHi,iS,1,iX)
               IF ( K_Val < Zero ) THEN
                 StageErr = 2
               ELSE
@@ -2503,8 +2581,8 @@ CONTAINS
                     DetailedBalanceRatio = DiscreteScatteringBalance( Zero, Zero, Energy_G(iLo), Energy_G(iHi), T(iX) )
                     InputGain            = InputLoss * DetailedBalanceRatio
                   END IF
-                  CALL BalanceReactionPair_Scalar &
-                    ( .FALSE., .FALSE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                  CALL ApplyDetailedBalancePair_Scalar &
+                    ( .FALSE., .FALSE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                       InputGain, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                       OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
                 END IF
@@ -2521,7 +2599,7 @@ CONTAINS
 
             ! NMS
             IF ( StageErr == 0 .AND. DoNMS ) THEN
-              K_Val = LeptonScat_Tmp(iLo,iHi,iS,2,iX)
+              K_Val = LeptonScatKernel_Work(iLo,iHi,iS,2,iX)
               IF ( K_Val < Zero ) THEN
                 StageErr = 2
               ELSE
@@ -2537,8 +2615,8 @@ CONTAINS
                     DetailedBalanceRatio = DiscreteScatteringBalance( Zero, Zero, Energy_G(iLo), Energy_G(iHi), T(iX) )
                     InputGain            = InputLoss * DetailedBalanceRatio
                   END IF
-                  CALL BalanceReactionPair_Scalar &
-                    ( .FALSE., .FALSE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                  CALL ApplyDetailedBalancePair_Scalar &
+                    ( .FALSE., .FALSE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                       InputGain, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                       OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
                 END IF
@@ -2606,8 +2684,10 @@ CONTAINS
           wE2              = OpacityWeights_Op(iE2)
 
           IF ( Enabled(iProc_Pair,iX) ) THEN
-            K_Pair_A = EvaluateAlignedOpacityEntry( 3, 1, AlignedPrimary(:,4,iX), AlignedFraction(:,4,iX), iE_Lo, iE_Hi )
-            K_Pair_B = EvaluateAlignedOpacityEntry( 3, 2, AlignedPrimary(:,4,iX), AlignedFraction(:,4,iX), iE_Lo, iE_Hi )
+            K_Pair_A = EvaluateAlignedOpacityEntry &
+              ( 3, 1, AlignedPrimary(:,iAligned_Pair,iX), AlignedFraction(:,iAligned_Pair,iX), iE_Lo, iE_Hi )
+            K_Pair_B = EvaluateAlignedOpacityEntry &
+              ( 3, 2, AlignedPrimary(:,iAligned_Pair,iX), AlignedFraction(:,iAligned_Pair,iX), iE_Lo, iE_Hi )
             K1_Pair  = MERGE( K_Pair_B, K_Pair_A, SwapPair )
             K2_Pair  = MERGE( K_Pair_A, K_Pair_B, SwapPair )
           ELSE
@@ -2616,10 +2696,12 @@ CONTAINS
           END IF
 
           IF ( Enabled(iProc_NuPair,iX) ) THEN
-            iTab1    = MERGE( 2, 1, NuPair_Swap(iX) )
+            iTab1    = MERGE( 2, 1, NuPair_SwapSpeciesOrder(iX) )
             iTab2    = 3 - iTab1
-            K_Pair_A = EvaluateAlignedOpacityEntry( 4, iTab1, AlignedPrimary(:,5,iX), AlignedFraction(:,5,iX), iE_Lo, iE_Hi )
-            K_Pair_B = EvaluateAlignedOpacityEntry( 4, iTab2, AlignedPrimary(:,5,iX), AlignedFraction(:,5,iX), iE_Lo, iE_Hi )
+            K_Pair_A = EvaluateAlignedOpacityEntry &
+              ( 4, iTab1, AlignedPrimary(:,iAligned_NuPair,iX), AlignedFraction(:,iAligned_NuPair,iX), iE_Lo, iE_Hi )
+            K_Pair_B = EvaluateAlignedOpacityEntry &
+              ( 4, iTab2, AlignedPrimary(:,iAligned_NuPair,iX), AlignedFraction(:,iAligned_NuPair,iX), iE_Lo, iE_Hi )
           ELSE
             K_Pair_A = Zero
             K_Pair_B = Zero
@@ -2628,14 +2710,16 @@ CONTAINS
           KBrem = Zero
           IF ( Enabled(iProc_Brem,iX) ) THEN
             IF ( Brem_ChannelActive(1,iX) ) THEN
-              KBrem = KBrem + EvaluateAlignedOpacityEntry( 5, 1, AlignedPrimary(:,6,iX), AlignedFraction(:,6,iX), iE_Lo, iE_Hi )
+              KBrem = KBrem + EvaluateAlignedOpacityEntry &
+                ( 5, 1, AlignedPrimary(:,iAligned_Brem_pp,iX), AlignedFraction(:,iAligned_Brem_pp,iX), iE_Lo, iE_Hi )
             END IF
             IF ( Brem_ChannelActive(2,iX) ) THEN
-              KBrem = KBrem + EvaluateAlignedOpacityEntry( 5, 1, AlignedPrimary(:,7,iX), AlignedFraction(:,7,iX), iE_Lo, iE_Hi )
+              KBrem = KBrem + EvaluateAlignedOpacityEntry &
+                ( 5, 1, AlignedPrimary(:,iAligned_Brem_nn,iX), AlignedFraction(:,iAligned_Brem_nn,iX), iE_Lo, iE_Hi )
             END IF
             IF ( Brem_ChannelActive(3,iX) ) THEN
               KBrem = KBrem + BremPairWeight_np * EvaluateAlignedOpacityEntry &
-                ( 5, 1, AlignedPrimary(:,8,iX), AlignedFraction(:,8,iX), iE_Lo, iE_Hi )
+                ( 5, 1, AlignedPrimary(:,iAligned_Brem_np,iX), AlignedFraction(:,iAligned_Brem_np,iX), iE_Lo, iE_Hi )
             END IF
             IF ( KBrem < Zero ) StageErr = 2
           END IF
@@ -2675,8 +2759,8 @@ CONTAINS
                   LossVal = InputLoss
                   GainVal = InputLoss * EventRatio
                 ELSE
-                  CALL BalanceReactionPair_Scalar &
-                    ( .TRUE., .FALSE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                  CALL ApplyDetailedBalancePair_Scalar &
+                    ( .TRUE., .FALSE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                       Zero, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                       OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
                 END IF
@@ -2720,8 +2804,8 @@ CONTAINS
                   LossVal = InputLoss
                   GainVal = InputLoss * EventRatio
                 ELSE
-                  CALL BalanceReactionPair_Scalar &
-                    ( .TRUE., .FALSE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                  CALL ApplyDetailedBalancePair_Scalar &
+                    ( .TRUE., .FALSE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                       Zero, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                       OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
                 END IF
@@ -2746,8 +2830,8 @@ CONTAINS
                 LossVal = InputLoss
                 GainVal = InputLoss * EventRatio
               ELSE
-                CALL BalanceReactionPair_Scalar &
-                  ( .TRUE., .FALSE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                CALL ApplyDetailedBalancePair_Scalar &
+                  ( .TRUE., .FALSE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                     Zero, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                     OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
               END IF
@@ -2810,7 +2894,7 @@ CONTAINS
             EnableIMD = Enabled(iProc_IMD,iX)
             IF ( .NOT. ( EnableLFE .OR. EnableLFC .OR. EnableIMD ) ) CYCLE
 
-            iMuonPoint = MERGE( iX, 1, nMuonPts > 1 )
+            iMuonPoint = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
             wE2        = OpacityWeights_Op(iE2)
             StageErr   = 0
 
@@ -2830,7 +2914,7 @@ CONTAINS
                 iS2   = iChiral + 2
                 iES_1 = ( iS1 - 1 ) * nE_G + iE1
                 iES_2 = ( iS2 - 1 ) * nE_G + iE2
-                K_Val = Flavor_Tmp(iE2,iE1,iChiral,iFlavor,iX)
+                K_Val = FlavorKernelFwd_Work(iE2,iE1,iChiral,iFlavor,iX)
                 IF ( K_Val == Zero .AND. Dnu_0_Node(iES_1,iX) /= Zero ) THEN
                   FlavorGain(iE1,iE2,iChiral,iFlavor,iMuonPoint) = Zero
                   FlavorLoss(iE1,iE2,iChiral,iFlavor,iMuonPoint) = Zero
@@ -2849,14 +2933,14 @@ CONTAINS
                 ELSE
                   InputLoss = Zero
                   IF ( Dnu_0_Node(iES_1,iX) == Zero ) THEN
-                    InputLoss = FlavorRev_Tmp(iE1,iE2,iChiral,iFlavor,iX) * ( W2_Node(iES_1,iX) * wE2 )
+                    InputLoss = FlavorKernelRev_Work(iE1,iE2,iChiral,iFlavor,iX) * ( W2_Node(iES_1,iX) * wE2 )
                     IF ( .NOT. IsFiniteDP( InputLoss ) ) THEN
                       StageErr = 4
                       CYCLE
                     END IF
                   END IF
-                  CALL BalanceReactionPair_Scalar &
-                    ( .FALSE., .TRUE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                  CALL ApplyDetailedBalancePair_Scalar &
+                    ( .FALSE., .TRUE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                       InputGain, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                       OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
                   IF ( StageErr == 0 ) THEN
@@ -2886,7 +2970,7 @@ CONTAINS
                   iS2   = 5 - iChiral
                   iES_1 = ( iS1 - 1 ) * nE_G + iE1
                   iES_2 = ( iS2 - 1 ) * nE_G + iE2
-                  K_Val = Flavor_Tmp(iE1,iE2,3-iChiral,iFlav_IMD,iX)
+                  K_Val = FlavorKernelFwd_Work(iE1,iE2,3-iChiral,iFlav_IMD,iX)
                   IF ( K_Val == Zero ) THEN
                     FlavorGain(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = Zero
                     FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = Zero
@@ -2903,8 +2987,8 @@ CONTAINS
                     FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = InputLoss
                     FlavorGain(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = InputLoss * EventRatio
                   ELSE
-                    CALL BalanceReactionPair_Scalar &
-                      ( .TRUE., .FALSE., EqIsZero(iES_1,iX), EqIsZero(iES_2,iX), &
+                    CALL ApplyDetailedBalancePair_Scalar &
+                      ( .TRUE., .FALSE., EquilibriumIsZero(iES_1,iX), EquilibriumIsZero(iES_2,iX), &
                         Zero, InputLoss, Dnu_0_Node(iES_1,iX), Dnu_0_Node(iES_2,iX), &
                         OneMinusDnu_0(iES_1,iX), OneMinusDnu_0(iES_2,iX), GainVal, LossVal, StageErr )
                     IF ( StageErr == 0 ) THEN
@@ -2927,7 +3011,7 @@ CONTAINS
                   iES_1        = ( iS1 - 1 ) * nE_G + iE1
                   iES_2        = ( iS2 - 1 ) * nE_G + iE2
                   ChemicalDiff = MERGE( TargetMuE - TargetMuM, TargetMuM - TargetMuE, iChiral == 1 )
-                  InputLoss    = Flavor_Tmp(iE1,iE2,3-iChiral,iFlav_IMD,iX) * ( W2_Node(iES_1,iX) * wE2 )
+                  InputLoss    = FlavorKernelFwd_Work(iE1,iE2,3-iChiral,iFlav_IMD,iX) * ( W2_Node(iES_1,iX) * wE2 )
                   IF ( InputLoss == Zero ) THEN
                     FlavorGain(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = Zero
                     FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = Zero
@@ -2966,7 +3050,8 @@ CONTAINS
                         CYCLE
                       END IF
                     ELSE IF ( Dnu_0_RatioProd == Zero .AND. ( InputLoss <= One &
-                              .OR. ( LogDiscreteRatio < DeepZeroRatioLogThreshold .AND. InputLoss < DeepZeroInputLossLimit ) ) ) THEN
+                              .OR. ( LogDiscreteRatio < DeepZeroRatioLogThreshold .AND. &
+                                InputLoss < DeepZeroInputLossLimit ) ) ) THEN
                       FlavorGain(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = Zero
                       FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint) = InputLoss
                       CYCLE
@@ -3051,7 +3136,7 @@ CONTAINS
         iFlavor = MOD( ( iPointFlavorRow - 1 ) / ( 2 * nE_G ), nFlavorChannels ) + 1
         iX      = iX_Start + ( iPointFlavorRow - 1 ) / ( nFlavorChannels * 2 * nE_G )
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
-        iMuonPoint     = MERGE( iX, 1, nMuonPts > 1 )
+        iMuonPoint     = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
         FlavorBoundLoc = Zero
         nOverflow      = 0
         IF ( iFlavor == 1 ) THEN
@@ -3093,7 +3178,7 @@ CONTAINS
         iFlavor = MOD( ( iPointFlavor - 1 ) / 2, nFlavorChannels ) + 1
         iChiral = MOD( iPointFlavor - 1, 2 ) + 1
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
-        iMuonPoint     = MERGE( iX, 1, nMuonPts > 1 )
+        iMuonPoint     = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
         FlavorBoundLoc = Zero
         nOverflow      = 0
         DO iE2 = 1, nE_G
@@ -3142,8 +3227,8 @@ CONTAINS
                 MuNu       = Mu_mu(iX) - ( Mu_n(iX) - Mu_p(iX) )
                 InvkT      = One / kT(iX)
                 Chirality  = MERGE( One, -One, iChiral == 1 )
-                InputValue = MERGE( MuonAbs2D_Tmp(1,iE1,iX), &
-                                    MuonAbs2D_Tmp(2,iE1,iX) + MuonAbs2D_Tmp(3,iE1,iX), iChiral == 1 )
+                InputValue = MERGE( MuonAbs2D_Work(1,iE1,iX), &
+                                    MuonAbs2D_Work(2,iE1,iX) + MuonAbs2D_Work(3,iE1,iX), iChiral == 1 )
                 Argument   = ( Chirality * MuNu - Energy_G(iE1) ) * InvkT
                 IF ( .NOT. FermiScalingInRange( InputValue, Argument ) ) THEN
                   StageErr = 4
@@ -3162,12 +3247,12 @@ CONTAINS
 
           ! Add general NES and NMS diagonal angular opacities
           IF ( StageErr == 0 .AND. Enabled(iProc_NES,iX) .AND. UseGeneralNES_Op ) THEN
-            IF ( CollectProcessSources ) SigmaByProc(iES,iC_NES,iDiagnosticPoint) = LeptonDiag_Tmp(iE1,iS,1,iX)
-            Sigma(iES,iX) = Sigma(iES,iX) + LeptonDiag_Tmp(iE1,iS,1,iX)
+            IF ( CollectProcessSources ) OpacityByProcess(iES,iC_NES,iDiagnosticPoint) = LeptonDiagKernel_Work(iE1,iS,1,iX)
+            Sigma(iES,iX) = Sigma(iES,iX) + LeptonDiagKernel_Work(iE1,iS,1,iX)
           END IF
           IF ( StageErr == 0 .AND. Enabled(iProc_NMS,iX) ) THEN
-            IF ( CollectProcessSources ) SigmaByProc(iES,iC_NMS,iDiagnosticPoint) = LeptonDiag_Tmp(iE1,iS,2,iX)
-            Sigma(iES,iX) = Sigma(iES,iX) + LeptonDiag_Tmp(iE1,iS,2,iX)
+            IF ( CollectProcessSources ) OpacityByProcess(iES,iC_NMS,iDiagnosticPoint) = LeptonDiagKernel_Work(iE1,iS,2,iX)
+            Sigma(iES,iX) = Sigma(iES,iX) + LeptonDiagKernel_Work(iE1,iS,2,iX)
           END IF
 
           ! Bounded muon EmAb normalization on Chi(iES,iX) (Chi_Muon keeps unbounded opacity)
@@ -3268,11 +3353,11 @@ CONTAINS
         ReasonCode(iX)  = iReason_CoefficientsFailed
         PointStatus(iX) = -1
       ELSE
-        PreserveIMDProd(iX) = BoundMuon(iX)
+        PreserveIMDProduction(iX) = BoundMuon(iX)
         HasAnyScat(iX)      = Enabled(iProc_NNS,iX) .OR. Enabled(iProc_NES,iX) .OR. Enabled(iProc_NMS,iX)
         HasAnyPair(iX)      = Enabled(iProc_Pair,iX) .OR. Enabled(iProc_NuPair,iX) .OR. Enabled(iProc_Brem,iX)
         HasAnyFlavScat(iX)  = ( nS >= 4 ) .AND. ( Enabled(iProc_LFE,iX) .OR. Enabled(iProc_LFC,iX) )
-        HasCombined(iX)     = .TRUE.
+        HasCombinedReactions(iX)     = .TRUE.
         RatesReady(iX)      = .TRUE.
         ActualCoeffs(iX)    = .TRUE.
         ValuesReady(iX)     = .TRUE.

@@ -51,7 +51,7 @@ MODULE MeshModule
 CONTAINS
 
 
-  SUBROUTINE CreateMesh( Mesh, N, nN, SW, xL, xR, ZoomOption, iOS_Option, MapToDevice_Option )
+  SUBROUTINE CreateMesh( Mesh, N, nN, SW, xL, xR, ZoomOption, iOS_Option, MapToDevice_Option, Width_Option )
 
     TYPE(MeshType)                 :: Mesh
     INTEGER,  INTENT(in)           :: N, nN, SW
@@ -59,6 +59,7 @@ CONTAINS
     REAL(DP), INTENT(in), OPTIONAL :: ZoomOption
     INTEGER,  INTENT(in), OPTIONAL :: iOS_Option
     LOGICAL,  INTENT(in), OPTIONAL :: MapToDevice_Option
+    REAL(DP), INTENT(in), OPTIONAL :: Width_Option
 
     REAL(DP) :: Zoom
     REAL(DP) :: xQ(nN), wQ(nN)
@@ -92,7 +93,7 @@ CONTAINS
     ELSE
 
       CALL CreateMesh_Equidistant &
-             ( N, SW, xL, xR, Mesh % Center, Mesh % Width, iOS )
+             ( N, SW, xL, xR, Mesh % Center, Mesh % Width, iOS, Width_Option )
 
     END IF
 
@@ -118,7 +119,7 @@ CONTAINS
   END SUBROUTINE CreateMesh
 
 
-  SUBROUTINE UpdateMesh_Equidistant( Mesh, N, SW, xL, xR, iOS_Option, UpdateDevice_Option )
+  SUBROUTINE UpdateMesh_Equidistant( Mesh, N, SW, xL, xR, iOS_Option, UpdateDevice_Option, Width_Option )
 
     ! Update an already-allocated equidistant Mesh in-place (preserving device
     ! mappings and reference quadrature nodes) to avoid per-block GPU map/unmap.
@@ -127,6 +128,7 @@ CONTAINS
     REAL(DP),       INTENT(in)           :: xL, xR
     INTEGER,        INTENT(in), OPTIONAL :: iOS_Option
     LOGICAL,        INTENT(in), OPTIONAL :: UpdateDevice_Option
+    REAL(DP),       INTENT(in), OPTIONAL :: Width_Option
 
     INTEGER :: iOS
     LOGICAL :: UpdateDevice
@@ -142,7 +144,7 @@ CONTAINS
     Mesh % Length = xR - xL
 
     CALL CreateMesh_Equidistant &
-           ( N, SW, xL, xR, Mesh % Center, Mesh % Width, iOS )
+           ( N, SW, xL, xR, Mesh % Center, Mesh % Width, iOS, Width_Option )
 
     IF( UpdateDevice )THEN
 #if defined(THORNADO_OMP_OL)
@@ -155,15 +157,20 @@ CONTAINS
   END SUBROUTINE UpdateMesh_Equidistant
 
 
-  SUBROUTINE CreateMesh_Equidistant( N, SW, xL, xR, Center, Width, iOS )
+  SUBROUTINE CreateMesh_Equidistant( N, SW, xL, xR, Center, Width, iOS, Width_Option )
 
     INTEGER,                                INTENT(in)    :: N, SW, iOS
     REAL(DP),                               INTENT(in)    :: xL, xR
     REAL(DP), DIMENSION(1-SW-iOS:N+SW-iOS), INTENT(inout) :: Center, Width
+    REAL(DP),                     OPTIONAL, INTENT(in)    :: Width_Option
 
     INTEGER :: i
 
-    Width(:) = ( xR - xL ) / REAL( N )
+    IF( PRESENT( Width_Option ) )THEN
+      Width(:) = Width_Option
+    ELSE
+      Width(:) = ( xR - xL ) / REAL( N, DP )
+    END IF
 
     Center(1-iOS) = xL + 0.5_DP * Width(1-iOS)
     DO i = 2 - iOS, N - iOS

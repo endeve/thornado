@@ -64,9 +64,9 @@ CONTAINS
     REAL(DP), INTENT(in) :: dt, Cap
     LOGICAL,  INTENT(in) :: InteractionsEnabled, CollectProcessSources
 
-    IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > nX_P_Mod ) RETURN
+    IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > Workspace_nX_P ) RETURN
     CALL InitializeBalancedPoints_Range &
-      ( 1, nActive, nE_G_Mod, nSpecies_Mod, dt, Cap, &
+      ( 1, nActive, Workspace_nE_G, Workspace_nSpecies, dt, Cap, &
         InteractionsEnabled, CollectProcessSources, MaxUpdates, MaxRecoveryIterations )
   END SUBROUTINE BalancedBatch_InitializeAll
 
@@ -79,9 +79,9 @@ CONTAINS
 
     INTEGER :: nE_G, nS, nES, iX, iES, iC
 
-    IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > nX_P_Mod ) RETURN
-    nE_G = nE_G_Mod
-    nS   = nSpecies_Mod
+    IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > Workspace_nX_P ) RETURN
+    nE_G = Workspace_nE_G
+    nS   = Workspace_nSpecies
     nES  = nE_G * nS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
@@ -93,7 +93,7 @@ CONTAINS
       DO iES = 1, nES
         IF ( PointStatus(iX) /= 2 ) CYCLE
         DO iC = 1, nConservedMoments
-          dNF_Lim(iC,iES,iX) = dNF_Lim(iC,iES,iX) + dNF_Cap(iC,iES,iX)
+          dNF_EntryLimit(iC,iES,iX) = dNF_EntryLimit(iC,iES,iX) + dNF_Cap(iC,iES,iX)
         END DO
         IF ( iES == 1 ) THEN
           DO iC = 1, 7
@@ -113,14 +113,14 @@ CONTAINS
       !$OMP                     Chi(:,1:nActive), Sigma(:,1:nActive), &
       !$OMP                     ScatGain(:,:,:,:,1:nActive), ScatLoss(:,:,:,:,1:nActive), &
       !$OMP                     PairGain(:,:,:,:,1:nActive), PairLoss(:,:,:,:,1:nActive), &
-      !$OMP                     FlavorGain, FlavorLoss, SigmaByProc(:,:,1:nActive), &
+      !$OMP                     FlavorGain, FlavorLoss, OpacityByProcess(:,:,1:nActive), &
       !$OMP                     T(1:nActive), Ye(1:nActive), Ym(1:nActive), E(1:nActive), &
-      !$OMP                     V(:,1:nActive), dMatter(:,1:nActive), dLim_Moments(:,1:nActive), &
+      !$OMP                     V(:,1:nActive), dMatterExchange(:,1:nActive), dLim_Moments(:,1:nActive), &
       !$OMP                     InitRadNorm(:,1:nActive), FirstRadScale(:,1:nActive), &
       !$OMP                     FamilySource(:,1:nActive), SpeciesScale(:,1:nActive), &
       !$OMP                     RadResNorm(:,:,1:nActive), RadiationTest(:,:,1:nActive), &
-      !$OMP                     H_Res(:,1:nActive), H_Scale(:,1:nActive), ConservationTest(:,1:nActive), &
-      !$OMP                     G_Res(:,1:nActive), G_Scale(:,1:nActive), SourceTest(:,1:nActive) )
+      !$OMP                     ConservationRes(:,1:nActive), ConservationInv(:,1:nActive), ConservationTest(:,1:nActive), &
+      !$OMP                     SourceRes(:,1:nActive), SourceResScale(:,1:nActive), SourceTest(:,1:nActive) )
 #elif defined(THORNADO_OACC)
       !$ACC UPDATE HOST( PointStatus(1:nActive), StatusCode(1:nActive), StageCode(1:nActive), &
       !$ACC              ReasonCode(1:nActive), WorkCounts(:,1:nActive), &
@@ -131,14 +131,14 @@ CONTAINS
       !$ACC              Chi(:,1:nActive), Sigma(:,1:nActive), &
       !$ACC              ScatGain(:,:,:,:,1:nActive), ScatLoss(:,:,:,:,1:nActive), &
       !$ACC              PairGain(:,:,:,:,1:nActive), PairLoss(:,:,:,:,1:nActive), &
-      !$ACC              FlavorGain, FlavorLoss, SigmaByProc(:,:,1:nActive), &
+      !$ACC              FlavorGain, FlavorLoss, OpacityByProcess(:,:,1:nActive), &
       !$ACC              T(1:nActive), Ye(1:nActive), Ym(1:nActive), E(1:nActive), &
-      !$ACC              V(:,1:nActive), dMatter(:,1:nActive), dLim_Moments(:,1:nActive), &
+      !$ACC              V(:,1:nActive), dMatterExchange(:,1:nActive), dLim_Moments(:,1:nActive), &
       !$ACC              InitRadNorm(:,1:nActive), FirstRadScale(:,1:nActive), &
       !$ACC              FamilySource(:,1:nActive), SpeciesScale(:,1:nActive), &
       !$ACC              RadResNorm(:,:,1:nActive), RadiationTest(:,:,1:nActive), &
-      !$ACC              H_Res(:,1:nActive), H_Scale(:,1:nActive), ConservationTest(:,1:nActive), &
-      !$ACC              G_Res(:,1:nActive), G_Scale(:,1:nActive), SourceTest(:,1:nActive) )
+      !$ACC              ConservationRes(:,1:nActive), ConservationInv(:,1:nActive), ConservationTest(:,1:nActive), &
+      !$ACC              SourceRes(:,1:nActive), SourceResScale(:,1:nActive), SourceTest(:,1:nActive) )
 #endif
       DO iX = 1, nActive
         IF ( PointStatus(iX) == 0 ) CYCLE
@@ -159,8 +159,8 @@ CONTAINS
 
     IF ( .NOT. SolverInitialized .OR. nActive < 1 ) RETURN
 #if defined(THORNADO_OMP_OL)
-    nChunkPt = ComputeDistChunkSize( nActive )
-    nTeamsPt = ComputeDistTeamCount( nActive, nChunkPt )
+    nChunkPt = ComputeOMPTeamChunkSize( nActive )
+    nTeamsPt = ComputeOMPTeamCount( nActive, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) FIRSTPRIVATE( nActive )
 #elif defined(THORNADO_OACC)
@@ -182,37 +182,40 @@ CONTAINS
       Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
       CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
       MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, nStillActive, &
-      SkipColdRecovery_Option )
+      SkipColdRecovery_Option, IsFirstIteration_Option )
     ! Execute one fixed-point iteration over contiguous chunk 1:nActive using
-    ! flat GPU/CPU kernels with ZERO host-device array transfers and a single
-    ! scalar reduction on nStillActive.
+    ! flat GPU/CPU kernels with ZERO host-device array transfers and minimal
+    ! scalar reductions.
     INTEGER,  INTENT(in)  :: nActive, MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations
     REAL(DP), INTENT(in)  :: dt, Cap, Rtol, SourceTolerance
     REAL(DP), INTENT(in)  :: Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max
     LOGICAL,  INTENT(in)  :: CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
     INTEGER,  INTENT(out) :: nStillActive
-    LOGICAL,  INTENT(in), OPTIONAL :: SkipColdRecovery_Option
+    LOGICAL,  INTENT(in), OPTIONAL :: SkipColdRecovery_Option, IsFirstIteration_Option
 
-    INTEGER :: nE_G, nS, nNeedEval
-    LOGICAL :: SkipColdRecovery
+    INTEGER :: nE_G, nS, nNeedEval, nNeedMuonEval
+    LOGICAL :: SkipColdRecovery, IsFirstIteration
 
     nStillActive     = 0
     SkipColdRecovery = .FALSE.
+    IsFirstIteration = .FALSE.
     IF ( PRESENT( SkipColdRecovery_Option ) ) SkipColdRecovery = SkipColdRecovery_Option
-    IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > nX_P_Mod ) RETURN
-    nE_G = nE_G_Mod
-    nS   = nSpecies_Mod
+    IF ( PRESENT( IsFirstIteration_Option ) ) IsFirstIteration = IsFirstIteration_Option
+    IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > Workspace_nX_P ) RETURN
+    nE_G = Workspace_nE_G
+    nS   = Workspace_nSpecies
 
     ! --- Recover primitive state (if needed), EOS T(E) & potentials, discrete Dnu_0_Node ---
     CALL RecoverStateAndEquilibrium_Range &
       ( 1, nActive, nE_G, nS, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
         MaxCoefficientEvaluations, MaxRecoveryIterations, nNeedEval, &
-        SkipColdRecovery_Option = SkipColdRecovery )
+        SkipColdRecovery_Option = SkipColdRecovery, nNeedMuonEval_Option = nNeedMuonEval )
 
     ! --- Evaluate EmAb/EC/Iso, scattering, pair, leptonic, muon-2D, and flavor rates ---
     IF ( nNeedEval > 0 ) THEN
       CALL ComputeCollisionOpacities_Range &
-        ( 1, nActive, dt, CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D )
+        ( 1, nActive, dt, CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
+          nNeedMuonEval_Option = nNeedMuonEval )
     END IF
 
     ! --- Collision sources, residual, acceptance check + scalar active count ---
@@ -223,7 +226,7 @@ CONTAINS
     ! --- Capped radiation loss, lepton/momentum map & constrained Anderson advance ---
     CALL AdvanceBalancedStep_Range &
       ( 1, nActive, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
-        V_Max, MaxRecoveryIterations )
+        V_Max, MaxRecoveryIterations, SkipAnderson_Option = IsFirstIteration )
   END SUBROUTINE BalancedBatch_StepIteration
 
 
@@ -252,7 +255,7 @@ CONTAINS
     INTEGER        :: iX
 #endif
 
-    IF ( .NOT. SolverInitialized .OR. nX_B < 1 .OR. nX_B > nX_P_Mod ) RETURN
+    IF ( .NOT. SolverInitialized .OR. nX_B < 1 .OR. nX_B > Workspace_nX_P ) RETURN
     CALL SYSTEM_CLOCK( StartTick, TickRate )
 
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
@@ -266,7 +269,7 @@ CONTAINS
           Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max, &
           CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
           MaxUpdates, MaxCoefficientEvaluations, MaxRecoveryIterations, nStillActive, &
-          SkipColdRecovery_Option = ( iIter >= 1 ) )
+          SkipColdRecovery_Option = ( iIter >= 1 ), IsFirstIteration_Option = ( iIter == 0 ) )
       IF ( nStillActive == 0 ) EXIT
 
       IF ( TickRate > 0_INT64 .AND. MaxWallTime > Zero ) THEN
@@ -320,10 +323,10 @@ CONTAINS
     INTEGER        :: nE_G, nS, iIter, nNeedEvalLoc, nStillActiveLoc
     INTEGER(INT64) :: CurTick
 
-    IF ( .NOT. SolverInitialized .OR. iX < 1 .OR. iX > nX_P_Mod ) RETURN
+    IF ( .NOT. SolverInitialized .OR. iX < 1 .OR. iX > Workspace_nX_P ) RETURN
     IF ( PointStatus(iX) /= 1 ) RETURN
-    nE_G = nE_G_Mod
-    nS   = nSpecies_Mod
+    nE_G = Workspace_nE_G
+    nS   = Workspace_nSpecies
 
     CALL InitializeBalancedPoints_Range &
       ( iX, iX, nE_G, nS, dt, Cap, InteractionsEnabled, CollectProcessSources, &
@@ -350,7 +353,7 @@ CONTAINS
 
       CALL AdvanceBalancedStep_Range &
         ( iX, iX, nE_G, nS, dt, Cap, Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, &
-          V_Max, MaxRecoveryIterations )
+          V_Max, MaxRecoveryIterations, SkipAnderson_Option = ( iIter == 0 ) )
       IF ( PointStatus(iX) /= 1 ) EXIT
 
       IF ( TickRate > 0_INT64 .AND. MaxWallTime > Zero ) THEN
@@ -377,9 +380,9 @@ CONTAINS
 
     IF ( .NOT. HasDiagnostics ) RETURN
     iDiagnosticPoint = MERGE( iX, 1, HasDiagnostics )
-    iMuonPoint       = MERGE( iX, 1, nMuonPts > 1 )
-    SourceByProc(:,:,iDiagnosticPoint)    = Zero
-    SpecSrcByProc(:,:,:,iDiagnosticPoint) = Zero
+    iMuonPoint       = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
+    MomentSourceByProcess(:,:,iDiagnosticPoint)    = Zero
+    SpeciesSourceByProcess(:,:,:,iDiagnosticPoint) = Zero
     IF ( RatesReady(iX) .AND. ValuesReady(iX) ) THEN
       CALL ComputeCollisionSources_ProcessDiag &
         ( nE_G, nSpecies, Enabled(:,iX), W2_Node(:,iX), W3_Node(:,iX), &
@@ -389,9 +392,9 @@ CONTAINS
           ScatGain(:,:,:,:,iDiagnosticPoint), ScatLoss(:,:,:,:,iDiagnosticPoint), &
           PairGain(:,:,:,:,iDiagnosticPoint), PairLoss(:,:,:,:,iDiagnosticPoint), &
           FlavorGain(:,:,:,:,iMuonPoint), FlavorLoss(:,:,:,:,iMuonPoint), &
-          SigmaByProc(:,:,iDiagnosticPoint), &
-          SourceByProc(:,:,iDiagnosticPoint), &
-          SpecSrcByProc(:,:,:,iDiagnosticPoint), Error )
+          OpacityByProcess(:,:,iDiagnosticPoint), &
+          MomentSourceByProcess(:,:,iDiagnosticPoint), &
+          SpeciesSourceByProcess(:,:,:,iDiagnosticPoint), Error )
     END IF
   END SUBROUTINE CollectProcessDiagnostics_Host
 
@@ -407,7 +410,7 @@ CONTAINS
     END IF
 
     IF ( PointStatus(iX) == 2 ) THEN
-      dNF_Lim(:,:,iX)    = dNF_Lim(:,:,iX) + dNF_Cap(:,:,iX)
+      dNF_EntryLimit(:,:,iX)    = dNF_EntryLimit(:,:,iX) + dNF_Cap(:,:,iX)
       dLim_Moments(:,iX) = dLim_Moments(:,iX) + dLim_Cap(:,iX)
     END IF
   END SUBROUTINE FinalizeBalancedPoint

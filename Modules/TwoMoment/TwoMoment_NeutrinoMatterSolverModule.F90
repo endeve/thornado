@@ -183,20 +183,20 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   ! Persistent balanced-AA chunk/failure scratch (allocated and GPU-mapped once,
   ! grown on demand, released in FinalizeNeutrinoMatterSolverParameters) so
   ! SolveNeutrinoMatterCoupling_Conserved_OrderV performs zero per-call hipMalloc/hipFree.
-  INTEGER,  ALLOCATABLE :: Balanced_FailedFlag(:), Balanced_FailInt(:,:)
-  REAL(DP), ALLOCATABLE :: Balanced_FailReal(:,:)
+  INTEGER,  ALLOCATABLE :: Balanced_FailedFlag(:), Balanced_FailIntBuffer(:,:)
+  REAL(DP), ALLOCATABLE :: Balanced_FailRealBuffer(:,:)
   INTEGER,  ALLOCATABLE :: Balanced_ActiveGlobalMask(:), Balanced_PendingGlobalPoints(:), Balanced_ChunkGlobal(:)
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET( UseConservedCollisionIncrements, CollisionRadiationIncrement, &
     !$OMP                 CollisionFluidIncrement, AcceptedEmAbRate, &
     !$OMP                 AcceptedCollisionSource, AcceptedCollisionLeptonSource, &
-    !$OMP                 Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+    !$OMP                 Balanced_FailedFlag, Balanced_FailIntBuffer, Balanced_FailRealBuffer, &
     !$OMP                 Balanced_ActiveGlobalMask, Balanced_ChunkGlobal )
 #elif defined(THORNADO_OACC)
     !$ACC DECLARE CREATE( UseConservedCollisionIncrements, CollisionRadiationIncrement, &
     !$ACC                 CollisionFluidIncrement, AcceptedEmAbRate, &
     !$ACC                 AcceptedCollisionSource, AcceptedCollisionLeptonSource, &
-    !$ACC                 Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+    !$ACC                 Balanced_FailedFlag, Balanced_FailIntBuffer, Balanced_FailRealBuffer, &
     !$ACC                 Balanced_ActiveGlobalMask, Balanced_ChunkGlobal )
 #endif
   PUBLIC :: ComputeOpacities_Packed
@@ -1666,13 +1666,13 @@ CONTAINS
     END IF
     IF(ALLOCATED(Balanced_FailedFlag))THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA MAP(release:Balanced_FailedFlag,Balanced_FailInt,Balanced_FailReal, &
+    !$OMP TARGET EXIT DATA MAP(release:Balanced_FailedFlag,Balanced_FailIntBuffer,Balanced_FailRealBuffer, &
     !$OMP                              Balanced_ActiveGlobalMask)
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA DELETE(Balanced_FailedFlag,Balanced_FailInt,Balanced_FailReal, &
+    !$ACC EXIT DATA DELETE(Balanced_FailedFlag,Balanced_FailIntBuffer,Balanced_FailRealBuffer, &
     !$ACC                  Balanced_ActiveGlobalMask)
 #endif
-      DEALLOCATE(Balanced_FailedFlag,Balanced_FailInt,Balanced_FailReal, &
+      DEALLOCATE(Balanced_FailedFlag,Balanced_FailIntBuffer,Balanced_FailRealBuffer, &
                  Balanced_ActiveGlobalMask,Balanced_PendingGlobalPoints)
     END IF
     IF(ALLOCATED(Balanced_ChunkGlobal))THEN
@@ -3364,7 +3364,7 @@ CONTAINS
     USE wlInterpolationUtilitiesModule, ONLY: Index1D
     USE wlLeptonicOpacityTableIOModule, ONLY: GetLoadedLeptonicTables
     USE TwoMoment_BalancedWorkspaceModule_OrderV, ONLY: &
-      ComputeDistChunkSize, ComputeDistTeamCount
+      ComputeOMPTeamChunkSize, ComputeOMPTeamCount
     USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
       iProc_IMD, iStage_Config, iStage_MuonMethod, iStage_Init, iReason_InvalidInput, iReason_MuonMethod, &
       DescribeBalancedStatus
@@ -3423,6 +3423,29 @@ CONTAINS
     CHARACTER(96)  :: FailedOperation
     CHARACTER(192) :: FailedReason
 
+    ! Named slot offsets for Balanced_FailIntBuffer and Balanced_FailRealBuffer.
+    INTEGER, PARAMETER :: &
+      iFailInt_Status         = 1,  &
+      iFailInt_Stage          = 2,  &
+      iFailInt_Reason         = 3,  &
+      iFailInt_WorkStart      = 4,  &
+      iFailInt_WorkEnd        = 3 + nWorkCounts, &
+      iFailInt_ConsTestStart  = 4 + nWorkCounts, &
+      iFailInt_ConsTestEnd    = 10 + nWorkCounts, &
+      iFailInt_SrcTestStart   = 11 + nWorkCounts, &
+      iFailInt_SrcTestEnd     = 17 + nWorkCounts, &
+      nFailIntFields          = 17 + nWorkCounts
+    INTEGER, PARAMETER :: &
+      iFailReal_ConsResStart   = 25, &
+      iFailReal_ConsResEnd     = 31, &
+      iFailReal_ConsScaleStart = 32, &
+      iFailReal_ConsScaleEnd   = 38, &
+      iFailReal_SrcResStart    = 39, &
+      iFailReal_SrcResEnd      = 45, &
+      iFailReal_SrcScaleStart  = 46, &
+      iFailReal_SrcScaleEnd    = 52, &
+      nFailRealFields          = 52
+
     ! Target per-rank GPU memory budget (1 GiB) for balanced-AA active pool.
     ! Keeps 3D multi-rank/GPU blocks bounded while saturating GPU compute units.
     INTEGER(INT64), PARAMETER :: BalancedPoolMemoryBudgetBytes = 1024_INT64 * 1024_INT64 * 1024_INT64
@@ -3437,9 +3460,9 @@ CONTAINS
     LOGICAL  :: AllActiveSingleChunk
 #endif
     REAL(DP) :: Loc_dt, Loc_DnuMax, Loc_Rtol, Loc_SrcTol, Loc_TMin, Loc_TMax, Loc_YpMin, Loc_YpMax, Loc_VMax
-    LOGICAL  :: Loc_BoundMuon, Loc_CollectChecks
-    LOGICAL  :: Loc_IncNNS, Loc_IncNES, Loc_IncPair, Loc_IncNuPair, Loc_IncBrem
-    LOGICAL  :: Loc_IncNMS, Loc_IncLFE, Loc_IncLFC, Loc_IncIMD
+    LOGICAL  :: BoundMuon_Loc, Loc_CollectChecks
+    LOGICAL  :: IncludeNNS_Loc, IncludeNES_Loc, IncludePair_Loc, IncludeNuPair_Loc, IncludeBrem_Loc
+    LOGICAL  :: IncludeNMS_Loc, IncludeLFE_Loc, IncludeLFC_Loc, IncludeIMD_Loc
     LOGICAL  :: EnabledLepton(5), RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
 
     CALL MPI_COMM_RANK( MPI_COMM_WORLD, ProcessRank, MPIError )
@@ -3614,17 +3637,17 @@ CONTAINS
     Loc_YpMin         = Min_Y
     Loc_YpMax         = Max_Y
     Loc_VMax          = VMaxLim
-    Loc_BoundMuon     = BoundMuonCoefficients
+    BoundMuon_Loc     = BoundMuonCoefficients
     Loc_CollectChecks = ComputeCollisionChecks
-    Loc_IncNNS        = Include_NNS
-    Loc_IncNES        = Include_NES
-    Loc_IncPair       = Include_Pair
-    Loc_IncNuPair     = Include_NuPair
-    Loc_IncBrem       = Include_Brem
-    Loc_IncNMS        = Include_NMS
-    Loc_IncLFE        = Include_LFE
-    Loc_IncLFC        = Include_LFC
-    Loc_IncIMD        = Include_IMD
+    IncludeNNS_Loc        = Include_NNS
+    IncludeNES_Loc        = Include_NES
+    IncludePair_Loc       = Include_Pair
+    IncludeNuPair_Loc     = Include_NuPair
+    IncludeBrem_Loc       = Include_Brem
+    IncludeNMS_Loc        = Include_NMS
+    IncludeLFE_Loc        = Include_LFE
+    IncludeLFC_Loc        = Include_LFC
+    IncludeIMD_Loc        = Include_IMD
 
     EnabledLepton   = [ UseGeneralNES .AND. Include_NES, Include_NMS, Include_LFE, Include_LFC, Include_IMD ]
     RunLeptonTables = ANY( EnabledLepton .AND. UseTables )
@@ -3635,27 +3658,27 @@ CONTAINS
     IF ( ALLOCATED( Balanced_FailedFlag ) ) THEN
       IF ( SIZE( Balanced_FailedFlag ) < Loc_nX_G ) THEN
 #if defined(THORNADO_OMP_OL)
-        !$OMP TARGET EXIT DATA MAP( release: Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+        !$OMP TARGET EXIT DATA MAP( release: Balanced_FailedFlag, Balanced_FailIntBuffer, Balanced_FailRealBuffer, &
         !$OMP                                Balanced_ActiveGlobalMask )
 #elif defined(THORNADO_OACC)
-        !$ACC EXIT DATA DELETE( Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+        !$ACC EXIT DATA DELETE( Balanced_FailedFlag, Balanced_FailIntBuffer, Balanced_FailRealBuffer, &
         !$ACC                   Balanced_ActiveGlobalMask )
 #endif
-        DEALLOCATE( Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+        DEALLOCATE( Balanced_FailedFlag, Balanced_FailIntBuffer, Balanced_FailRealBuffer, &
                     Balanced_ActiveGlobalMask, Balanced_PendingGlobalPoints )
       END IF
     END IF
     IF ( .NOT. ALLOCATED( Balanced_FailedFlag ) ) THEN
       ALLOCATE( Balanced_FailedFlag(Loc_nX_G), &
-                Balanced_FailInt(3+nWorkCounts+14, Loc_nX_G), &
-                Balanced_FailReal(52, Loc_nX_G), &
+                Balanced_FailIntBuffer(nFailIntFields, Loc_nX_G), &
+                Balanced_FailRealBuffer(nFailRealFields, Loc_nX_G), &
                 Balanced_ActiveGlobalMask(Loc_nX_G), &
                 Balanced_PendingGlobalPoints(Loc_nX_G) )
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET ENTER DATA MAP( alloc: Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+      !$OMP TARGET ENTER DATA MAP( alloc: Balanced_FailedFlag, Balanced_FailIntBuffer, Balanced_FailRealBuffer, &
       !$OMP                               Balanced_ActiveGlobalMask )
 #elif defined(THORNADO_OACC)
-      !$ACC ENTER DATA CREATE( Balanced_FailedFlag, Balanced_FailInt, Balanced_FailReal, &
+      !$ACC ENTER DATA CREATE( Balanced_FailedFlag, Balanced_FailIntBuffer, Balanced_FailRealBuffer, &
       !$ACC                    Balanced_ActiveGlobalMask )
 #endif
     END IF
@@ -3698,8 +3721,8 @@ CONTAINS
     nTotalFailed = 0
     nGlobalNodes = Loc_nX_G * nES
 #if defined(THORNADO_OMP_OL)
-    nChunkGlob = ComputeDistChunkSize( Loc_nX_G )
-    nTeamsGlob = ComputeDistTeamCount( Loc_nX_G, nChunkGlob )
+    nChunkGlob = ComputeOMPTeamChunkSize( Loc_nX_G )
+    nTeamsGlob = ComputeOMPTeamCount( Loc_nX_G, nChunkGlob )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsGlob) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkGlob) &
     !$OMP FIRSTPRIVATE( Loc_nX_G, nX_P ) &
@@ -3820,40 +3843,40 @@ CONTAINS
       ! --- Pack chunk 1:nChunk onto device scratch (point scalars + 1D node moments) ---
       nChunkNodes = nChunk * nES
 #if defined(THORNADO_OMP_OL)
-      nChunkDist = ComputeDistChunkSize( nChunk )
-      nTeamsDist = ComputeDistTeamCount( nChunk, nChunkDist )
+      nChunkDist = ComputeOMPTeamChunkSize( nChunk )
+      nTeamsDist = ComputeOMPTeamCount( nChunk, nChunkDist )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsDist) &
       !$OMP DIST_SCHEDULE(STATIC, nChunkDist) &
       !$OMP FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
-      !$OMP               Loc_BoundMuon, Loc_dt, Loc_IncNNS, Loc_IncNES, Loc_IncPair, &
-      !$OMP               Loc_IncNuPair, Loc_IncBrem, Loc_IncNMS, Loc_IncLFE, Loc_IncLFC, Loc_IncIMD ) &
+      !$OMP               BoundMuon_Loc, Loc_dt, IncludeNNS_Loc, IncludeNES_Loc, IncludePair_Loc, &
+      !$OMP               IncludeNuPair_Loc, IncludeBrem_Loc, IncludeNMS_Loc, IncludeLFE_Loc, IncludeLFC_Loc, IncludeIMD_Loc ) &
       !$OMP PRIVATE( iN_X, iN_E, iS, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
       !$OMP          BoundMuonPt, HasFlux, V_In ) &
       !$OMP REDUCTION( +: nChunkFailed )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
       !$ACC FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
-      !$ACC               Loc_BoundMuon, Loc_dt, Loc_IncNNS, Loc_IncNES, Loc_IncPair, &
-      !$ACC               Loc_IncNuPair, Loc_IncBrem, Loc_IncNMS, Loc_IncLFE, Loc_IncLFC, Loc_IncIMD ) &
+      !$ACC               BoundMuon_Loc, Loc_dt, IncludeNNS_Loc, IncludeNES_Loc, IncludePair_Loc, &
+      !$ACC               IncludeNuPair_Loc, IncludeBrem_Loc, IncludeNMS_Loc, IncludeLFE_Loc, IncludeLFC_Loc, IncludeIMD_Loc ) &
       !$ACC PRIVATE( iN_X, iN_E, iS, iComponent, Roots, Enabled, EmAbECIso, ActiveMatter, &
       !$ACC          BoundMuonPt, HasFlux, V_In ) &
       !$ACC REDUCTION( +: nChunkFailed ) &
       !$ACC PRESENT( Balanced_ChunkGlobal, Opacity_Mask, MatterSource_Mask, D, T, Ye, Ym, E, &
       !$ACC          V1, V2, V3, G1, G2, G3, F1, F2, F3, &
-      !$ACC          Balanced_FailInt, Balanced_FailReal, Balanced_FailedFlag )
+      !$ACC          Balanced_FailIntBuffer, Balanced_FailRealBuffer, Balanced_FailedFlag )
 #endif
       DO iX = 1, nChunk
         iN_X = Balanced_ChunkGlobal(iX)
 
-        Enabled(1) = Loc_IncNNS    .AND. Opacity_Mask(iOp_NNS,iN_X)
-        Enabled(2) = Loc_IncNES    .AND. Opacity_Mask(iOp_NES,iN_X)
-        Enabled(3) = Loc_IncPair   .AND. Opacity_Mask(iOp_Pair,iN_X)
-        Enabled(4) = Loc_IncNuPair .AND. Opacity_Mask(iOp_NuPair,iN_X)
-        Enabled(5) = Loc_IncBrem   .AND. Opacity_Mask(iOp_Brem,iN_X)
-        Enabled(6) = Loc_IncNMS    .AND. Opacity_Mask(iOp_NMS,iN_X)
-        Enabled(7) = Loc_IncLFE    .AND. Opacity_Mask(iOp_LFE,iN_X)
-        Enabled(8) = Loc_IncLFC    .AND. Opacity_Mask(iOp_LFC,iN_X)
-        Enabled(9) = Loc_IncIMD    .AND. Opacity_Mask(iOp_IMD,iN_X)
+        Enabled(1) = IncludeNNS_Loc    .AND. Opacity_Mask(iOp_NNS,iN_X)
+        Enabled(2) = IncludeNES_Loc    .AND. Opacity_Mask(iOp_NES,iN_X)
+        Enabled(3) = IncludePair_Loc   .AND. Opacity_Mask(iOp_Pair,iN_X)
+        Enabled(4) = IncludeNuPair_Loc .AND. Opacity_Mask(iOp_NuPair,iN_X)
+        Enabled(5) = IncludeBrem_Loc   .AND. Opacity_Mask(iOp_Brem,iN_X)
+        Enabled(6) = IncludeNMS_Loc    .AND. Opacity_Mask(iOp_NMS,iN_X)
+        Enabled(7) = IncludeLFE_Loc    .AND. Opacity_Mask(iOp_LFE,iN_X)
+        Enabled(8) = IncludeLFC_Loc    .AND. Opacity_Mask(iOp_LFC,iN_X)
+        Enabled(9) = IncludeIMD_Loc    .AND. Opacity_Mask(iOp_IMD,iN_X)
 
         EmAbECIso(1) = Opacity_Mask(iOp_EmAb_Electron,iN_X)
         EmAbECIso(2) = Opacity_Mask(iOp_EmAb_Muon,iN_X)
@@ -3861,11 +3884,11 @@ CONTAINS
         EmAbECIso(4) = Opacity_Mask(iOp_Iso,iN_X)
 
         IF ( EmAbECIso(2) .AND. Loc_MuonMethod /= 2 ) THEN
-          Balanced_FailInt(:,iN_X)  = 0
-          Balanced_FailInt(1,iN_X)  = 1
-          Balanced_FailInt(2,iN_X)  = iStage_MuonMethod
-          Balanced_FailInt(3,iN_X)  = iReason_MuonMethod
-          Balanced_FailReal(:,iN_X) = Zero
+          Balanced_FailIntBuffer(:,iN_X)               = 0
+          Balanced_FailIntBuffer(iFailInt_Status,iN_X) = 1
+          Balanced_FailIntBuffer(iFailInt_Stage,iN_X)  = iStage_MuonMethod
+          Balanced_FailIntBuffer(iFailInt_Reason,iN_X) = iReason_MuonMethod
+          Balanced_FailRealBuffer(:,iN_X)              = Zero
           Balanced_FailedFlag(iN_X) = 1
           nChunkFailed              = nChunkFailed + 1
           CALL SetBalancedPointInput &
@@ -3887,7 +3910,7 @@ CONTAINS
         ActiveMatter(4) = MatterSource_Mask(iV1,iN_X)
         ActiveMatter(5) = MatterSource_Mask(iV2,iN_X)
         ActiveMatter(6) = MatterSource_Mask(iV3,iN_X)
-        BoundMuonPt     = Loc_BoundMuon .AND. ( EmAbECIso(2) .OR. Enabled(iProc_IMD) )
+        BoundMuonPt     = BoundMuon_Loc .AND. ( EmAbECIso(2) .OR. Enabled(iProc_IMD) )
 
         DO iComponent = 1, 3
           IF ( V_In(iComponent) /= Zero ) CYCLE
@@ -3952,7 +3975,7 @@ CONTAINS
             Zero, One, -One, One, Loc_YpMin, Loc_YpMax, Loc_VMax, &
             Loc_CollectChecks, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
             MaxUpdates, MaxCoeffEvals, MaxRecoveryIters, nStillActive, &
-            SkipColdRecovery_Option = ( iIter >= 1 ) )
+            SkipColdRecovery_Option = ( iIter >= 1 ), IsFirstIteration_Option = ( iIter == 0 ) )
         IF ( nStillActive == 0 ) EXIT
 
         IF ( TickRate > 0_INT64 .AND. MaxWallTime > Zero ) THEN
@@ -4177,7 +4200,7 @@ CONTAINS
         !$ACC PRIVATE( iN_X, iS, StatusCode, StageCode, ReasonCode, WorkCounts, &
         !$ACC          RadResNorm, H_Res, H_Scale, ConsTest, &
         !$ACC          G_Res, G_Scale, SrcTest ) &
-        !$ACC PRESENT( Balanced_ChunkGlobal, Balanced_FailInt, Balanced_FailReal, Balanced_FailedFlag )
+        !$ACC PRESENT( Balanced_ChunkGlobal, Balanced_FailIntBuffer, Balanced_FailRealBuffer, Balanced_FailedFlag )
 #endif
         DO iX = 1, nChunk
           iN_X = Balanced_ChunkGlobal(iX)
@@ -4186,19 +4209,19 @@ CONTAINS
             ( iX, StatusCode, StageCode, ReasonCode, WorkCounts, &
               RadResNorm, H_Res, H_Scale, ConsTest, &
               G_Res, G_Scale, SrcTest )
-          Balanced_FailInt(1,iN_X)                             = StatusCode
-          Balanced_FailInt(2,iN_X)                             = StageCode
-          Balanced_FailInt(3,iN_X)                             = ReasonCode
-          Balanced_FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
-          Balanced_FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
-          Balanced_FailInt(11+nWorkCounts:17+nWorkCounts,iN_X) = SrcTest
+          Balanced_FailIntBuffer(iFailInt_Status,iN_X)                             = StatusCode
+          Balanced_FailIntBuffer(iFailInt_Stage,iN_X)                              = StageCode
+          Balanced_FailIntBuffer(iFailInt_Reason,iN_X)                             = ReasonCode
+          Balanced_FailIntBuffer(iFailInt_WorkStart:iFailInt_WorkEnd,iN_X)         = WorkCounts
+          Balanced_FailIntBuffer(iFailInt_ConsTestStart:iFailInt_ConsTestEnd,iN_X) = ConsTest
+          Balanced_FailIntBuffer(iFailInt_SrcTestStart:iFailInt_SrcTestEnd,iN_X)   = SrcTest
           DO iS = 1, 6
-            Balanced_FailReal(4*(iS-1)+1:4*iS, iN_X) = RadResNorm(:,iS)
+            Balanced_FailRealBuffer(4*(iS-1)+1:4*iS, iN_X) = RadResNorm(:,iS)
           END DO
-          Balanced_FailReal(25:31,iN_X) = H_Res
-          Balanced_FailReal(32:38,iN_X) = H_Scale
-          Balanced_FailReal(39:45,iN_X) = G_Res
-          Balanced_FailReal(46:52,iN_X) = G_Scale
+          Balanced_FailRealBuffer(iFailReal_ConsResStart:iFailReal_ConsResEnd,iN_X)     = H_Res
+          Balanced_FailRealBuffer(iFailReal_ConsScaleStart:iFailReal_ConsScaleEnd,iN_X) = H_Scale
+          Balanced_FailRealBuffer(iFailReal_SrcResStart:iFailReal_SrcResEnd,iN_X)       = G_Res
+          Balanced_FailRealBuffer(iFailReal_SrcScaleStart:iFailReal_SrcScaleEnd,iN_X)   = G_Scale
         END DO
       END IF
     END DO
@@ -4257,15 +4280,15 @@ CONTAINS
 
       IF ( .NOT. MatterSource_Mask(iEf,iN_X) ) CYCLE
 
-      Enabled(1) = Loc_IncNNS    .AND. Opacity_Mask(iOp_NNS,iN_X)
-      Enabled(2) = Loc_IncNES    .AND. Opacity_Mask(iOp_NES,iN_X)
-      Enabled(3) = Loc_IncPair   .AND. Opacity_Mask(iOp_Pair,iN_X)
-      Enabled(4) = Loc_IncNuPair .AND. Opacity_Mask(iOp_NuPair,iN_X)
-      Enabled(5) = Loc_IncBrem   .AND. Opacity_Mask(iOp_Brem,iN_X)
-      Enabled(6) = Loc_IncNMS    .AND. Opacity_Mask(iOp_NMS,iN_X)
-      Enabled(7) = Loc_IncLFE    .AND. Opacity_Mask(iOp_LFE,iN_X)
-      Enabled(8) = Loc_IncLFC    .AND. Opacity_Mask(iOp_LFC,iN_X)
-      Enabled(9) = Loc_IncIMD    .AND. Opacity_Mask(iOp_IMD,iN_X)
+      Enabled(1) = IncludeNNS_Loc    .AND. Opacity_Mask(iOp_NNS,iN_X)
+      Enabled(2) = IncludeNES_Loc    .AND. Opacity_Mask(iOp_NES,iN_X)
+      Enabled(3) = IncludePair_Loc   .AND. Opacity_Mask(iOp_Pair,iN_X)
+      Enabled(4) = IncludeNuPair_Loc .AND. Opacity_Mask(iOp_NuPair,iN_X)
+      Enabled(5) = IncludeBrem_Loc   .AND. Opacity_Mask(iOp_Brem,iN_X)
+      Enabled(6) = IncludeNMS_Loc    .AND. Opacity_Mask(iOp_NMS,iN_X)
+      Enabled(7) = IncludeLFE_Loc    .AND. Opacity_Mask(iOp_LFE,iN_X)
+      Enabled(8) = IncludeLFC_Loc    .AND. Opacity_Mask(iOp_LFC,iN_X)
+      Enabled(9) = IncludeIMD_Loc    .AND. Opacity_Mask(iOp_IMD,iN_X)
 
       EmAbECIso(1) = Opacity_Mask(iOp_EmAb_Electron,iN_X)
       EmAbECIso(2) = Opacity_Mask(iOp_EmAb_Muon,iN_X)
@@ -4273,11 +4296,11 @@ CONTAINS
       EmAbECIso(4) = Opacity_Mask(iOp_Iso,iN_X)
 
       IF ( EmAbECIso(2) .AND. Loc_MuonMethod /= 2 ) THEN
-        Balanced_FailInt(:,iN_X)  = 0
-        Balanced_FailInt(1,iN_X)  = 1
-        Balanced_FailInt(2,iN_X)  = iStage_MuonMethod
-        Balanced_FailInt(3,iN_X)  = iReason_MuonMethod
-        Balanced_FailReal(:,iN_X) = Zero
+        Balanced_FailIntBuffer(:,iN_X)               = 0
+        Balanced_FailIntBuffer(iFailInt_Status,iN_X) = 1
+        Balanced_FailIntBuffer(iFailInt_Stage,iN_X)  = iStage_MuonMethod
+        Balanced_FailIntBuffer(iFailInt_Reason,iN_X) = iReason_MuonMethod
+        Balanced_FailRealBuffer(:,iN_X)              = Zero
         Balanced_FailedFlag(iN_X) = 1
         CYCLE
       END IF
@@ -4294,7 +4317,7 @@ CONTAINS
       ActiveMatter(4) = MatterSource_Mask(iV1,iN_X)
       ActiveMatter(5) = MatterSource_Mask(iV2,iN_X)
       ActiveMatter(6) = MatterSource_Mask(iV3,iN_X)
-      BoundMuonPt     = Loc_BoundMuon .AND. ( EmAbECIso(2) .OR. Enabled(iProc_IMD) )
+      BoundMuonPt     = BoundMuon_Loc .AND. ( EmAbECIso(2) .OR. Enabled(iProc_IMD) )
 
       DO iComponent = 1, 3
         IF ( V_In(iComponent) /= Zero ) CYCLE
@@ -4339,19 +4362,19 @@ CONTAINS
           G_Res, G_Scale, SrcTest )
 
       IF ( StatusCode /= 0 .OR. .NOT. Accepted ) THEN
-        Balanced_FailInt(1,iN_X)                             = StatusCode
-        Balanced_FailInt(2,iN_X)                             = StageCode
-        Balanced_FailInt(3,iN_X)                             = ReasonCode
-        Balanced_FailInt(4:3+nWorkCounts,iN_X)               = WorkCounts
-        Balanced_FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)  = ConsTest
-        Balanced_FailInt(11+nWorkCounts:17+nWorkCounts,iN_X) = SrcTest
+        Balanced_FailIntBuffer(iFailInt_Status,iN_X)                             = StatusCode
+        Balanced_FailIntBuffer(iFailInt_Stage,iN_X)                              = StageCode
+        Balanced_FailIntBuffer(iFailInt_Reason,iN_X)                             = ReasonCode
+        Balanced_FailIntBuffer(iFailInt_WorkStart:iFailInt_WorkEnd,iN_X)         = WorkCounts
+        Balanced_FailIntBuffer(iFailInt_ConsTestStart:iFailInt_ConsTestEnd,iN_X) = ConsTest
+        Balanced_FailIntBuffer(iFailInt_SrcTestStart:iFailInt_SrcTestEnd,iN_X)   = SrcTest
         DO iS = 1, 6
-          Balanced_FailReal(4*(iS-1)+1:4*iS, iN_X) = RadResNorm(:,iS)
+          Balanced_FailRealBuffer(4*(iS-1)+1:4*iS, iN_X) = RadResNorm(:,iS)
         END DO
-        Balanced_FailReal(25:31,iN_X) = H_Res
-        Balanced_FailReal(32:38,iN_X) = H_Scale
-        Balanced_FailReal(39:45,iN_X) = G_Res
-        Balanced_FailReal(46:52,iN_X) = G_Scale
+        Balanced_FailRealBuffer(iFailReal_ConsResStart:iFailReal_ConsResEnd,iN_X)     = H_Res
+        Balanced_FailRealBuffer(iFailReal_ConsScaleStart:iFailReal_ConsScaleEnd,iN_X) = H_Scale
+        Balanced_FailRealBuffer(iFailReal_SrcResStart:iFailReal_SrcResEnd,iN_X)       = G_Res
+        Balanced_FailRealBuffer(iFailReal_SrcScaleStart:iFailReal_SrcScaleEnd,iN_X)   = G_Scale
         Balanced_FailedFlag(iN_X)     = 2
         CYCLE
       END IF
@@ -4469,13 +4492,13 @@ CONTAINS
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
     IF ( nTotalFailed > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET UPDATE FROM( Balanced_FailedFlag(1:Loc_nX_G), Balanced_FailInt(:,1:Loc_nX_G), &
-      !$OMP                     Balanced_FailReal(:,1:Loc_nX_G), Opacity_Mask, MatterSource_Mask, &
+      !$OMP TARGET UPDATE FROM( Balanced_FailedFlag(1:Loc_nX_G), Balanced_FailIntBuffer(:,1:Loc_nX_G), &
+      !$OMP                     Balanced_FailRealBuffer(:,1:Loc_nX_G), Opacity_Mask, MatterSource_Mask, &
       !$OMP                     D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$OMP                     Dnu, I1, I2, I3, Nnu, F1, F2, F3 )
 #elif defined(THORNADO_OACC)
-      !$ACC UPDATE HOST( Balanced_FailedFlag(1:Loc_nX_G), Balanced_FailInt(:,1:Loc_nX_G), &
-      !$ACC              Balanced_FailReal(:,1:Loc_nX_G), Opacity_Mask, MatterSource_Mask, &
+      !$ACC UPDATE HOST( Balanced_FailedFlag(1:Loc_nX_G), Balanced_FailIntBuffer(:,1:Loc_nX_G), &
+      !$ACC              Balanced_FailRealBuffer(:,1:Loc_nX_G), Opacity_Mask, MatterSource_Mask, &
       !$ACC              D, T, Ye, Ym, E, V1, V2, V3, G1, G2, G3, &
       !$ACC              Dnu, I1, I2, I3, Nnu, F1, F2, F3 )
 #endif
@@ -4485,19 +4508,19 @@ CONTAINS
       DO iN_X = 1, Loc_nX_G
         IF ( Balanced_FailedFlag(iN_X) == 0 ) CYCLE
         FailedPoint      = iN_X
-        FailedStatusCode = Balanced_FailInt(1,iN_X)
-        FailedStageCode     = Balanced_FailInt(2,iN_X)
-        FailedReasonCode = Balanced_FailInt(3,iN_X)
-        FailedWorkCounts = Balanced_FailInt(4:3+nWorkCounts,iN_X)
-        FailedConsTest   = Balanced_FailInt(4+nWorkCounts:10+nWorkCounts,iN_X)
-        FailedSrcTest    = Balanced_FailInt(11+nWorkCounts:17+nWorkCounts,iN_X)
+        FailedStatusCode = Balanced_FailIntBuffer(iFailInt_Status,iN_X)
+        FailedStageCode  = Balanced_FailIntBuffer(iFailInt_Stage,iN_X)
+        FailedReasonCode = Balanced_FailIntBuffer(iFailInt_Reason,iN_X)
+        FailedWorkCounts = Balanced_FailIntBuffer(iFailInt_WorkStart:iFailInt_WorkEnd,iN_X)
+        FailedConsTest   = Balanced_FailIntBuffer(iFailInt_ConsTestStart:iFailInt_ConsTestEnd,iN_X)
+        FailedSrcTest    = Balanced_FailIntBuffer(iFailInt_SrcTestStart:iFailInt_SrcTestEnd,iN_X)
         DO iS = 1, 6
-          FailedRadNorm(:,iS) = Balanced_FailReal(4*(iS-1)+1:4*iS, iN_X)
+          FailedRadNorm(:,iS) = Balanced_FailRealBuffer(4*(iS-1)+1:4*iS, iN_X)
         END DO
-        FailedConsRes   = Balanced_FailReal(25:31,iN_X)
-        FailedConsScale = Balanced_FailReal(32:38,iN_X)
-        FailedSrcRes    = Balanced_FailReal(39:45,iN_X)
-        FailedSrcScale  = Balanced_FailReal(46:52,iN_X)
+        FailedConsRes   = Balanced_FailRealBuffer(iFailReal_ConsResStart:iFailReal_ConsResEnd,iN_X)
+        FailedConsScale = Balanced_FailRealBuffer(iFailReal_ConsScaleStart:iFailReal_ConsScaleEnd,iN_X)
+        FailedSrcRes    = Balanced_FailRealBuffer(iFailReal_SrcResStart:iFailReal_SrcResEnd,iN_X)
+        FailedSrcScale  = Balanced_FailRealBuffer(iFailReal_SrcScaleStart:iFailReal_SrcScaleEnd,iN_X)
         FailedRoots     = [ SQRT( G1(iN_X) ), SQRT( G2(iN_X) ), SQRT( G3(iN_X) ) ]
         FailedEnabled   = [ Include_NNS    .AND. Opacity_Mask(iOp_NNS,iN_X),    &
                             Include_NES    .AND. Opacity_Mask(iOp_NES,iN_X),    &

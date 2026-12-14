@@ -1690,9 +1690,6 @@ CONTAINS
     INTEGER  :: iK1, iK2
     INTEGER  :: iElementXS, nElementsXS, iRemXS
     INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4
-#if defined( THORNADO_OMP_OL )
-    INTEGER  :: nChunkXS, nTeamsXS
-#endif
     REAL(DP) :: N_K1, N_K2, E_K1, E_K2, ResidualE, MinN_K1, MinN_K2
     REAL(DP) :: Theta_K1, Theta_K2
     REAL(DP) :: MinTheta_K1, MinTheta_K2
@@ -1734,14 +1731,10 @@ CONTAINS
     IsBatchX3   = BatchX3_Active
 
 #if   defined( THORNADO_OMP_OL )
-    IF( nElementsXS <= 256 )THEN
-      nChunkXS = 1
-    ELSE
-      nChunkXS = 64
-    END IF
-    nTeamsXS = MAX( 1, ( nElementsXS + nChunkXS - 1 ) / nChunkXS )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP NUM_TEAMS( nTeamsXS ) DIST_SCHEDULE( STATIC, nChunkXS ) &
+    ! Use SIMD (matching ComputeLocalEnergy) so Cray CCE 21 keeps the inner
+    ! iZ1/iNodeX/iNodeE/iNodeZ loops strictly per-lane without emitting
+    ! divergent workgroup s_barriers inside IF( ApplyEnergyLimiter ).
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
     !$OMP PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
     !$OMP          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
     !$OMP          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2, &

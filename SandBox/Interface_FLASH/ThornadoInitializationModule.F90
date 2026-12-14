@@ -157,6 +157,7 @@ module ThornadoInitializationModule
   integer       :: Patch_nSpecies          = -1
   real(dp)      :: Patch_xL(3)             = Zero
   real(dp)      :: Patch_xR(3)             = Zero
+  real(dp)      :: Patch_BatchX3_dX3       = -One
   character(24) :: Patch_CoordinateSystem  = ''
 
 contains
@@ -816,7 +817,7 @@ contains
 
   subroutine InitThornado_Patch &
     ( nX, swX, xL, xR, nSpecies, CoordinateSystem_Option, &
-      nDimsX_Option, BatchX3_xL_Option, BatchX3_xR_Option )
+      nDimsX_Option, BatchX3_xL_Option, BatchX3_xR_Option, BatchX3_dX3_Option )
 
     use ProgramHeaderModule, only: nE, swE, nNodesX
 
@@ -826,10 +827,12 @@ contains
     integer,  intent(in), optional :: nDimsX_Option
     real(dp), intent(in), optional :: BatchX3_xL_Option(:,:)
     real(dp), intent(in), optional :: BatchX3_xR_Option(:,:)
+    real(dp), intent(in), optional :: BatchX3_dX3_Option
 
     integer :: iDim, iBlk, bcX(3)
     character(24) :: CoordinateSystem
     logical :: SamePatchLayout
+    real(dp) :: Req_BatchX3_dX3
     real(dp), allocatable :: xC0_1(:), dX1_B(:), xC0_2(:), dX2_B(:)
 
     IF( PRESENT(CoordinateSystem_Option) )THEN
@@ -885,14 +888,27 @@ contains
       CALL ClearBatchX3Geometry()
     END IF
 
+    Req_BatchX3_dX3 = -One
+    IF( PRESENT( BatchX3_dX3_Option ) ) Req_BatchX3_dX3 = BatchX3_dX3_Option
+
     IF( SamePatchLayout )THEN
 
       DO iDim = 1, 3
-        IF( xL(iDim) /= Patch_xL(iDim) .OR. xR(iDim) /= Patch_xR(iDim) )THEN
-          call UpdateMesh_Equidistant &
-                 ( MeshX(iDim), nX(iDim), swX(iDim), xL(iDim), xR(iDim) )
+        IF( xL(iDim) /= Patch_xL(iDim) .OR. xR(iDim) /= Patch_xR(iDim) &
+            .OR. ( iDim == 3 .AND. Req_BatchX3_dX3 /= Patch_BatchX3_dX3 ) )THEN
+          IF( iDim == 3 .AND. PRESENT( BatchX3_dX3_Option ) )THEN
+            ! Preserve exact single-block dX3 width (avoiding 1-ULP (nBatch*dX3)/nBatch
+            ! rounding for non-power-of-2 batch sizes such as nBatch=11).
+            call UpdateMesh_Equidistant &
+                   ( MeshX(iDim), nX(iDim), swX(iDim), xL(iDim), xR(iDim), &
+                     Width_Option = BatchX3_dX3_Option )
+          ELSE
+            call UpdateMesh_Equidistant &
+                   ( MeshX(iDim), nX(iDim), swX(iDim), xL(iDim), xR(iDim) )
+          END IF
           Patch_xL(iDim) = xL(iDim)
           Patch_xR(iDim) = xR(iDim)
+          IF( iDim == 3 ) Patch_BatchX3_dX3 = Req_BatchX3_dX3
         END IF
       END DO
 
@@ -916,9 +932,18 @@ contains
 
       DO iDim = 1, 3
 
-        call CreateMesh &
-               ( MeshX(iDim), nX(iDim), nNodesX(iDim), &
-                 swX(iDim), xL(iDim), xR(iDim) )
+        IF( iDim == 3 .AND. PRESENT( BatchX3_dX3_Option ) )THEN
+          ! Preserve exact single-block dX3 width (avoiding 1-ULP (nBatch*dX3)/nBatch
+          ! rounding for non-power-of-2 batch sizes such as nBatch=11).
+          call CreateMesh &
+                 ( MeshX(iDim), nX(iDim), nNodesX(iDim), &
+                   swX(iDim), xL(iDim), xR(iDim), &
+                   Width_Option = BatchX3_dX3_Option )
+        ELSE
+          call CreateMesh &
+                 ( MeshX(iDim), nX(iDim), nNodesX(iDim), &
+                   swX(iDim), xL(iDim), xR(iDim) )
+        END IF
 
       END DO
 
@@ -955,6 +980,7 @@ contains
       Patch_nSpecies         = nSpecies
       Patch_xL               = xL
       Patch_xR               = xR
+      Patch_BatchX3_dX3      = Req_BatchX3_dX3
       Patch_CoordinateSystem = CoordinateSystem
 
     END IF
@@ -1009,6 +1035,7 @@ contains
     Patch_nE               = -1
     Patch_swE              = -1
     Patch_nSpecies         = -1
+    Patch_BatchX3_dX3      = -One
     Patch_CoordinateSystem = ''
 
   end subroutine ReleaseThornado_Patch
