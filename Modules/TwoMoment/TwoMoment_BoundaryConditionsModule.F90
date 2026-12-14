@@ -95,6 +95,7 @@ CONTAINS
       iApplyBC_Option(3)
 
     INTEGER :: iApplyBC(3)
+    LOGICAL :: NeedSpatialBC
 
 
 
@@ -103,39 +104,64 @@ CONTAINS
     IF( PRESENT( iApplyBC_Option ) ) &
       iApplyBC = iApplyBC_Option
 
-    IF( bcZ(1) == 0 .AND. &
-        .NOT. ( ( bcZ(2) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(1)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(1)) ) ) .OR. &
-                ( bcZ(3) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(2)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(2)) ) ) .OR. &
-                ( bcZ(4) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(3)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(3)) ) ) ) ) RETURN
+    NeedSpatialBC &
+      = ( bcZ(2) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(1)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(1)) ) ) .OR. &
+        ( bcZ(3) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(2)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(2)) ) ) .OR. &
+        ( bcZ(4) /= 0 .AND. ( ApplyInnerBC_TwoMoment(iApplyBC(3)) .OR. ApplyOuterBC_TwoMoment(iApplyBC(3)) ) )
 
+    IF( bcZ(1) == 0 .AND. .NOT. NeedSpatialBC ) RETURN
+
+    IF( NeedSpatialBC )THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: U, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to: U, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )
 #elif defined(THORNADO_OACC)
-    !$ACC ENTER DATA ASYNC &
-    !$ACC COPYIN( U, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )
+      !$ACC ENTER DATA ASYNC &
+      !$ACC COPYIN( U, iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )
 #endif
+    ELSE
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET ENTER DATA &
+      !$OMP MAP( to: U )
+#elif defined(THORNADO_OACC)
+      !$ACC ENTER DATA ASYNC &
+      !$ACC COPYIN( U )
+#endif
+    END IF
+
     CALL ApplyBC_TwoMoment_E &
            ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U )
 
-    CALL ApplyBC_TwoMoment_X1 &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U, iApplyBC(1) )
+    IF( NeedSpatialBC )THEN
+      CALL ApplyBC_TwoMoment_X1 &
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U, iApplyBC(1) )
 
-    CALL ApplyBC_TwoMoment_X2 &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U, iApplyBC(2) )
+      CALL ApplyBC_TwoMoment_X2 &
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U, iApplyBC(2) )
 
-    CALL ApplyBC_TwoMoment_X3 &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U, iApplyBC(3) )
+      CALL ApplyBC_TwoMoment_X3 &
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U, iApplyBC(3) )
+    END IF
 
+    IF( NeedSpatialBC )THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from: U ) &
-    !$OMP MAP( release: iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( from: U ) &
+      !$OMP MAP( release: iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )
 #elif defined(THORNADO_OACC)
-    !$ACC EXIT DATA ASYNC &
-    !$ACC COPYOUT( U ) &
-    !$ACC DELETE( iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )
+      !$ACC EXIT DATA ASYNC &
+      !$ACC COPYOUT( U ) &
+      !$ACC DELETE( iZ_B0, iZ_E0, iZ_B1, iZ_E1, iApplyBC )
 #endif
+    ELSE
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( from: U )
+#elif defined(THORNADO_OACC)
+      !$ACC EXIT DATA ASYNC &
+      !$ACC COPYOUT( U )
+#endif
+    END IF
 
   END SUBROUTINE ApplyBoundaryConditions_TwoMoment
 
@@ -154,6 +180,7 @@ CONTAINS
 
     INTEGER, PARAMETER :: nE_LeastSquares = 5
     INTEGER  :: i, iZ1, iZ2, iZ3, iZ4, iCR, iS, iNodeX, iNodeE, iNodeZ
+    INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1
     REAL(DP) :: E_K(2), E_R
     REAL(DP), ALLOCATABLE :: N_K(:,:,:,:,:), a_K(:,:,:,:), b_K(:,:,:,:)
     REAL(DP), ALLOCATABLE :: L_lnN(:,:,:)
@@ -161,9 +188,15 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: N(:,:), lnN(:,:)
     REAL(DP), ALLOCATABLE :: E(:,:), A_T(:), B_T(:)
     CHARACTER(1) :: Direction
-   
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
+    swZ1  = swZ(1)
+
     Direction = 'X'
- 
+
     SELECT CASE ( bcZ(1) )
 
     CASE ( 0 ) ! No Boundary Condition
@@ -171,31 +204,33 @@ CONTAINS
     CASE ( 1 ) ! Periodic
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, swZ )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
       DO iS  = 1, nSpecies
       DO iCR = 1, nCR
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
-      DO iZ1 = 1, swZ(1)
+      DO iZ4 = iZ4_B, iZ4_E
+      DO iZ3 = iZ3_B, iZ3_E
+      DO iZ2 = iZ2_B, iZ2_E
+      DO iZ1 = 1, swZ1
 
         DO iNodeZ = 1, nDOF
 
           ! --- Inner Boundary ---
 
-          U(iNodeZ,iZ_B0(1)-iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            = U(iNodeZ,iZ_E0(1)-(iZ1-1),iZ2,iZ3,iZ4,iCR,iS)
+          U(iNodeZ,iZ1_B-iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            = U(iNodeZ,iZ1_E-(iZ1-1),iZ2,iZ3,iZ4,iCR,iS)
 
           ! --- Outer Boundary ---
 
-          U(iNodeZ,iZ_E0(1)+iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            = U(iNodeZ,iZ_B0(1)+(iZ1-1),iZ2,iZ3,iZ4,iCR,iS)
+          U(iNodeZ,iZ1_E+iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            = U(iNodeZ,iZ1_B+(iZ1-1),iZ2,iZ3,iZ4,iCR,iS)
 
         END DO
 
@@ -209,31 +244,33 @@ CONTAINS
     CASE ( 2 ) ! Homogeneous
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, swZ )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
       DO iS  = 1, nSpecies
       DO iCR = 1, nCR
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
-      DO iZ1 = 1, swZ(1)
+      DO iZ4 = iZ4_B, iZ4_E
+      DO iZ3 = iZ3_B, iZ3_E
+      DO iZ2 = iZ2_B, iZ2_E
+      DO iZ1 = 1, swZ1
 
         DO iNodeZ = 1, nDOF
 
           ! --- Inner Boundary ---
 
-          U(iNodeZ,iZ_B0(1)-iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            = U(iNodeZ,iZ_B0(1),iZ2,iZ3,iZ4,iCR,iS)
+          U(iNodeZ,iZ1_B-iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            = U(iNodeZ,iZ1_B,iZ2,iZ3,iZ4,iCR,iS)
 
           ! --- Outer Boundary ---
 
-          U(iNodeZ,iZ_E0(1)+iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            = U(iNodeZ,iZ_E0(1),iZ2,iZ3,iZ4,iCR,iS)
+          U(iNodeZ,iZ1_E+iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            = U(iNodeZ,iZ1_E,iZ2,iZ3,iZ4,iCR,iS)
 
         END DO
 
@@ -267,17 +304,19 @@ CONTAINS
 #endif
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, N_K, Weights_q )
+    !$ACC FIRSTPRIVATE( iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRESENT( U, N_K, Weights_q )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
       DO iS  = 1, nSpecies
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
+      DO iZ4 = iZ4_B, iZ4_E
+      DO iZ3 = iZ3_B, iZ3_E
+      DO iZ2 = iZ2_B, iZ2_E
       DO iZ1 = 1, 2
 
         N_K(iZ1,iZ2,iZ3,iZ4,iS) = Zero
@@ -287,7 +326,7 @@ CONTAINS
           N_K(iZ1,iZ2,iZ3,iZ4,iS) &
             = N_K(iZ1,iZ2,iZ3,iZ4,iS) &
                 + Weights_q(iNodeZ) &
-                    * U(iNodeZ,iZ_E0(1)-(2-iZ1),iZ2,iZ3,iZ4,iCR_N,iS)
+                    * U(iNodeZ,iZ1_E-(2-iZ1),iZ2,iZ3,iZ4,iCR_N,iS)
 
         END DO
 
@@ -300,27 +339,29 @@ CONTAINS
       ! --- Compute Exponential Extrapolation Coefficients ---
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+    !$OMP FIRSTPRIVATE( iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) ASYNC &
-    !$ACC PRESENT( iZ_B0, iZ_E0, N_K, a_K, b_K, CenterE )
+    !$ACC FIRSTPRIVATE( iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
+    !$ACC PRESENT( N_K, a_K, b_K, CenterE )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(4)
 #endif
       DO iS  = 1, nSpecies
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
+      DO iZ4 = iZ4_B, iZ4_E
+      DO iZ3 = iZ3_B, iZ3_E
+      DO iZ2 = iZ2_B, iZ2_E
 
         a_K(iZ2,iZ3,iZ4,iS) &
-          = ( CenterE(iZ_E0(1)-1) * LOG( N_K(2,iZ2,iZ3,iZ4,iS) ) &
-                - CenterE(iZ_E0(1)) * LOG( N_K(1,iZ2,iZ3,iZ4,iS) ) ) &
-            / ( CenterE(iZ_E0(1)) - CenterE(iZ_E0(1)-1) )
+          = ( CenterE(iZ1_E-1) * LOG( N_K(2,iZ2,iZ3,iZ4,iS) ) &
+                - CenterE(iZ1_E) * LOG( N_K(1,iZ2,iZ3,iZ4,iS) ) ) &
+            / ( CenterE(iZ1_E) - CenterE(iZ1_E-1) )
 
         b_K(iZ2,iZ3,iZ4,iS) &
           = ( LOG( N_K(1,iZ2,iZ3,iZ4,iS) ) &
                 - LOG( N_K(2,iZ2,iZ3,iZ4,iS) ) ) &
-            / ( CenterE(iZ_E0(1)) - CenterE(iZ_E0(1)-1) )
+            / ( CenterE(iZ1_E) - CenterE(iZ1_E-1) )
 
       END DO
       END DO
@@ -329,10 +370,12 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1 ) &
     !$OMP PRIVATE( E_R )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, swZ ) &
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1 ) &
+    !$ACC PRESENT( U, a_K, b_K, CenterE, WidthE ) &
     !$ACC PRIVATE( E_R )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7) &
@@ -340,30 +383,30 @@ CONTAINS
 #endif
       DO iS  = 1, nSpecies
       DO iCR = 1, nCR
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
-      DO iZ1 = 1, swZ(1)
+      DO iZ4 = iZ4_B, iZ4_E
+      DO iZ3 = iZ3_B, iZ3_E
+      DO iZ2 = iZ2_B, iZ2_E
+      DO iZ1 = 1, swZ1
 
         DO iNodeZ = 1, nDOF
 
           ! --- Inner Boundary ---
 
-          U(iNodeZ,iZ_B0(1)-iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            = U(iNodeZ,iZ_B0(1),iZ2,iZ3,iZ4,iCR,iS)
+          U(iNodeZ,iZ1_B-iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            = U(iNodeZ,iZ1_B,iZ2,iZ3,iZ4,iCR,iS)
 
           ! --- Outer Boundary ---
 
           IF( iCR == iCR_N )THEN
 
-            E_R = CenterE(iZ_E0(1)) + Half * WidthE(iZ_E0(1))
-            U(iNodeZ,iZ_E0(1)+iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            E_R = CenterE(iZ1_E) + Half * WidthE(iZ1_E)
+            U(iNodeZ,iZ1_E+iZ1,iZ2,iZ3,iZ4,iCR,iS) &
               = One / ( EXP(   a_K(iZ2,iZ3,iZ4,iS) &
                              + b_K(iZ2,iZ3,iZ4,iS) * E_R ) + One )
 
           ELSE
 
-            U(iNodeZ,iZ_E0(1)+iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            U(iNodeZ,iZ1_E+iZ1,iZ2,iZ3,iZ4,iCR,iS) &
               = Zero
 
           END IF
@@ -391,36 +434,38 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1 ) &
     !$OMP PRIVATE( iS, iCR, iZ4, iZ3, iZ2, iZ1, iNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, swZ )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swZ1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
       DO iS  = 1, nSpecies
       DO iCR = 1, nCR
-      DO iZ4 = iZ_B0(4), iZ_E0(4)
-      DO iZ3 = iZ_B0(3), iZ_E0(3)
-      DO iZ2 = iZ_B0(2), iZ_E0(2)
-      DO iZ1 = 1, swZ(1)
+      DO iZ4 = iZ4_B, iZ4_E
+      DO iZ3 = iZ3_B, iZ3_E
+      DO iZ2 = iZ2_B, iZ2_E
+      DO iZ1 = 1, swZ1
 
         DO iNodeZ = 1, nDOF
 
           ! --- Inner Boundary ---
 
-          U(iNodeZ,iZ_B0(1)-iZ1,iZ2,iZ3,iZ4,iCR,iS) &
-            = U(iNodeZ,iZ_B0(1),iZ2,iZ3,iZ4,iCR,iS)
+          U(iNodeZ,iZ1_B-iZ1,iZ2,iZ3,iZ4,iCR,iS) &
+            = U(iNodeZ,iZ1_B,iZ2,iZ3,iZ4,iCR,iS)
 
           ! --- Outer Boundary ---
 
           IF( iCR == iCR_N )THEN
 
-            U(iNodeZ,iZ_E0(1)+iZ1,iZ2,iZ3,iZ4,iCR,iS) = SqrtTiny
+            U(iNodeZ,iZ1_E+iZ1,iZ2,iZ3,iZ4,iCR,iS) = SqrtTiny
 
           ELSE
 
-            U(iNodeZ,iZ_E0(1)+iZ1,iZ2,iZ3,iZ4,iCR,iS) = Zero
+            U(iNodeZ,iZ1_E+iZ1,iZ2,iZ3,iZ4,iCR,iS) = Zero
 
           END IF
 

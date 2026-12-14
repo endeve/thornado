@@ -116,6 +116,13 @@ CONTAINS
     IF( PRESENT( iApplyBC_Option ) ) &
       iApplyBC = iApplyBC_Option
 
+    IF( .NOT. ( ( bcX(1) /= 0 .AND. ( ApplyInnerBC_Euler(iApplyBC(1)) .OR. ApplyOuterBC_Euler(iApplyBC(1)) ) ) .OR. &
+                ( bcX(2) /= 0 .AND. ( ApplyInnerBC_Euler(iApplyBC(2)) .OR. ApplyOuterBC_Euler(iApplyBC(2)) ) ) .OR. &
+                ( bcX(3) /= 0 .AND. ( ApplyInnerBC_Euler(iApplyBC(3)) .OR. ApplyOuterBC_Euler(iApplyBC(3)) ) ) ) ) THEN
+      CALL TimersStop_Euler( Timer_Euler_BoundaryConditions )
+      RETURN
+    END IF
+
     CALL TimersStart_Euler( Timer_Euler_BC_CopyIn )
 
 #if defined(THORNADO_OMP_OL)

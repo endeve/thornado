@@ -1407,10 +1407,10 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: U, iZ_B0, iZ_E0, iZ_B1, iZ_E1, swZ, bcX, iApplyBC )
+    !$OMP MAP( to: U )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA ASYNC &
-    !$ACC COPYIN( U, iZ_B0, iZ_E0, iZ_B1, iZ_E1, swZ, bcX, iApplyBC )
+    !$ACC COPYIN( U )
 #endif
 
     CALL ApplyBC_Radiation_X1 &
@@ -1424,12 +1424,10 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from: U ) &
-    !$OMP MAP( release: iZ_B0, iZ_E0, iZ_B1, iZ_E1, swZ, bcX, iApplyBC )
+    !$OMP MAP( from: U )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA ASYNC &
-    !$ACC COPYOUT( U ) &
-    !$ACC DELETE( iZ_B0, iZ_E0, iZ_B1, iZ_E1, swZ, bcX, iApplyBC )
+    !$ACC COPYOUT( U )
 #endif
 
   END SUBROUTINE ApplyBoundaryConditions_Radiation
@@ -1449,10 +1447,10 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET ENTER DATA &
-    !$OMP MAP( to: U, iX_B0, iX_E0, iX_B1, iX_E1, swZ, bcX, iApplyBC )
+    !$OMP MAP( to: U )
 #elif defined(THORNADO_OACC)
     !$ACC ENTER DATA &
-    !$ACC COPYIN(  U, iX_B0, iX_E0, iX_B1, iX_E1, swZ, bcX, iApplyBC )
+    !$ACC COPYIN(  U )
 #endif
 
     CALL ApplyBC_Fluid_X1( iX_B0, iX_E0, iX_B1, iX_E1, U, swZ(2), bcX(1), iApplyBC(1) )
@@ -1463,12 +1461,10 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET EXIT DATA &
-    !$OMP MAP( from:    U ) &
-    !$OMP MAP( release: iX_B0, iX_E0, iX_B1, iX_E1, swZ, bcX, iApplyBC )
+    !$OMP MAP( from:    U )
 #elif defined(THORNADO_OACC)
     !$ACC EXIT DATA &
-    !$ACC COPYOUT(      U ) &
-    !$ACC DELETE(       iX_B0, iX_E0, iX_B1, iX_E1, swZ, bcX, iApplyBC )
+    !$ACC COPYOUT(      U )
 #endif
 
   END SUBROUTINE ApplyBoundaryConditions_Fluid
@@ -1486,6 +1482,14 @@ CONTAINS
     INTEGER  :: iNX
     INTEGER  :: iNX1, iNX2, iNX3, jNX, jNX1
 
+    INTEGER  :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
+    INTEGER  :: nNX1, nNX2, nNX3
+
+    iX1_B = iX_B0(1); iX1_E = iX_E0(1)
+    iX2_B = iX_B0(2); iX2_E = iX_E0(2)
+    iX3_B = iX_B0(3); iX3_E = iX_E0(3)
+    nNX1 = nNodesX(1); nNX2 = nNodesX(2); nNX3 = nNodesX(3)
+
     SELECT CASE ( bcX1 )
 
     CASE ( 0 ) ! No Boundary Condition
@@ -1497,26 +1501,28 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
+        DO iX3 = iX3_B, iX3_E
+        DO iX2 = iX2_B, iX2_E
         DO iX1 = 1, swX1
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S1 )THEN
 
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF) = MIN( U(iNX,iX_B0(1),iX2,iX3,iCF), Zero )
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF) = MIN( U(iNX,iX1_B,iX2,iX3,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF) = U(iNX,iX_B0(1),iX2,iX3,iCF)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF) = U(iNX,iX1_B,iX2,iX3,iCF)
 
           END IF
 
@@ -1533,26 +1539,28 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
+        DO iX3 = iX3_B, iX3_E
+        DO iX2 = iX2_B, iX2_E
         DO iX1 = 1, swX1
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S1 )THEN
 
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF) = MAX( U(iNX,iX_E0(1),iX2,iX3,iCF), Zero )
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF) = MAX( U(iNX,iX1_E,iX2,iX3,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF) = U(iNX,iX_E0(1),iX2,iX3,iCF)
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF) = U(iNX,iX1_E,iX2,iX3,iCF)
 
           END IF
 
@@ -1572,34 +1580,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX1 ) &
     !$OMP PRIVATE( iNX, jNX, jNX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX1 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX1 )
 #endif
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
+        DO iX3 = iX3_B, iX3_E
+        DO iX2 = iX2_B, iX2_E
         DO iX1 = 1, swX1
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX1 = ( nNodesX(1) - iNX1 ) + 1
+            jNX1 = ( nNX1 - iNX1 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( jNX1, iNX2, iNX3 )
 
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_D ) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_D )
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_S1) = - U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_S1)
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_S2) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_S2)
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_S3) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_S3)
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_E ) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_E )
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_Ne) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_Ne)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_D ) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_D )
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_S1) = - U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_S1)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_S2) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_S2)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_S3) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_S3)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_E ) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_E )
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_Ne) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_Ne)
 
           END DO
           END DO
@@ -1617,34 +1627,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX1 ) &
     !$OMP PRIVATE( iNX, jNX, jNX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX1 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX1 )
 #endif
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
+        DO iX3 = iX3_B, iX3_E
+        DO iX2 = iX2_B, iX2_E
         DO iX1 = 1, swX1
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX1 = ( nNodesX(1) - iNX1 ) + 1
+            jNX1 = ( nNX1 - iNX1 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( jNX1, iNX2, iNX3 )
 
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF_D ) = + U(jNX,iX_E0(1)-iX1+1,iX2,iX3,iCF_D )
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF_S1) = - U(jNX,iX_E0(1)-iX1+1,iX2,iX3,iCF_S1)
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF_S2) = + U(jNX,iX_E0(1)-iX1+1,iX2,iX3,iCF_S2)
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF_S3) = + U(jNX,iX_E0(1)-iX1+1,iX2,iX3,iCF_S3)
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF_E ) = + U(jNX,iX_E0(1)-iX1+1,iX2,iX3,iCF_E )
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF_Ne) = + U(jNX,iX_E0(1)-iX1+1,iX2,iX3,iCF_Ne)
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF_D ) = + U(jNX,iX1_E-iX1+1,iX2,iX3,iCF_D )
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF_S1) = - U(jNX,iX1_E-iX1+1,iX2,iX3,iCF_S1)
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF_S2) = + U(jNX,iX1_E-iX1+1,iX2,iX3,iCF_S2)
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF_S3) = + U(jNX,iX1_E-iX1+1,iX2,iX3,iCF_S3)
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF_E ) = + U(jNX,iX1_E-iX1+1,iX2,iX3,iCF_E )
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF_Ne) = + U(jNX,iX1_E-iX1+1,iX2,iX3,iCF_Ne)
 
           END DO
           END DO
@@ -1664,34 +1676,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX1 ) &
     !$OMP PRIVATE( iNX, jNX, jNX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX1 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX1 )
 #endif
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
+        DO iX3 = iX3_B, iX3_E
+        DO iX2 = iX2_B, iX2_E
         DO iX1 = 1, swX1
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX1 = ( nNodesX(1) - iNX1 ) + 1
+            jNX1 = ( nNX1 - iNX1 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( jNX1, iNX2, iNX3 )
 
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_D ) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_D )
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_S1) = - U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_S1)
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_S2) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_S2)
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_S3) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_S3)
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_E ) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_E )
-            U(iNX,iX_B0(1)-iX1,iX2,iX3,iCF_Ne) = + U(jNX,iX_B0(1)+iX1-1,iX2,iX3,iCF_Ne)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_D ) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_D )
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_S1) = - U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_S1)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_S2) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_S2)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_S3) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_S3)
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_E ) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_E )
+            U(iNX,iX1_B-iX1,iX2,iX3,iCF_Ne) = + U(jNX,iX1_B+iX1-1,iX2,iX3,iCF_Ne)
 
           END DO
           END DO
@@ -1708,26 +1722,28 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
+        DO iX3 = iX3_B, iX3_E
+        DO iX2 = iX2_B, iX2_E
         DO iX1 = 1, swX1
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S1 )THEN
 
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF) = MAX( U(iNX,iX_E0(1),iX2,iX3,iCF), Zero )
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF) = MAX( U(iNX,iX1_E,iX2,iX3,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX_E0(1)+iX1,iX2,iX3,iCF) = U(iNX,iX_E0(1),iX2,iX3,iCF)
+            U(iNX,iX1_E+iX1,iX2,iX3,iCF) = U(iNX,iX1_E,iX2,iX3,iCF)
 
           END IF
 
@@ -1758,6 +1774,14 @@ CONTAINS
     INTEGER  :: iNX
     INTEGER  :: iNX1, iNX2, iNX3, jNX, jNX2
 
+    INTEGER  :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
+    INTEGER  :: nNX1, nNX2, nNX3
+
+    iX1_B = iX_B0(1); iX1_E = iX_E0(1)
+    iX2_B = iX_B0(2); iX2_E = iX_E0(2)
+    iX3_B = iX_B0(3); iX3_E = iX_E0(3)
+    nNX1 = nNodesX(1); nNX2 = nNodesX(2); nNX3 = nNodesX(3)
+
     SELECT CASE ( bcX2 )
 
     CASE ( 0 ) ! No Boundary Condition
@@ -1769,26 +1793,28 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
-        DO iX3 = iX_B0(3), iX_E0(3)
+        DO iX3 = iX3_B, iX3_E
         DO iX2 = 1, swX2
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX1 = iX1_B, iX1_E
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S2 )THEN
 
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF) = MIN( U(iNX,iX1,iX_B0(2),iX3,iCF), Zero )
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF) = MIN( U(iNX,iX1,iX2_B,iX3,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF) = U(iNX,iX1,iX_B0(2),iX3,iCF)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF) = U(iNX,iX1,iX2_B,iX3,iCF)
 
           END IF
 
@@ -1805,26 +1831,28 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
-        DO iX3 = iX_B0(3), iX_E0(3)
+        DO iX3 = iX3_B, iX3_E
         DO iX2 = 1, swX2
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX1 = iX1_B, iX1_E
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S2 )THEN
 
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF) = MAX( U(iNX,iX1,iX_E0(2),iX3,iCF), Zero )
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF) = MAX( U(iNX,iX1,iX2_E,iX3,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF) = U(iNX,iX1,iX_E0(2),iX3,iCF)
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF) = U(iNX,iX1,iX2_E,iX3,iCF)
 
           END IF
 
@@ -1844,34 +1872,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX2 ) &
     !$OMP PRIVATE( iNX, jNX, jNX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX2 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX2 )
 #endif
-        DO iX3 = iX_B0(3), iX_E0(3)
+        DO iX3 = iX3_B, iX3_E
         DO iX2 = 1, swX2
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX1 = iX1_B, iX1_E
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX2 = ( nNodesX(2) - iNX2 ) + 1
+            jNX2 = ( nNX2 - iNX2 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( iNX1, jNX2, iNX3 )
 
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_D ) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_D )
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_S1) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_S1)
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_S2) = - U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_S2)
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_S3) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_S3)
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_E ) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_E )
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_Ne) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_Ne)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_D ) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_D )
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_S1) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_S1)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_S2) = - U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_S2)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_S3) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_S3)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_E ) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_E )
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_Ne) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_Ne)
 
           END DO
           END DO
@@ -1889,34 +1919,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX2 ) &
     !$OMP PRIVATE( iNX, jNX, jNX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX2 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX2 )
 #endif
-        DO iX3 = iX_B0(3), iX_E0(3)
+        DO iX3 = iX3_B, iX3_E
         DO iX2 = 1, swX2
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX1 = iX1_B, iX1_E
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX2 = ( nNodesX(2) - iNX2 ) + 1
+            jNX2 = ( nNX2 - iNX2 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( iNX1, jNX2, iNX3 )
 
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF_D ) = + U(jNX,iX1,iX_E0(2)-iX2+1,iX3,iCF_D )
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF_S1) = + U(jNX,iX1,iX_E0(2)-iX2+1,iX3,iCF_S1)
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF_S2) = - U(jNX,iX1,iX_E0(2)-iX2+1,iX3,iCF_S2)
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF_S3) = + U(jNX,iX1,iX_E0(2)-iX2+1,iX3,iCF_S3)
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF_E ) = + U(jNX,iX1,iX_E0(2)-iX2+1,iX3,iCF_E )
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF_Ne) = + U(jNX,iX1,iX_E0(2)-iX2+1,iX3,iCF_Ne)
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF_D ) = + U(jNX,iX1,iX2_E-iX2+1,iX3,iCF_D )
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF_S1) = + U(jNX,iX1,iX2_E-iX2+1,iX3,iCF_S1)
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF_S2) = - U(jNX,iX1,iX2_E-iX2+1,iX3,iCF_S2)
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF_S3) = + U(jNX,iX1,iX2_E-iX2+1,iX3,iCF_S3)
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF_E ) = + U(jNX,iX1,iX2_E-iX2+1,iX3,iCF_E )
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF_Ne) = + U(jNX,iX1,iX2_E-iX2+1,iX3,iCF_Ne)
 
           END DO
           END DO
@@ -1936,34 +1968,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX2 ) &
     !$OMP PRIVATE( iNX, jNX, jNX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX2 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX2 )
 #endif
-        DO iX3 = iX_B0(3), iX_E0(3)
+        DO iX3 = iX3_B, iX3_E
         DO iX2 = 1, swX2
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX1 = iX1_B, iX1_E
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX2 = ( nNodesX(2) - iNX2 ) + 1
+            jNX2 = ( nNX2 - iNX2 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( iNX1, jNX2, iNX3 )
 
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_D ) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_D )
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_S1) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_S1)
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_S2) = - U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_S2)
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_S3) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_S3)
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_E ) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_E )
-            U(iNX,iX1,iX_B0(2)-iX2,iX3,iCF_Ne) = + U(jNX,iX1,iX_B0(2)+iX2-1,iX3,iCF_Ne)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_D ) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_D )
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_S1) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_S1)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_S2) = - U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_S2)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_S3) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_S3)
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_E ) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_E )
+            U(iNX,iX1,iX2_B-iX2,iX3,iCF_Ne) = + U(jNX,iX1,iX2_B+iX2-1,iX3,iCF_Ne)
 
           END DO
           END DO
@@ -1980,26 +2014,28 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
-        DO iX3 = iX_B0(3), iX_E0(3)
+        DO iX3 = iX3_B, iX3_E
         DO iX2 = 1, swX2
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX1 = iX1_B, iX1_E
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S2 )THEN
 
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF) = MAX( U(iNX,iX1,iX_E0(2),iX3,iCF), Zero )
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF) = MAX( U(iNX,iX1,iX2_E,iX3,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX1,iX_E0(2)+iX2,iX3,iCF) = U(iNX,iX1,iX_E0(2),iX3,iCF)
+            U(iNX,iX1,iX2_E+iX2,iX3,iCF) = U(iNX,iX1,iX2_E,iX3,iCF)
 
           END IF
 
@@ -2030,6 +2066,14 @@ CONTAINS
     INTEGER  :: iNX
     INTEGER  :: iNX1, iNX2, iNX3, jNX, jNX3
 
+    INTEGER  :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
+    INTEGER  :: nNX1, nNX2, nNX3
+
+    iX1_B = iX_B0(1); iX1_E = iX_E0(1)
+    iX2_B = iX_B0(2); iX2_E = iX_E0(2)
+    iX3_B = iX_B0(3); iX3_E = iX_E0(3)
+    nNX1 = nNodesX(1); nNX2 = nNodesX(2); nNX3 = nNodesX(3)
+
     SELECT CASE ( bcX3 )
 
     CASE ( 0 ) ! No Boundary Condition
@@ -2041,26 +2085,28 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = 1, swX3
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX2 = iX2_B, iX2_E
+        DO iX1 = iX1_B, iX1_E
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S3 )THEN
 
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF) = MIN( U(iNX,iX1,iX2,iX_B0(3),iCF), Zero )
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF) = MIN( U(iNX,iX1,iX2,iX3_B,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF) = U(iNX,iX1,iX2,iX_B0(3),iCF)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF) = U(iNX,iX1,iX2,iX3_B,iCF)
 
           END IF
 
@@ -2077,26 +2123,28 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = 1, swX3
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX2 = iX2_B, iX2_E
+        DO iX1 = iX1_B, iX1_E
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S3 )THEN
 
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF) = MAX( U(iNX,iX1,iX2,iX_E0(3),iCF), Zero )
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF) = MAX( U(iNX,iX1,iX2,iX3_E,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF) = U(iNX,iX1,iX2,iX_E0(3),iCF)
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF) = U(iNX,iX1,iX2,iX3_E,iCF)
 
           END IF
 
@@ -2116,34 +2164,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX3 ) &
     !$OMP PRIVATE( iNX, jNX, jNX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX3 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX3 )
 #endif
         DO iX3 = 1, swX3
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX2 = iX2_B, iX2_E
+        DO iX1 = iX1_B, iX1_E
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX3 = ( nNodesX(3) - iNX3 ) + 1
+            jNX3 = ( nNX3 - iNX3 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( iNX1, iNX2, jNX3 )
 
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_D ) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_D )
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_S1) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_S1)
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_S2) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_S2)
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_S3) = - U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_S3)
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_E ) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_E )
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_Ne) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_Ne)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_D ) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_D )
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_S1) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_S1)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_S2) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_S2)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_S3) = - U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_S3)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_E ) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_E )
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_Ne) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_Ne)
 
           END DO
           END DO
@@ -2161,34 +2211,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX3 ) &
     !$OMP PRIVATE( iNX, jNX, jNX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX3 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX3 )
 #endif
         DO iX3 = 1, swX3
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX2 = iX2_B, iX2_E
+        DO iX1 = iX1_B, iX1_E
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX3 = ( nNodesX(3) - iNX3 ) + 1
+            jNX3 = ( nNX3 - iNX3 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( iNX1, iNX2, jNX3 )
 
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF_D ) = + U(jNX,iX1,iX2,iX_E0(3)-iX3+1,iCF_D )
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF_S1) = + U(jNX,iX1,iX2,iX_E0(3)-iX3+1,iCF_S1)
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF_S2) = + U(jNX,iX1,iX2,iX_E0(3)-iX3+1,iCF_S2)
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF_S3) = - U(jNX,iX1,iX2,iX_E0(3)-iX3+1,iCF_S3)
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF_E ) = + U(jNX,iX1,iX2,iX_E0(3)-iX3+1,iCF_E )
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF_Ne) = + U(jNX,iX1,iX2,iX_E0(3)-iX3+1,iCF_Ne)
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF_D ) = + U(jNX,iX1,iX2,iX3_E-iX3+1,iCF_D )
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF_S1) = + U(jNX,iX1,iX2,iX3_E-iX3+1,iCF_S1)
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF_S2) = + U(jNX,iX1,iX2,iX3_E-iX3+1,iCF_S2)
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF_S3) = - U(jNX,iX1,iX2,iX3_E-iX3+1,iCF_S3)
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF_E ) = + U(jNX,iX1,iX2,iX3_E-iX3+1,iCF_E )
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF_Ne) = + U(jNX,iX1,iX2,iX3_E-iX3+1,iCF_Ne)
 
           END DO
           END DO
@@ -2208,34 +2260,36 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX3 ) &
     !$OMP PRIVATE( iNX, jNX, jNX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) &
     !$ACC PRIVATE( iNX, jNX, jNX3 ) &
-    !$ACC PRESENT( U, iX_B0, iX_E0, nNodesX )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, nNX1, nNX2, nNX3, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(6) &
     !$OMP PRIVATE( iNX, jNX, jNX3 )
 #endif
         DO iX3 = 1, swX3
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX2 = iX2_B, iX2_E
+        DO iX1 = iX1_B, iX1_E
 
-          DO iNX3 = 1, nNodesX(3)
-          DO iNX2 = 1, nNodesX(2)
-          DO iNX1 = 1, nNodesX(1)
+          DO iNX3 = 1, nNX3
+          DO iNX2 = 1, nNX2
+          DO iNX1 = 1, nNX1
 
-            jNX3 = ( nNodesX(3) - iNX3 ) + 1
+            jNX3 = ( nNX3 - iNX3 ) + 1
 
             iNX = NodeNumberX( iNX1, iNX2, iNX3 )
             jNX = NodeNumberX( iNX1, iNX2, jNX3 )
 
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_D ) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_D )
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_S1) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_S1)
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_S2) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_S2)
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_S3) = - U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_S3)
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_E ) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_E )
-            U(iNX,iX1,iX2,iX_B0(3)-iX3,iCF_Ne) = + U(jNX,iX1,iX2,iX_B0(3)+iX3-1,iCF_Ne)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_D ) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_D )
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_S1) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_S1)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_S2) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_S2)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_S3) = - U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_S3)
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_E ) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_E )
+            U(iNX,iX1,iX2,iX3_B-iX3,iCF_Ne) = + U(jNX,iX1,iX2,iX3_B+iX3-1,iCF_Ne)
 
           END DO
           END DO
@@ -2252,26 +2306,28 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( U, iX_B0, iX_E0 )
+    !$ACC FIRSTPRIVATE( iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5)
 #endif
         DO iCF = 1, nCF
         DO iX3 = 1, swX3
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = iX_B0(1), iX_E0(1)
+        DO iX2 = iX2_B, iX2_E
+        DO iX1 = iX1_B, iX1_E
         DO iNX = 1, nDOFX
 
           IF( iCF == iCF_S3 )THEN
 
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF) = MAX( U(iNX,iX1,iX2,iX_E0(3),iCF), Zero )
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF) = MAX( U(iNX,iX1,iX2,iX3_E,iCF), Zero )
 
           ELSE
 
-            U(iNX,iX1,iX2,iX_E0(3)+iX3,iCF) = U(iNX,iX1,iX2,iX_E0(3),iCF)
+            U(iNX,iX1,iX2,iX3_E+iX3,iCF) = U(iNX,iX1,iX2,iX3_E,iCF)
 
           END IF
 
@@ -2307,6 +2363,15 @@ CONTAINS
     INTEGER :: iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4
     INTEGER :: jNodeZ2, iNodeZ, jNodeZ
 
+    INTEGER :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E
+    INTEGER :: nNZ1, nNZ2, nNZ3, nNZ4
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
+    nNZ1 = nNodesZ(1); nNZ2 = nNodesZ(2); nNZ3 = nNodesZ(3); nNZ4 = nNodesZ(4)
+
     SELECT CASE ( bcX1 )
 
     CASE ( 0 ) ! No Boundary Condition
@@ -2316,32 +2381,34 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
+            DO iZ4 = iZ4_B, iZ4_E
+              DO iZ3 = iZ3_B, iZ3_E
                 DO iZ2 = 1, swX1
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Inner Boundary ---
 
                       IF( iCR == iCR_G1 )THEN
 
-                        U(iNode,iZ1,iZ_B0(2)-iZ2,iZ3,iZ4,iCR,iS) &
-                          = MIN( U(iNode,iZ1,iZ_B0(2),iZ3,iZ4,iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2_B-iZ2,iZ3,iZ4,iCR,iS) &
+                          = MIN( U(iNode,iZ1,iZ2_B,iZ3,iZ4,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ_B0(2)-iZ2,iZ3,iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ_B0(2),iZ3,iZ4,iCR,iS)
+                        U(iNode,iZ1,iZ2_B-iZ2,iZ3,iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2_B,iZ3,iZ4,iCR,iS)
 
                       END IF
 
@@ -2358,32 +2425,34 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
+            DO iZ4 = iZ4_B, iZ4_E
+              DO iZ3 = iZ3_B, iZ3_E
                 DO iZ2 = 1, swX1
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Outer Boundary ---
 
                       IF( iCR == iCR_G1 )THEN
 
-                        U(iNode,iZ1,iZ_E0(2)+iZ2,iZ3,iZ4,iCR,iS) &
-                          = MAX( U(iNode,iZ1,iZ_E0(2),iZ3,iZ4,iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2_E+iZ2,iZ3,iZ4,iCR,iS) &
+                          = MAX( U(iNode,iZ1,iZ2_E,iZ3,iZ4,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ_E0(2)+iZ2,iZ3,iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ_E0(2),iZ3,iZ4,iCR,iS)
+                        U(iNode,iZ1,iZ2_E+iZ2,iZ3,iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2_E,iZ3,iZ4,iCR,iS)
 
                       END IF
 
@@ -2403,28 +2472,30 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX1 ) &
     !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX1 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
+            DO iZ4 = iZ4_B, iZ4_E
+              DO iZ3 = iZ3_B, iZ3_E
                 DO iZ2 = 1, swX1
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ2 = (nNodesZ(2)-iNodeZ2) + 1
+                      jNodeZ2 = (nNZ2-iNodeZ2) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -2435,13 +2506,13 @@ CONTAINS
 
                       IF( iCR == iCR_G1 )THEN
 
-                        U(iNodeZ,iZ1,iZ_B0(2)-iZ2,iZ3,iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ_B0(2)+iZ2-1,iZ3,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2_B-iZ2,iZ3,iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2_B+iZ2-1,iZ3,iZ4,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ_B0(2)-iZ2,iZ3,iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ_B0(2)+iZ2-1,iZ3,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2_B-iZ2,iZ3,iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2_B+iZ2-1,iZ3,iZ4,iCR,iS)
 
                       END IF
 
@@ -2463,28 +2534,30 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX1 ) &
     !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX1 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
+            DO iZ4 = iZ4_B, iZ4_E
+              DO iZ3 = iZ3_B, iZ3_E
                 DO iZ2 = 1, swX1
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ2 = (nNodesZ(2)-iNodeZ2) + 1
+                      jNodeZ2 = (nNZ2-iNodeZ2) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -2495,13 +2568,13 @@ CONTAINS
 
                       IF( iCR == iCR_G1 )THEN
 
-                        U(iNodeZ,iZ1,iZ_E0(2)+iZ2,iZ3,iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ_E0(2)-iZ2+1,iZ3,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2_E+iZ2,iZ3,iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2_E-iZ2+1,iZ3,iZ4,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ_E0(2)+iZ2,iZ3,iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ_E0(2)-iZ2+1,iZ3,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2_E+iZ2,iZ3,iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2_E-iZ2+1,iZ3,iZ4,iCR,iS)
 
                       END IF
 
@@ -2525,28 +2598,30 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX1 ) &
     !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ2, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX1 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ2, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
+            DO iZ4 = iZ4_B, iZ4_E
+              DO iZ3 = iZ3_B, iZ3_E
                 DO iZ2 = 1, swX1
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ2 = (nNodesZ(2)-iNodeZ2) + 1
+                      jNodeZ2 = (nNZ2-iNodeZ2) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -2557,13 +2632,13 @@ CONTAINS
 
                       IF( iCR == iCR_G1 )THEN
 
-                        U(iNodeZ,iZ1,iZ_B0(2)-iZ2,iZ3,iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ_B0(2)+iZ2-1,iZ3,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2_B-iZ2,iZ3,iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2_B+iZ2-1,iZ3,iZ4,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ_B0(2)-iZ2,iZ3,iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ_B0(2)+iZ2-1,iZ3,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2_B-iZ2,iZ3,iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2_B+iZ2-1,iZ3,iZ4,iCR,iS)
 
                       END IF
 
@@ -2584,32 +2659,34 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX1 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX1 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
+            DO iZ4 = iZ4_B, iZ4_E
+              DO iZ3 = iZ3_B, iZ3_E
                 DO iZ2 = 1, swX1
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Outer Boundary ---
 
                       IF( iCR == iCR_G1 )THEN
 
-                        U(iNode,iZ1,iZ_E0(2)+iZ2,iZ3,iZ4,iCR,iS) &
-                          = MAX( U(iNode,iZ1,iZ_E0(2),iZ3,iZ4,iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2_E+iZ2,iZ3,iZ4,iCR,iS) &
+                          = MAX( U(iNode,iZ1,iZ2_E,iZ3,iZ4,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ_E0(2)+iZ2,iZ3,iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ_E0(2),iZ3,iZ4,iCR,iS)
+                        U(iNode,iZ1,iZ2_E+iZ2,iZ3,iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2_E,iZ3,iZ4,iCR,iS)
 
                       END IF
 
@@ -2647,6 +2724,15 @@ CONTAINS
     INTEGER :: iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4
     INTEGER :: jNodeZ3, iNodeZ, jNodeZ, iNodeE
 
+    INTEGER :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E
+    INTEGER :: nNZ1, nNZ2, nNZ3, nNZ4
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
+    nNZ1 = nNodesZ(1); nNZ2 = nNodesZ(2); nNZ3 = nNodesZ(3); nNZ4 = nNodesZ(4)
+
     SELECT CASE ( bcX2 )
 
     CASE ( 0 ) ! No Boundary Condition
@@ -2656,32 +2742,34 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
+            DO iZ4 = iZ4_B, iZ4_E
               DO iZ3 = 1, swX2
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Inner Boundary ---
 
                       IF( iCR == iCR_G2 )THEN
 
-                        U(iNode,iZ1,iZ2,iZ_B0(3)-iZ3,iZ4,iCR,iS) &
-                          = MIN( U(iNode,iZ1,iZ2,iZ_B0(3),iZ4,iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2,iZ3_B-iZ3,iZ4,iCR,iS) &
+                          = MIN( U(iNode,iZ1,iZ2,iZ3_B,iZ4,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ2,iZ_B0(3)-iZ3,iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ2,iZ_B0(3),iZ4,iCR,iS)
+                        U(iNode,iZ1,iZ2,iZ3_B-iZ3,iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2,iZ3_B,iZ4,iCR,iS)
 
                       END IF
 
@@ -2698,32 +2786,34 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
+            DO iZ4 = iZ4_B, iZ4_E
               DO iZ3 = 1, swX2
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Outer Boundary ---
 
                       IF( iCR == iCR_G2 )THEN
 
-                        U(iNode,iZ1,iZ2,iZ_E0(3)+iZ3,iZ4,iCR,iS) &
-                          = MAX( U(iNode,iZ1,iZ2,iZ_E0(3),iZ4,iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2,iZ3_E+iZ3,iZ4,iCR,iS) &
+                          = MAX( U(iNode,iZ1,iZ2,iZ3_E,iZ4,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ2,iZ_E0(3)+iZ3,iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ2,iZ_E0(3),iZ4,iCR,iS)
+                        U(iNode,iZ1,iZ2,iZ3_E+iZ3,iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2,iZ3_E,iZ4,iCR,iS)
 
                       END IF
 
@@ -2743,28 +2833,30 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX2 ) &
     !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX2 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
+            DO iZ4 = iZ4_B, iZ4_E
               DO iZ3 = 1, swX2
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ3 = (nNodesZ(3)-iNodeZ3) + 1
+                      jNodeZ3 = (nNZ3-iNodeZ3) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -2775,13 +2867,13 @@ CONTAINS
 
                       IF( iCR == iCR_G2 )THEN
 
-                        U(iNodeZ,iZ1,iZ2,iZ_B0(3)-iZ3,iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ2,iZ_B0(3)+iZ3-1,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3_B-iZ3,iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2,iZ3_B+iZ3-1,iZ4,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ2,iZ_B0(3)-iZ3,iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ2,iZ_B0(3)+iZ3-1,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3_B-iZ3,iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2,iZ3_B+iZ3-1,iZ4,iCR,iS)
 
                       END IF
 
@@ -2803,28 +2895,30 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX2 ) &
     !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX2 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
+            DO iZ4 = iZ4_B, iZ4_E
               DO iZ3 = 1, swX2
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ3 = (nNodesZ(3)-iNodeZ3) + 1
+                      jNodeZ3 = (nNZ3-iNodeZ3) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -2836,13 +2930,13 @@ CONTAINS
 
                       IF( iCR == iCR_G2 )THEN
 
-                        U(iNodeZ,iZ1,iZ2,iZ_E0(3)+iZ3,iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ2,iZ_E0(3)-iZ3+1,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3_E+iZ3,iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2,iZ3_E-iZ3+1,iZ4,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ2,iZ_E0(3)+iZ3,iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ2,iZ_E0(3)-iZ3+1,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3_E+iZ3,iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2,iZ3_E-iZ3+1,iZ4,iCR,iS)
 
                       END IF
 
@@ -2866,28 +2960,30 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX2 ) &
     !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ3, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX2 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ3, iNodeZ, jNodeZ )
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
+            DO iZ4 = iZ4_B, iZ4_E
               DO iZ3 = 1, swX2
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ3 = (nNodesZ(3)-iNodeZ3) + 1
+                      jNodeZ3 = (nNZ3-iNodeZ3) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -2898,13 +2994,13 @@ CONTAINS
 
                       IF( iCR == iCR_G2 )THEN
 
-                        U(iNodeZ,iZ1,iZ2,iZ_B0(3)-iZ3,iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ2,iZ_B0(3)+iZ3-1,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3_B-iZ3,iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2,iZ3_B+iZ3-1,iZ4,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ2,iZ_B0(3)-iZ3,iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ2,iZ_B0(3)+iZ3-1,iZ4,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3_B-iZ3,iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2,iZ3_B+iZ3-1,iZ4,iCR,iS)
 
                       END IF
 
@@ -2925,32 +3021,34 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX2 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
-            DO iZ4 = iZ_B0(4), iZ_E0(4)
+            DO iZ4 = iZ4_B, iZ4_E
               DO iZ3 = 1, swX2
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Outer Boundary ---
 
                       IF( iCR == iCR_G2 )THEN
 
-                        U(iNode,iZ1,iZ2,iZ_E0(3)+iZ3,iZ4,iCR,iS) &
-                          = MAX( U(iNode,iZ1,iZ2,iZ_E0(3),iZ4,iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2,iZ3_E+iZ3,iZ4,iCR,iS) &
+                          = MAX( U(iNode,iZ1,iZ2,iZ3_E,iZ4,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ2,iZ_E0(3)+iZ3,iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ2,iZ_E0(3),iZ4,iCR,iS)
+                        U(iNode,iZ1,iZ2,iZ3_E+iZ3,iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2,iZ3_E,iZ4,iCR,iS)
 
                       END IF
 
@@ -2988,6 +3086,15 @@ CONTAINS
     INTEGER :: iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4
     INTEGER :: jNodeZ4, iNodeZ, jNodeZ, iNodeE
 
+    INTEGER :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E
+    INTEGER :: nNZ1, nNZ2, nNZ3, nNZ4
+
+    iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
+    iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
+    iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
+    iZ4_B = iZ_B0(4); iZ4_E = iZ_E0(4)
+    nNZ1 = nNodesZ(1); nNZ2 = nNodesZ(2); nNZ3 = nNodesZ(3); nNZ4 = nNodesZ(4)
+
     SELECT CASE ( bcX3 )
 
     CASE ( 0 ) ! No Boundary Condition
@@ -2997,32 +3104,34 @@ CONTAINS
       IF( ApplyInnerBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
             DO iZ4 = 1, swX3
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+              DO iZ3 = iZ3_B, iZ3_E
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Inner Boundary ---
 
                       IF( iCR == iCR_G3 )THEN
 
-                        U(iNode,iZ1,iZ2,iZ3,iZ_B0(4)-iZ4,iCR,iS) &
-                          = MIN( U(iNode,iZ1,iZ2,iZ3,iZ_B0(4),iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2,iZ3,iZ4_B-iZ4,iCR,iS) &
+                          = MIN( U(iNode,iZ1,iZ2,iZ3,iZ4_B,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ2,iZ3,iZ_B0(4)-iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ2,iZ3,iZ_B0(4),iCR,iS)
+                        U(iNode,iZ1,iZ2,iZ3,iZ4_B-iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2,iZ3,iZ4_B,iCR,iS)
 
                       END IF
 
@@ -3039,32 +3148,34 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
             DO iZ4 = 1, swX3
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+              DO iZ3 = iZ3_B, iZ3_E
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Outer Boundary ---
 
                       IF( iCR == iCR_G3 )THEN
 
-                        U(iNode,iZ1,iZ2,iZ3,iZ_E0(4)+iZ4,iCR,iS) &
-                          = MAX( U(iNode,iZ1,iZ2,iZ3,iZ_E0(4),iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2,iZ3,iZ4_E+iZ4,iCR,iS) &
+                          = MAX( U(iNode,iZ1,iZ2,iZ3,iZ4_E,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ2,iZ3,iZ_E0(4)+iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ2,iZ3,iZ_E0(4),iCR,iS)
+                        U(iNode,iZ1,iZ2,iZ3,iZ4_E+iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2,iZ3,iZ4_E,iCR,iS)
 
                       END IF
 
@@ -3084,11 +3195,13 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX3 ) &
     !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX3 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
@@ -3096,16 +3209,16 @@ CONTAINS
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
             DO iZ4 = 1, swX3
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+              DO iZ3 = iZ3_B, iZ3_E
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ4 = (nNodesZ(4)-iNodeZ4) + 1
+                      jNodeZ4 = (nNZ4-iNodeZ4) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -3116,13 +3229,13 @@ CONTAINS
 
                       IF( iCR == iCR_G3 )THEN
 
-                        U(iNodeZ,iZ1,iZ2,iZ3,iZ_B0(4)-iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ2,iZ3,iZ_B0(4)+iZ4-1,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3,iZ4_B-iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2,iZ3,iZ4_B+iZ4-1,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ2,iZ3,iZ_B0(4)-iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ2,iZ3,iZ_B0(4)+iZ4-1,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3,iZ4_B-iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2,iZ3,iZ4_B+iZ4-1,iCR,iS)
 
                       END IF
 
@@ -3144,11 +3257,13 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX3 ) &
     !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX3 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
@@ -3156,16 +3271,16 @@ CONTAINS
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
             DO iZ4 = 1, swX3
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+              DO iZ3 = iZ3_B, iZ3_E
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ4 = (nNodesZ(4)-iNodeZ4) + 1
+                      jNodeZ4 = (nNZ4-iNodeZ4) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -3177,13 +3292,13 @@ CONTAINS
 
                       IF( iCR == iCR_G3 )THEN
 
-                        U(iNodeZ,iZ1,iZ2,iZ3,iZ_E0(4)+iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ2,iZ3,iZ_E0(4)-iZ4+1,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3,iZ4_E+iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2,iZ3,iZ4_E-iZ4+1,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ2,iZ3,iZ_E0(4)+iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ2,iZ3,iZ_E0(4)-iZ4+1,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3,iZ4_E+iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2,iZ3,iZ4_E-iZ4+1,iCR,iS)
 
                       END IF
 
@@ -3207,11 +3322,13 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(10) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX3 ) &
     !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(10) ASYNC &
     !$ACC PRIVATE( jNodeZ4, iNodeZ, jNodeZ ) &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0, nNodesZ, NodeNumberTable4D )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, nNZ1, nNZ2, nNZ3, nNZ4, swX3 ) &
+    !$ACC PRESENT( U, NodeNumberTable4D )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(10) &
     !$OMP PRIVATE( jNodeZ4, iNodeZ, jNodeZ )
@@ -3219,16 +3336,16 @@ CONTAINS
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
             DO iZ4 = 1, swX3
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+              DO iZ3 = iZ3_B, iZ3_E
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
 
-                    DO iNodeZ4 = 1, nNodesZ(4)
-                    DO iNodeZ3 = 1, nNodesZ(3)
-                    DO iNodeZ2 = 1, nNodesZ(2)
-                    DO iNodeZ1 = 1, nNodesZ(1)
+                    DO iNodeZ4 = 1, nNZ4
+                    DO iNodeZ3 = 1, nNZ3
+                    DO iNodeZ2 = 1, nNZ2
+                    DO iNodeZ1 = 1, nNZ1
 
-                      jNodeZ4 = (nNodesZ(4)-iNodeZ4) + 1
+                      jNodeZ4 = (nNZ4-iNodeZ4) + 1
 
                       iNodeZ = NodeNumberTable4D &
                                  ( iNodeZ1, iNodeZ2, iNodeZ3, iNodeZ4 )
@@ -3239,13 +3356,13 @@ CONTAINS
 
                       IF( iCR == iCR_G3 )THEN
 
-                        U(iNodeZ,iZ1,iZ2,iZ3,iZ_B0(4)-iZ4,iCR,iS) &
-                          = - U(jNodeZ,iZ1,iZ2,iZ3,iZ_B0(4)+iZ4-1,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3,iZ4_B-iZ4,iCR,iS) &
+                          = - U(jNodeZ,iZ1,iZ2,iZ3,iZ4_B+iZ4-1,iCR,iS)
 
                       ELSE
 
-                        U(iNodeZ,iZ1,iZ2,iZ3,iZ_B0(4)-iZ4,iCR,iS) &
-                          = U(jNodeZ,iZ1,iZ2,iZ3,iZ_B0(4)+iZ4-1,iCR,iS)
+                        U(iNodeZ,iZ1,iZ2,iZ3,iZ4_B-iZ4,iCR,iS) &
+                          = U(jNodeZ,iZ1,iZ2,iZ3,iZ4_B+iZ4-1,iCR,iS)
 
                       END IF
 
@@ -3266,32 +3383,34 @@ CONTAINS
       IF( ApplyOuterBC( iApplyBC ) )THEN
 
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(7) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX3 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(7) ASYNC &
-    !$ACC PRESENT( U, iZ_B0, iZ_E0 )
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, swX3 ) &
+    !$ACC PRESENT( U )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(7)
 #endif
         DO iS = 1, nSpecies
           DO iCR = 1, nCR
             DO iZ4 = 1, swX3
-              DO iZ3 = iZ_B0(3), iZ_E0(3)
-                DO iZ2 = iZ_B0(2), iZ_E0(2)
-                  DO iZ1 = iZ_B0(1), iZ_E0(1)
+              DO iZ3 = iZ3_B, iZ3_E
+                DO iZ2 = iZ2_B, iZ2_E
+                  DO iZ1 = iZ1_B, iZ1_E
                     DO iNode = 1, nDOF
 
                       ! --- Outer Boundary ---
 
                       IF( iCR == iCR_G3 )THEN
 
-                        U(iNode,iZ1,iZ2,iZ3,iZ_E0(4)+iZ4,iCR,iS) &
-                          = MAX( U(iNode,iZ1,iZ2,iZ3,iZ_E0(4),iCR,iS), Zero )
+                        U(iNode,iZ1,iZ2,iZ3,iZ4_E+iZ4,iCR,iS) &
+                          = MAX( U(iNode,iZ1,iZ2,iZ3,iZ4_E,iCR,iS), Zero )
 
                       ELSE
 
-                        U(iNode,iZ1,iZ2,iZ3,iZ_E0(4)+iZ4,iCR,iS) &
-                          = U(iNode,iZ1,iZ2,iZ3,iZ_E0(4),iCR,iS)
+                        U(iNode,iZ1,iZ2,iZ3,iZ4_E+iZ4,iCR,iS) &
+                          = U(iNode,iZ1,iZ2,iZ3,iZ4_E,iCR,iS)
 
                       END IF
 

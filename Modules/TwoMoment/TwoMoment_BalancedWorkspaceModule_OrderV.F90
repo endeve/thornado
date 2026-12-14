@@ -97,8 +97,9 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   ! residual acceptance (design sec:coupledanderson).
   REAL(DP), PARAMETER :: InitialNormScaleFraction   = 0.01_DP
 
-  ! Stack-buffer node limit for standard grids.
-  INTEGER, PARAMETER :: nMaxEnergySpeciesNodes = 512
+  ! Maximum (nE_G * nSpecies) nodes supported by balanced workspace initialization
+  ! (2048 supports up to nE=160, nDOFE=2, nSpecies=6 for spectral convergence tests).
+  INTEGER, PARAMETER :: nMaxEnergySpeciesNodes = 2048
 
   ! Fixed work-counter and host-timer indices.
   INTEGER, PARAMETER, PUBLIC :: &
@@ -130,10 +131,13 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   INTEGER, PARAMETER :: nPairChannels       = 3
   INTEGER, PARAMETER :: nFlavorChannels     = 3
 
-  ! Minimum GPU team count to saturate multi-CU/SM GPUs across 1D/2D/3D batches
-  ! and default OpenMP team width used as the upper bound on DIST_SCHEDULE
-  ! chunk sizes (avoiding runtime THREAD_LIMIT, which caps VGPRs on CCE 21).
-  INTEGER, PARAMETER :: nMinFullGPUTeams         = 256
+  ! Target GPU team count matching one full CU/SM wave on MI250X (110 CUs) and
+  ! A100 (108 SMs), and default OpenMP team width used as the upper bound on
+  ! DIST_SCHEDULE chunk sizes (avoiding runtime THREAD_LIMIT, which caps VGPRs
+  ! on CCE 21). Sizing nMinFullGPUTeams to ~1 CU wave prevents small/medium
+  ! batches (e.g. 200-500 active points) from launching 2-4 serialized waves of
+  ! 1-active-lane workgroups and multiplies HBM spill scratch by the wave count.
+  INTEGER, PARAMETER :: nMinFullGPUTeams         = 108
   INTEGER, PARAMETER :: nDefaultTeamThreads      = 256
 
   ! Module-level solver dimensions and read-only node charge sign.
@@ -393,11 +397,10 @@ CONTAINS
   PURE INTEGER FUNCTION ComputeDistChunkSize( nItems )
     ! Choose the OpenMP DIST_SCHEDULE(STATIC, nChunk) chunk size for flat
     ! TARGET TEAMS DISTRIBUTE PARALLEL DO loops WITHOUT runtime THREAD_LIMIT.
-    ! For small 1D batches (nItems <= nMinFullGPUTeams = 256), nChunk = 1 puts
+    ! For small 1D batches (nItems <= nMinFullGPUTeams = 108), nChunk = 1 puts
     ! one item per team across compute units instead of collapsing onto team 0;
-    ! for medium 2D batches, nChunk keeps ~256 teams active; for large 3D
-    ! batches, nChunk caps at nDefaultTeamThreads = 256 for fine workgroup
-    ! scheduling across all compute units.
+    ! for medium batches, nChunk keeps <= nMinFullGPUTeams teams in a single
+    ! CU/SM wave; for large 3D batches, nChunk caps at nDefaultTeamThreads = 256.
     INTEGER, INTENT(in) :: nItems
 
     INTEGER :: nPos

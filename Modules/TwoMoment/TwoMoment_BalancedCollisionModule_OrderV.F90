@@ -214,7 +214,7 @@ CONTAINS
     REAL(DP), INTENT(in) :: dt, Cap
     LOGICAL,  INTENT(in) :: InteractionsEnabled, CollectProcessSources
 
-    INTEGER  :: iX, nES, iES, iS, iS2, iE, iFamily, iFP, RecIters, Error
+    INTEGER  :: iX, nES, iES, iS, iS2, iE, iFamily, iFP, iFP0, iRow, iProc, RecIters, Error
     INTEGER  :: gA, gB, gKeep, gDrop, iGroup, iPass
     LOGICAL  :: IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor
     REAL(DP) :: LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, EnergyDef
@@ -240,14 +240,14 @@ CONTAINS
     nTeamsPt = ComputeDistTeamCount( nRangePoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, iPass, &
+    !$OMP PRIVATE( iS, iS2, iES, iFamily, iFP, iRow, iProc, gA, gB, gKeep, gDrop, iGroup, iPass, &
     !$OMP          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor, HasSingleEmAb ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$OMP               CollectProcessSources, MaxUpdates ) &
     !$OMP REDUCTION( +: PackedInit1, PackedInit2 )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iS, iS2, iFamily, iFP, gA, gB, gKeep, gDrop, iGroup, iPass, &
+    !$ACC PRIVATE( iS, iS2, iES, iFamily, iFP, iRow, iProc, gA, gB, gKeep, gDrop, iGroup, iPass, &
     !$ACC          IsSpeciesActive, HasScat, HasPair, HasLFE_LFC, HasIMD, HasFlavor, HasSingleEmAb ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Cap, InteractionsEnabled, &
     !$ACC               CollectProcessSources, MaxUpdates ) &
@@ -260,29 +260,51 @@ CONTAINS
       StageCode(iX)          = iStage_BalancedStage
       ReasonCode(iX)         = iReason_WorkspaceNotReady
       IterCount(iX)          = 0
-      WorkCounts(:,iX)       = 0
+      DO iRow = 1, nWorkCounts
+        WorkCounts(iRow,iX)  = 0
+      END DO
       T(iX)                  = T_old(iX)
       Ye(iX)                 = Ye_old(iX)
       Ym(iX)                 = Ym_old(iX)
       E(iX)                  = E_old(iX)
-      V(:,iX)                = V_old(:,iX)
+      V(1,iX)                = V_old(1,iX)
+      V(2,iX)                = V_old(2,iX)
+      V(3,iX)                = V_old(3,iX)
       T_Guess(iX)            = T_old(iX)
-      dMatter(:,iX)          = Zero
-      dLim_Moments(:,iX)     = Zero
-      dLim_Cap(:,iX)         = Zero
-      InitRadNorm(:,iX)      = Zero
-      FirstRadScale(:,iX)    = Zero
-      FamilySource(:,iX)     = Zero
-      SpeciesScale(:,iX)     = Zero
-      RadResNorm(:,:,iX)     = Zero
-      RadiationTest(:,:,iX)  = 0
-      H_Res(:,iX)            = Zero
-      H_Scale(:,iX)          = Zero
-      ConservationTest(:,iX) = 0
-      G_Res(:,iX)            = Zero
-      G_Scale(:,iX)          = Zero
-      SourceTest(:,iX)       = 0
-      IF ( HasDiagnostics ) SourceByProc(:,:,iX) = Zero
+      DO iRow = 1, 6
+        dMatter(iRow,iX)     = Zero
+      END DO
+      DO iRow = 1, 7
+        dLim_Moments(iRow,iX)     = Zero
+        dLim_Cap(iRow,iX)         = Zero
+        H_Res(iRow,iX)            = Zero
+        H_Scale(iRow,iX)          = Zero
+        ConservationTest(iRow,iX) = 0
+        G_Res(iRow,iX)            = Zero
+        G_Scale(iRow,iX)          = Zero
+        SourceTest(iRow,iX)       = 0
+        ConservedSrc(iRow,iX)     = Zero
+        SourceInv(iRow,iX)        = Zero
+      END DO
+      DO iS = 1, nMaxSpecies
+        InitRadNorm(iS,iX)   = Zero
+        FirstRadScale(iS,iX) = Zero
+        SpeciesScale(iS,iX)  = Zero
+        DO iRow = 1, nConservedMoments
+          RadResNorm(iRow,iS,iX)    = Zero
+          RadiationTest(iRow,iS,iX) = 0
+        END DO
+      END DO
+      FamilySource(1,iX)     = Zero
+      FamilySource(2,iX)     = Zero
+      FamilySource(3,iX)     = Zero
+      IF ( HasDiagnostics ) THEN
+        DO iProc = 1, nC
+          DO iRow = 1, 7
+            SourceByProc(iRow,iProc,iX) = Zero
+          END DO
+        END DO
+      END IF
 
       IF ( .NOT. SolverInitialized .OR. iX < 1 .OR. iX > nX_P_Mod ) THEN
         PointStatus(iX) = -1
@@ -310,7 +332,9 @@ CONTAINS
       HasIMD     = Enabled(iProc_IMD,iX)
       HasFlavor  = HasLFE_LFC .OR. HasIMD
 
-      SpeciesGroup(:,iX) = 0
+      DO iS = 1, nMaxSpecies
+        SpeciesGroup(iS,iX) = 0
+      END DO
       DO iS = 1, nSpecies
         SpeciesGroup(iS,iX) = iS
       END DO
@@ -372,10 +396,14 @@ CONTAINS
       END IF
 
       nGroups(iX)             = 0
-      GroupSpeciesCount(:,iX) = 0
-      GroupSpecies(:,:,iX)    = 0
-      GroupHasPair(:,iX)      = .FALSE.
-      GroupHasFlavor(:,iX)    = .FALSE.
+      DO iGroup = 1, nMaxSpecies
+        GroupSpeciesCount(iGroup,iX) = 0
+        GroupHasPair(iGroup,iX)      = .FALSE.
+        GroupHasFlavor(iGroup,iX)    = .FALSE.
+        DO iS = 1, nMaxSpecies
+          GroupSpecies(iS,iGroup,iX) = 0
+        END DO
+      END DO
       DO iS = 1, nSpecies
         IsSpeciesActive = HasScat .OR. HasPair .OR. ( HasFlavor .AND. nSpecies >= 4 .AND. iS <= 4 ) &
           .OR. ( ActiveMatter(2,iX) .AND. EmAbECIso(2,iX) .AND. nSpecies >= 4 .AND. ( iS == 3 .OR. iS == 4 ) )
@@ -402,9 +430,15 @@ CONTAINS
       ! neutrino and antineutrino of every family belong to the same group,
       ! e.g. whenever Pair/NuPair/Brem is active; at most 2 passes otherwise).
       nGroupPasses(iX)        = 0
-      GroupPass(:,iX)         = 0
-      PassFamilyGroup(:,:,iX) = 0
-      PassFlavorGroup(:,iX)   = 0
+      DO iGroup = 1, nMaxSpecies
+        GroupPass(iGroup,iX) = 0
+      END DO
+      DO iPass = 1, 2
+        PassFlavorGroup(iPass,iX) = 0
+        DO iFamily = 1, nTotalFamilies
+          PassFamilyGroup(iFamily,iPass,iX) = 0
+        END DO
+      END DO
       DO iGroup = 1, nGroups(iX)
         iPass = 1
         DO iS2 = 1, GroupSpeciesCount(iGroup,iX)
@@ -420,13 +454,26 @@ CONTAINS
         IF ( GroupHasFlavor(iGroup,iX) ) PassFlavorGroup(iPass,iX) = iGroup
       END DO
 
-      DO iFP = 1, nVar_FP
+      ! Matter Anderson slots (FamilyOffset+1..nVar_FP) are zeroed here;
+      ! radiation slots (1..FamilyOffset) are zeroed in parallel per-(iX,iES) in Kernel 0B.
+      DO iFP = FamilyOffset + 1, nVar_FP
         U_FP(iFP,iX) = Zero
         G_FP(iFP,iX) = Zero
         F_FP(iFP,iX) = Zero
       END DO
-      Alpha_FP(:,iX) = Zero
-      IF ( CollectProcessSources ) SpecSrcByProc(:,:,:,iX) = Zero
+      DO iRow = 1, nHist_FP
+        Alpha_FP(iRow,iX) = Zero
+      END DO
+      IF ( CollectProcessSources ) THEN
+        DO iProc = 1, nC
+          DO iES = 1, nES
+            SpecSrcByProc(1,iES,iProc,iX) = Zero
+            SpecSrcByProc(2,iES,iProc,iX) = Zero
+            SpecSrcByProc(3,iES,iProc,iX) = Zero
+            SpecSrcByProc(4,iES,iProc,iX) = Zero
+          END DO
+        END DO
+      END IF
 
       nHistPt(iX)         = 0
       InitEval(iX)        = .TRUE.
@@ -458,18 +505,21 @@ CONTAINS
       Mu_n(iX)            = Zero
       Mu_p(iX)            = Zero
       MuonPairCap(iX)     = Zero
-      MuonDestr(:,iX)     = Zero
-      ConservedSrc(:,iX)  = Zero
-      SourceInv(:,iX)     = Zero
+      MuonDestr(1,iX)     = Zero
+      MuonDestr(2,iX)     = Zero
 
       IF ( dt == Zero .OR. .NOT. InteractionsEnabled ) THEN
-        Dnu(:,iX)       = DI_Est(1,:,iX)
-        Inu(:,:,iX)     = DI_Est(2:4,:,iX)
-        dDnu_Eq(:,iX)   = Zero
-        dNF(:,:,iX)     = Zero
-        dNF_Lim(:,:,iX) = Zero
-        dDI(:,:,iX)     = Zero
-        EqIsZero(:,iX)  = .FALSE.
+        DO iES = 1, nES
+          Dnu(iES,iX)       = DI_Est(1,iES,iX)
+          Inu(1,iES,iX)     = DI_Est(2,iES,iX)
+          Inu(2,iES,iX)     = DI_Est(3,iES,iX)
+          Inu(3,iES,iX)     = DI_Est(4,iES,iX)
+          dDnu_Eq(iES,iX)   = Zero
+          EqIsZero(iES,iX)  = .FALSE.
+          dNF(1,iES,iX)     = Zero; dNF(2,iES,iX)     = Zero; dNF(3,iES,iX)     = Zero; dNF(4,iES,iX)     = Zero
+          dNF_Lim(1,iES,iX) = Zero; dNF_Lim(2,iES,iX) = Zero; dNF_Lim(3,iES,iX) = Zero; dNF_Lim(4,iES,iX) = Zero
+          dDI(1,iES,iX)     = Zero; dDI(2,iES,iX)     = Zero; dDI(3,iES,iX)     = Zero; dDI(4,iES,iX)     = Zero
+        END DO
         StatusCode(iX)  = 0
         StageCode(iX)   = iStage_BalancedStage
         ReasonCode(iX)  = iReason_InteractionsDisabled
@@ -508,13 +558,13 @@ CONTAINS
     nPointNodes = nRangePoints * nES
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iX, iES, NodeIterLoc, NodeErrLoc, &
+    !$OMP PRIVATE( iX, iES, iFP0, NodeIterLoc, NodeErrLoc, &
     !$OMP          DI1, DI2, DI3, DI4, Res1, Res2, Res3, Res4, &
     !$OMP          LimExch1, LimExch2, LimExch3, LimExch4, dLim1, dLim2, dLim3, dLim4 ) &
     !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, Cap, MaxRecoveryIterations )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, iES, NodeIterLoc, NodeErrLoc, &
+    !$ACC PRIVATE( iX, iES, iFP0, NodeIterLoc, NodeErrLoc, &
     !$ACC          DI1, DI2, DI3, DI4, Res1, Res2, Res3, Res4, &
     !$ACC          LimExch1, LimExch2, LimExch3, LimExch4, dLim1, dLim2, dLim3, dLim4 ) &
     !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, Cap, MaxRecoveryIterations )
@@ -527,6 +577,10 @@ CONTAINS
         NodeIterCount(iES,iX) = 0
         CYCLE
       END IF
+      iFP0 = nConservedMoments * ( iES - 1 )
+      U_FP(iFP0+1,iX)   = Zero; U_FP(iFP0+2,iX) = Zero; U_FP(iFP0+3,iX) = Zero; U_FP(iFP0+4,iX) = Zero
+      G_FP(iFP0+1,iX)   = Zero; G_FP(iFP0+2,iX) = Zero; G_FP(iFP0+3,iX) = Zero; G_FP(iFP0+4,iX) = Zero
+      F_FP(iFP0+1,iX)   = Zero; F_FP(iFP0+2,iX) = Zero; F_FP(iFP0+3,iX) = Zero; F_FP(iFP0+4,iX) = Zero
       dNF(1,iES,iX)     = Zero; dNF(2,iES,iX) = Zero; dNF(3,iES,iX) = Zero; dNF(4,iES,iX) = Zero
       dDI(1,iES,iX)     = Zero; dDI(2,iES,iX) = Zero; dDI(3,iES,iX) = Zero; dDI(4,iES,iX) = Zero
       EqIsZero(iES,iX)  = .FALSE.
@@ -1547,13 +1601,17 @@ CONTAINS
     END DO
 
     ! --- Kernel 2C-a: Deterministic ascending stride-1 sums over iES = 1..nES ---
+    ! When IMD is active, components 1..3 perform the exact compensated family
+    ! source sum (NodePartial(:,1..3), NodePartial(:,11..13), and Dnu_0_Node *
+    ! (Dnu_0_Coeff + CoeffCorr)) in parallel across the 3 family threads instead
+    ! of serially inside Kernel 2C-b.
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iX, iComponent, iES, CompSum ) &
+    !$OMP PRIVATE( iX, iComponent, iES, iMuonPoint, CompSum, FamCorr1 ) &
     !$OMP FIRSTPRIVATE( iX_Start, nPointComps, nES )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, iComponent, iES, CompSum ) &
+    !$ACC PRIVATE( iX, iComponent, iES, iMuonPoint, CompSum, FamCorr1 ) &
     !$ACC FIRSTPRIVATE( iX_Start, nPointComps, nES )
 #endif
     DO iPointComp = 1, nPointComps
@@ -1561,11 +1619,27 @@ CONTAINS
       iComponent = iPointComp - ( iX - iX_Start ) * nPartialComponents
       IF ( PointStatus(iX) /= 1 ) CYCLE
       IF ( iComponent >= 11 .AND. iComponent <= 13 ) CYCLE
-      CompSum = Zero
-      DO iES = 1, nES
-        CompSum = CompSum + NodePartial(iES,iComponent,iX)
-      END DO
-      NodePartialSum(iComponent,iX) = CompSum
+      IF ( iComponent <= 3 .AND. Enabled(iProc_IMD,iX) ) THEN
+        iMuonPoint = MERGE( iX, 1, nMuonPts > 1 )
+        CompSum    = Zero
+        FamCorr1   = Zero
+        DO iES = 1, nES
+          CALL AccumulateFamilySource( NodePartial(iES,iComponent,iX),      CompSum, FamCorr1 )
+          CALL AccumulateFamilySource( NodePartial(iES,10+iComponent,iX),   CompSum, FamCorr1 )
+        END DO
+        DO iES = 1, nES
+          CALL AccumulateFamilySource &
+            ( Dnu_0_Node(iES,iX) * ( Dnu_0_Coeff(iComponent,iES,iMuonPoint) + CoeffCorr(iComponent,iES,iMuonPoint) ), &
+              CompSum, FamCorr1 )
+        END DO
+        NodePartialSum(iComponent,iX) = CompSum + FamCorr1
+      ELSE
+        CompSum = Zero
+        DO iES = 1, nES
+          CompSum = CompSum + NodePartial(iES,iComponent,iX)
+        END DO
+        NodePartialSum(iComponent,iX) = CompSum
+      END IF
     END DO
 
     ! --- Kernel 2C-s: Flat per-(iX, iS) scaled L2 radiation norms (0 barriers, 0 LDS) ---
@@ -1670,19 +1744,17 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( iS, iES, iField, iRow, iMuonPoint, nFamilies, &
+    !$OMP PRIVATE( iS, iES, iField, iRow, nFamilies, &
     !$OMP          Error, ErrReduce, nAcceptBad, ResidualAccepted, &
     !$OMP          Beta1, Beta2, Beta3, MoveE, MoveP1, MoveP2, MoveP3, &
-    !$OMP          FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3, &
     !$OMP          Y_Cur_Row, Y_Old_Row, MomentumScale ) &
     !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Rtol, SourceTolerance, MaxUpdates ) &
     !$OMP REDUCTION( +: PackedActiveC2P )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iS, iES, iField, iRow, iMuonPoint, nFamilies, &
+    !$ACC PRIVATE( iS, iES, iField, iRow, nFamilies, &
     !$ACC          Error, ErrReduce, nAcceptBad, ResidualAccepted, &
     !$ACC          Beta1, Beta2, Beta3, MoveE, MoveP1, MoveP2, MoveP3, &
-    !$ACC          FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3, &
     !$ACC          Y_Cur_Row, Y_Old_Row, MomentumScale ) &
     !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, Rtol, SourceTolerance, MaxUpdates ) &
     !$ACC REDUCTION( +: PackedActiveC2P )
@@ -1691,7 +1763,6 @@ CONTAINS
       NeedC2PCheck(iX) = 0
       IF ( PointStatus(iX) /= 1 ) CYCLE
 
-      iMuonPoint = MERGE( iX, 1, nMuonPts > 1 )
       ErrReduce  = 0
       IF ( nE_G < 1 .OR. nSpecies < 2 .OR. nSpecies > 6 .OR. MOD( nSpecies, 2 ) /= 0 ) ErrReduce = 1
       IF ( ( Enabled(iProc_LFE,iX) .OR. Enabled(iProc_LFC,iX) .OR. Enabled(iProc_IMD,iX) ) &
@@ -1718,34 +1789,7 @@ CONTAINS
       Beta1 = V(1,iX)
       Beta2 = V(2,iX)
       Beta3 = V(3,iX)
-      IF ( Enabled(iProc_IMD,iX) ) THEN
-        FamSrc1 = Zero;  FamSrc2 = Zero;  FamSrc3 = Zero
-        FamCorr1 = Zero; FamCorr2 = Zero; FamCorr3 = Zero
-        DO iES = 1, nES
-          CALL AccumulateFamilySource( NodePartial(iES,1,iX),  FamSrc1, FamCorr1 )
-          CALL AccumulateFamilySource( NodePartial(iES,11,iX), FamSrc1, FamCorr1 )
-          CALL AccumulateFamilySource( NodePartial(iES,2,iX),  FamSrc2, FamCorr2 )
-          CALL AccumulateFamilySource( NodePartial(iES,12,iX), FamSrc2, FamCorr2 )
-          CALL AccumulateFamilySource( NodePartial(iES,3,iX),  FamSrc3, FamCorr3 )
-          CALL AccumulateFamilySource( NodePartial(iES,13,iX), FamSrc3, FamCorr3 )
-        END DO
-        DO iES = 1, nES
-          CALL AccumulateFamilySource &
-            ( Dnu_0_Node(iES,iX) * ( Dnu_0_Coeff(1,iES,iMuonPoint) + CoeffCorr(1,iES,iMuonPoint) ), &
-              FamSrc1, FamCorr1 )
-          CALL AccumulateFamilySource &
-            ( Dnu_0_Node(iES,iX) * ( Dnu_0_Coeff(2,iES,iMuonPoint) + CoeffCorr(2,iES,iMuonPoint) ), &
-              FamSrc2, FamCorr2 )
-          CALL AccumulateFamilySource &
-            ( Dnu_0_Node(iES,iX) * ( Dnu_0_Coeff(3,iES,iMuonPoint) + CoeffCorr(3,iES,iMuonPoint) ), &
-              FamSrc3, FamCorr3 )
-        END DO
-        FamilySource(1,iX) = FamSrc1 + FamCorr1
-        FamilySource(2,iX) = FamSrc2 + FamCorr2
-        FamilySource(3,iX) = FamSrc3 + FamCorr3
-      ELSE
-        FamilySource(1:3,iX) = NodePartialSum(1:3,iX)
-      END IF
+      FamilySource(1:3,iX) = NodePartialSum(1:3,iX)
       ConservedSrc(1:3,iX) = FamilySource(1:3,iX)
       ConservedSrc(4,iX)   = NodePartialSum(7,iX)
       ConservedSrc(5:7,iX) = NodePartialSum(14:16,iX)

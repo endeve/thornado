@@ -681,7 +681,7 @@ CONTAINS
 
   SUBROUTINE RefineX_TwoMoment_CURVILINEAR &
     ( nX_Crse, nX_Fine, nVar, G_Crse, U_Crse, G_Fine, U_Fine, &
-      DeviceResident_Option )
+      DeviceResident_Option, HostOnly_Option )
 
     INTEGER,  INTENT(in)  :: nX_Crse(3), nX_Fine(3), nVar
     REAL(DP), INTENT(in)  :: G_Crse(nDOFX,           nX_Crse(1),nX_Crse(2),nX_Crse(3),nGF)
@@ -689,9 +689,13 @@ CONTAINS
     REAL(DP), INTENT(in)  :: G_Fine(nDOFX,           nX_Fine(1),nX_Fine(2),nX_Fine(3),nGF)
     REAL(DP), INTENT(out) :: U_Fine(nDOFX,nFine,nVar,nX_Crse(1),nX_Crse(2),nX_Crse(3))
     LOGICAL,  INTENT(in), OPTIONAL :: DeviceResident_Option
+    LOGICAL,  INTENT(in), OPTIONAL :: HostOnly_Option
 
     REAL(DP) :: Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm
     REAL(DP) :: SUM_M, SUM_P
+    REAL(DP) :: MassMat_Host(nDOFX,nDOFX), ProlMat_Host(nDOFX,nDOFX)
+    REAL(DP) :: RHS_Host(nDOFX,nVar)
+    INTEGER  :: IPIV_Host(nDOFX), INFO_Host
 
     INTEGER  :: iX1, iX2, iX3
     INTEGER  :: iFineX1, iFineX2, iFineX3, iFineX
@@ -700,10 +704,13 @@ CONTAINS
     INTEGER  :: iVar
     INTEGER  :: nCrse, nX_Crse1, nX_Crse2, nX_Crse3
     INTEGER  :: nFineX1, nFineX2, nFineX3
-    LOGICAL  :: DeviceResident
+    LOGICAL  :: DeviceResident, HostOnly
 
     DeviceResident = .FALSE.
     IF( PRESENT( DeviceResident_Option ) ) DeviceResident = DeviceResident_Option
+
+    HostOnly = .FALSE.
+    IF( PRESENT( HostOnly_Option ) ) HostOnly = HostOnly_Option
 
     nX_Crse1 = nX_Crse(1)
     nX_Crse2 = nX_Crse(2)
@@ -712,6 +719,56 @@ CONTAINS
     nFineX2  = nFineX(2)
     nFineX3  = nFineX(3)
     nCrse    = PRODUCT( nX_Crse )
+
+    IF ( HostOnly ) THEN
+      ! Host-only curvilinear DG prolongation for small single-block AMR calls
+      ! (avoids GPU H2D/D2H round-trips and tiny per-block kernel launches).
+      DO jX3 = 1, nX_Crse3
+      DO jX2 = 1, nX_Crse2
+      DO jX1 = 1, nX_Crse1
+        DO iFineX = 1, nFine
+          iFineX3 = MOD( (iFineX-1) / ( nFineX1 * nFineX2 ), nFineX3 ) + 1
+          iFineX2 = MOD( (iFineX-1) / ( nFineX1           ), nFineX2 ) + 1
+          iFineX1 = MOD( (iFineX-1)                          , nFineX1 ) + 1
+          iX1 = ( jX1 - 1 ) * nFineX1 + iFineX1
+          iX2 = ( jX2 - 1 ) * nFineX2 + iFineX2
+          iX3 = ( jX3 - 1 ) * nFineX3 + iFineX3
+          DO jNodeX = 1, nDOFX
+          DO iNodeX = 1, nDOFX
+            SUM_M = Zero
+            SUM_P = Zero
+            DO mNodeX = 1, nDOFX
+            DO lNodeX = 1, nDOFX
+            DO kNodeX = 1, nDOFX
+              CALL ComputeGeometryX_SpatialMetric &
+                     ( G_Fine(kNodeX,iX1,iX2,iX3,iGF_h_1), &
+                       G_Fine(lNodeX,iX1,iX2,iX3,iGF_h_2), &
+                       G_Fine(mNodeX,iX1,iX2,iX3,iGF_h_3), &
+                       Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
+              SUM_M = SUM_M + MassTensorProlongation(kNodeX,lNodeX,mNodeX,iNodeX,jNodeX       ) * SqrtGm
+              SUM_P = SUM_P + ProlongationTensor0   (kNodeX,lNodeX,mNodeX,iNodeX,jNodeX,iFineX) * SqrtGm
+            END DO
+            END DO
+            END DO
+            MassMat_Host(iNodeX,jNodeX) = SUM_M
+            ProlMat_Host(iNodeX,jNodeX) = SUM_P
+          END DO
+          END DO
+          CALL DGEMM( 'N', 'N', nDOFX, nVar, nDOFX, One, ProlMat_Host, nDOFX, &
+                      U_Crse(1,1,jX1,jX2,jX3), nDOFX, Zero, RHS_Host, nDOFX )
+          CALL DGETRF( nDOFX, nDOFX, MassMat_Host, nDOFX, IPIV_Host, INFO_Host )
+          CALL DGETRS( 'N', nDOFX, nVar, MassMat_Host, nDOFX, IPIV_Host, RHS_Host, nDOFX, INFO_Host )
+          DO iVar = 1, nVar
+          DO iNodeX = 1, nDOFX
+            U_Fine(iNodeX,iFineX,iVar,jX1,jX2,jX3) = RHS_Host(iNodeX,iVar)
+          END DO
+          END DO
+        END DO
+      END DO
+      END DO
+      END DO
+      RETURN
+    END IF
 
     IF( .NOT. ALLOCATED( Refine_ProlongationMatrix ) &
         .OR. nCrse > Refine_CapCrse .OR. nVar /= Refine_CapVar )THEN
@@ -915,7 +972,7 @@ CONTAINS
 
   SUBROUTINE CoarsenX_TwoMoment_CURVILINEAR &
     ( nX_Fine, nX_Crse, nVar, G_Fine, U_Fine, G_Crse, U_Crse, &
-      DeviceResident_Option )
+      DeviceResident_Option, HostOnly_Option )
 
     INTEGER,  INTENT(in)  :: nX_Fine(3), nX_Crse(3), nVar
     REAL(DP), INTENT(in)  :: G_Fine(nDOFX,           nX_Fine(1),nX_Fine(2),nX_Fine(3),nGF)
@@ -923,9 +980,12 @@ CONTAINS
     REAL(DP), INTENT(in)  :: G_Crse(nDOFX,           nX_Crse(1),nX_Crse(2),nX_Crse(3),nGF)
     REAL(DP), INTENT(out) :: U_Crse(nDOFX,      nVar,nX_Crse(1),nX_Crse(2),nX_Crse(3))
     LOGICAL,  INTENT(in), OPTIONAL :: DeviceResident_Option
+    LOGICAL,  INTENT(in), OPTIONAL :: HostOnly_Option
 
     REAL(DP) :: Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm
     REAL(DP) :: SUM_M, SUM_R
+    REAL(DP) :: RestrMat_Host(nDOFX,nDOFX,nFine), MassMat_Host(nDOFX,nDOFX)
+    INTEGER  :: IPIV_Host(nDOFX), INFO_Host
 
     INTEGER  :: iX1, iX2, iX3
     INTEGER  :: iFineX1, iFineX2, iFineX3, iFineX
@@ -933,10 +993,13 @@ CONTAINS
     INTEGER  :: iNodeX, jNodeX, kNodeX, lNodeX, mNodeX
     INTEGER  :: nCrse, nX_Crse1, nX_Crse2, nX_Crse3
     INTEGER  :: nFineX1, nFineX2, nFineX3
-    LOGICAL  :: DeviceResident
+    LOGICAL  :: DeviceResident, HostOnly
 
     DeviceResident = .FALSE.
     IF( PRESENT( DeviceResident_Option ) ) DeviceResident = DeviceResident_Option
+
+    HostOnly = .FALSE.
+    IF( PRESENT( HostOnly_Option ) ) HostOnly = HostOnly_Option
 
     nX_Crse1 = nX_Crse(1)
     nX_Crse2 = nX_Crse(2)
@@ -945,6 +1008,74 @@ CONTAINS
     nFineX2  = nFineX(2)
     nFineX3  = nFineX(3)
     nCrse    = PRODUCT( nX_Crse )
+
+    IF ( HostOnly ) THEN
+      ! Host-only curvilinear DG restriction for small single-block AMR calls
+      ! (avoids GPU H2D/D2H round-trips and tiny per-block kernel launches).
+      DO jX3 = 1, nX_Crse3
+      DO jX2 = 1, nX_Crse2
+      DO jX1 = 1, nX_Crse1
+        DO iFineX = 1, nFine
+          iFineX3 = MOD( (iFineX-1) / ( nFineX1 * nFineX2 ), nFineX3 ) + 1
+          iFineX2 = MOD( (iFineX-1) / ( nFineX1           ), nFineX2 ) + 1
+          iFineX1 = MOD( (iFineX-1)                          , nFineX1 ) + 1
+          iX1 = ( jX1 - 1 ) * nFineX1 + iFineX1
+          iX2 = ( jX2 - 1 ) * nFineX2 + iFineX2
+          iX3 = ( jX3 - 1 ) * nFineX3 + iFineX3
+          DO jNodeX = 1, nDOFX
+          DO iNodeX = 1, nDOFX
+            SUM_R = Zero
+            DO mNodeX = 1, nDOFX
+            DO lNodeX = 1, nDOFX
+            DO kNodeX = 1, nDOFX
+              CALL ComputeGeometryX_SpatialMetric &
+                     ( G_Fine(kNodeX,iX1,iX2,iX3,iGF_h_1), &
+                       G_Fine(lNodeX,iX1,iX2,iX3,iGF_h_2), &
+                       G_Fine(mNodeX,iX1,iX2,iX3,iGF_h_3), &
+                       Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
+              SUM_R = SUM_R + RestrictionTensor0(kNodeX,lNodeX,mNodeX,iNodeX,jNodeX,iFineX) * SqrtGm
+            END DO
+            END DO
+            END DO
+            RestrMat_Host(iNodeX,jNodeX,iFineX) = SUM_R
+          END DO
+          END DO
+        END DO
+        DO jNodeX = 1, nDOFX
+        DO iNodeX = 1, nDOFX
+          SUM_M = Zero
+          DO iFineX = 1, nFine
+            iFineX3 = MOD( (iFineX-1) / ( nFineX1 * nFineX2 ), nFineX3 ) + 1
+            iFineX2 = MOD( (iFineX-1) / ( nFineX1           ), nFineX2 ) + 1
+            iFineX1 = MOD( (iFineX-1)                          , nFineX1 ) + 1
+            iX1 = ( jX1 - 1 ) * nFineX1 + iFineX1
+            iX2 = ( jX2 - 1 ) * nFineX2 + iFineX2
+            iX3 = ( jX3 - 1 ) * nFineX3 + iFineX3
+            DO mNodeX = 1, nDOFX
+            DO lNodeX = 1, nDOFX
+            DO kNodeX = 1, nDOFX
+              CALL ComputeGeometryX_SpatialMetric &
+                     ( G_Fine(kNodeX,iX1,iX2,iX3,iGF_h_1), &
+                       G_Fine(lNodeX,iX1,iX2,iX3,iGF_h_2), &
+                       G_Fine(mNodeX,iX1,iX2,iX3,iGF_h_3), &
+                       Gm_dd_11, Gm_dd_22, Gm_dd_33, SqrtGm )
+              SUM_M = SUM_M + MassTensorRestriction(kNodeX,lNodeX,mNodeX,iFineX,iNodeX,jNodeX) * SqrtGm
+            END DO
+            END DO
+            END DO
+          END DO
+          MassMat_Host(iNodeX,jNodeX) = SUM_M
+        END DO
+        END DO
+        CALL DGEMM( 'N', 'N', nDOFX, nVar, nDOFX*nFine, One, RestrMat_Host, nDOFX, &
+                    U_Fine(1,1,1,jX1,jX2,jX3), nDOFX*nFine, Zero, U_Crse(1,1,jX1,jX2,jX3), nDOFX )
+        CALL DGETRF( nDOFX, nDOFX, MassMat_Host, nDOFX, IPIV_Host, INFO_Host )
+        CALL DGETRS( 'N', nDOFX, nVar, MassMat_Host, nDOFX, IPIV_Host, U_Crse(1,1,jX1,jX2,jX3), nDOFX, INFO_Host )
+      END DO
+      END DO
+      END DO
+      RETURN
+    END IF
 
     IF( .NOT. ALLOCATED( Coarsen_RestrictionMatrix ) &
         .OR. nCrse > Coarsen_CapCrse )THEN

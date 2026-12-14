@@ -149,11 +149,14 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   INTEGER :: Solver_iE_E                = -1
   INTEGER :: Solver_nE_G                = -1
   INTEGER :: Solver_nX_G                = -1
+  INTEGER :: Solver_Cap_nX_G            = -1
   INTEGER :: Solver_nSpecies            = -1
   LOGICAL :: Solver_UseFirstMomentRates = .FALSE.
   LOGICAL :: Solver_UseCoupledAnderson  = .FALSE.
   ! Accepted conserved collision increments from balanced-aa.
   LOGICAL, PUBLIC :: UseConservedCollisionIncrements = .FALSE.
+  LOGICAL :: Device_UseConservedSynced = .FALSE.
+  LOGICAL :: Device_UseConservedVal    = .FALSE.
 
 
   ! Matter collision RHS quantities used by the shared limiter accounting.
@@ -522,18 +525,30 @@ CONTAINS
     IF(PRESENT( ComputeFirstMomentRates_Option )) &
       NewUseFirstMomentRates = NewUseFirstMomentRates .OR. ComputeFirstMomentRates_Option
 
+    ! For balanced-AA (when full-grid nested storage is not allocated), reuse
+    ! existing E_N..FourPiEp2 and high-water Opacity_Mask/MatterSource_Mask
+    ! whenever Solver_Cap_nX_G >= New_nX_G so alternating IMEX stages (e.g.,
+    ! sw=1 vs. sw=0 ghost layers) perform zero GPU reallocation/remapping.
     SameSolverLayout = SolverStorageAllocated &
       .AND. ( Solver_iE_B     == New_iE_B ) &
       .AND. ( Solver_iE_E     == New_iE_E ) &
       .AND. ( Solver_nE_G     == New_nE_G ) &
-      .AND. ( Solver_nX_G     == New_nX_G ) &
       .AND. ( Solver_nSpecies == nSpecies ) &
       .AND. ( Solver_UseFirstMomentRates .EQV. NewUseFirstMomentRates  ) &
-      .AND. ( Solver_UseCoupledAnderson  .EQV. UseCoupledAndersonSolve )
+      .AND. ( Solver_UseCoupledAnderson  .EQV. UseCoupledAndersonSolve ) &
+      .AND. ( ( Solver_nX_G == New_nX_G ) &
+              .OR. ( UseCoupledAndersonSolve .AND. ( .NOT. NestedSolverStorageAllocated ) &
+                     .AND. ( Solver_Cap_nX_G >= New_nX_G ) ) )
 
     IF ( SameSolverLayout ) THEN
       IF ( E_N(1)    == NodeCoordinate( MeshE, New_iE_B, 1     ) .AND. &
-           E_N(nE_G) == NodeCoordinate( MeshE, New_iE_E, nDOFE ) ) RETURN
+           E_N(nE_G) == NodeCoordinate( MeshE, New_iE_E, nDOFE ) ) THEN
+        nZ          = New_nZ
+        nX_G        = New_nX_G
+        Solver_nX_G = New_nX_G
+        n_FP_inner  = nE_G * nCR * nSpecies
+        RETURN
+      END IF
     END IF
 
     ! Release previous storage before updating module layout/flag state so
@@ -601,6 +616,7 @@ CONTAINS
     Solver_iE_E                = iE_E
     Solver_nE_G                = nE_G
     Solver_nX_G                = nX_G
+    Solver_Cap_nX_G            = nX_G
     Solver_nSpecies            = nSpecies
     Solver_UseFirstMomentRates = UseFirstMomentRates
     Solver_UseCoupledAnderson  = UseCoupledAndersonSolve
@@ -1952,6 +1968,7 @@ CONTAINS
     Solver_iE_E                = -1
     Solver_nE_G                = -1
     Solver_nX_G                = -1
+    Solver_Cap_nX_G            = -1
     Solver_nSpecies            = -1
     Solver_UseFirstMomentRates = .FALSE.
     Solver_UseCoupledAnderson  = .FALSE.
@@ -2023,21 +2040,21 @@ CONTAINS
 
     PatchHasCollisions &
       =     ( nSpecies >= iNuE_Bar .AND. &
-              ANY( Opacity_Mask(iOp_EmAb_Electron,:) ) ) &
+              ANY( Opacity_Mask(iOp_EmAb_Electron,1:nX_G) ) ) &
         .OR. ( nSpecies >= iNuM_Bar .AND. &
-              ANY( Opacity_Mask(iOp_EmAb_Muon,:) ) ) &
+              ANY( Opacity_Mask(iOp_EmAb_Muon,1:nX_G) ) ) &
         .OR. ( nSpecies >= iNuE_Bar .AND. &
-              ANY( Opacity_Mask(iOp_ECTable,:) ) ) &
-        .OR. ANY( Opacity_Mask(iOp_Iso,    :) ) &
-        .OR. ( Include_NNS    .AND. ANY( Opacity_Mask(iOp_NNS,   :) ) ) &
-        .OR. ( Include_NES    .AND. ANY( Opacity_Mask(iOp_NES,   :) ) ) &
-        .OR. ( Include_Pair   .AND. ANY( Opacity_Mask(iOp_Pair,  :) ) ) &
-        .OR. ( Include_NuPair .AND. ANY( Opacity_Mask(iOp_NuPair,:) ) ) &
-        .OR. ( Include_Brem   .AND. ANY( Opacity_Mask(iOp_Brem,  :) ) ) &
-        .OR. ( Include_NMS    .AND. ANY( Opacity_Mask(iOp_NMS,   :) ) ) &
-        .OR. ( Include_LFE    .AND. ANY( Opacity_Mask(iOp_LFE,   :) ) ) &
-        .OR. ( Include_LFC    .AND. ANY( Opacity_Mask(iOp_LFC,   :) ) ) &
-        .OR. ( Include_IMD    .AND. ANY( Opacity_Mask(iOp_IMD,   :) ) )
+              ANY( Opacity_Mask(iOp_ECTable,1:nX_G) ) ) &
+        .OR. ANY( Opacity_Mask(iOp_Iso,    1:nX_G) ) &
+        .OR. ( Include_NNS    .AND. ANY( Opacity_Mask(iOp_NNS,   1:nX_G) ) ) &
+        .OR. ( Include_NES    .AND. ANY( Opacity_Mask(iOp_NES,   1:nX_G) ) ) &
+        .OR. ( Include_Pair   .AND. ANY( Opacity_Mask(iOp_Pair,  1:nX_G) ) ) &
+        .OR. ( Include_NuPair .AND. ANY( Opacity_Mask(iOp_NuPair,1:nX_G) ) ) &
+        .OR. ( Include_Brem   .AND. ANY( Opacity_Mask(iOp_Brem,  1:nX_G) ) ) &
+        .OR. ( Include_NMS    .AND. ANY( Opacity_Mask(iOp_NMS,   1:nX_G) ) ) &
+        .OR. ( Include_LFE    .AND. ANY( Opacity_Mask(iOp_LFE,   1:nX_G) ) ) &
+        .OR. ( Include_LFC    .AND. ANY( Opacity_Mask(iOp_LFC,   1:nX_G) ) ) &
+        .OR. ( Include_IMD    .AND. ANY( Opacity_Mask(iOp_IMD,   1:nX_G) ) )
 
     IF(.NOT.(PatchHasCollisions))THEN
 
@@ -2487,11 +2504,16 @@ CONTAINS
     REAL(DP), ALLOCATABLE, DIMENSION(:,:)   :: WORK_inner, TAU_inner, Alpha_inner
 
 #if defined(TWOMOMENT_ORDER_V)
+    IF ( ( .NOT. Device_UseConservedSynced ) .OR. &
+         ( Device_UseConservedVal .NEQV. UseConservedCollisionIncrements ) ) THEN
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET UPDATE TO(UseConservedCollisionIncrements)
+      !$OMP TARGET UPDATE TO(UseConservedCollisionIncrements)
 #elif defined(THORNADO_OACC)
-    !$ACC UPDATE DEVICE(UseConservedCollisionIncrements)
+      !$ACC UPDATE DEVICE(UseConservedCollisionIncrements)
 #endif
+      Device_UseConservedVal    = UseConservedCollisionIncrements
+      Device_UseConservedSynced = .TRUE.
+    END IF
     IF(UseConservedCollisionIncrements)THEN
       CALL SolveNeutrinoMatterCoupling_Conserved_OrderV &
         ( dt,Dnu,Inu_u_1,Inu_u_2,Inu_u_3,V_u_1,V_u_2,V_u_3,D,T,Ye,Ym,E, &
@@ -3341,6 +3363,8 @@ CONTAINS
     USE wlGeneralLeptonScatteringModuleThornadoInterface, ONLY: nE2_Lepton, nThetaScattering
     USE wlInterpolationUtilitiesModule, ONLY: Index1D
     USE wlLeptonicOpacityTableIOModule, ONLY: GetLoadedLeptonicTables
+    USE TwoMoment_BalancedWorkspaceModule_OrderV, ONLY: &
+      ComputeDistChunkSize, ComputeDistTeamCount
     USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
       iProc_IMD, iStage_Config, iStage_MuonMethod, iStage_Init, iReason_InvalidInput, iReason_MuonMethod, &
       DescribeBalancedStatus
@@ -3408,7 +3432,8 @@ CONTAINS
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
     INTEGER(INT64) :: BytesPerPoint, CurTick
     INTEGER  :: nPending, iChunkStart, nChunk, nChunkNodes, iChunkNode, iIter, nStillActive
-    INTEGER  :: nChunkFailed, nTotalFailed
+    INTEGER  :: nChunkFailed, nTotalFailed, nGlobalNodes, iGlobalNode
+    INTEGER  :: nChunkGlob, nTeamsGlob, nChunkDist, nTeamsDist
     LOGICAL  :: AllActiveSingleChunk
 #endif
     REAL(DP) :: Loc_dt, Loc_DnuMax, Loc_Rtol, Loc_SrcTol, Loc_TMin, Loc_TMax, Loc_YpMin, Loc_YpMax, Loc_VMax
@@ -3671,35 +3696,48 @@ CONTAINS
     ! --- Zero global output diagnostics, count active points, and fill identity ChunkGlobal ---
     nPending     = 0
     nTotalFailed = 0
+    nGlobalNodes = Loc_nX_G * nES
 #if defined(THORNADO_OMP_OL)
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO FIRSTPRIVATE( Loc_nX_G, nX_P ) &
+    nChunkGlob = ComputeDistChunkSize( Loc_nX_G )
+    nTeamsGlob = ComputeDistTeamCount( Loc_nX_G, nChunkGlob )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsGlob) &
+    !$OMP DIST_SCHEDULE(STATIC, nChunkGlob) &
+    !$OMP FIRSTPRIVATE( Loc_nX_G, nX_P ) &
+    !$OMP PRIVATE( iRow, iFamily ) &
     !$OMP REDUCTION( +: nPending )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR FIRSTPRIVATE( Loc_nX_G, nX_P ) &
+    !$ACC PRIVATE( iRow, iFamily ) &
     !$ACC REDUCTION( +: nPending ) &
     !$ACC PRESENT( MatterSource_Mask, IterInner, IterOuter, FinalInner, FinalOuter, &
     !$ACC          FirstResidual, FinalResidual, MatterResidual, ClipRate, ProjectionResidual, &
     !$ACC          ProjectionHeating, ProjectionStatus, FlavorCheck, &
-    !$ACC          CollisionRadiationIncrement, CollisionFluidIncrement, AcceptedEmAbRate, &
+    !$ACC          CollisionFluidIncrement, &
     !$ACC          Balanced_FailedFlag, Balanced_ActiveGlobalMask, Balanced_ChunkGlobal )
 #endif
     DO iN_X = 1, Loc_nX_G
-      IterInner(iN_X)                         = 0
-      IterOuter(iN_X)                         = 0
-      FinalInner(iN_X)                        = 0
-      FinalOuter(iN_X)                        = 0
-      FirstResidual(iN_X)                     = Zero
-      FinalResidual(iN_X)                     = Zero
-      MatterResidual(:,iN_X)                  = Zero
-      ClipRate(:,iN_X)                        = Zero
-      ProjectionResidual(iN_X)                = Zero
-      ProjectionHeating(iN_X)                 = Zero
-      ProjectionStatus(iN_X)                  = -2
-      FlavorCheck(:,:,iN_X)                   = Zero
-      CollisionRadiationIncrement(:,:,iN_X,:) = Zero
-      CollisionFluidIncrement(iN_X,:)         = Zero
-      AcceptedEmAbRate(:,:,iN_X)              = Zero
-      Balanced_FailedFlag(iN_X)               = 0
+      IterInner(iN_X)          = 0
+      IterOuter(iN_X)          = 0
+      FinalInner(iN_X)         = 0
+      FinalOuter(iN_X)         = 0
+      FirstResidual(iN_X)      = Zero
+      FinalResidual(iN_X)      = Zero
+      DO iRow = 1, nQ
+        MatterResidual(iRow,iN_X) = Zero
+        ClipRate(iRow,iN_X)       = Zero
+      END DO
+      ProjectionResidual(iN_X) = Zero
+      ProjectionHeating(iN_X)  = Zero
+      ProjectionStatus(iN_X)   = -2
+      DO iRow = 1, nLeptonFlavorCheck
+        DO iFamily = 1, nLeptonFamilies
+          FlavorCheck(iFamily,iRow,iN_X) = Zero
+        END DO
+      END DO
+      DO iRow = 1, nCF
+        CollisionFluidIncrement(iN_X,iRow) = Zero
+      END DO
+      Balanced_FailedFlag(iN_X) = 0
       IF ( iN_X <= nX_P ) Balanced_ChunkGlobal(iN_X) = iN_X
       IF ( MatterSource_Mask(iEf,iN_X) ) THEN
         Balanced_ActiveGlobalMask(iN_X) = 1
@@ -3707,6 +3745,30 @@ CONTAINS
       ELSE
         Balanced_ActiveGlobalMask(iN_X) = 0
       END IF
+    END DO
+
+    ! Zero radiation increments and accepted EmAb rates in parallel over all
+    ! (iN_X, iES) nodes so all GPU compute units participate with stride-1 stores.
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP FIRSTPRIVATE( nGlobalNodes, nES, Loc_nE_G ) &
+    !$OMP PRIVATE( iN_X, iES, iS, iN_E )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( nGlobalNodes, nES, Loc_nE_G ) &
+    !$ACC PRIVATE( iN_X, iES, iS, iN_E ) &
+    !$ACC PRESENT( CollisionRadiationIncrement, AcceptedEmAbRate )
+#endif
+    DO iGlobalNode = 1, nGlobalNodes
+      iN_X = ( iGlobalNode - 1 ) / nES + 1
+      iES  = iGlobalNode - ( iN_X - 1 ) * nES
+      iS   = ( iES - 1 ) / Loc_nE_G + 1
+      iN_E = iES - ( iS - 1 ) * Loc_nE_G
+      CollisionRadiationIncrement(iN_E,iS,iN_X,1) = Zero
+      CollisionRadiationIncrement(iN_E,iS,iN_X,2) = Zero
+      CollisionRadiationIncrement(iN_E,iS,iN_X,3) = Zero
+      CollisionRadiationIncrement(iN_E,iS,iN_X,4) = Zero
+      AcceptedEmAbRate(iN_E,iS,iN_X)              = Zero
     END DO
 
     AllActiveSingleChunk = ( nPending == Loc_nX_G ) .AND. ( Loc_nX_G <= nX_P )
@@ -3758,7 +3820,10 @@ CONTAINS
       ! --- Pack chunk 1:nChunk onto device scratch (point scalars + 1D node moments) ---
       nChunkNodes = nChunk * nES
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      nChunkDist = ComputeDistChunkSize( nChunk )
+      nTeamsDist = ComputeDistTeamCount( nChunk, nChunkDist )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsDist) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkDist) &
       !$OMP FIRSTPRIVATE( nChunk, Loc_nE_G, Loc_nSpecies, Loc_MuonMethod, Loc_UseECTable, &
       !$OMP               Loc_BoundMuon, Loc_dt, Loc_IncNNS, Loc_IncNES, Loc_IncPair, &
       !$OMP               Loc_IncNuPair, Loc_IncBrem, Loc_IncNMS, Loc_IncLFE, Loc_IncLFC, Loc_IncIMD ) &
@@ -3906,7 +3971,8 @@ CONTAINS
       ! gfx90a VGPR spill; unpack node moments in a separate 1D SPMD kernel and
       ! copy failure diagnostics in a separate cold-path loop.
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsDist) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkDist) &
       !$OMP FIRSTPRIVATE( nChunk, Loc_nSpecies, Loc_dt ) &
       !$OMP PRIVATE( iN_X, Roots, Accepted, StatusCode, iRow, &
       !$OMP          T_Out, Ye_Out, Ym_Out, E_Out, V_Out, dMatter, &

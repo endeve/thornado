@@ -46,7 +46,8 @@ CONTAINS
 
   SUBROUTINE ComputeGeometryX &
     ( iX_B0, iX_E0, iX_B1, iX_E1, G, &
-      Mass_Option, MeshX_Option, CoordinateSystem_Option, DeviceResident_Option )
+      Mass_Option, MeshX_Option, CoordinateSystem_Option, DeviceResident_Option, &
+      HostOnly_Option )
 
     INTEGER, INTENT(in)            :: &
       iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
@@ -60,14 +61,20 @@ CONTAINS
       CoordinateSystem_Option
     LOGICAL, INTENT(in), OPTIONAL  :: &
       DeviceResident_Option
+    LOGICAL, INTENT(in), OPTIONAL  :: &
+      HostOnly_Option
 
     REAL(DP) :: Mass
     CHARACTER(24) :: CoordinateSystem
-    LOGICAL :: DeviceResident
+    LOGICAL :: DeviceResident, HostOnly
 
     DeviceResident = .FALSE.
     IF( PRESENT( DeviceResident_Option ) ) &
       DeviceResident = DeviceResident_Option
+
+    HostOnly = .FALSE.
+    IF( PRESENT( HostOnly_Option ) ) &
+      HostOnly = HostOnly_Option
 
     IF( PRESENT( Mass_Option ) )THEN
       Mass = Mass_Option
@@ -92,7 +99,7 @@ CONTAINS
       CoordinateSystem = CoordinateSystem_mod
     END IF
 
-    IF( .NOT. DeviceResident )THEN
+    IF( .NOT. DeviceResident .AND. .NOT. HostOnly )THEN
 #if   defined( THORNADO_OMP_OL )
       !$OMP TARGET ENTER DATA &
       !$OMP MAP( to: G )
@@ -108,30 +115,30 @@ CONTAINS
 
         IF( PRESENT( MeshX_Option ) )THEN
           CALL ComputeGeometryX_CARTESIAN &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option, HostOnly )
         ELSE
           CALL ComputeGeometryX_CARTESIAN &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod, HostOnly )
         END IF
 
       CASE ( 'SPHERICAL' )
 
         IF( PRESENT( MeshX_Option ) )THEN
           CALL ComputeGeometryX_SPHERICAL &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option, .FALSE. )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option, .FALSE., HostOnly )
         ELSE
           CALL ComputeGeometryX_SPHERICAL &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod, BatchX3_Active )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod, BatchX3_Active, HostOnly )
         END IF
 
       CASE ( 'CYLINDRICAL' )
 
         IF( PRESENT( MeshX_Option ) )THEN
           CALL ComputeGeometryX_CYLINDRICAL &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option, .FALSE. )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option, .FALSE., HostOnly )
         ELSE
           CALL ComputeGeometryX_CYLINDRICAL &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod, BatchX3_Active )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod, BatchX3_Active, HostOnly )
         END IF
 
       CASE DEFAULT
@@ -143,7 +150,7 @@ CONTAINS
 
     END SELECT
 
-    IF( .NOT. DeviceResident )THEN
+    IF( .NOT. DeviceResident .AND. .NOT. HostOnly )THEN
 #if   defined( THORNADO_OMP_OL )
       !$OMP TARGET EXIT DATA &
       !$OMP MAP( from: G )
@@ -157,7 +164,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeGeometryX_CARTESIAN &
-    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX )
+    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX, HostOnly )
 
     INTEGER, INTENT(in)     :: &
       iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
@@ -167,6 +174,8 @@ CONTAINS
       Mass
     TYPE(MeshType), INTENT(in) :: &
       MeshX(3)
+    LOGICAL, INTENT(in)     :: &
+      HostOnly
 
     INTEGER :: iX1, iX2, iX3, iNodeX
     INTEGER :: iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1
@@ -174,6 +183,39 @@ CONTAINS
     iX1_B1 = iX_B1(1); iX1_E1 = iX_E1(1)
     iX2_B1 = iX_B1(2); iX2_E1 = iX_E1(2)
     iX3_B1 = iX_B1(3); iX3_E1 = iX_E1(3)
+
+    IF ( HostOnly ) THEN
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
+        G(iNodeX,iX1,iX2,iX3,iGF_Phi_N)    = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)      = One
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)      = One
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)      = One
+        G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11) = One
+        G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22) = One
+        G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33) = One
+        G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm)   = One
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha)    = One
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1)   = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2)   = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3)   = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)      = One
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+      END DO
+      END DO
+      END DO
+      END DO
+      RETURN
+    END IF
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
@@ -224,7 +266,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeGeometryX_SPHERICAL &
-    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX, UseBatchX3 )
+    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX, UseBatchX3, HostOnly )
 
     INTEGER, INTENT(in)     :: &
       iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
@@ -235,7 +277,7 @@ CONTAINS
     TYPE(MeshType), INTENT(in) :: &
       MeshX(3)
     LOGICAL, INTENT(in)     :: &
-      UseBatchX3
+      UseBatchX3, HostOnly
 
     INTEGER  :: iX1, iX2, iX3, iNodeX, jNodeX
     INTEGER  :: iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1
@@ -291,7 +333,71 @@ CONTAINS
     ! spatial metric fill in a single kernel. Eliminates 5 temporary GPU
     ! buffers and 5 tiny (nDOFX x nDOFX) BLAS GEMM + stream_sync calls per
     ! geometry evaluation for any 1D/2D/3D nDOFX.
-    IF ( UseBatchX3 ) THEN
+    IF ( HostOnly ) THEN
+
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
+
+        h1_G    = Zero
+        h2_G    = Zero
+        h3_G    = Zero
+        Alpha_G = Zero
+        Psi_G   = Zero
+
+        DO jNodeX = 1, nDOFX
+
+          x1L_q = NodesLX_q(1,jNodeX)
+          x2L_q = NodesLX_q(2,jNodeX)
+
+          x1G_q = CenterX1(iX1) + WidthX1(iX1) * x1L_q
+          x2G_q = CenterX2(iX2) + WidthX2(iX2) * x2L_q
+
+          Alpha_j   = LapseFunction  ( x1G_q, Mass )
+          Psi_j     = ConformalFactor( x1G_q, Mass )
+          PsiSq_j   = Psi_j * Psi_j
+          WeightL2G = LX_L2G(iNodeX,jNodeX)
+
+          h1_G    = h1_G    + WeightL2G * PsiSq_j
+          h2_G    = h2_G    + WeightL2G * ( PsiSq_j * x1G_q )
+          h3_G    = h3_G    + WeightL2G * ( PsiSq_j * x1G_q * SIN( x2G_q ) )
+          Alpha_G = Alpha_G + WeightL2G * Alpha_j
+          Psi_G   = Psi_G   + WeightL2G * Psi_j
+
+        END DO
+
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
+
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_11) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_12) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_13) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_22) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_23) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_33) = Zero
+
+      END DO
+      END DO
+      END DO
+      END DO
+
+    ELSE IF ( UseBatchX3 ) THEN
 
 #if   defined( THORNADO_OMP_OL )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
@@ -566,7 +672,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeGeometryX_CYLINDRICAL &
-    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX, UseBatchX3 )
+    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX, UseBatchX3, HostOnly )
 
     INTEGER, INTENT(in)     :: &
       iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
@@ -577,7 +683,7 @@ CONTAINS
     TYPE(MeshType), INTENT(in) :: &
       MeshX(3)
     LOGICAL, INTENT(in)     :: &
-      UseBatchX3
+      UseBatchX3, HostOnly
 
     INTEGER  :: iX1, iX2, iX3, iNodeX, jNodeX
     INTEGER  :: iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1
@@ -607,7 +713,54 @@ CONTAINS
       END DO
     END IF
 
-    IF ( UseBatchX3 ) THEN
+    IF ( HostOnly ) THEN
+
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
+
+        h1_G    = Zero
+        h2_G    = Zero
+        h3_G    = Zero
+        Alpha_G = Zero
+        Psi_G   = Zero
+        DO jNodeX = 1, nDOFX
+          x1L_q     = NodesLX_q(1,jNodeX)
+          x1G_q     = CenterX1(iX1) + WidthX1(iX1) * x1L_q
+          WeightL2G = LX_L2G(iNodeX,jNodeX)
+          h1_G      = h1_G    + WeightL2G
+          h2_G      = h2_G    + WeightL2G
+          h3_G      = h3_G    + WeightL2G * x1G_q
+          Alpha_G   = Alpha_G + WeightL2G
+          Psi_G     = Psi_G   + WeightL2G
+        END DO
+
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
+
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3) = Zero
+
+      END DO
+      END DO
+      END DO
+      END DO
+
+    ELSE IF ( UseBatchX3 ) THEN
 
 #if   defined( THORNADO_OMP_OL )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
