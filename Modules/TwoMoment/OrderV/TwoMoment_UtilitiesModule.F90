@@ -28,7 +28,10 @@ MODULE TwoMoment_UtilitiesModule
   USE MeshModule, ONLY: &
     MeshX, &
     MeshE, &
-    NodeCoordinate
+    NodeCoordinate, &
+    BatchX3_Active, &
+    BatchX3_dX1, &
+    BatchX3_dX2
   USE GeometryFieldsModule, ONLY: &
     nGF, &
     iGF_h_1, &
@@ -3567,8 +3570,11 @@ CONTAINS
     ! --- Velocities ---
 
     REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:) :: V_u_X1, V_d_X1, V_u_K, V_d_K, dV_u_dX1, dV_d_dX1
-    INTEGER :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
+    INTEGER  :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
+    REAL(DP) :: dX1_Loc
+    LOGICAL  :: IsBatchX3
 
+    IsBatchX3 = BatchX3_Active
     iX1_B = iX_B0(1); iX1_E = iX_E0(1)
     iX2_B = iX_B0(2); iX2_E = iX_E0(2)
     iX3_B = iX_B0(3); iX3_E = iX_E0(3)
@@ -3949,13 +3955,18 @@ CONTAINS
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
+    !$OMP PRIVATE( dX1_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( iX_B0, iX_E0, dX1, &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
+    !$ACC PRIVATE( dX1_Loc ) &
+    !$ACC PRESENT( iX_B0, iX_E0, dX1, BatchX3_dX1, &
     !$ACC          dh_d_dX1, dV_u_dX1, dV_d_dX1, WeightsX_q )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5) &
+    !$OMP PRIVATE( dX1_Loc )
 #endif
     DO iX1 = iX_B0(1), iX_E0(1)
     DO iX3 = iX_B0(3), iX_E0(3)
@@ -3964,17 +3975,23 @@ CONTAINS
       DO i      = 1, 3
       DO iNodeX = 1, nDOFX
 
+        IF( IsBatchX3 )THEN
+          dX1_Loc = BatchX3_dX1(iX3)
+        ELSE
+          dX1_Loc = dX1(iX1)
+        END IF
+
         dh_d_dX1(iNodeX,i,iX2,iX3,iX1) &
           = dh_d_dX1(iNodeX,i,iX2,iX3,iX1) &
-              / ( WeightsX_q(iNodeX) * dX1(iX1) )
+              / ( WeightsX_q(iNodeX) * dX1_Loc )
 
         dV_u_dX1(iNodeX,i,iX2,iX3,iX1) &
          = dV_u_dX1(iNodeX,i,iX2,iX3,iX1) &
-             / ( WeightsX_q(iNodeX) * dX1(iX1) )
+             / ( WeightsX_q(iNodeX) * dX1_Loc )
 
         dV_d_dX1(iNodeX,i,iX2,iX3,iX1) &
          = dV_d_dX1(iNodeX,i,iX2,iX3,iX1) &
-             / ( WeightsX_q(iNodeX) * dX1(iX1) )
+             / ( WeightsX_q(iNodeX) * dX1_Loc )
 
       END DO
       END DO
@@ -4093,8 +4110,11 @@ CONTAINS
     ! --- Velocities ---
 
     REAL(DP), ALLOCATABLE, DIMENSION(:,:,:,:,:) :: V_u_X2, V_d_X2, V_u_K, V_d_K, dV_u_dX2, dV_d_dX2
-    INTEGER :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
+    INTEGER  :: iX1_B, iX1_E, iX2_B, iX2_E, iX3_B, iX3_E
+    REAL(DP) :: dX2_Loc
+    LOGICAL  :: IsBatchX3
 
+    IsBatchX3 = BatchX3_Active
     iX1_B = iX_B0(1); iX1_E = iX_E0(1)
     iX2_B = iX_B0(2); iX2_E = iX_E0(2)
     iX3_B = iX_B0(3); iX3_E = iX_E0(3)
@@ -4475,13 +4495,18 @@ CONTAINS
     CALL TimersStop( Timer_Streaming_LinearAlgebra )
 
 #if   defined( THORNADO_OMP_OL )
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
+    !$OMP PRIVATE( dX2_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(5) &
-    !$ACC PRESENT( iX_B0, iX_E0, dX2, &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
+    !$ACC PRIVATE( dX2_Loc ) &
+    !$ACC PRESENT( iX_B0, iX_E0, dX2, BatchX3_dX2, &
     !$ACC          dh_d_dX2, dV_u_dX2, dV_d_dX2, WeightsX_q )
 #elif defined( THORNADO_OMP    )
-    !$OMP PARALLEL DO COLLAPSE(5)
+    !$OMP PARALLEL DO COLLAPSE(5) &
+    !$OMP PRIVATE( dX2_Loc )
 #endif
     DO iX2 = iX_B0(2), iX_E0(2)
     DO iX3 = iX_B0(3), iX_E0(3)
@@ -4490,17 +4515,23 @@ CONTAINS
       DO i      = 1, 3
       DO iNodeX = 1, nDOFX
 
+        IF( IsBatchX3 )THEN
+          dX2_Loc = BatchX3_dX2(iX3)
+        ELSE
+          dX2_Loc = dX2(iX2)
+        END IF
+
         dh_d_dX2(iNodeX,i,iX1,iX3,iX2) &
           = dh_d_dX2(iNodeX,i,iX1,iX3,iX2) &
-              / ( WeightsX_q(iNodeX) * dX2(iX2) )
+              / ( WeightsX_q(iNodeX) * dX2_Loc )
 
         dV_u_dX2(iNodeX,i,iX1,iX3,iX2) &
          = dV_u_dX2(iNodeX,i,iX1,iX3,iX2) &
-             / ( WeightsX_q(iNodeX) * dX2(iX2) )
+             / ( WeightsX_q(iNodeX) * dX2_Loc )
 
         dV_d_dX2(iNodeX,i,iX1,iX3,iX2) &
          = dV_d_dX2(iNodeX,i,iX1,iX3,iX2) &
-             / ( WeightsX_q(iNodeX) * dX2(iX2) )
+             / ( WeightsX_q(iNodeX) * dX2_Loc )
 
       END DO
       END DO
@@ -4626,7 +4657,7 @@ CONTAINS
     iX2_B = iX_B0(2); iX2_E = iX_E0(2)
     iX3_B = iX_B0(3); iX3_E = iX_E0(3)
 
-    IF(iX3_E .EQ. iX3_B)THEN
+    IF( iX3_E .EQ. iX3_B .OR. nDimsX .LT. 3 )THEN
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &

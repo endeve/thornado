@@ -211,7 +211,7 @@ CONTAINS
 
   SUBROUTINE InitializeProgramHeaderX &
     ( nX_Option, swX_Option, bcX_Option, xL_Option, xR_Option, zoomX_Option, &
-      reinitializeZ_Option )
+      reinitializeZ_Option, nDimsX_Option )
 
     INTEGER,  INTENT(in), OPTIONAL :: nX_Option(3)
     INTEGER,  INTENT(in), OPTIONAL :: swX_Option(3)
@@ -220,9 +220,10 @@ CONTAINS
     REAL(DP), INTENT(in), OPTIONAL :: xR_Option(3)
     REAL(DP), INTENT(in), OPTIONAL :: zoomX_Option(3)
     LOGICAL,  INTENT(in), OPTIONAL :: reinitializeZ_Option
+    INTEGER,  INTENT(in), OPTIONAL :: nDimsX_Option
 
     LOGICAL :: reinitializeZ
-    INTEGER :: iDim
+    INTEGER :: iDim, nActiveDims
 
     IF( PRESENT( nX_Option ) )THEN
       nX = nX_Option
@@ -263,10 +264,16 @@ CONTAINS
       zoomX = [ 1.0d0, 1.0d0, 1.0d0 ]
     END IF
 
+    IF( PRESENT( nDimsX_Option ) )THEN
+      nActiveDims = MAX( 1, MIN( 3, nDimsX_Option ) )
+    ELSE
+      nActiveDims = 3
+    END IF
+
     nDimsX = 0
     DO iDim = 1, 3
       nNodesX(iDim) = 1
-      IF( nX(iDim) > 1 )THEN
+      IF( iDim <= nActiveDims .AND. nX(iDim) > 1 )THEN
         nDimsX = nDimsX + 1
         nNodesX(iDim) = nNodes
       END IF

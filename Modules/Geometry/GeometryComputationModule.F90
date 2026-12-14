@@ -10,7 +10,12 @@ MODULE GeometryComputationModule
     LX_L2G
   USE MeshModule, ONLY: &
     MeshX_mod => MeshX, &
-    MeshType
+    MeshType, &
+    BatchX3_Active, &
+    BatchX3_xC0_1, &
+    BatchX3_dX1, &
+    BatchX3_xC0_2, &
+    BatchX3_dX2
   USE GeometryFieldsModule, ONLY: &
     CoordinateSystem_mod => CoordinateSystem, &
     iGF_Phi_N, &
@@ -113,20 +118,20 @@ CONTAINS
 
         IF( PRESENT( MeshX_Option ) )THEN
           CALL ComputeGeometryX_SPHERICAL &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option, .FALSE. )
         ELSE
           CALL ComputeGeometryX_SPHERICAL &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod, BatchX3_Active )
         END IF
 
       CASE ( 'CYLINDRICAL' )
 
         IF( PRESENT( MeshX_Option ) )THEN
           CALL ComputeGeometryX_CYLINDRICAL &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_Option, .FALSE. )
         ELSE
           CALL ComputeGeometryX_CYLINDRICAL &
-                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod )
+                 ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX_mod, BatchX3_Active )
         END IF
 
       CASE DEFAULT
@@ -219,7 +224,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeGeometryX_SPHERICAL &
-    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX )
+    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX, UseBatchX3 )
 
     INTEGER, INTENT(in)     :: &
       iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
@@ -229,6 +234,8 @@ CONTAINS
       Mass
     TYPE(MeshType), INTENT(in) :: &
       MeshX(3)
+    LOGICAL, INTENT(in)     :: &
+      UseBatchX3
 
     INTEGER  :: iX1, iX2, iX3, iNodeX, jNodeX
     INTEGER  :: iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1
@@ -284,7 +291,93 @@ CONTAINS
     ! spatial metric fill in a single kernel. Eliminates 5 temporary GPU
     ! buffers and 5 tiny (nDOFX x nDOFX) BLAS GEMM + stream_sync calls per
     ! geometry evaluation for any 1D/2D/3D nDOFX.
-    IF ( IsUniformMesh ) THEN
+    IF ( UseBatchX3 ) THEN
+
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1_C, x2_C, dx1, dx2, x1G_q, x2G_q, WeightL2G, &
+      !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, Mass )
+#elif defined( THORNADO_OACC   )
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+      !$ACC PRIVATE( jNodeX, x1L_q, x2L_q, x1_C, x2_C, dx1, dx2, x1G_q, x2G_q, WeightL2G, &
+      !$ACC          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1, Mass ) &
+      !$ACC PRESENT( BatchX3_xC0_1, BatchX3_dX1, BatchX3_xC0_2, BatchX3_dX2, &
+      !$ACC          NodesLX_q, LX_L2G, G )
+#elif defined( THORNADO_OMP    )
+      !$OMP PARALLEL DO COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x2L_q, x1_C, x2_C, dx1, dx2, x1G_q, x2G_q, WeightL2G, &
+      !$OMP          Alpha_j, Psi_j, PsiSq_j, h1_G, h2_G, h3_G, Alpha_G, Psi_G )
+#endif
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
+
+        dx1  = BatchX3_dX1(iX3)
+        dx2  = BatchX3_dX2(iX3)
+        x1_C = BatchX3_xC0_1(iX3) + REAL( iX1 - iX1_B1, DP ) * dx1
+        x2_C = BatchX3_xC0_2(iX3) + REAL( iX2 - iX2_B1, DP ) * dx2
+
+        h1_G    = Zero
+        h2_G    = Zero
+        h3_G    = Zero
+        Alpha_G = Zero
+        Psi_G   = Zero
+
+        DO jNodeX = 1, nDOFX
+
+          x1L_q = NodesLX_q(1,jNodeX)
+          x2L_q = NodesLX_q(2,jNodeX)
+
+          x1G_q = x1_C + dx1 * x1L_q
+          x2G_q = x2_C + dx2 * x2L_q
+
+          Alpha_j   = LapseFunction  ( x1G_q, Mass )
+          Psi_j     = ConformalFactor( x1G_q, Mass )
+          PsiSq_j   = Psi_j * Psi_j
+          WeightL2G = LX_L2G(iNodeX,jNodeX)
+
+          h1_G    = h1_G    + WeightL2G * PsiSq_j
+          h2_G    = h2_G    + WeightL2G * ( PsiSq_j * x1G_q )
+          h3_G    = h3_G    + WeightL2G * ( PsiSq_j * x1G_q * SIN( x2G_q ) )
+          Alpha_G = Alpha_G + WeightL2G * Alpha_j
+          Psi_G   = Psi_G   + WeightL2G * Psi_j
+
+        END DO
+
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
+
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3)  = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_11) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_12) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_13) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_22) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_23) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_K_dd_33) = Zero
+
+      END DO
+      END DO
+      END DO
+      END DO
+
+    ELSE IF ( IsUniformMesh ) THEN
 
 #if   defined( THORNADO_OMP_OL )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
@@ -473,7 +566,7 @@ CONTAINS
 
 
   SUBROUTINE ComputeGeometryX_CYLINDRICAL &
-    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX )
+    ( iX_B0, iX_E0, iX_B1, iX_E1, G, Mass, MeshX, UseBatchX3 )
 
     INTEGER, INTENT(in)     :: &
       iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
@@ -483,6 +576,8 @@ CONTAINS
       Mass
     TYPE(MeshType), INTENT(in) :: &
       MeshX(3)
+    LOGICAL, INTENT(in)     :: &
+      UseBatchX3
 
     INTEGER  :: iX1, iX2, iX3, iNodeX, jNodeX
     INTEGER  :: iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1
@@ -512,7 +607,69 @@ CONTAINS
       END DO
     END IF
 
-    IF ( IsUniformMesh ) THEN
+    IF ( UseBatchX3 ) THEN
+
+#if   defined( THORNADO_OMP_OL )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x1_C, dx1, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$OMP FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 )
+#elif defined( THORNADO_OACC   )
+      !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(4) &
+      !$ACC PRIVATE( jNodeX, x1L_q, x1_C, dx1, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G ) &
+      !$ACC FIRSTPRIVATE( iX1_B1, iX1_E1, iX2_B1, iX2_E1, iX3_B1, iX3_E1 ) &
+      !$ACC PRESENT( BatchX3_xC0_1, BatchX3_dX1, NodesLX_q, LX_L2G, G )
+#elif defined( THORNADO_OMP    )
+      !$OMP PARALLEL DO COLLAPSE(4) &
+      !$OMP PRIVATE( jNodeX, x1L_q, x1_C, dx1, x1G_q, WeightL2G, h1_G, h2_G, h3_G, Alpha_G, Psi_G )
+#endif
+      DO iX3    = iX3_B1, iX3_E1
+      DO iX2    = iX2_B1, iX2_E1
+      DO iX1    = iX1_B1, iX1_E1
+      DO iNodeX = 1     , nDOFX
+
+        dx1     = BatchX3_dX1(iX3)
+        x1_C    = BatchX3_xC0_1(iX3) + REAL( iX1 - iX1_B1, DP ) * dx1
+        h1_G    = Zero
+        h2_G    = Zero
+        h3_G    = Zero
+        Alpha_G = Zero
+        Psi_G   = Zero
+        DO jNodeX = 1, nDOFX
+          x1L_q     = NodesLX_q(1,jNodeX)
+          x1G_q     = x1_C + dx1 * x1L_q
+          WeightL2G = LX_L2G(iNodeX,jNodeX)
+          h1_G      = h1_G    + WeightL2G
+          h2_G      = h2_G    + WeightL2G
+          h3_G      = h3_G    + WeightL2G * x1G_q
+          Alpha_G   = Alpha_G + WeightL2G
+          Psi_G     = Psi_G   + WeightL2G
+        END DO
+
+        G(iNodeX,iX1,iX2,iX3,iGF_h_1)   = h1_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_2)   = h2_G
+        G(iNodeX,iX1,iX2,iX3,iGF_h_3)   = h3_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Alpha) = Alpha_G
+        G(iNodeX,iX1,iX2,iX3,iGF_Psi)   = Psi_G
+
+        CALL ComputeGeometryX_SpatialMetric &
+               ( G(iNodeX,iX1,iX2,iX3,iGF_h_1), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_2), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_h_3), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_11), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_22), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_Gm_dd_33), &
+                 G(iNodeX,iX1,iX2,iX3,iGF_SqrtGm) )
+
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_1) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_2) = Zero
+        G(iNodeX,iX1,iX2,iX3,iGF_Beta_3) = Zero
+
+      END DO
+      END DO
+      END DO
+      END DO
+
+    ELSE IF ( IsUniformMesh ) THEN
 
 #if   defined( THORNADO_OMP_OL )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(4) &

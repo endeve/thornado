@@ -26,7 +26,10 @@ MODULE Euler_SlopeLimiterModule_NonRelativistic_TABLE
     MapNodalToModal_Fluid, &
     MapModalToNodal_Fluid
   USE MeshModule, ONLY: &
-    MeshX
+    MeshX, &
+    BatchX3_Active, &
+    BatchX3_dX1, &
+    BatchX3_dX2
   USE GeometryFieldsModule, ONLY: &
     nGF, &
     iGF_Gm_dd_11, &
@@ -288,8 +291,13 @@ CONTAINS
 
       IF( ALL( D(:,iX1,iX2,iX3,iDF_TCI) < LimiterThreshold ) ) CYCLE
 
-      dX1 = MeshX(1) % Width(iX1)
-      dX2 = MeshX(2) % Width(iX2)
+      IF( BatchX3_Active )THEN
+        dX1 = BatchX3_dX1(iX3)
+        dX2 = BatchX3_dX2(iX3)
+      ELSE
+        dX1 = MeshX(1) % Width(iX1)
+        dX2 = MeshX(2) % Width(iX2)
+      END IF
       dX3 = MeshX(3) % Width(iX3)
 
       ! --- Cell Volume ---

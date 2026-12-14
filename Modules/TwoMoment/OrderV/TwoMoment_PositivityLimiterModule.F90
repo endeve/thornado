@@ -40,7 +40,10 @@ MODULE TwoMoment_PositivityLimiterModule
     MatrixMatrixMultiply
   USE MeshModule, ONLY: &
     MeshE, &
-    MeshX
+    MeshX, &
+    BatchX3_Active, &
+    BatchX3_dX1, &
+    BatchX3_dX2
   USE GeometryFieldsModuleE, ONLY: &
     nGE, iGE_Ep2, iGE_Ep3
   USE GeometryFieldsModule, ONLY: &
@@ -1695,7 +1698,8 @@ CONTAINS
     REAL(DP) :: MinTheta_K1, MinTheta_K2
     REAL(DP) :: Vu1_X, Vu2_X, Vu3_X, SqrtGm_X
     REAL(DP) :: dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc
-    REAL(DP) :: N_Loc, Scale_K1, Scale_K2
+    REAL(DP) :: N_Loc, Scale_K1, Scale_K2, dX1_Loc, dX2_Loc
+    LOGICAL  :: IsBatchX3
 
     REAL(DP), INTENT(inout) :: &
       V_u_1(1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),nSpecies), &
@@ -1727,6 +1731,7 @@ CONTAINS
     nZ3         = iZ_E0(3) - iZ_B0(3) + 1
     nZ4         = iZ_E0(4) - iZ_B0(4) + 1
     nElementsXS = MAX( 0, nZ2 ) * MAX( 0, nZ3 ) * MAX( 0, nZ4 ) * MAX( 0, nSpecies )
+    IsBatchX3   = BatchX3_Active
 
 #if   defined( THORNADO_OMP_OL )
     IF( nElementsXS <= 256 )THEN
@@ -1740,25 +1745,25 @@ CONTAINS
     !$OMP PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
     !$OMP          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
     !$OMP          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2, &
-    !$OMP          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, &
+    !$OMP          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, dX1_Loc, dX2_Loc, &
     !$OMP          dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc, N_Loc, Scale_K1, Scale_K2 ) &
-    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS )
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS, IsBatchX3 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR ASYNC &
     !$ACC PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
     !$ACC          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
     !$ACC          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2, &
-    !$ACC          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, &
+    !$ACC          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, dX1_Loc, dX2_Loc, &
     !$ACC          dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc, N_Loc, Scale_K1, Scale_K2 ) &
-    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS ) &
-    !$ACC PRESENT( GE, GX, U_F, U_R, DeltaE, dZ1, dZ2, dZ3, dZ4, &
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS, IsBatchX3 ) &
+    !$ACC PRESENT( GE, GX, U_F, U_R, DeltaE, dZ1, dZ2, dZ3, dZ4, BatchX3_dX1, BatchX3_dX2, &
     !$ACC          Weights_Q, ApplyEnergyLimiter )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
     !$OMP          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
     !$OMP          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2, &
-    !$OMP          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, &
+    !$OMP          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, dX1_Loc, dX2_Loc, &
     !$OMP          dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc, N_Loc, Scale_K1, Scale_K2 )
 #endif
     DO iElementXS = 1, nElementsXS
@@ -1773,6 +1778,14 @@ CONTAINS
 
       IF( ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS) )THEN
 
+        IF( IsBatchX3 )THEN
+          dX1_Loc = BatchX3_dX1(iZ4)
+          dX2_Loc = BatchX3_dX2(iZ4)
+        ELSE
+          dX1_Loc = dZ2(iZ2)
+          dX2_Loc = dZ3(iZ3)
+        END IF
+
         ResidualE = DeltaE(iZ1_B,iZ2,iZ3,iZ4,iS)
 
         DO iZ1 = iZ1_B, iZ1_E - 1 ! --- Forward Sweep
@@ -1780,8 +1793,8 @@ CONTAINS
           iK1 = iZ1
           iK2 = iZ1 + 1
 
-          dZ1_K1_Vol = dZ1(iK1) * dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4) * W_Factor
-          dZ1_K2_Vol = dZ1(iK2) * dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4) * W_Factor
+          dZ1_K1_Vol = dZ1(iK1) * dX1_Loc * dX2_Loc * dZ4(iZ4) * W_Factor
+          dZ1_K2_Vol = dZ1(iK2) * dX1_Loc * dX2_Loc * dZ4(iZ4) * W_Factor
 
           N_K1    = Zero
           N_K2    = Zero
@@ -1866,8 +1879,8 @@ CONTAINS
             iK1 = iZ1
             iK2 = iZ1 + 1
 
-            dZ1_K1_Vol = dZ1(iK1) * dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4) * W_Factor
-            dZ1_K2_Vol = dZ1(iK2) * dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4) * W_Factor
+            dZ1_K1_Vol = dZ1(iK1) * dX1_Loc * dX2_Loc * dZ4(iZ4) * W_Factor
+            dZ1_K2_Vol = dZ1(iK2) * dX1_Loc * dX2_Loc * dZ4(iZ4) * W_Factor
 
             N_K1    = Zero
             N_K2    = Zero
@@ -2722,8 +2735,10 @@ CONTAINS
     INTEGER  :: iNodeE, iNodeX, iNodeZ
     INTEGER  :: iZ1, iZ2, iZ3, iZ4, iS
     INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E
-    REAL(DP) :: V_u_1, V_u_2, V_u_3, SUM_E
+    REAL(DP) :: V_u_1, V_u_2, V_u_3, SUM_E, dX1_Loc, dX2_Loc
+    LOGICAL  :: IsBatchX3
 
+    IsBatchX3 = BatchX3_Active
     iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
     iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
     iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
@@ -2735,18 +2750,18 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5) &
-    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
-    !$OMP PRIVATE( iNodeZ, V_u_1, V_u_2, V_u_3 ) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, IsBatchX3 ) &
+    !$OMP PRIVATE( iNodeZ, V_u_1, V_u_2, V_u_3, dX1_Loc, dX2_Loc ) &
     !$OMP PRIVATE( SUM_E )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG COLLAPSE(5) ASYNC &
-    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E ) &
-    !$ACC PRIVATE( SUM_E ) &
-    !$ACC PRESENT( ApplyEnergyLimiter, dZ1, dZ2, dZ3, dZ4, &
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ2_E, iZ3_B, iZ3_E, iZ4_B, iZ4_E, IsBatchX3 ) &
+    !$ACC PRIVATE( SUM_E, dX1_Loc, dX2_Loc ) &
+    !$ACC PRESENT( ApplyEnergyLimiter, dZ1, dZ2, dZ3, dZ4, BatchX3_dX1, BatchX3_dX2, &
     !$ACC          Weights_Q, GE, GX, U_F, U_R, Energy )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(5) &
-    !$OMP PRIVATE( iNodeZ, V_u_1, V_u_2, V_u_3, SUM_E )
+    !$OMP PRIVATE( iNodeZ, V_u_1, V_u_2, V_u_3, SUM_E, dX1_Loc, dX2_Loc )
 #endif
     DO iS  = 1    , nSpecies
     DO iZ4 = iZ4_B, iZ4_E
@@ -2755,6 +2770,14 @@ CONTAINS
     DO iZ1 = iZ1_B, iZ1_E
 
       IF( ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS) )THEN
+
+      IF( IsBatchX3 )THEN
+        dX1_Loc = BatchX3_dX1(iZ4)
+        dX2_Loc = BatchX3_dX2(iZ4)
+      ELSE
+        dX1_Loc = dZ2(iZ2)
+        dX2_Loc = dZ3(iZ3)
+      END IF
 
       SUM_E = Zero
 
@@ -2789,7 +2812,7 @@ CONTAINS
 
         SUM_E &
           = SUM_E &
-              + dZ1(iZ1) * dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4) &
+              + dZ1(iZ1) * dX1_Loc * dX2_Loc * dZ4(iZ4) &
                 * W_Factor &
                 * Weights_Q(iNodeZ) &
                 * GE(iNodeE,iZ1,iGE_Ep3) &

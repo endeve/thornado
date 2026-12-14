@@ -1020,7 +1020,7 @@ CONTAINS
     ALLOCATE( N  (1:nDOFX,iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),1:nE_G,1:nSpecies,iZ_B0(4)-1:iZ_E0(4)+1) )
     ALLOCATE( N_K(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),1:nE_G,1:nSpecies,iZ_B0(4):iZ_E0(4)) )
 
-    IF( iZ_E0(4) .EQ. iZ_B0(4) )THEN
+    IF( iZ_E0(4) .EQ. iZ_B0(4) .OR. nDimsX .LT. 3 )THEN
 #if   defined( THORNADO_OMP_OL )
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(5)
 #elif defined( THORNADO_OACC   )

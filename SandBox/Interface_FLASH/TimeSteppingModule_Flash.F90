@@ -57,6 +57,8 @@ MODULE TimeSteppingModule_Flash
   PUBLIC :: Update_IMEX_PDARS
   PUBLIC :: ApplyBoundaryConditions_Radiation
   PUBLIC :: ApplyBoundaryConditions_Fluid
+  PUBLIC :: ApplyBoundaryConditions_Radiation_Dispatch
+  PUBLIC :: ApplyBoundaryConditions_Fluid_Dispatch
 
   LOGICAL :: DEBUG = .FALSE.
 
@@ -107,7 +109,7 @@ CONTAINS
 #ifdef TWOMOMENT_ORDER_V
       , MatterCollisionExchange_Rate_Option, MatterUpdate_Rate_Option &
 #endif
-      )
+      , bcX_Batch_Option, iApplyBC_Batch_Option )
 
     use GeometryFieldsModuleE, only : uGE
     use GeometryFieldsModule,  only : uGF
@@ -168,12 +170,16 @@ CONTAINS
            iZ_B1(3):iZ_E1(3), &
            iZ_B1(4):iZ_E1(4))
 #endif
+    INTEGER, INTENT(in), OPTIONAL :: &
+      bcX_Batch_Option(3,iZ_B0(4):iZ_E0(4)), &
+      iApplyBC_Batch_Option(3,iZ_B0(4):iZ_E0(4))
 
     LOGICAL  :: &
       Explicit, &
       Implicit, &
       SingleStage, &
-      CallFromThornado
+      CallFromThornado, &
+      UseBatchBC
     INTEGER  :: &
       iS, iCR, iZ4, iZ3, iZ2, iZ1, iNode, iCF, iNodeX, bcX(3), iApplyBC(3)
     INTEGER  :: &
@@ -224,6 +230,8 @@ CONTAINS
     ELSE
       iApplyBC = iApplyBC_None
     END IF
+
+    UseBatchBC = PRESENT( bcX_Batch_Option ) .AND. PRESENT( iApplyBC_Batch_Option )
 
 #ifdef THORNADO_DEBUG
     IF( ANY(IEEE_IS_NAN(U_R)) ) PRINT*, 'NaN when enter TimeStep'
@@ -407,12 +415,14 @@ CONTAINS
 
       ! --- Apply Boundary Condition ---
 
-      CALL ApplyBoundaryConditions_Radiation &
-             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC )
+      CALL ApplyBoundaryConditions_Radiation_Dispatch &
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC, &
+               UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 
 #ifdef TWOMOMENT_ORDER_V
-      CALL ApplyBoundaryConditions_Fluid &
-             ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC )
+      CALL ApplyBoundaryConditions_Fluid_Dispatch &
+             ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC, &
+               UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 #endif
 
     CALL AddFields_Fluid &
@@ -432,8 +442,9 @@ CONTAINS
       CALL ApplyPositivityLimiter_TwoMoment &
              ( iZ_B0_SW_P, iZ_E0_SW_P, iZ_B1, iZ_E1, uGE, uGF, U_R )
 
-      CALL ApplyBoundaryConditions_Radiation &
-             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC )
+      CALL ApplyBoundaryConditions_Radiation_Dispatch &
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC, &
+               UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 #endif
 
       ! --- Explicit Solver ---
@@ -500,11 +511,13 @@ CONTAINS
     CALL ApplyPositivityLimiter_TwoMoment &
            ( iZ_B0_SW, iZ_E0_SW, iZ_B1, iZ_E1, uGE, uGF, U_F, U_R )
 
-    CALL ApplyBoundaryConditions_Radiation &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC )
+    CALL ApplyBoundaryConditions_Radiation_Dispatch &
+           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC, &
+             UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 
-    CALL ApplyBoundaryConditions_Fluid &
-           ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC )
+    CALL ApplyBoundaryConditions_Fluid_Dispatch &
+           ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC, &
+             UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 #endif
 
     ! --- Implicit Step ---
@@ -647,11 +660,13 @@ CONTAINS
     CALL ApplyPositivityLimiter_TwoMoment &
            ( iZ_B0_SW, iZ_E0_SW, iZ_B1, iZ_E1, uGE, uGF, U_F, U_R )
 
-    CALL ApplyBoundaryConditions_Radiation &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC )
+    CALL ApplyBoundaryConditions_Radiation_Dispatch &
+           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC, &
+             UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 
-    CALL ApplyBoundaryConditions_Fluid &
-           ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC )
+    CALL ApplyBoundaryConditions_Fluid_Dispatch &
+           ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC, &
+             UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 
 #endif
 
@@ -688,12 +703,14 @@ CONTAINS
 
       IF( Explicit )THEN
 
-        CALL ApplyBoundaryConditions_Radiation &
-               ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC )
+        CALL ApplyBoundaryConditions_Radiation_Dispatch &
+               ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC, &
+                 UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 
 #ifdef TWOMOMENT_ORDER_V
-        CALL ApplyBoundaryConditions_Fluid &
-               ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC )
+        CALL ApplyBoundaryConditions_Fluid_Dispatch &
+               ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC, &
+                 UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 #endif
 
 #ifdef TWOMOMENT_ORDER_1
@@ -768,11 +785,13 @@ CONTAINS
       CALL ApplyPositivityLimiter_TwoMoment &
              ( iZ_B0_SW, iZ_E0_SW, iZ_B1, iZ_E1, uGE, uGF, U_F, U_R )
 
-    CALL ApplyBoundaryConditions_Radiation &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC )
+    CALL ApplyBoundaryConditions_Radiation_Dispatch &
+           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC, &
+             UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 
-    CALL ApplyBoundaryConditions_Fluid &
-           ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC )
+    CALL ApplyBoundaryConditions_Fluid_Dispatch &
+           ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC, &
+             UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 
 #endif
 
@@ -911,11 +930,13 @@ CONTAINS
       CALL ApplyPositivityLimiter_TwoMoment &
              ( iZ_B0_SW, iZ_E0_SW, iZ_B1, iZ_E1, uGE, uGF, U_F, U_R )
 
-    CALL ApplyBoundaryConditions_Radiation &
-           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC )
+    CALL ApplyBoundaryConditions_Radiation_Dispatch &
+           ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U_R, iZ_SW_P, bcX, iApplyBC, &
+             UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 
-    CALL ApplyBoundaryConditions_Fluid &
-           ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC )
+    CALL ApplyBoundaryConditions_Fluid_Dispatch &
+           ( iX_B0, iX_E0, iX_B1, iX_E1, U_F, iZ_SW_P, bcX, iApplyBC, &
+             UseBatchBC, bcX_Batch_Option, iApplyBC_Batch_Option )
 #endif
 
     END IF
@@ -1256,6 +1277,115 @@ CONTAINS
     ApplyOuterBC = .TRUE.
 
   END FUNCTION ApplyOuterBC
+
+
+  SUBROUTINE ApplyBoundaryConditions_Radiation_Dispatch &
+    ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U, swZ, bcX, iApplyBC, &
+      UseBatchBC, bcX_Batch, iApplyBC_Batch )
+
+    INTEGER,  INTENT(in)    :: &
+      iZ_B0(4), iZ_E0(4), iZ_B1(4), iZ_E1(4), swZ(4), bcX(3), iApplyBC(3)
+    REAL(DP), INTENT(inout) :: &
+      U(1:nDOF, &
+        iZ_B1(1):iZ_E1(1),iZ_B1(2):iZ_E1(2), &
+        iZ_B1(3):iZ_E1(3),iZ_B1(4):iZ_E1(4), &
+        1:nCR,1:nSpecies)
+    LOGICAL,  INTENT(in)    :: UseBatchBC
+    INTEGER,  INTENT(in), OPTIONAL :: &
+      bcX_Batch(3,iZ_B0(4):iZ_E0(4)), iApplyBC_Batch(3,iZ_B0(4):iZ_E0(4))
+
+    INTEGER :: iBlk, iStart, iEnd, iZ_B0_Loc(4), iZ_E0_Loc(4)
+    INTEGER :: bcLoc(3), iApplyLoc(3)
+
+    IF( .NOT. UseBatchBC )THEN
+      CALL ApplyBoundaryConditions_Radiation &
+             ( iZ_B0, iZ_E0, iZ_B1, iZ_E1, U, swZ, bcX, iApplyBC )
+      RETURN
+    END IF
+
+    iZ_B0_Loc = iZ_B0
+    iZ_E0_Loc = iZ_E0
+    iBlk      = iZ_B0(4)
+    DO WHILE( iBlk <= iZ_E0(4) )
+      bcLoc     = bcX_Batch(:,iBlk)
+      iApplyLoc = iApplyBC_Batch(:,iBlk)
+      IF( .NOT. ( ( bcLoc(1) /= 0 .AND. ( ApplyInnerBC(iApplyLoc(1)) .OR. ApplyOuterBC(iApplyLoc(1)) ) ) .OR. &
+                  ( bcLoc(2) /= 0 .AND. ( ApplyInnerBC(iApplyLoc(2)) .OR. ApplyOuterBC(iApplyLoc(2)) ) ) .OR. &
+                  ( bcLoc(3) /= 0 .AND. ( ApplyInnerBC(iApplyLoc(3)) .OR. ApplyOuterBC(iApplyLoc(3)) ) ) ) )THEN
+        iBlk = iBlk + 1
+        CYCLE
+      END IF
+      iStart = iBlk
+      iEnd   = iBlk
+      DO WHILE( iEnd < iZ_E0(4) )
+        IF( ALL( bcX_Batch(:,iEnd+1) == bcLoc ) .AND. &
+            ALL( iApplyBC_Batch(:,iEnd+1) == iApplyLoc ) )THEN
+          iEnd = iEnd + 1
+        ELSE
+          EXIT
+        END IF
+      END DO
+      iZ_B0_Loc(4) = iStart
+      iZ_E0_Loc(4) = iEnd
+      CALL ApplyBoundaryConditions_Radiation &
+             ( iZ_B0_Loc, iZ_E0_Loc, iZ_B1, iZ_E1, U, swZ, bcLoc, iApplyLoc )
+      iBlk = iEnd + 1
+    END DO
+
+  END SUBROUTINE ApplyBoundaryConditions_Radiation_Dispatch
+
+
+  SUBROUTINE ApplyBoundaryConditions_Fluid_Dispatch &
+    ( iX_B0, iX_E0, iX_B1, iX_E1, U, swZ, bcX, iApplyBC, &
+      UseBatchBC, bcX_Batch, iApplyBC_Batch )
+
+    INTEGER,  INTENT(in)    :: &
+      iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3), swZ(4), bcX(3), iApplyBC(3)
+    REAL(DP), INTENT(inout) :: &
+      U(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
+    LOGICAL,  INTENT(in)    :: UseBatchBC
+    INTEGER,  INTENT(in), OPTIONAL :: &
+      bcX_Batch(3,iX_B0(3):iX_E0(3)), iApplyBC_Batch(3,iX_B0(3):iX_E0(3))
+
+    INTEGER :: iBlk, iStart, iEnd, iX_B0_Loc(3), iX_E0_Loc(3)
+    INTEGER :: bcLoc(3), iApplyLoc(3)
+
+    IF( .NOT. UseBatchBC )THEN
+      CALL ApplyBoundaryConditions_Fluid &
+             ( iX_B0, iX_E0, iX_B1, iX_E1, U, swZ, bcX, iApplyBC )
+      RETURN
+    END IF
+
+    iX_B0_Loc = iX_B0
+    iX_E0_Loc = iX_E0
+    iBlk      = iX_B0(3)
+    DO WHILE( iBlk <= iX_E0(3) )
+      bcLoc     = bcX_Batch(:,iBlk)
+      iApplyLoc = iApplyBC_Batch(:,iBlk)
+      IF( .NOT. ( ( bcLoc(1) /= 0 .AND. ( ApplyInnerBC(iApplyLoc(1)) .OR. ApplyOuterBC(iApplyLoc(1)) ) ) .OR. &
+                  ( bcLoc(2) /= 0 .AND. ( ApplyInnerBC(iApplyLoc(2)) .OR. ApplyOuterBC(iApplyLoc(2)) ) ) .OR. &
+                  ( bcLoc(3) /= 0 .AND. ( ApplyInnerBC(iApplyLoc(3)) .OR. ApplyOuterBC(iApplyLoc(3)) ) ) ) )THEN
+        iBlk = iBlk + 1
+        CYCLE
+      END IF
+      iStart = iBlk
+      iEnd   = iBlk
+      DO WHILE( iEnd < iX_E0(3) )
+        IF( ALL( bcX_Batch(:,iEnd+1) == bcLoc ) .AND. &
+            ALL( iApplyBC_Batch(:,iEnd+1) == iApplyLoc ) )THEN
+          iEnd = iEnd + 1
+        ELSE
+          EXIT
+        END IF
+      END DO
+      iX_B0_Loc(3) = iStart
+      iX_E0_Loc(3) = iEnd
+      CALL ApplyBoundaryConditions_Fluid &
+             ( iX_B0_Loc, iX_E0_Loc, iX_B1, iX_E1, U, swZ, bcLoc, iApplyLoc )
+      iBlk = iEnd + 1
+    END DO
+
+  END SUBROUTINE ApplyBoundaryConditions_Fluid_Dispatch
 
 
   SUBROUTINE ApplyBoundaryConditions_Radiation &

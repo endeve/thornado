@@ -23,7 +23,10 @@ MODULE TwoMoment_SlopeLimiterModule
     MapNodalToModalX, &
     MapModalToNodalX
   USE MeshModule, ONLY: &
-    MeshX
+    MeshX, &
+    BatchX3_Active, &
+    BatchX3_dX1, &
+    BatchX3_dX2
   USE GeometryFieldsModuleE, ONLY: &
     nGE
   USE GeometryFieldsModule, ONLY: &
@@ -315,7 +318,9 @@ CONTAINS
     REAL(DP) :: &
       dSlope, wSqrtGm, Alpha, uCR_K, &
       C_0, C_X1, C_X2, C_X3, &
-      C0_L, C0_R, CL_X1, CL_X2, CL_X3
+      C0_L, C0_R, CL_X1, CL_X2, CL_X3, &
+      dX1_Loc, dX2_Loc
+    LOGICAL  :: IsBatchX3
     REAL(DP) :: uCR_Loc(nDOFX)
     REAL(DP), ALLOCATABLE :: C_0_K(:,:,:,:,:,:)
     LOGICAL, ALLOCATABLE  :: TroubledCell(:,:,:,:,:)
@@ -332,13 +337,15 @@ CONTAINS
       i3_B = iZ_B0(3)
       i3_E = iZ_E0(3)
     END IF
-    IF( iZ_B0(4) /= iZ_E0(4) )THEN
+    IF( iZ_B0(4) /= iZ_E0(4) .AND. nDimsX == 3 )THEN
       i4_B = iZ_B0(4) - 1
       i4_E = iZ_E0(4) + 1
     ELSE
       i4_B = iZ_B0(4)
       i4_E = iZ_E0(4)
     END IF
+
+    IsBatchX3 = BatchX3_Active
 
     ALLOCATE( TroubledCell(iZ_B0(2):iZ_E0(2),iZ_B0(3):iZ_E0(3),iZ_B0(4):iZ_E0(4),1:nE_G,1:nSpecies) )
     ALLOCATE( C_0_K(i2_B:i2_E,i3_B:i3_E,i4_B:i4_E,1:nE_G,1:nCR,1:nSpecies) )
@@ -405,21 +412,24 @@ CONTAINS
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(6) &
     !$OMP MAP( to: dX1, dX2, dX3 ) &
-    !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, &
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
+    !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, dX1_Loc, dX2_Loc, &
     !$OMP          C_0, C_X1, C_X2, C_X3, uCR_K, Alpha, &
     !$OMP          CL_X1, CL_X2, CL_X3, C0_L, C0_R, uCR_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(6) ASYNC &
     !$ACC COPYIN( dX1, dX2, dX3 ) &
-    !$ACC PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
+    !$ACC PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, dX1_Loc, dX2_Loc, &
     !$ACC          C_0, C_X1, C_X2, C_X3, uCR_K, Alpha, &
     !$ACC          CL_X1, CL_X2, CL_X3, C0_L, C0_R, uCR_Loc ) &
     !$ACC PRESENT( iZ_B0, iZ_E0, TroubledCell, C_0_K, WeightsX_q, GX, U_R, &
+    !$ACC          BatchX3_dX1, BatchX3_dX2, &
     !$ACC          N2M_Vec_1, N2M_Vec_2, N2M_Vec_3, &
     !$ACC          M2N_Vec_0, M2N_Vec_1, M2N_Vec_2, M2N_Vec_3 )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO COLLAPSE(6) &
-    !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, &
+    !$OMP PRIVATE( iNodeZ, iNodeE, iZ1, dSlope, wSqrtGm, dX1_Loc, dX2_Loc, &
     !$OMP          C_0, C_X1, C_X2, C_X3, uCR_K, Alpha, &
     !$OMP          CL_X1, CL_X2, CL_X3, C0_L, C0_R, uCR_Loc )
 #endif
@@ -457,11 +467,19 @@ CONTAINS
         C0_L = C_0_K(iZ2-1,iZ3,iZ4,iE_G,iCR,iS)
         C0_R = C_0_K(iZ2+1,iZ3,iZ4,iE_G,iCR,iS)
 
+        IF( IsBatchX3 )THEN
+          dX1_Loc = BatchX3_dX1(iZ4)
+          dX2_Loc = BatchX3_dX2(iZ4)
+        ELSE
+          dX1_Loc = dX1(iZ2)
+          dX2_Loc = dX2(iZ3)
+        END IF
+
         CL_X1 &
           = MinModB( C_X1, &
                      BetaTVD * ( C_0 - C0_L ), &
                      BetaTVD * ( C0_R - C_0 ), &
-                     dX1(iZ2), BetaTVB )
+                     dX1_Loc, BetaTVB )
 
         IF ( iZ_B0(3) /= iZ_E0(3) ) THEN
 
@@ -472,7 +490,7 @@ CONTAINS
             = MinModB( C_X2, &
                        BetaTVD * ( C_0 - C0_L ), &
                        BetaTVD * ( C0_R - C_0 ), &
-                       dX2(iZ3), BetaTVB )
+                       dX2_Loc, BetaTVB )
 
         ELSE
 
@@ -480,7 +498,7 @@ CONTAINS
 
         END IF
 
-        IF ( iZ_B0(4) /= iZ_E0(4) ) THEN
+        IF ( iZ_B0(4) /= iZ_E0(4) .AND. nDimsX == 3 ) THEN
 
           C0_L = C_0_K(iZ2,iZ3,iZ4-1,iE_G,iCR,iS)
           C0_R = C_0_K(iZ2,iZ3,iZ4+1,iE_G,iCR,iS)

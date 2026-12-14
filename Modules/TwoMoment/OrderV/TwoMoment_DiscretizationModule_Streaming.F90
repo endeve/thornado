@@ -6,7 +6,8 @@ MODULE TwoMoment_DiscretizationModule_Streaming
   USE ProgramHeaderModule, ONLY: &
     nDOFX, &
     nDOFE, &
-    nDOFZ
+    nDOFZ, &
+    nDimsX
   USE TwoMoment_TimersModule, ONLY: &
     TimersStart, &
     TimersStop, &
@@ -51,7 +52,10 @@ MODULE TwoMoment_DiscretizationModule_Streaming
     dLdX3_q
   USE MeshModule, ONLY: &
     MeshE, &
-    MeshX
+    MeshX, &
+    BatchX3_Active, &
+    BatchX3_dX1, &
+    BatchX3_dX2
   USE GeometryFieldsModuleE, ONLY: &
     nGE, &
     iGE_Ep1, &
@@ -336,7 +340,8 @@ CONTAINS
     INTEGER :: iNodeE, iNodeX, iNodeZ, iZ1, iZ2, iZ3, iZ4, iCR, iS, iX_V
     REAL(DP) :: LLFPenaltyFactor, SurfaceTermFactor, VolumeTermFactor
     REAL(DP) :: SurfaceTermFactor_X1_Dn, SurfaceTermFactor_X1_Up
-    LOGICAL  :: IncludeObserverCorrections
+    REAL(DP) :: dX1_Loc, dX2_Loc
+    LOGICAL  :: IncludeObserverCorrections, IsBatchX3
 
     CALL TimersStart( Timer_Streaming )
 
@@ -531,16 +536,21 @@ CONTAINS
 
     ! --- Multiply Inverse Mass Matrix ---
 
+    IsBatchX3 = BatchX3_Active
+
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD COLLAPSE(8) &
-    !$OMP PRIVATE( iNodeZ )
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
+    !$OMP PRIVATE( iNodeZ, dX1_Loc, dX2_Loc )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(8) &
-    !$ACC PRIVATE( iNodeZ ) &
-    !$ACC PRESENT( iZ_B0, iZ_E0, dZ1, dZ2, dZ3, dZ4, GX, GE, dU_R, Weights_q )
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
+    !$ACC PRIVATE( iNodeZ, dX1_Loc, dX2_Loc ) &
+    !$ACC PRESENT( iZ_B0, iZ_E0, dZ1, dZ2, dZ3, dZ4, BatchX3_dX1, BatchX3_dX2, &
+    !$ACC          GX, GE, dU_R, Weights_q )
 #elif defined(THORNADO_OMP)
     !$OMP PARALLEL DO COLLAPSE(8) &
-    !$OMP PRIVATE( iNodeZ )
+    !$OMP PRIVATE( iNodeZ, dX1_Loc, dX2_Loc )
 #endif
     DO iS  = 1, nSpecies
     DO iCR = 1, nCR
@@ -548,6 +558,14 @@ CONTAINS
     DO iZ3 = iZ_B0(3), iZ_E0(3)
     DO iZ2 = iZ_B0(2), iZ_E0(2)
     DO iZ1 = iZ_B0(1), iZ_E0(1)
+
+      IF( IsBatchX3 )THEN
+        dX1_Loc = BatchX3_dX1(iZ4)
+        dX2_Loc = BatchX3_dX2(iZ4)
+      ELSE
+        dX1_Loc = dZ2(iZ2)
+        dX2_Loc = dZ3(iZ3)
+      END IF
 
       DO iNodeX = 1, nDOFX
       DO iNodeE = 1, nDOFE
@@ -558,7 +576,7 @@ CONTAINS
           = dU_R(iNodeZ,iZ1,iZ2,iZ3,iZ4,iCR,iS) &
               / ( Weights_q(iNodeZ) * GE(iNodeE,iZ1,iGE_Ep2) &
                     * GX(iNodeX,iZ2,iZ3,iZ4,iGF_SqrtGm) &
-                    * dZ1(iZ1) * dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4) )
+                    * dZ1(iZ1) * dX1_Loc * dX2_Loc * dZ4(iZ4) )
 
       END DO
       END DO
@@ -651,9 +669,11 @@ CONTAINS
     REAL(DP) :: uV1_R, uV2_R, uV3_R
     REAL(DP) :: wUp, wDn, h1_F, h2_F, h3_F
     REAL(DP) :: D_L, S1_L, S2_L, S3_L, D_R, S1_R, S2_R, S3_R
-    REAL(DP) :: AccL, AccR, Acc
+    REAL(DP) :: AccL, AccR, Acc, dX2_Loc
+    LOGICAL  :: IsBatchX3
 
     IF( iZ_E0(2) .EQ. iZ_B0(2) ) RETURN
+    IsBatchX3 = BatchX3_Active
 
     iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
     iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
@@ -930,20 +950,23 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
     !$OMP PRIVATE( iX_F, iNodeZ_X1, iNodeX_X1, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R )
+    !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, dX2_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
     !$ACC PRIVATE( iX_F, iNodeZ_X1, iNodeX_X1, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$ACC          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R ) &
+    !$ACC          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, dX2_Loc ) &
     !$ACC PRESENT( uD_L, uI1_L, uI2_L, uI3_L, uD_R, uI1_R, uI2_R, uI3_R, &
     !$ACC          uV1_F, uV2_F, uV3_F, Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
-    !$ACC          NumericalFlux, NumericalFlux2, GE, SqrtGm_F, Weights_X1, dZ1, dZ3, dZ4, &
+    !$ACC          NumericalFlux, NumericalFlux2, GE, SqrtGm_F, Weights_X1, &
+    !$ACC          dZ1, dZ3, dZ4, BatchX3_dX2, &
     !$ACC          nZ_X1, iZ_B0, PositionIndexZ_F, IndexTableZ_F )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iX_F, iNodeZ_X1, iNodeX_X1, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R )
+    !$OMP          Flux_L, uCR_X1_L, Flux_R, uCR_X1_R, dX2_Loc )
 #endif
     DO iZ_F = 1, nNodesZ_X1
 
@@ -995,6 +1018,12 @@ CONTAINS
 
       ! --- Numerical Flux ---
 
+      IF( IsBatchX3 )THEN
+        dX2_Loc = BatchX3_dX2(iZ4)
+      ELSE
+        dX2_Loc = dZ3(iZ3)
+      END IF
+
       DO iCR = 1, nCR
 
 
@@ -1005,7 +1034,7 @@ CONTAINS
 
 
         NumericalFlux(iNodeZ_X1,iCR,iZ1,iZ3,iZ4,iS,iZ2) &
-          = dZ1(iZ1) * dZ3(iZ3) * dZ4(iZ4) &
+          = dZ1(iZ1) * dX2_Loc * dZ4(iZ4) &
               * Weights_X1(iNodeZ_X1) * GE(iNodeE,iZ1,iGE_Ep2) &
               * SqrtGm_F(iX_F) &
               * NumericalFlux(iNodeZ_X1,iCR,iZ1,iZ3,iZ4,iS,iZ2)
@@ -1085,17 +1114,19 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, Flux_K )
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
+    !$OMP PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, Flux_K, dX2_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, Flux_K ) &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
+    !$ACC PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, Flux_K, dX2_Loc ) &
     !$ACC PRESENT( uPR_Vol, uV1_K, uV2_K, uV3_K, &
     !$ACC          Gm_dd_11_K, Gm_dd_22_K, Gm_dd_33_K, &
-    !$ACC          Flux_q, GE, SqrtGm_K, Weights_q, dZ1, dZ3, dZ4, &
+    !$ACC          Flux_q, GE, SqrtGm_K, Weights_q, dZ1, dZ3, dZ4, BatchX3_dX2, &
     !$ACC          nZ, iZ_B0, PositionIndexZ_K, IndexTableZ_K )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, Flux_K )
+    !$OMP PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ2, iZ3, iZ4, iS, Flux_K, dX2_Loc )
 #endif
     DO iZ_K = 1, nNodesZ_K
 
@@ -1120,10 +1151,16 @@ CONTAINS
               uV1_K(iX_K), uV2_K(iX_K), uV3_K(iX_K), &
               Gm_dd_11_K(iX_K), Gm_dd_22_K(iX_K), Gm_dd_33_K(iX_K) )
 
+      IF( IsBatchX3 )THEN
+        dX2_Loc = BatchX3_dX2(iZ4)
+      ELSE
+        dX2_Loc = dZ3(iZ3)
+      END IF
+
       DO iCR = 1, nCR
 
         Flux_q(iNodeZ,iCR,iZ1,iZ3,iZ4,iS,iZ2) &
-          = dZ1(iZ1) * dZ3(iZ3) * dZ4(iZ4) &
+          = dZ1(iZ1) * dX2_Loc * dZ4(iZ4) &
               * Weights_q(iNodeZ) * GE(iNodeE,iZ1,iGE_Ep2) &
               * SqrtGm_K(iX_K) &
               * Flux_K(iCR)
@@ -1255,10 +1292,12 @@ CONTAINS
     REAL(DP) :: uV1_R, uV2_R, uV3_R
     REAL(DP) :: wUp, wDn, h1_F, h2_F, h3_F
     REAL(DP) :: D_L, S1_L, S2_L, S3_L, D_R, S1_R, S2_R, S3_R
-    REAL(DP) :: AccL, AccR, Acc
+    REAL(DP) :: AccL, AccR, Acc, dX1_Loc
     REAL(DP) :: SUM_N, SUM_G1, SUM_G2, SUM_G3
+    LOGICAL  :: IsBatchX3
 
     IF( iZ_E0(3) .EQ. iZ_B0(3) ) RETURN
+    IsBatchX3 = BatchX3_Active
 
     iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
     iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
@@ -1533,21 +1572,23 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
     !$OMP PRIVATE( iX_F, iNodeZ_X2, iNodeX_X2, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, &
-    !$OMP          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R )
+    !$OMP          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R, dX1_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
     !$ACC PRIVATE( iX_F, iNodeZ_X2, iNodeX_X2, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, &
-    !$ACC          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R ) &
+    !$ACC          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R, dX1_Loc ) &
     !$ACC PRESENT( uD_L, uI1_L, uI2_L, uI3_L, uD_R, uI1_R, uI2_R, uI3_R, &
     !$ACC          uV1_F, uV2_F, uV3_F, Gm_dd_11_F, Gm_dd_22_F, Gm_dd_33_F, &
     !$ACC          NumericalFlux, NumericalFlux2, GE, SqrtGm_F, Weights_X2, &
-    !$ACC          dZ1, dZ2, dZ3, dZ4, &
+    !$ACC          dZ1, dZ2, dZ3, dZ4, BatchX3_dX1, &
     !$ACC          nZ_X2, iZ_B0, PositionIndexZ_F, IndexTableZ_F )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iX_F, iNodeZ_X2, iNodeX_X2, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, &
-    !$OMP          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R )
+    !$OMP          Flux_L, uCR_X2_L, Flux_R, uCR_X2_R, dX1_Loc )
 #endif
     DO iZ_F = 1, nNodesZ_X2
 
@@ -1599,6 +1640,12 @@ CONTAINS
 
       ! --- Numerical Flux ---
 
+      IF( IsBatchX3 )THEN
+        dX1_Loc = BatchX3_dX1(iZ4)
+      ELSE
+        dX1_Loc = dZ2(iZ2)
+      END IF
+
       DO iCR = 1, nCR
 
 
@@ -1609,7 +1656,7 @@ CONTAINS
 
 
         NumericalFlux(iNodeZ_X2,iCR,iZ1,iZ2,iZ4,iS,iZ3) &
-          = dZ1(iZ1) * dZ2(iZ2) * dZ4(iZ4) &
+          = dZ1(iZ1) * dX1_Loc * dZ4(iZ4) &
               * Weights_X2(iNodeZ_X2) * GE(iNodeE,iZ1,iGE_Ep2) &
               * SqrtGm_F(iX_F) &
               * NumericalFlux(iNodeZ_X2,iCR,iZ1,iZ2,iZ4,iS,iZ3)
@@ -1689,17 +1736,19 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, Flux_K )
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
+    !$OMP PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, Flux_K, dX1_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, Flux_K ) &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
+    !$ACC PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, Flux_K, dX1_Loc ) &
     !$ACC PRESENT( uPR_Vol, uV1_K, uV2_K, uV3_K, &
     !$ACC          Gm_dd_11_K, Gm_dd_22_K, Gm_dd_33_K, &
-    !$ACC          Flux_q, GE, SqrtGm_K, Weights_q, dZ1, dZ2, dZ4, &
+    !$ACC          Flux_q, GE, SqrtGm_K, Weights_q, dZ1, dZ2, dZ4, BatchX3_dX1, &
     !$ACC          nZ, iZ_B0, PositionIndexZ_K, IndexTableZ_K )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, Flux_K )
+    !$OMP PRIVATE( iX_K, iNodeZ, iNodeX, iNodeE, iZ1, iZ3, iZ2, iZ4, iS, Flux_K, dX1_Loc )
 #endif
     DO iZ_K = 1, nNodesZ_K
 
@@ -1724,10 +1773,16 @@ CONTAINS
               uV1_K(iX_K), uV2_K(iX_K), uV3_K(iX_K), &
               Gm_dd_11_K(iX_K), Gm_dd_22_K(iX_K), Gm_dd_33_K(iX_K) )
 
+      IF( IsBatchX3 )THEN
+        dX1_Loc = BatchX3_dX1(iZ4)
+      ELSE
+        dX1_Loc = dZ2(iZ2)
+      END IF
+
       DO iCR = 1, nCR
 
         Flux_q(iNodeZ,iCR,iZ1,iZ2,iZ4,iS,iZ3) &
-          = dZ1(iZ1) * dZ2(iZ2) * dZ4(iZ4) &
+          = dZ1(iZ1) * dX1_Loc * dZ4(iZ4) &
               * Weights_q(iNodeZ) * GE(iNodeE,iZ1,iGE_Ep2) &
               * SqrtGm_K(iX_K) &
               * Flux_K(iCR)
@@ -1861,7 +1916,7 @@ CONTAINS
     REAL(DP) :: AccL, AccR, Acc
     REAL(DP) :: SUM_N, SUM_G1, SUM_G2, SUM_G3
 
-    IF( iZ_E0(4) .EQ. iZ_B0(4) ) RETURN
+    IF( iZ_E0(4) .EQ. iZ_B0(4) .OR. nDimsX .LT. 3 ) RETURN
 
     iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
     iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
@@ -2457,9 +2512,11 @@ CONTAINS
     REAL(DP) :: Flux_K(nCR), dFlux_K(nPR)
     REAL(DP) :: Flux_L(nCR), uPR_L(nPR)
     REAL(DP) :: Flux_R(nCR), uPR_R(nPR)
-    REAL(DP) :: AccL, AccR, Acc
+    REAL(DP) :: AccL, AccR, Acc, dX1_Loc, dX2_Loc
     REAL(DP) :: SUM_N, SUM_G1, SUM_G2, SUM_G3
+    LOGICAL  :: IsBatchX3
 
+    IsBatchX3 = BatchX3_Active
     iZ1_B = iZ_B0(1); iZ1_E = iZ_E0(1)
     iZ2_B = iZ_B0(2); iZ2_E = iZ_E0(2)
     iZ3_B = iZ_B0(3); iZ3_E = iZ_E0(3)
@@ -2708,24 +2765,26 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
     !$OMP PRIVATE( iX_F, iNodeZ_E, iZ1, iZ2, iZ3, iZ4, iS, uPR_L, uPR_R, &
-    !$OMP          Flux_L, Flux_R, EdgeEnergyCubed )
+    !$OMP          Flux_L, Flux_R, EdgeEnergyCubed, dX1_Loc, dX2_Loc )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
     !$ACC PRIVATE( iX_F, iNodeZ_E, iZ1, iZ2, iZ3, iZ4, iS, uPR_L, uPR_R, &
-    !$ACC          Flux_L, Flux_R, EdgeEnergyCubed ) &
+    !$ACC          Flux_L, Flux_R, EdgeEnergyCubed, dX1_Loc, dX2_Loc ) &
     !$ACC PRESENT( dV_u_dX1, dV_u_dX2, dV_u_dX3, uV1_K, uV2_K, uV3_K, &
     !$ACC          dGm_dd_dX1, dGm_dd_dX2, dGm_dd_dX3, &
     !$ACC          Obs_Gm_dd_11_K, Obs_Gm_dd_22_K, Obs_Gm_dd_33_K, &
     !$ACC          Obs_uD_L, Obs_uI1_L, Obs_uI2_L, Obs_uI3_L, &
     !$ACC          Obs_uD_R, Obs_uI1_R, Obs_uI2_R, Obs_uI3_R, &
     !$ACC          Obs_NumericalFlux, Obs_NumericalFlux2, Obs_SqrtGm_K, &
-    !$ACC          Weights_E, xZ1, dZ2, dZ3, dZ4, &
+    !$ACC          Weights_E, xZ1, dZ2, dZ3, dZ4, BatchX3_dX1, BatchX3_dX2, &
     !$ACC          Alpha, Obs_PositionIndexZ_F, Obs_IndexTableZ_F )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iX_F, iNodeZ_E, iZ1, iZ2, iZ3, iZ4, iS, uPR_L, uPR_R, &
-    !$OMP          Flux_L, Flux_R, EdgeEnergyCubed )
+    !$OMP          Flux_L, Flux_R, EdgeEnergyCubed, dX1_Loc, dX2_Loc )
 #endif
     DO iZ_F = 1, nNodesZ_E
 
@@ -2795,6 +2854,13 @@ CONTAINS
       ! --- Numerical Flux (Local Lax-Friedrichs) ---
 
       EdgeEnergyCubed = ( xZ1(iZ1) - Half * dZ1(iZ1) )**3
+      IF( IsBatchX3 )THEN
+        dX1_Loc = BatchX3_dX1(iZ4)
+        dX2_Loc = BatchX3_dX2(iZ4)
+      ELSE
+        dX1_Loc = dZ2(iZ2)
+        dX2_Loc = dZ3(iZ3)
+      END IF
 
       DO iCR = 1, nCR
 
@@ -2804,7 +2870,7 @@ CONTAINS
                 Alpha(iNodeZ_E,iZ2,iZ3,iZ4) )
 
         Obs_NumericalFlux(iNodeZ_E,iCR,iZ2,iZ3,iZ4,iS,iZ1) &
-          = dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4) &
+          = dX1_Loc * dX2_Loc * dZ4(iZ4) &
               * Weights_E(iNodeZ_E) * EdgeEnergyCubed &
               * Obs_SqrtGm_K(iX_F) &
               * Obs_NumericalFlux(iNodeZ_E,iCR,iZ2,iZ3,iZ4,iS,iZ1)
@@ -2909,25 +2975,28 @@ CONTAINS
 
 #if   defined( THORNADO_OMP_OL )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
+    !$OMP FIRSTPRIVATE( IsBatchX3 ) &
     !$OMP PRIVATE( iX_K, iNodeE, iNodeX, iNodeZ, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$OMP          uD_Loc, uI1_Loc, uI2_Loc, uI3_Loc, &
+    !$OMP          uD_Loc, uI1_Loc, uI2_Loc, uI3_Loc, dX1_Loc, dX2_Loc, &
     !$OMP          Flux_K, Beta, dFlux_K, k_uu, S_uu_11, S_uu_22, S_uu_33 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC FIRSTPRIVATE( IsBatchX3 ) &
     !$ACC PRIVATE( iX_K, iNodeE, iNodeX, iNodeZ, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$ACC          uD_Loc, uI1_Loc, uI2_Loc, uI3_Loc, &
+    !$ACC          uD_Loc, uI1_Loc, uI2_Loc, uI3_Loc, dX1_Loc, dX2_Loc, &
     !$ACC          Flux_K, Beta, dFlux_K, k_uu, S_uu_11, S_uu_22, S_uu_33 ) &
     !$ACC PRESENT( dV_u_dX1, dV_u_dX2, dV_u_dX3, uV1_K, uV2_K, uV3_K, &
     !$ACC          dV_d_dX1, dV_d_dX2, dV_d_dX3, &
     !$ACC          dGm_dd_dX1, dGm_dd_dX2, dGm_dd_dX3, &
     !$ACC          Obs_Gm_dd_11_K, Obs_Gm_dd_22_K, Obs_Gm_dd_33_K, &
     !$ACC          uPR_Vol, &
-    !$ACC          Obs_Flux_q, Obs_dU_Z, GE, Obs_SqrtGm_K, Weights_q, dZ1, dZ2, dZ3, dZ4, &
+    !$ACC          Obs_Flux_q, Obs_dU_Z, GE, Obs_SqrtGm_K, Weights_q, &
+    !$ACC          dZ1, dZ2, dZ3, dZ4, BatchX3_dX1, BatchX3_dX2, &
     !$ACC          Obs_PositionIndexZ_K, Obs_IndexTableZ_K )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
     !$OMP PRIVATE( iX_K, iNodeE, iNodeX, iNodeZ, iZ1, iZ2, iZ3, iZ4, iS, &
-    !$OMP          uD_Loc, uI1_Loc, uI2_Loc, uI3_Loc, &
+    !$OMP          uD_Loc, uI1_Loc, uI2_Loc, uI3_Loc, dX1_Loc, dX2_Loc, &
     !$OMP          Flux_K, Beta, dFlux_K, k_uu, S_uu_11, S_uu_22, S_uu_33 )
 #endif
     DO iZ_K = 1, nNodesZ_K
@@ -2972,10 +3041,18 @@ CONTAINS
                   dGm_dd_dX3(iNodeX,2,iZ2,iZ3,iZ4), &
                   dGm_dd_dX3(iNodeX,3,iZ2,iZ3,iZ4) )
 
+      IF( IsBatchX3 )THEN
+        dX1_Loc = BatchX3_dX1(iZ4)
+        dX2_Loc = BatchX3_dX2(iZ4)
+      ELSE
+        dX1_Loc = dZ2(iZ2)
+        dX2_Loc = dZ3(iZ3)
+      END IF
+
       DO iCR = 1, nCR
 
         Obs_Flux_q(iNodeZ,iCR,iZ2,iZ3,iZ4,iS,iZ1) &
-          = dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4)  &
+          = dX1_Loc * dX2_Loc * dZ4(iZ4)  &
               * Weights_q(iNodeZ) * GE(iNodeE,iZ1,iGE_Ep3) &
               * Obs_SqrtGm_K(iX_K) &
               * Flux_K(iCR)
@@ -3018,7 +3095,7 @@ CONTAINS
           - S_uu_33 * dGm_dd_dX3(iNodeX,3,iZ2,iZ3,iZ4)
 
       Beta &
-        = dZ1(iZ1) * dZ2(iZ2) * dZ3(iZ3) * dZ4(iZ4)  &
+        = dZ1(iZ1) * dX1_Loc * dX2_Loc * dZ4(iZ4)  &
           * Weights_q(iNodeZ) * GE(iNodeE,iZ1,iGE_Ep2) &
           * Obs_SqrtGm_K(iX_K)
 

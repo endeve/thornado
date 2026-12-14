@@ -20,11 +20,28 @@ MODULE MeshModule
   TYPE(MeshType), DIMENSION(3), PUBLIC :: MeshX ! Spatial  Mesh
   TYPE(MeshType),               PUBLIC :: MeshE ! Spectral Mesh
 
+  ! Per-block (iX3-stacked) spatial geometry descriptor for 1D/2D batched
+  ! patches across arbitrary AMR refinement levels. Arrays stay allocated and
+  ! device-mapped (capacity >= 1) whenever any mesh exists so GPU kernels can
+  ! safely reference them under a host-side BatchX3_Active flag without
+  ! unallocated dope-vector transfers.
+  LOGICAL,  PUBLIC  :: BatchX3_Active   = .FALSE.
+  INTEGER,  PUBLIC  :: BatchX3_Count    = 0
+  INTEGER,  PRIVATE :: BatchX3_Capacity = 0
+  REAL(DP), ALLOCATABLE, PUBLIC :: BatchX3_xC0_1(:)
+  REAL(DP), ALLOCATABLE, PUBLIC :: BatchX3_dX1(:)
+  REAL(DP), ALLOCATABLE, PUBLIC :: BatchX3_xC0_2(:)
+  REAL(DP), ALLOCATABLE, PUBLIC :: BatchX3_dX2(:)
+
   PUBLIC :: CreateMesh
   PUBLIC :: CreateMesh_Custom
   PUBLIC :: UpdateMesh_Equidistant
   PUBLIC :: DestroyMesh
   PUBLIC :: NodeCoordinate
+  PUBLIC :: EnsureBatchX3Storage
+  PUBLIC :: SetBatchX3Geometry
+  PUBLIC :: ClearBatchX3Geometry
+  PUBLIC :: ReleaseBatchX3Geometry
 
   INTERFACE NodeCoordinate
     MODULE PROCEDURE NodeCoordinate_INT
@@ -86,6 +103,7 @@ CONTAINS
 
 ! Requires deep copy (not supported on all compilers)
     IF( MapToDevice )THEN
+      IF( .NOT. ALLOCATED( BatchX3_dX1 ) ) CALL EnsureBatchX3Storage( 1 )
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET ENTER DATA &
       !$OMP MAP( to: Mesh % Center, Mesh % Width, Mesh % Nodes )
@@ -93,6 +111,8 @@ CONTAINS
       !$ACC ENTER DATA &
       !$ACC COPYIN( Mesh % Center, Mesh % Width, Mesh % Nodes )
 #endif
+    ELSE
+      IF( .NOT. ALLOCATED( BatchX3_dX1 ) ) CALL EnsureBatchX3Storage( 1 )
     END IF
 
   END SUBROUTINE CreateMesh
@@ -392,6 +412,90 @@ CONTAINS
 
     RETURN
   END FUNCTION NodeCoordinate_DBL
+
+
+  SUBROUTINE EnsureBatchX3Storage( nNeed )
+
+    INTEGER, INTENT(in) :: nNeed
+    INTEGER :: nAlloc
+
+    nAlloc = MAX( 1, nNeed )
+    IF( ALLOCATED( BatchX3_dX1 ) .AND. BatchX3_Capacity >= nAlloc ) RETURN
+
+    IF( ALLOCATED( BatchX3_dX1 ) ) CALL ReleaseBatchX3Geometry()
+
+    ALLOCATE( BatchX3_xC0_1(nAlloc), BatchX3_dX1(nAlloc), &
+              BatchX3_xC0_2(nAlloc), BatchX3_dX2(nAlloc) )
+    BatchX3_xC0_1    = Zero
+    BatchX3_dX1      = One
+    BatchX3_xC0_2    = Zero
+    BatchX3_dX2      = One
+    BatchX3_Capacity = nAlloc
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET ENTER DATA &
+    !$OMP MAP( to: BatchX3_xC0_1, BatchX3_dX1, BatchX3_xC0_2, BatchX3_dX2 )
+#elif defined(THORNADO_OACC)
+    !$ACC ENTER DATA &
+    !$ACC COPYIN( BatchX3_xC0_1, BatchX3_dX1, BatchX3_xC0_2, BatchX3_dX2 )
+#endif
+
+  END SUBROUTINE EnsureBatchX3Storage
+
+
+  SUBROUTINE SetBatchX3Geometry( nBatch, xC0_1, dX1, xC0_2, dX2 )
+
+    INTEGER,  INTENT(in) :: nBatch
+    REAL(DP), INTENT(in) :: xC0_1(nBatch), dX1(nBatch), xC0_2(nBatch), dX2(nBatch)
+
+    CALL EnsureBatchX3Storage( nBatch )
+
+    BatchX3_xC0_1(1:nBatch) = xC0_1(1:nBatch)
+    BatchX3_dX1  (1:nBatch) = dX1  (1:nBatch)
+    BatchX3_xC0_2(1:nBatch) = xC0_2(1:nBatch)
+    BatchX3_dX2  (1:nBatch) = dX2  (1:nBatch)
+    BatchX3_Count           = nBatch
+    BatchX3_Active          = .TRUE.
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET UPDATE &
+    !$OMP TO( BatchX3_xC0_1(1:nBatch), BatchX3_dX1(1:nBatch), &
+    !$OMP     BatchX3_xC0_2(1:nBatch), BatchX3_dX2(1:nBatch) )
+#elif defined(THORNADO_OACC)
+    !$ACC UPDATE &
+    !$ACC DEVICE( BatchX3_xC0_1(1:nBatch), BatchX3_dX1(1:nBatch), &
+    !$ACC         BatchX3_xC0_2(1:nBatch), BatchX3_dX2(1:nBatch) )
+#endif
+
+  END SUBROUTINE SetBatchX3Geometry
+
+
+  SUBROUTINE ClearBatchX3Geometry()
+
+    BatchX3_Active = .FALSE.
+    BatchX3_Count  = 0
+
+  END SUBROUTINE ClearBatchX3Geometry
+
+
+  SUBROUTINE ReleaseBatchX3Geometry()
+
+    BatchX3_Active   = .FALSE.
+    BatchX3_Count    = 0
+    BatchX3_Capacity = 0
+
+    IF( ALLOCATED( BatchX3_dX1 ) )THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET EXIT DATA &
+      !$OMP MAP( release: BatchX3_xC0_1, BatchX3_dX1, BatchX3_xC0_2, BatchX3_dX2 )
+#elif defined(THORNADO_OACC)
+      !$ACC EXIT DATA &
+      !$ACC DELETE( BatchX3_xC0_1, BatchX3_dX1, BatchX3_xC0_2, BatchX3_dX2 )
+#endif
+      DEALLOCATE( BatchX3_xC0_1, BatchX3_dX1, BatchX3_xC0_2, BatchX3_dX2 )
+    END IF
+
+  END SUBROUTINE ReleaseBatchX3Geometry
 
 
 END MODULE MeshModule

@@ -3,7 +3,7 @@ module ThornadoInitializationModule
   use, intrinsic :: IEEE_ARITHMETIC, only: IEEE_IS_FINITE
   use, intrinsic :: ISO_FORTRAN_ENV, only: ERROR_UNIT
   use KindModule, only: &
-    DP, SqrtTiny, One, Zero
+    DP, SqrtTiny, Half, One, Zero
   use UnitsModule, only : &
     ActivateUnitsDisplay, &
     MeV
@@ -83,6 +83,8 @@ module ThornadoInitializationModule
     MeshX, MeshE, &
     CreateMesh, &
     UpdateMesh_Equidistant, &
+    SetBatchX3Geometry, &
+    ClearBatchX3Geometry, &
     DestroyMesh
   use GeometryFieldsModule, only: &
     CreateGeometryFields, &
@@ -813,17 +815,22 @@ contains
 
 
   subroutine InitThornado_Patch &
-    ( nX, swX, xL, xR, nSpecies, CoordinateSystem_Option )
+    ( nX, swX, xL, xR, nSpecies, CoordinateSystem_Option, &
+      nDimsX_Option, BatchX3_xL_Option, BatchX3_xR_Option )
 
     use ProgramHeaderModule, only: nE, swE, nNodesX
 
     integer,  intent(in) :: nX(3), swX(3), nSpecies
     real(dp), intent(in) :: xL(3), xR(3)
     character(len=*), intent(in), optional :: CoordinateSystem_Option
+    integer,  intent(in), optional :: nDimsX_Option
+    real(dp), intent(in), optional :: BatchX3_xL_Option(:,:)
+    real(dp), intent(in), optional :: BatchX3_xR_Option(:,:)
 
-    integer :: iDim, bcX(3)
+    integer :: iDim, iBlk, bcX(3)
     character(24) :: CoordinateSystem
     logical :: SamePatchLayout
+    real(dp), allocatable :: xC0_1(:), dX1_B(:), xC0_2(:), dX2_B(:)
 
     IF( PRESENT(CoordinateSystem_Option) )THEN
 
@@ -850,7 +857,8 @@ contains
     call InitializeProgramHeaderX &
            ( nX_Option = nX, swX_Option = swX, bcX_Option = bcX, &
              xL_Option = xL, xR_Option  = xR,  &
-             reinitializeZ_Option = .TRUE. )
+             reinitializeZ_Option = .TRUE., &
+             nDimsX_Option = nDimsX_Option )
 
     SamePatchLayout = PatchStorageAllocated &
       .AND. ALL( Patch_nX  == nX  ) &
@@ -859,6 +867,23 @@ contains
       .AND. ( Patch_swE      == swE      ) &
       .AND. ( Patch_nSpecies == nSpecies ) &
       .AND. ( TRIM( Patch_CoordinateSystem ) == TRIM( CoordinateSystem ) )
+
+    IF( .NOT. SamePatchLayout .AND. PatchStorageAllocated ) &
+      call ReleaseThornado_Patch()
+
+    IF( PRESENT( BatchX3_xL_Option ) .AND. PRESENT( BatchX3_xR_Option ) )THEN
+      ALLOCATE( xC0_1(nX(3)), dX1_B(nX(3)), xC0_2(nX(3)), dX2_B(nX(3)) )
+      DO iBlk = 1, nX(3)
+        dX1_B(iBlk) = ( BatchX3_xR_Option(1,iBlk) - BatchX3_xL_Option(1,iBlk) ) / REAL( nX(1), DP )
+        xC0_1(iBlk) = BatchX3_xL_Option(1,iBlk) + ( Half - REAL( swX(1), DP ) ) * dX1_B(iBlk)
+        dX2_B(iBlk) = ( BatchX3_xR_Option(2,iBlk) - BatchX3_xL_Option(2,iBlk) ) / REAL( nX(2), DP )
+        xC0_2(iBlk) = BatchX3_xL_Option(2,iBlk) + ( Half - REAL( swX(2), DP ) ) * dX2_B(iBlk)
+      END DO
+      CALL SetBatchX3Geometry( nX(3), xC0_1, dX1_B, xC0_2, dX2_B )
+      DEALLOCATE( xC0_1, dX1_B, xC0_2, dX2_B )
+    ELSE
+      CALL ClearBatchX3Geometry()
+    END IF
 
     IF( SamePatchLayout )THEN
 
@@ -888,8 +913,6 @@ contains
 #endif
 
     ELSE
-
-      IF( PatchStorageAllocated ) call ReleaseThornado_Patch()
 
       DO iDim = 1, 3
 
@@ -942,8 +965,11 @@ contains
   subroutine FreeThornado_Patch()
 
     ! Keep GPU-mapped patch fields resident across blocks of identical shape;
+    ! clear BatchX3_Active so subsequent standalone ComputeGeometryX calls
+    ! (e.g., AMR prolongation/restriction) never see stale batch geometry, and
     ! release only uDR (matching RadTrans's per-block copyout) so uDR's device
     ! refcount always returns to 0 between blocks for every caller.
+    CALL ClearBatchX3Geometry()
     IF( PatchStorageAllocated .AND. ALLOCATED( uDR ) )THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET EXIT DATA MAP( release: uDR )
@@ -974,6 +1000,8 @@ contains
     call DestroyFluidFields
 
     call DestroyRadiationFields
+
+    call ClearBatchX3Geometry()
 
     PatchStorageAllocated  = .FALSE.
     Patch_nX               = -1
