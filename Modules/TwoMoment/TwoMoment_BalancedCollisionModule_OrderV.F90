@@ -689,13 +689,13 @@ CONTAINS
           EnergyDef = EnergyDef + W3_Node(iES,iX) * InitC2P_Res(1,iES,iX)
         END DO
       END DO
-      dLim_Moments(1,iX) = dLim_Moments(1,iX) + LimF1
-      dLim_Moments(2,iX) = dLim_Moments(2,iX) + LimF2
-      dLim_Moments(3,iX) = dLim_Moments(3,iX) + LimF3
-      dLim_Moments(4,iX) = dLim_Moments(4,iX) + LimM4
-      dLim_Moments(5,iX) = dLim_Moments(5,iX) + LimM5
-      dLim_Moments(6,iX) = dLim_Moments(6,iX) + LimM6
-      dLim_Moments(7,iX) = dLim_Moments(7,iX) + LimM7
+      dLim_Moments(iCons_LeptonE,iX)   = dLim_Moments(iCons_LeptonE,iX)   + LimF1
+      dLim_Moments(iCons_LeptonMu,iX)  = dLim_Moments(iCons_LeptonMu,iX)  + LimF2
+      dLim_Moments(iCons_LeptonTau,iX) = dLim_Moments(iCons_LeptonTau,iX) + LimF3
+      dLim_Moments(iCons_Energy,iX)    = dLim_Moments(iCons_Energy,iX)    + LimM4
+      dLim_Moments(iCons_Momentum1,iX) = dLim_Moments(iCons_Momentum1,iX) + LimM5
+      dLim_Moments(iCons_Momentum2,iX) = dLim_Moments(iCons_Momentum2,iX) + LimM6
+      dLim_Moments(iCons_Momentum3,iX) = dLim_Moments(iCons_Momentum3,iX) + LimM7
 
       dMatterExchange(iMatterEnergy,iX) = -EnergyDef
       E(iX)                     = E_old(iX) - dMatterExchange(iMatterEnergy,iX)
@@ -2397,7 +2397,7 @@ CONTAINS
     REAL(DP), INTENT(in)  :: PairGain_Arr(:,:,:,:), PairLoss_Arr(:,:,:,:)
     REAL(DP), INTENT(in)  :: FlavorGain_Arr(:,:,:,:), FlavorLoss_Arr(:,:,:,:)
     REAL(DP), INTENT(in)  :: SigmaByProc_Arr(:,:)
-    REAL(DP), INTENT(out) :: SourceByProcess(7,nC), SpecSrcOut(:,:,:)
+    REAL(DP), INTENT(out) :: SourceByProcess(nConservedBalances,nC), SpecSrcOut(:,:,:)
     INTEGER,  INTENT(out) :: Error
 
     REAL(DP) :: Gain, Loss, CurrentValue, IntegratedValue, Damp_1, Damp_2
@@ -2424,8 +2424,8 @@ CONTAINS
         iES = ( iS - 1 ) * nE_G + iE1
         SpecSrcOut(1,iES,iC_EmAb)        = -Chi_Arr(iES) * dDnu_Eq_Arr(iES)
         IntegratedValue                  = -ChargeSign * W2_Arr(iES) * Chi_Arr(iES) * dDnu_Eq_Arr(iES)
-        SourceByProcess(iFamily,iC_EmAb) = SourceByProcess(iFamily,iC_EmAb) + IntegratedValue
-        SourceByProcess(4,iC_EmAb)       = SourceByProcess(4,iC_EmAb) + W3_Arr(iES) * SpecSrcOut(1,iES,iC_EmAb)
+        SourceByProcess(iFamily,iC_EmAb)      = SourceByProcess(iFamily,iC_EmAb) + IntegratedValue
+        SourceByProcess(iCons_Energy,iC_EmAb) = SourceByProcess(iCons_Energy,iC_EmAb) + W3_Arr(iES) * SpecSrcOut(1,iES,iC_EmAb)
       END DO
     END DO
 
@@ -2561,7 +2561,8 @@ CONTAINS
       DO iDiag = 1, nC
         ProcessAngularOpacity = SigmaByProc_Arr(iES,iDiag)
         IF ( iDiag == iC_EmAb ) ProcessAngularOpacity = ProcessAngularOpacity + Chi_Arr(iES)
-        SourceByProcess(5:7,iDiag) = SourceByProcess(5:7,iDiag) &
+        SourceByProcess(iCons_Momentum1:iCons_Momentum3,iDiag) = &
+          SourceByProcess(iCons_Momentum1:iCons_Momentum3,iDiag) &
           - W3_Arr(iES) * ProcessAngularOpacity * Inu_Arr(:,iES)
         SpecSrcOut(2:4,iES,iDiag) = &
           SpecSrcOut(2:4,iES,iDiag) - ProcessAngularOpacity * Inu_Arr(:,iES)
@@ -2579,18 +2580,19 @@ CONTAINS
     INTEGER,  INTENT(in)    :: iDiag, iES_1, iES_2
     REAL(DP), INTENT(in)    :: ChargeSign, CurrentValue, InvW_1, InvW_2, EnergyFactor, Damp_1, Damp_2
     REAL(DP), INTENT(in)    :: W3_Arr(:), Inu_Arr(:,:)
-    REAL(DP), INTENT(inout) :: SourceByProcess(7,nC), SpecSrcOut(:,:,:)
+    REAL(DP), INTENT(inout) :: SourceByProcess(nConservedBalances,nC), SpecSrcOut(:,:,:)
 
     SpecSrcOut(1,iES_1,iDiag)   = SpecSrcOut(1,iES_1,iDiag) + CurrentValue * InvW_1
     SpecSrcOut(1,iES_2,iDiag)   = SpecSrcOut(1,iES_2,iDiag) + MERGE( CurrentValue, -CurrentValue, IsPair ) * InvW_2
     SpecSrcOut(2:4,iES_1,iDiag) = SpecSrcOut(2:4,iES_1,iDiag) - Damp_1 * Inu_Arr(:,iES_1)
     SpecSrcOut(2:4,iES_2,iDiag) = SpecSrcOut(2:4,iES_2,iDiag) - Damp_2 * Inu_Arr(:,iES_2)
-    SourceByProcess(4,iDiag)    = SourceByProcess(4,iDiag) + EnergyFactor * CurrentValue
-    SourceByProcess(5:7,iDiag)  = SourceByProcess(5:7,iDiag) &
+    SourceByProcess(iCons_Energy,iDiag) = SourceByProcess(iCons_Energy,iDiag) + EnergyFactor * CurrentValue
+    SourceByProcess(iCons_Momentum1:iCons_Momentum3,iDiag) = &
+      SourceByProcess(iCons_Momentum1:iCons_Momentum3,iDiag) &
       - W3_Arr(iES_1) * Damp_1 * Inu_Arr(:,iES_1) - W3_Arr(iES_2) * Damp_2 * Inu_Arr(:,iES_2)
     IF ( IsFlavor ) THEN
-      SourceByProcess(1,iDiag) = SourceByProcess(1,iDiag) + ChargeSign * CurrentValue
-      SourceByProcess(2,iDiag) = SourceByProcess(2,iDiag) - ChargeSign * CurrentValue
+      SourceByProcess(iCons_LeptonE,iDiag)  = SourceByProcess(iCons_LeptonE,iDiag)  + ChargeSign * CurrentValue
+      SourceByProcess(iCons_LeptonMu,iDiag) = SourceByProcess(iCons_LeptonMu,iDiag) - ChargeSign * CurrentValue
     END IF
   END SUBROUTINE RecordPairDiagnostics
 

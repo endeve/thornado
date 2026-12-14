@@ -215,7 +215,7 @@ CONTAINS
     IF ( nNeedEval > 0 ) THEN
       CALL ComputeCollisionOpacities_Range &
         ( 1, nActive, dt, CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
-          nNeedMuonEval_Option = nNeedMuonEval )
+          nNeedEval_Option = nNeedEval, nNeedMuonEval_Option = nNeedMuonEval )
     END IF
 
     ! --- Collision sources, residual, acceptance check + scalar active count ---

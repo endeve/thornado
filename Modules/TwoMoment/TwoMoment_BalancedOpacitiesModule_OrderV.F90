@@ -134,6 +134,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   ! Per-point opacity scratch arrays (Dnu_0_2D / OneMinusDnu_0_2D include species
   ! index iS so all 6 species evaluate LimitEquilibriumValues concurrently).
   INTEGER,  ALLOCATABLE :: NeedEquilibriumFlag(:), SpeciesEquilibriumError(:,:)
+  INTEGER,  ALLOCATABLE :: NeedEvalPoints(:), NeedMuonEvalPoints(:)
   REAL(DP), ALLOCATABLE :: Dnu_0_2D(:,:,:,:), OneMinusDnu_0_2D(:,:,:,:)
   REAL(DP), ALLOCATABLE :: ElementMeans_2D(:,:,:), OneMinusMean_2D(:,:,:)
   INTEGER,  ALLOCATABLE :: EmAbIsoTableIdx(:,:)
@@ -174,7 +175,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$OMP   EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
   !$OMP   ElementWidthsMeV_Op, OpacityWeights_Op, &
   !$OMP   Couplings_Op, NuPairCouplings_Op, &
-  !$OMP   NeedEquilibriumFlag, SpeciesEquilibriumError, &
+  !$OMP   NeedEquilibriumFlag, SpeciesEquilibriumError, NeedEvalPoints, NeedMuonEvalPoints, &
   !$OMP   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
   !$OMP   EmAbIsoTableIdx, EmAbIsoTableFrac, &
   !$OMP   Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, MuonRowSum, &
@@ -199,7 +200,7 @@ MODULE TwoMoment_BalancedOpacitiesModule_OrderV
   !$ACC   EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
   !$ACC   ElementWidthsMeV_Op, OpacityWeights_Op, &
   !$ACC   Couplings_Op, NuPairCouplings_Op, &
-  !$ACC   NeedEquilibriumFlag, SpeciesEquilibriumError, &
+  !$ACC   NeedEquilibriumFlag, SpeciesEquilibriumError, NeedEvalPoints, NeedMuonEvalPoints, &
   !$ACC   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
   !$ACC   EmAbIsoTableIdx, EmAbIsoTableFrac, &
   !$ACC   Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, MuonRowSum, &
@@ -320,6 +321,7 @@ CONTAINS
                 ElementWidthsMeV_Op(nE), OpacityWeights_Op(nE_G), &
                 Couplings_Op(2,nSpecies), NuPairCouplings_Op(2,nSpecies), &
                 NeedEquilibriumFlag(nX_P), SpeciesEquilibriumError(nSpecies,nX_P), &
+                NeedEvalPoints(nX_P), NeedMuonEvalPoints(nX_P), &
                 Dnu_0_2D(nDOFE,nE,nSpecies,nX_P), OneMinusDnu_0_2D(nDOFE,nE,nSpecies,nX_P), &
                 ElementMeans_2D(nE,nSpecies,nX_P), OneMinusMean_2D(nE,nSpecies,nX_P), &
                 EmAbIsoTableIdx(nEmAbIsoTableDims,nX_P), EmAbIsoTableFrac(nEmAbIsoTableDims,nX_P), &
@@ -475,7 +477,7 @@ CONTAINS
       !$OMP          EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
       !$OMP          ElementWidthsMeV_Op, OpacityWeights_Op, &
       !$OMP          Couplings_Op, NuPairCouplings_Op, FlavorKernelRev_Work ) &
-      !$OMP MAP( alloc: NeedEquilibriumFlag, SpeciesEquilibriumError, &
+      !$OMP MAP( alloc: NeedEquilibriumFlag, SpeciesEquilibriumError, NeedEvalPoints, NeedMuonEvalPoints, &
       !$OMP             Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
       !$OMP             EmAbIsoTableIdx, EmAbIsoTableFrac, &
       !$OMP             Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, MuonRowSum, &
@@ -501,7 +503,7 @@ CONTAINS
       !$ACC         EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
       !$ACC         ElementWidthsMeV_Op, OpacityWeights_Op, &
       !$ACC         Couplings_Op, NuPairCouplings_Op, FlavorKernelRev_Work ) &
-      !$ACC CREATE( NeedEquilibriumFlag, SpeciesEquilibriumError, &
+      !$ACC CREATE( NeedEquilibriumFlag, SpeciesEquilibriumError, NeedEvalPoints, NeedMuonEvalPoints, &
       !$ACC         Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
       !$ACC         EmAbIsoTableIdx, EmAbIsoTableFrac, &
       !$ACC         Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, MuonRowSum, &
@@ -552,7 +554,7 @@ CONTAINS
       !$OMP               EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
       !$OMP               ElementWidthsMeV_Op, OpacityWeights_Op, &
       !$OMP               Couplings_Op, NuPairCouplings_Op, &
-      !$OMP               NeedEquilibriumFlag, SpeciesEquilibriumError, &
+      !$OMP               NeedEquilibriumFlag, SpeciesEquilibriumError, NeedEvalPoints, NeedMuonEvalPoints, &
       !$OMP               Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
       !$OMP               EmAbIsoTableIdx, EmAbIsoTableFrac, &
       !$OMP               Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, &
@@ -570,7 +572,7 @@ CONTAINS
       !$ACC                   EnergyDG_Op, QuadWeights_Op, Reconstruct_Op, &
       !$ACC                   ElementWidthsMeV_Op, OpacityWeights_Op, &
       !$ACC                   Couplings_Op, NuPairCouplings_Op, &
-      !$ACC                   NeedEquilibriumFlag, SpeciesEquilibriumError, &
+      !$ACC                   NeedEquilibriumFlag, SpeciesEquilibriumError, NeedEvalPoints, NeedMuonEvalPoints, &
       !$ACC                   Dnu_0_2D, OneMinusDnu_0_2D, ElementMeans_2D, OneMinusMean_2D, &
       !$ACC                   EmAbIsoTableIdx, EmAbIsoTableFrac, &
       !$ACC                   Chi_Electron, Chi_Muon, MuonAbs2D_Work, MuonE2Min, MuonE2Max, MuonP4Max, MuonHasPhaseSpace, &
@@ -602,6 +604,8 @@ CONTAINS
     IF ( ALLOCATED(NuPairCouplings_Op) )      DEALLOCATE( NuPairCouplings_Op )
     IF ( ALLOCATED(NeedEquilibriumFlag) )     DEALLOCATE( NeedEquilibriumFlag )
     IF ( ALLOCATED(SpeciesEquilibriumError) ) DEALLOCATE( SpeciesEquilibriumError )
+    IF ( ALLOCATED(NeedEvalPoints) )          DEALLOCATE( NeedEvalPoints )
+    IF ( ALLOCATED(NeedMuonEvalPoints) )      DEALLOCATE( NeedMuonEvalPoints )
     IF ( ALLOCATED(Dnu_0_2D) )                DEALLOCATE( Dnu_0_2D )
     IF ( ALLOCATED(OneMinusDnu_0_2D) )        DEALLOCATE( OneMinusDnu_0_2D )
     IF ( ALLOCATED(ElementMeans_2D) )         DEALLOCATE( ElementMeans_2D )
@@ -1268,20 +1272,27 @@ CONTAINS
 
   SUBROUTINE ComputeCollisionOpacities_Range &
     ( iX_Start, iX_End, dt, CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D, &
-      nNeedMuonEval_Option )
+      nNeedEval_Option, nNeedMuonEval_Option )
     ! Unified GPU/CPU evaluation and assembly of all enabled collision opacities
     ! and rates for points iX_Start..iX_End with NeedEval(iX) == 1.
+    ! When nRangePoints > 1 and nNeedEval_Option / nNeedMuonEval_Option is
+    ! strictly smaller than nRangePoints, compacts active spatial indices on
+    ! device into NeedEvalPoints / NeedMuonEvalPoints so opacity kernels only
+    ! launch work over active points (nRangePoints == 1 stays uncompacted for
+    ! thread-safe CPU OpenMP calls).
     INTEGER,  INTENT(in) :: iX_Start, iX_End
     REAL(DP), INTENT(in) :: dt
     LOGICAL,  INTENT(in) :: CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
-    INTEGER,  INTENT(in), OPTIONAL :: nNeedMuonEval_Option
+    INTEGER,  INTENT(in), OPTIONAL :: nNeedEval_Option, nNeedMuonEval_Option
 
     INTEGER  :: nRangePoints, nE_G, nS, nES, nFamilies, nUpperPairs
     INTEGER  :: iX, iS, iE1, iE2, iE3, iN_E, iES, iES_1, iES_2, iPair
+    INTEGER  :: iEvalIdx, iMuonIdx, iCompact, nCompactEval, nCompactMuon
+    INTEGER  :: nNeedEval_Loc, nEvalLoop, nMuonLoop, nDirectScatLoop
     INTEGER  :: iChiral, iFamily, iS1, iS2, iFlavor, iChannel
     INTEGER  :: iDiagnosticPoint, iMuonPoint, StageErr, ErrReduce, iRow, iCol
     INTEGER  :: nPointFlavors, iPointFlavor, nPointFlavorRows, iPointFlavorRow
-    INTEGER  :: nOverflow, nMuonSingle, nMuonQuad, iQ1, iQ2, iReaction, NodeErr
+    INTEGER  :: nOverflow, nMuonQuad, iQ1, iQ2, iReaction, NodeErr
     INTEGER  :: iFine, EC_iD, EC_iT, EC_iYe, nECFineLoc, nNeedMuonEval_Loc
     REAL(DP) :: EC_dD, EC_dT, EC_dYe, Xh_Loc, Ah_Loc, CaptureRate_Loc
     REAL(DP) :: Rho_CGS_Loc, InvAh_Loc, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc
@@ -1290,6 +1301,7 @@ CONTAINS
     LOGICAL  :: EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, LFC_IsTransposed
     LOGICAL  :: GridOK, ChargedChannel, RowOverflow, RunMixedLeptonTable
     LOGICAL  :: RunMuonEmAb2D_Loc, RunFlavor_Loc, RunDirectScat_Loc, RunDirectFlav_Loc
+    LOGICAL  :: UseEvalCompact, UseMuonCompact, UseDirectScatMuon, UseDirectScatCompact
     TYPE(CC2D_CallData) :: CallData
     TYPE(CC2D_RowData)  :: RowData
     REAL(DP) :: p2min_Loc, p2max_Loc, p4max_Loc, RowSum_Loc, NodeVal_Loc
@@ -1318,21 +1330,32 @@ CONTAINS
     INTEGER  :: iHi, iLo, iE_Lo, iE_Hi, iTab1, iTab2
     LOGICAL  :: SwapPair, FlavEnabled
 #if defined(THORNADO_OMP_OL)
-    INTEGER  :: nChunkPt, nTeamsPt
+    INTEGER  :: nChunkPt, nTeamsPt, nChunkMuon, nTeamsMuon
 #endif
 
     nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
     IF ( .NOT. OpacitiesInitialized .OR. nRangePoints == 0 ) RETURN
 
-    nE_G        = nE_G_Op
-    nS          = nSpecies_Op
-    nES         = nE_G * nS
-    nFamilies   = nS / 2
-    nUpperPairs = nUpperPairs_Op
-    nMuonSingle = nRangePoints * nE_G
-    nMuonQuad   = nE_Muon_2D
-    nNeedMuonEval_Loc   = nRangePoints
-    IF ( PRESENT( nNeedMuonEval_Option ) ) nNeedMuonEval_Loc = nNeedMuonEval_Option
+    nE_G              = nE_G_Op
+    nS                = nSpecies_Op
+    nES               = nE_G * nS
+    nFamilies         = nS / 2
+    nUpperPairs       = nUpperPairs_Op
+    nMuonQuad         = nE_Muon_2D
+    nNeedEval_Loc     = nRangePoints
+    IF ( PRESENT( nNeedEval_Option ) ) nNeedEval_Loc = MIN( nRangePoints, MAX( 0, nNeedEval_Option ) )
+    IF ( nNeedEval_Loc == 0 ) RETURN
+    nNeedMuonEval_Loc = nRangePoints
+    IF ( PRESENT( nNeedMuonEval_Option ) ) nNeedMuonEval_Loc = MIN( nRangePoints, MAX( 0, nNeedMuonEval_Option ) )
+
+    UseEvalCompact       = ( nRangePoints > 1 ) .AND. ( nNeedEval_Loc < nRangePoints )
+    UseMuonCompact       = ( nRangePoints > 1 ) .AND. ( nNeedMuonEval_Loc > 0 ) .AND. ( nNeedMuonEval_Loc < nRangePoints )
+    nEvalLoop            = MERGE( nNeedEval_Loc, nRangePoints, UseEvalCompact )
+    nMuonLoop            = MERGE( nNeedMuonEval_Loc, nRangePoints, UseMuonCompact )
+    UseDirectScatMuon    = .NOT. ( UseGeneralNES_Op .AND. .NOT. UseLeptonTable_NES )
+    nDirectScatLoop      = MERGE( nMuonLoop, nEvalLoop, UseDirectScatMuon )
+    UseDirectScatCompact = MERGE( UseMuonCompact, UseEvalCompact, UseDirectScatMuon )
+
     KernelUnitScale     = One / ( Centimeter * MeV**3 )
     RunMuonEmAb2D_Loc   = RunMuonEmAb2D .AND. ChunkHasMuonEmAb .AND. ( nMuonQuad >= 1 ) .AND. ( nNeedMuonEval_Loc > 0 )
     RunFlavor_Loc       = ( nS >= 4 ) .AND. ChunkHasFlavor
@@ -1342,30 +1365,80 @@ CONTAINS
     RunMixedLeptonTable = RunLeptonTables .AND. RunFlavor_Loc .AND. ( nNeedMuonEval_Loc > 0 ) &
                           .AND. ( UseLeptonTable_LFE .OR. UseLeptonTable_LFC .OR. UseLeptonTable_IMD )
 
+    ! Build compact deterministic ascending active-point index lists on device
+    ! (zero host sync, skipped when nRangePoints == 1 for CPU OpenMP thread safety).
+    IF ( UseEvalCompact .OR. UseMuonCompact ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(1) &
+      !$OMP PRIVATE( iX, nCompactEval, nCompactMuon ) &
+      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nNeedEval_Loc, nNeedMuonEval_Loc, UseEvalCompact, UseMuonCompact )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, nCompactEval, nCompactMuon ) &
+      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nNeedEval_Loc, nNeedMuonEval_Loc, UseEvalCompact, UseMuonCompact )
+#endif
+      DO iCompact = 1, 1
+        nCompactEval = 0
+        nCompactMuon = 0
+        DO iX = iX_Start, iX_End
+          IF ( NeedEval(iX) /= 1 ) CYCLE
+          IF ( UseEvalCompact .AND. nCompactEval < nNeedEval_Loc ) THEN
+            nCompactEval                 = nCompactEval + 1
+            NeedEvalPoints(nCompactEval) = iX
+          END IF
+          IF ( UseMuonCompact .AND. nCompactMuon < nNeedMuonEval_Loc ) THEN
+            IF ( .NOT. ReuseMuon(iX) .AND. ( EmAbECIso(2,iX) .OR. Enabled(iProc_NMS,iX) &
+                 .OR. Enabled(iProc_LFE,iX) .OR. Enabled(iProc_LFC,iX) .OR. Enabled(iProc_IMD,iX) ) ) THEN
+              nCompactMuon                     = nCompactMuon + 1
+              NeedMuonEvalPoints(nCompactMuon) = iX
+            END IF
+          END IF
+        END DO
+        IF ( UseEvalCompact ) THEN
+          DO iX = nCompactEval + 1, nNeedEval_Loc
+            NeedEvalPoints(iX) = 0
+          END DO
+        END IF
+        IF ( UseMuonCompact ) THEN
+          DO iX = nCompactMuon + 1, nNeedMuonEval_Loc
+            NeedMuonEvalPoints(iX) = 0
+          END DO
+        END IF
+      END DO
+    END IF
+
     ! =========================================================================
     ! Kernel 1a: Per-point scalar table-cell location & muon 2D prep
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
-    nChunkPt = ComputeOMPTeamChunkSize( nRangePoints )
-    nTeamsPt = ComputeOMPTeamCount( nRangePoints, nChunkPt )
+    nChunkPt   = ComputeOMPTeamChunkSize( nEvalLoop )
+    nTeamsPt   = ComputeOMPTeamCount( nEvalLoop, nChunkPt )
+    nChunkMuon = ComputeOMPTeamChunkSize( nMuonLoop )
+    nTeamsMuon = ComputeOMPTeamCount( nMuonLoop, nChunkMuon )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
+    !$OMP PRIVATE( iX, StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
     !$OMP          Log10T_Loc, MuE_Loc, MuM_Loc, MuN_Loc, MuP_Loc, Mu_Table, MuMeV, Response, &
     !$OMP          Coord1, Coord2, Xp, Xn, Xnp, MassN, MassP, SelfEnergyN, SelfEnergyP, &
     !$OMP          EnableNES, EnableNMS, ValueFailure, &
     !$OMP          EmAb_iD, EmAb_iT, EmAb_iYe, EmAb_iYp, EmAb_dD, EmAb_dT, EmAb_dYe, EmAb_dYp ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, RunLeptonTables, RunMuonEmAb2D )
+    !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G, nS, RunLeptonTables, RunMuonEmAb2D )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
+    !$ACC PRIVATE( iX, StageErr, D_Loc, T_Loc, Ye_Loc, Ym_Loc, kT_Loc, T_MeV_Loc, &
     !$ACC          Log10T_Loc, MuE_Loc, MuM_Loc, MuN_Loc, MuP_Loc, Mu_Table, MuMeV, Response, &
     !$ACC          Coord1, Coord2, Xp, Xn, Xnp, MassN, MassP, SelfEnergyN, SelfEnergyP, &
     !$ACC          EnableNES, EnableNMS, ValueFailure, &
     !$ACC          EmAb_iD, EmAb_iT, EmAb_iYe, EmAb_iYp, EmAb_dD, EmAb_dT, EmAb_dYe, EmAb_dYp ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, RunLeptonTables, RunMuonEmAb2D )
+    !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G, nS, RunLeptonTables, RunMuonEmAb2D )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iEvalIdx = 1, nEvalLoop
+      IF ( UseEvalCompact ) THEN
+        iX = NeedEvalPoints(iEvalIdx)
+        IF ( iX <= 0 ) CYCLE
+      ELSE
+        iX = iX_Start + iEvalIdx - 1
+      END IF
       IF ( NeedEval(iX) /= 1 ) CYCLE
       PairErrorCount(iX) = 0
       NodeErrorCount(iX) = 0
@@ -1582,17 +1655,23 @@ CONTAINS
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
-    !$OMP PRIVATE( iDiagnosticPoint, iS, iChiral, iES, FourPiE2, &
+    !$OMP PRIVATE( iX, iDiagnosticPoint, iS, iChiral, iES, FourPiE2, &
     !$OMP          ChiNu_Loc, ChiNuBar_Loc, PhiIsoNu_Loc, PhiIsoNuBar_Loc ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, CollectProcessSources )
+    !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G, nS, CollectProcessSources )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC PRIVATE( iDiagnosticPoint, iS, iChiral, iES, FourPiE2, &
+    !$ACC PRIVATE( iX, iDiagnosticPoint, iS, iChiral, iES, FourPiE2, &
     !$ACC          ChiNu_Loc, ChiNuBar_Loc, PhiIsoNu_Loc, PhiIsoNuBar_Loc ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, CollectProcessSources )
+    !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G, nS, CollectProcessSources )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iEvalIdx = 1, nEvalLoop
       DO iN_E = 1, nE_G
+        IF ( UseEvalCompact ) THEN
+          iX = NeedEvalPoints(iEvalIdx)
+          IF ( iX <= 0 ) CYCLE
+        ELSE
+          iX = iX_Start + iEvalIdx - 1
+        END IF
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         iDiagnosticPoint = MERGE( iX, 1, HasDiagnostics )
 
@@ -1664,18 +1743,24 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
       !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
+      !$OMP PRIVATE( iX, StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
       !$OMP          EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, &
       !$OMP          Rho_CGS_Loc, InvAh_Loc ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
+      !$ACC PRIVATE( iX, StageErr, iN_E, D_Loc, T_Loc, Ye_Loc, Ym_Loc, Xh_Loc, Ah_Loc, &
       !$ACC          EC_iD, EC_iT, EC_iYe, EC_dD, EC_dT, EC_dYe, CaptureRate_Loc, &
       !$ACC          Rho_CGS_Loc, InvAh_Loc ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iEvalIdx = 1, nEvalLoop
+        IF ( UseEvalCompact ) THEN
+          iX = NeedEvalPoints(iEvalIdx)
+          IF ( iX <= 0 ) CYCLE
+        ELSE
+          iX = iX_Start + iEvalIdx - 1
+        END IF
         EC_NeedSpectrum(iX) = 0
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
@@ -1722,13 +1807,21 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nECFineLoc )
+      !$OMP PRIVATE( iX ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nECFineLoc )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nECFineLoc )
+      !$ACC PRIVATE( iX ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nECFineLoc )
 #endif
       DO iFine = 1, nECFineLoc
-        DO iX = iX_Start, iX_End
+        DO iEvalIdx = 1, nEvalLoop
+          IF ( UseEvalCompact ) THEN
+            iX = NeedEvalPoints(iEvalIdx)
+            IF ( iX <= 0 ) CYCLE
+          ELSE
+            iX = iX_Start + iEvalIdx - 1
+          END IF
           IF ( EC_NeedSpectrum(iX) /= 1 ) CYCLE
           CALL EvaluateNuclearCaptureFine &
             ( EC_TableIdx(iTableDim_D,iX), EC_TableIdx(iTableDim_T,iX), EC_TableIdx(iTableDim_Ye,iX), &
@@ -1740,14 +1833,20 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
       !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$OMP PRIVATE( iX, StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$ACC PRIVATE( iX, StageErr, iN_E, SpecVal_Loc, Dnu0_EC_Loc, Emissivity_Loc ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iEvalIdx = 1, nEvalLoop
+        IF ( UseEvalCompact ) THEN
+          iX = NeedEvalPoints(iEvalIdx)
+          IF ( iX <= 0 ) CYCLE
+        ELSE
+          iX = iX_Start + iEvalIdx - 1
+        END IF
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         IF ( .NOT. EmAbECIso(3,iX) ) CYCLE
         StageErr = 0
@@ -1791,16 +1890,22 @@ CONTAINS
     ! =========================================================================
     IF ( RunMixedLeptonTable ) THEN
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
-      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( EnableLFE, EnableLFC, EnableIMD, GridOK ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsMuon) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkMuon) &
+      !$OMP PRIVATE( iX, EnableLFE, EnableLFC, EnableIMD, GridOK ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, KernelUnitScale )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( EnableLFE, EnableLFC, EnableIMD, GridOK ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+      !$ACC PRIVATE( iX, EnableLFE, EnableLFC, EnableIMD, GridOK ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, KernelUnitScale )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iMuonIdx = 1, nMuonLoop
+        IF ( UseMuonCompact ) THEN
+          iX = NeedMuonEvalPoints(iMuonIdx)
+          IF ( iX <= 0 ) CYCLE
+        ELSE
+          iX = iX_Start + iMuonIdx - 1
+        END IF
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         EnableLFE = Enabled(iProc_LFE,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_LFE
         EnableLFC = Enabled(iProc_LFC,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. UseLeptonTable_LFC
@@ -1822,15 +1927,21 @@ CONTAINS
     NodeMinFloor = SQRT( TINY( One ) )
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
-    !$OMP PRIVATE( NeedLogRatio, StageErr ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nES, nS, nE_G, NodeMinFloor )
+    !$OMP PRIVATE( iX, NeedLogRatio, StageErr ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nES, nS, nE_G, NodeMinFloor )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC PRIVATE( NeedLogRatio, StageErr ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nES, nS, nE_G, NodeMinFloor )
+    !$ACC PRIVATE( iX, NeedLogRatio, StageErr ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nES, nS, nE_G, NodeMinFloor )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iEvalIdx = 1, nEvalLoop
       DO iES = 1, nES
+        IF ( UseEvalCompact ) THEN
+          iX = NeedEvalPoints(iEvalIdx)
+          IF ( iX <= 0 ) CYCLE
+        ELSE
+          iX = iX_Start + iEvalIdx - 1
+        END IF
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
 
         StageErr = 0
@@ -1872,15 +1983,21 @@ CONTAINS
     IF ( RunLeptonTables ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
-      !$OMP PRIVATE( iLo, iHi, OpW_J, iChannel, Phi1, Phi2, Phi3, Phi4, iS, ChargedChannel, iChiral, PhiVal ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nUpperPairs, nS, KernelUnitScale )
+      !$OMP PRIVATE( iX, iLo, iHi, OpW_J, iChannel, Phi1, Phi2, Phi3, Phi4, iS, ChargedChannel, iChiral, PhiVal ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nUpperPairs, nS, KernelUnitScale )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-      !$ACC PRIVATE( iLo, iHi, OpW_J, iChannel, Phi1, Phi2, Phi3, Phi4, iS, ChargedChannel, iChiral, PhiVal ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nUpperPairs, nS, KernelUnitScale )
+      !$ACC PRIVATE( iX, iLo, iHi, OpW_J, iChannel, Phi1, Phi2, Phi3, Phi4, iS, ChargedChannel, iChiral, PhiVal ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nUpperPairs, nS, KernelUnitScale )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iEvalIdx = 1, nEvalLoop
         DO iPair = 1, nUpperPairs
+          IF ( UseEvalCompact ) THEN
+            iX = NeedEvalPoints(iEvalIdx)
+            IF ( iX <= 0 ) CYCLE
+          ELSE
+            iX = iX_Start + iEvalIdx - 1
+          END IF
           IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
           IF ( .NOT. ( ChargedTableActive(1,iX) .OR. ChargedTableActive(2,iX) ) ) CYCLE
 
@@ -1927,21 +2044,33 @@ CONTAINS
     IF ( RunDirectScat_Loc ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
-      !$OMP PRIVATE( EnableNES, EnableNMS, EnableIMD, iE1, iE3, &
+      !$OMP PRIVATE( iX, EnableNES, EnableNMS, EnableIMD, iE1, iE3, &
       !$OMP          NES1, NES2, NES3, NES4, NES5, NES6, &
       !$OMP          NMS1, NMS2, NMS3, NMS4, NMS5, NMS6, &
       !$OMP          IMD1, IMD2, IMD_T1, IMD_T2, OpW_J ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nUpperPairs, nS, KernelUnitScale )
+      !$OMP FIRSTPRIVATE( iX_Start, nDirectScatLoop, UseDirectScatCompact, UseDirectScatMuon, &
+      !$OMP               nUpperPairs, nS, KernelUnitScale )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-      !$ACC PRIVATE( EnableNES, EnableNMS, EnableIMD, iE1, iE3, &
+      !$ACC PRIVATE( iX, EnableNES, EnableNMS, EnableIMD, iE1, iE3, &
       !$ACC          NES1, NES2, NES3, NES4, NES5, NES6, &
       !$ACC          NMS1, NMS2, NMS3, NMS4, NMS5, NMS6, &
       !$ACC          IMD1, IMD2, IMD_T1, IMD_T2, OpW_J ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nUpperPairs, nS, KernelUnitScale )
+      !$ACC FIRSTPRIVATE( iX_Start, nDirectScatLoop, UseDirectScatCompact, UseDirectScatMuon, &
+      !$ACC               nUpperPairs, nS, KernelUnitScale )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iEvalIdx = 1, nDirectScatLoop
         DO iPair = 1, nUpperPairs
+          IF ( UseDirectScatCompact ) THEN
+            IF ( UseDirectScatMuon ) THEN
+              iX = NeedMuonEvalPoints(iEvalIdx)
+            ELSE
+              iX = NeedEvalPoints(iEvalIdx)
+            END IF
+            IF ( iX <= 0 ) CYCLE
+          ELSE
+            iX = iX_Start + iEvalIdx - 1
+          END IF
           IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
           EnableNES = Enabled(iProc_NES,iX) .AND. UseGeneralNES_Op &
                       .AND. ( .NOT. ReuseNonMuon(iX) ) .AND. ( .NOT. UseLeptonTable_NES )
@@ -2028,16 +2157,22 @@ CONTAINS
       ! rare Dnu_0_Node == Zero reverse-kernel path to reduce VGPR pressure).
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( EnableLFE, EnableLFC, LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+      !$OMP PRIVATE( iX, EnableLFE, EnableLFC, LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, KernelUnitScale )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( EnableLFE, EnableLFC, LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+      !$ACC PRIVATE( iX, EnableLFE, EnableLFC, LFE1, LFE2, LFC1, LFC2, LFC_IsTransposed ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, KernelUnitScale )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iMuonIdx = 1, nMuonLoop
         DO iE3 = 1, nE_G
           DO iE1 = 1, nE_G
+            IF ( UseMuonCompact ) THEN
+              iX = NeedMuonEvalPoints(iMuonIdx)
+              IF ( iX <= 0 ) CYCLE
+            ELSE
+              iX = iX_Start + iMuonIdx - 1
+            END IF
             IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
             EnableLFE = Enabled(iProc_LFE,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. ( .NOT. UseLeptonTable_LFE )
             EnableLFC = Enabled(iProc_LFC,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. ( .NOT. UseLeptonTable_LFC )
@@ -2067,16 +2202,22 @@ CONTAINS
       ! Kernel 4b-rev: Reverse LFE/LFC kernel only at rare Dnu_0_Node == Zero bins
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( EnableLFE, EnableLFC, iFlavor, iChiral, iES_1, ReverseKernel, StageErr ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+      !$OMP PRIVATE( iX, EnableLFE, EnableLFC, iFlavor, iChiral, iES_1, ReverseKernel, StageErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, KernelUnitScale )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( EnableLFE, EnableLFC, iFlavor, iChiral, iES_1, ReverseKernel, StageErr ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, KernelUnitScale )
+      !$ACC PRIVATE( iX, EnableLFE, EnableLFC, iFlavor, iChiral, iES_1, ReverseKernel, StageErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, KernelUnitScale )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iMuonIdx = 1, nMuonLoop
         DO iE3 = 1, nE_G
           DO iE1 = 1, nE_G
+            IF ( UseMuonCompact ) THEN
+              iX = NeedMuonEvalPoints(iMuonIdx)
+              IF ( iX <= 0 ) CYCLE
+            ELSE
+              iX = iX_Start + iMuonIdx - 1
+            END IF
             IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
             EnableLFE = Enabled(iProc_LFE,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. ( .NOT. UseLeptonTable_LFE )
             EnableLFC = Enabled(iProc_LFC,iX) .AND. ( .NOT. ReuseMuon(iX) ) .AND. ( .NOT. UseLeptonTable_LFC )
@@ -2137,16 +2278,22 @@ CONTAINS
       ! Kernel 5-prep: phase-space E2 ranges per (iX, iN_E, iReaction)
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( p2min_Loc, p2max_Loc, p4max_Loc ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$OMP PRIVATE( iX, p2min_Loc, p2max_Loc, p4max_Loc ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( p2min_Loc, p2max_Loc, p4max_Loc ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$ACC PRIVATE( iX, p2min_Loc, p2max_Loc, p4max_Loc ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iMuonIdx = 1, nMuonLoop
         DO iN_E = 1, nE_G
           DO iReaction = 1, 3
+            IF ( UseMuonCompact ) THEN
+              iX = NeedMuonEvalPoints(iMuonIdx)
+              IF ( iX <= 0 ) CYCLE
+            ELSE
+              iX = iX_Start + iMuonIdx - 1
+            END IF
             EnergyNodeError(iReaction,iN_E,iX) = 0
             MuonHasPhaseSpace(iReaction,iN_E,iX)       = 0
             MuonAbs2D_Work(iReaction,iN_E,iX)   = Zero
@@ -2192,16 +2339,22 @@ CONTAINS
       ! Kernel 5a: Reaction 1 (nu_mu + n -> mu^- + p) row integration over (iX, iN_E, iQ1)
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nMuonQuad )
+      !$OMP PRIVATE( iX, CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, nMuonQuad )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nMuonQuad )
+      !$ACC PRIVATE( iX, CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, nMuonQuad )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iMuonIdx = 1, nMuonLoop
         DO iN_E = 1, nE_G
           DO iQ1 = 1, nMuonQuad
+            IF ( UseMuonCompact ) THEN
+              iX = NeedMuonEvalPoints(iMuonIdx)
+              IF ( iX <= 0 ) CYCLE
+            ELSE
+              iX = iX_Start + iMuonIdx - 1
+            END IF
             IF ( MuonHasPhaseSpace(1,iN_E,iX) == 0 ) THEN
               MuonRowSum(iQ1,1,iN_E,iX) = Zero
               CYCLE
@@ -2246,16 +2399,22 @@ CONTAINS
       ! Kernel 5b: Reaction 2 (nu_mu_bar + p -> mu^+ + n) row integration over (iX, iN_E, iQ1)
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nMuonQuad )
+      !$OMP PRIVATE( iX, CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, nMuonQuad )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nMuonQuad )
+      !$ACC PRIVATE( iX, CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, nMuonQuad )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iMuonIdx = 1, nMuonLoop
         DO iN_E = 1, nE_G
           DO iQ1 = 1, nMuonQuad
+            IF ( UseMuonCompact ) THEN
+              iX = NeedMuonEvalPoints(iMuonIdx)
+              IF ( iX <= 0 ) CYCLE
+            ELSE
+              iX = iX_Start + iMuonIdx - 1
+            END IF
             IF ( MuonHasPhaseSpace(2,iN_E,iX) == 0 ) THEN
               MuonRowSum(iQ1,2,iN_E,iX) = Zero
               CYCLE
@@ -2300,16 +2459,22 @@ CONTAINS
       ! Kernel 5c: Reaction 3 (nu_mu_bar + p + mu^- -> n) row integration over (iX, iN_E, iQ1)
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nMuonQuad )
+      !$OMP PRIVATE( iX, CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, nMuonQuad )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nMuonQuad )
+      !$ACC PRIVATE( iX, CallData, RowData, iQ2, RowSum_Loc, NodeVal_Loc, NodeErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, nMuonQuad )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iMuonIdx = 1, nMuonLoop
         DO iN_E = 1, nE_G
           DO iQ1 = 1, nMuonQuad
+            IF ( UseMuonCompact ) THEN
+              iX = NeedMuonEvalPoints(iMuonIdx)
+              IF ( iX <= 0 ) CYCLE
+            ELSE
+              iX = iX_Start + iMuonIdx - 1
+            END IF
             IF ( MuonHasPhaseSpace(3,iN_E,iX) == 0 ) THEN
               MuonRowSum(iQ1,3,iN_E,iX) = Zero
               CYCLE
@@ -2354,16 +2519,22 @@ CONTAINS
       ! Kernel 5-reduce: deterministic stride-1 row sum + prefactor per (iX, iN_E, iReaction)
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( CallData, iQ1, Absorption, RowSum_Loc, StageErr ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nMuonQuad )
+      !$OMP PRIVATE( iX, CallData, iQ1, Absorption, RowSum_Loc, StageErr ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, nMuonQuad )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( CallData, iQ1, Absorption, RowSum_Loc, StageErr ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nMuonQuad )
+      !$ACC PRIVATE( iX, CallData, iQ1, Absorption, RowSum_Loc, StageErr ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nMuonLoop, UseMuonCompact, nE_G, nMuonQuad )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iMuonIdx = 1, nMuonLoop
         DO iN_E = 1, nE_G
           DO iReaction = 1, 3
+            IF ( UseMuonCompact ) THEN
+              iX = NeedMuonEvalPoints(iMuonIdx)
+              IF ( iX <= 0 ) CYCLE
+            ELSE
+              iX = iX_Start + iMuonIdx - 1
+            END IF
             IF ( MuonHasPhaseSpace(iReaction,iN_E,iX) == 0 ) CYCLE
             Absorption = Zero
             StageErr   = 0
@@ -2396,23 +2567,29 @@ CONTAINS
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
-    !$OMP PRIVATE( iDiagnosticPoint, StageErr, iHi, iLo, wLo, DoNNS, DoLegacyNES, DoGenNES, DoNMS, &
+    !$OMP PRIVATE( iX, iDiagnosticPoint, StageErr, iHi, iLo, wLo, DoNNS, DoLegacyNES, DoGenNES, DoNMS, &
     !$OMP          Resp, Kn, Kp, WM_Nu_N, WM_NuBar_N, WM_Nu_P, WM_NuBar_P, &
     !$OMP          K_NNS_Nu, K_NNS_NuBar, K_NES_1, K_NES_2, K_Val, KernelScale, &
     !$OMP          iS, iES_1, iES_2, Coup_1, Coup_2, DiagVal, InputLoss, InputGain, &
     !$OMP          DetailedBalanceRatio, RatioProd, GainVal, LossVal, TotG, TotL, iRow, iCol ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nUpperPairs, nE_G, nS, CollectProcessSources )
+    !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nUpperPairs, nE_G, nS, CollectProcessSources )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(2) &
-    !$ACC PRIVATE( iDiagnosticPoint, StageErr, iHi, iLo, wLo, DoNNS, DoLegacyNES, DoGenNES, DoNMS, &
+    !$ACC PRIVATE( iX, iDiagnosticPoint, StageErr, iHi, iLo, wLo, DoNNS, DoLegacyNES, DoGenNES, DoNMS, &
     !$ACC          Resp, Kn, Kp, WM_Nu_N, WM_NuBar_N, WM_Nu_P, WM_NuBar_P, &
     !$ACC          K_NNS_Nu, K_NNS_NuBar, K_NES_1, K_NES_2, K_Val, KernelScale, &
     !$ACC          iS, iES_1, iES_2, Coup_1, Coup_2, DiagVal, InputLoss, InputGain, &
     !$ACC          DetailedBalanceRatio, RatioProd, GainVal, LossVal, TotG, TotL, iRow, iCol ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nUpperPairs, nE_G, nS, CollectProcessSources )
+    !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nUpperPairs, nE_G, nS, CollectProcessSources )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iEvalIdx = 1, nEvalLoop
       DO iPair = 1, nUpperPairs
+        IF ( UseEvalCompact ) THEN
+          iX = NeedEvalPoints(iEvalIdx)
+          IF ( iX <= 0 ) CYCLE
+        ELSE
+          iX = iX_Start + iEvalIdx - 1
+        END IF
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         DoNNS       = Enabled(iProc_NNS,iX)
         DoLegacyNES = Enabled(iProc_NES,iX) .AND. ( .NOT. UseGeneralNES_Op )
@@ -2425,6 +2602,10 @@ CONTAINS
         iLo              = UpperPairE3(iPair)
         wLo              = OpacityWeights_Op(iLo)
         StageErr         = 0
+        K_NNS_Nu         = Zero
+        K_NNS_NuBar      = Zero
+        K_NES_1          = Zero
+        K_NES_2          = Zero
 
         IF ( DoNNS ) THEN
           Resp = NNS_Response(iX)
@@ -2657,22 +2838,28 @@ CONTAINS
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( iDiagnosticPoint, StageErr, iE_Lo, iE_Hi, SwapPair, wE2, &
+    !$OMP PRIVATE( iX, iDiagnosticPoint, StageErr, iE_Lo, iE_Hi, SwapPair, wE2, &
     !$OMP          K_Pair_A, K_Pair_B, K1_Pair, K2_Pair, K_Val, KBrem, KernelScale, &
     !$OMP          iTab1, iTab2, iFamily, iS1, iS2, iES_1, iES_2, Coup_1, Coup_2, &
     !$OMP          InputLoss, EventRatio, GainVal, LossVal, TotG, TotL ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nFamilies, CollectProcessSources )
+    !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G, nFamilies, CollectProcessSources )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( iDiagnosticPoint, StageErr, iE_Lo, iE_Hi, SwapPair, wE2, &
+    !$ACC PRIVATE( iX, iDiagnosticPoint, StageErr, iE_Lo, iE_Hi, SwapPair, wE2, &
     !$ACC          K_Pair_A, K_Pair_B, K1_Pair, K2_Pair, K_Val, KBrem, KernelScale, &
     !$ACC          iTab1, iTab2, iFamily, iS1, iS2, iES_1, iES_2, Coup_1, Coup_2, &
     !$ACC          InputLoss, EventRatio, GainVal, LossVal, TotG, TotL ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nFamilies, CollectProcessSources )
+    !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G, nFamilies, CollectProcessSources )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iEvalIdx = 1, nEvalLoop
       DO iE2 = 1, nE_G
         DO iE1 = 1, nE_G
+          IF ( UseEvalCompact ) THEN
+            iX = NeedEvalPoints(iEvalIdx)
+            IF ( iX <= 0 ) CYCLE
+          ELSE
+            iX = iX_Start + iEvalIdx - 1
+          END IF
           IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
           IF ( .NOT. ( Enabled(iProc_Pair,iX) .OR. Enabled(iProc_NuPair,iX) .OR. Enabled(iProc_Brem,iX) ) ) CYCLE
 
@@ -2868,26 +3055,32 @@ CONTAINS
     IF ( RunFlavor_Loc ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-      !$OMP PRIVATE( iMuonPoint, StageErr, wE2, EnableLFE, EnableLFC, EnableIMD, &
+      !$OMP PRIVATE( iX, iMuonPoint, StageErr, wE2, EnableLFE, EnableLFC, EnableIMD, &
       !$OMP          iFlavor, iChiral, iS1, iS2, iES_1, iES_2, K_Val, InputGain, InputLoss, &
       !$OMP          RatioProd, EventRatio, GainVal, LossVal, TargetMuE, TargetMuM, ChemicalDiff, &
       !$OMP          LogMaxDP, InvkT, LogPhysicalRatio, Dnu_0_Ratio_1, Dnu_0_Ratio_2, &
       !$OMP          Dnu_0_RatioProd, LogDiscreteRatio, DeltaLog, LossCandidate, GainCandidate, &
       !$OMP          LogLoss, LogGain, SelectedLogLoss, SelectedLogGain ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-      !$ACC PRIVATE( iMuonPoint, StageErr, wE2, EnableLFE, EnableLFC, EnableIMD, &
+      !$ACC PRIVATE( iX, iMuonPoint, StageErr, wE2, EnableLFE, EnableLFC, EnableIMD, &
       !$ACC          iFlavor, iChiral, iS1, iS2, iES_1, iES_2, K_Val, InputGain, InputLoss, &
       !$ACC          RatioProd, EventRatio, GainVal, LossVal, TargetMuE, TargetMuM, ChemicalDiff, &
       !$ACC          LogMaxDP, InvkT, LogPhysicalRatio, Dnu_0_Ratio_1, Dnu_0_Ratio_2, &
       !$ACC          Dnu_0_RatioProd, LogDiscreteRatio, DeltaLog, LossCandidate, GainCandidate, &
       !$ACC          LogLoss, LogGain, SelectedLogLoss, SelectedLogGain ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G )
+      !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iEvalIdx = 1, nEvalLoop
         DO iE2 = 1, nE_G
           DO iE1 = 1, nE_G
+            IF ( UseEvalCompact ) THEN
+              iX = NeedEvalPoints(iEvalIdx)
+              IF ( iX <= 0 ) CYCLE
+            ELSE
+              iX = iX_Start + iEvalIdx - 1
+            END IF
             IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
             EnableLFE = Enabled(iProc_LFE,iX)
             EnableLFC = Enabled(iProc_LFC,iX)
@@ -3112,8 +3305,8 @@ CONTAINS
 
       ! Cached per-(iChiral, iFlavor, iX) flavor exchange upper bound (2-step flat reduction:
       ! Step 1 over (iX, iFlavor, iChiral, iE2) with 32 stride-1 iE1 reads; Step 2 sums 32 rows)
-      nPointFlavorRows = nRangePoints * nFlavorChannels * 2 * nE_G
-      nPointFlavors    = nRangePoints * nFlavorChannels * 2
+      nPointFlavorRows = nEvalLoop * nFlavorChannels * 2 * nE_G
+      nPointFlavors    = nEvalLoop * nFlavorChannels * 2
       IF ( dt > One ) THEN
         BndScale = HUGE( One ) / dt
       ELSE
@@ -3121,20 +3314,26 @@ CONTAINS
       END IF
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iX, iFlavor, iChiral, iE2, iMuonPoint, FlavEnabled, iE1, &
+      !$OMP PRIVATE( iEvalIdx, iX, iFlavor, iChiral, iE2, iMuonPoint, FlavEnabled, iE1, &
       !$OMP          BndTerm, FlavorBoundLoc, nOverflow ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nPointFlavorRows, nE_G, dt, BndScale )
+      !$OMP FIRSTPRIVATE( iX_Start, UseEvalCompact, nPointFlavorRows, nE_G, dt, BndScale )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iFlavor, iChiral, iE2, iMuonPoint, FlavEnabled, iE1, &
+      !$ACC PRIVATE( iEvalIdx, iX, iFlavor, iChiral, iE2, iMuonPoint, FlavEnabled, iE1, &
       !$ACC          BndTerm, FlavorBoundLoc, nOverflow ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nPointFlavorRows, nE_G, dt, BndScale )
+      !$ACC FIRSTPRIVATE( iX_Start, UseEvalCompact, nPointFlavorRows, nE_G, dt, BndScale )
 #endif
       DO iPointFlavorRow = 1, nPointFlavorRows
-        iE2     = MOD( iPointFlavorRow - 1, nE_G ) + 1
-        iChiral = MOD( ( iPointFlavorRow - 1 ) / nE_G, 2 ) + 1
-        iFlavor = MOD( ( iPointFlavorRow - 1 ) / ( 2 * nE_G ), nFlavorChannels ) + 1
-        iX      = iX_Start + ( iPointFlavorRow - 1 ) / ( nFlavorChannels * 2 * nE_G )
+        iE2      = MOD( iPointFlavorRow - 1, nE_G ) + 1
+        iChiral  = MOD( ( iPointFlavorRow - 1 ) / nE_G, 2 ) + 1
+        iFlavor  = MOD( ( iPointFlavorRow - 1 ) / ( 2 * nE_G ), nFlavorChannels ) + 1
+        iEvalIdx = 1 + ( iPointFlavorRow - 1 ) / ( nFlavorChannels * 2 * nE_G )
+        IF ( UseEvalCompact ) THEN
+          iX = NeedEvalPoints(iEvalIdx)
+          IF ( iX <= 0 ) CYCLE
+        ELSE
+          iX = iX_Start + iEvalIdx - 1
+        END IF
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         iMuonPoint     = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
         FlavorBoundLoc = Zero
@@ -3164,19 +3363,25 @@ CONTAINS
 
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iX, iFlavor, iChiral, iMuonPoint, iE2, &
+      !$OMP PRIVATE( iEvalIdx, iX, iFlavor, iChiral, iMuonPoint, iE2, &
       !$OMP          FlavorBoundLoc, nOverflow, RowOverflow ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nPointFlavors, nE_G )
+      !$OMP FIRSTPRIVATE( iX_Start, UseEvalCompact, nPointFlavors, nE_G )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iFlavor, iChiral, iMuonPoint, iE2, &
+      !$ACC PRIVATE( iEvalIdx, iX, iFlavor, iChiral, iMuonPoint, iE2, &
       !$ACC          FlavorBoundLoc, nOverflow, RowOverflow ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nPointFlavors, nE_G )
+      !$ACC FIRSTPRIVATE( iX_Start, UseEvalCompact, nPointFlavors, nE_G )
 #endif
       DO iPointFlavor = 1, nPointFlavors
-        iX      = iX_Start + ( iPointFlavor - 1 ) / ( nFlavorChannels * 2 )
-        iFlavor = MOD( ( iPointFlavor - 1 ) / 2, nFlavorChannels ) + 1
-        iChiral = MOD( iPointFlavor - 1, 2 ) + 1
+        iEvalIdx = 1 + ( iPointFlavor - 1 ) / ( nFlavorChannels * 2 )
+        iFlavor  = MOD( ( iPointFlavor - 1 ) / 2, nFlavorChannels ) + 1
+        iChiral  = MOD( iPointFlavor - 1, 2 ) + 1
+        IF ( UseEvalCompact ) THEN
+          iX = NeedEvalPoints(iEvalIdx)
+          IF ( iX <= 0 ) CYCLE
+        ELSE
+          iX = iX_Start + iEvalIdx - 1
+        END IF
         IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
         iMuonPoint     = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
         FlavorBoundLoc = Zero
@@ -3197,20 +3402,26 @@ CONTAINS
     ! =========================================================================
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(3) &
-    !$OMP PRIVATE( iES, iDiagnosticPoint, StageErr, iChiral, MuNu, InvkT, Chirality, &
+    !$OMP PRIVATE( iX, iES, iDiagnosticPoint, StageErr, iChiral, MuNu, InvkT, Chirality, &
     !$OMP          InputValue, Argument, ScaledChi, LogMaxDP, LogChi, &
     !$OMP          LogAbsorptionBound, LogEmissionBound, SelectedLogChi ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nS, nE_G, CollectProcessSources, RunMuonEmAb2D_Loc )
+    !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nS, nE_G, CollectProcessSources, RunMuonEmAb2D_Loc )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR COLLAPSE(3) &
-    !$ACC PRIVATE( iES, iDiagnosticPoint, StageErr, iChiral, MuNu, InvkT, Chirality, &
+    !$ACC PRIVATE( iX, iES, iDiagnosticPoint, StageErr, iChiral, MuNu, InvkT, Chirality, &
     !$ACC          InputValue, Argument, ScaledChi, LogMaxDP, LogChi, &
     !$ACC          LogAbsorptionBound, LogEmissionBound, SelectedLogChi ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS, nE_G, CollectProcessSources, RunMuonEmAb2D_Loc )
+    !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nS, nE_G, CollectProcessSources, RunMuonEmAb2D_Loc )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iEvalIdx = 1, nEvalLoop
       DO iS = 1, nS
         DO iE1 = 1, nE_G
+          IF ( UseEvalCompact ) THEN
+            iX = NeedEvalPoints(iEvalIdx)
+            IF ( iX <= 0 ) CYCLE
+          ELSE
+            iX = iX_Start + iEvalIdx - 1
+          END IF
           IF ( NeedEval(iX) /= 1 .OR. StageError(iX) /= 0 ) CYCLE
           iES              = ( iS - 1 ) * nE_G + iE1
           iDiagnosticPoint = MERGE( iX, 1, HasDiagnostics )
@@ -3308,14 +3519,20 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( ErrReduce, iE1, iE3, iES ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, nES )
+    !$OMP PRIVATE( iX, ErrReduce, iE1, iE3, iES ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G, nS, nES )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( ErrReduce, iE1, iE3, iES ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nS, nES )
+    !$ACC PRIVATE( iX, ErrReduce, iE1, iE3, iES ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nEvalLoop, UseEvalCompact, nE_G, nS, nES )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iEvalIdx = 1, nEvalLoop
+      IF ( UseEvalCompact ) THEN
+        iX = NeedEvalPoints(iEvalIdx)
+        IF ( iX <= 0 ) CYCLE
+      ELSE
+        iX = iX_Start + iEvalIdx - 1
+      END IF
       IF ( NeedEval(iX) /= 1 ) CYCLE
       IF ( PairErrorCount(iX) > 0 ) THEN
         ErrReduce = 0

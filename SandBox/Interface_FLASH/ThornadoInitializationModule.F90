@@ -131,8 +131,6 @@ module ThornadoInitializationModule
   use TwoMoment_NeutrinoMatterSolverModule, only: &
     InitializeNeutrinoMatterSolverParameters, &
     FinalizeNeutrinoMatterSolverParameters
-#ifdef TWOMOMENT_ORDER_V
-#endif
   use TwoMoment_TimersModule, only: &
     TwoMoment_InitializeTimers => InitializeTimers, &
     TwoMoment_FinalizeTimers => FinalizeTimers
@@ -649,9 +647,6 @@ contains
              LFC_MinD_Option = LFC_MinD_Option, LFC_MaxD_Option = LFC_MaxD_Option, &
              IMD_MinD_Option = IMD_MinD_Option, IMD_MaxD_Option = IMD_MaxD_Option, &
              Verbose_Option = Verbose )
-
-#ifdef TWOMOMENT_ORDER_V
-#endif
 
     ! --- For refinement and coarsening of DG data
 

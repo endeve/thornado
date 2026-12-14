@@ -654,21 +654,21 @@ CONTAINS
       TotalFlavScatGain(nE_G,nE_G,2,nMuonPoints), TotalFlavScatLoss(nE_G,nE_G,2,nMuonPoints), &
       OpacityByProcess(nDiagnosticNodes,nC,nDiagnosticPoints), &
       SpeciesSourceByProcess(4,nDiagnosticNodes,nC,nDiagnosticPoints), &
-      ! SoA (iFamily, iX, iBreak/iLocal) layout on piecewise-affine lepton
-      ! scratch arrays so per-(iFamily, iX) GPU wavefront lanes in the Shell
-      ! sort, FamilyChargeSegmentSlope/FamilyChargeAtBreakpoint build, and binary searches coalesce at
-      ! stride-1 instead of 1 KB strides across lanes.
-      FamilyNodeIndex(nTotalFamilies,nX_P,MaxFamNodes_Loc), &
-      BreakpointNodeIndex(nTotalFamilies,nX_P,nBreak), &
-      BreakpointBoundType(nTotalFamilies,nX_P,nBreak), &
+      ! Contiguous (iBreak/iLocal, iFamily, iX) layout on piecewise-affine lepton
+      ! scratch arrays so per-(iFamily, iX) Shell sort, slope/charge build, and
+      ! binary searches stay stride-1 L1-resident (~2 KB per thread) instead of
+      ! striding across 3*nX_P elements and thrashing the 16 KB L1 cache.
+      FamilyNodeIndex(MaxFamNodes_Loc,nTotalFamilies,nX_P), &
+      BreakpointNodeIndex(nBreak,nTotalFamilies,nX_P), &
+      BreakpointBoundType(nBreak,nTotalFamilies,nX_P), &
       InSterbenz(nES,nX_P), &
       LeptonNodeDirection(nES,nX_P), LeptonNodeChargeWeight(nES,nX_P), Dnu_Cap(nES,nX_P), dDnu_Eq_Cap(nES,nX_P), &
       PairWeight(nES,nX_P), Dnu_Trial(nES,nX_P), dDnu_Trial(nES,nX_P), &
       Dnu_Lo(nES,nMuonPoints), Dnu_Hi(nES,nMuonPoints), dDnu_Segment(nES,nMuonPoints), &
       dDnu_Eq_Flav(nES,nMuonPoints), OneMinusDnu_Flav(nES,nMuonPoints), &
       EquilibriumCoeffSum(3,nES,nMuonPoints), EquilibriumCoeffCorr(3,nES,nMuonPoints), &
-      LeptonMultiplierBreakpoint(nTotalFamilies,nX_P,nBreak), FamilyChargeAtBreakpoint(nTotalFamilies,nX_P,nBreak), &
-      FamilyChargeSegmentSlope(nTotalFamilies,nX_P,nBreak+1), FlavorExchangeBreakpoint(2*nBreak+2,nMuonPoints), &
+      LeptonMultiplierBreakpoint(nBreak,nTotalFamilies,nX_P), FamilyChargeAtBreakpoint(nBreak,nTotalFamilies,nX_P), &
+      FamilyChargeSegmentSlope(nBreak+1,nTotalFamilies,nX_P), FlavorExchangeBreakpoint(2*nBreak+2,nMuonPoints), &
       PointStatus(nX_P), NeedEval(nX_P), StageError(nX_P), IterCount(nX_P), &
       nGroups(nX_P), SpeciesGroup(nMaxSpecies,nX_P), &
       GroupSpeciesCount(nMaxSpecies,nX_P), GroupSpecies(nMaxSpecies,nMaxSpecies,nX_P), &

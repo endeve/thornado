@@ -720,7 +720,7 @@ CONTAINS
             FamCnt3   = nFamNodes + nE_G
           END IF
           DO iE1 = 1, nE_G
-            FamilyNodeIndex(iFamily,iX,nFamNodes + iE1) = ( iS - 1 ) * nE_G + iE1
+            FamilyNodeIndex(nFamNodes + iE1,iFamily,iX) = ( iS - 1 ) * nE_G + iE1
           END DO
         END DO
         StepGroupFamilyCount(1,iX) = FamCnt1
@@ -994,34 +994,34 @@ CONTAINS
              .OR. Dnu_Map(iES,iX) < Zero .OR. Chi(iES,iX) < Zero ) THEN
           Error = 1
         ELSE IF ( LeptonNodeChargeWeight(iES,iX) == Zero ) THEN
-          LeptonMultiplierBreakpoint(iFamily,iX,2*iLocal-1)             = Zero
-          LeptonMultiplierBreakpoint(iFamily,iX,2*iLocal)               = Zero
-          BreakpointNodeIndex(iFamily,iX,2*iLocal-1) = 0
-          BreakpointBoundType(iFamily,iX,2*iLocal-1) = iBound_LowerZero
-          BreakpointNodeIndex(iFamily,iX,2*iLocal)   = 0
-          BreakpointBoundType(iFamily,iX,2*iLocal)   = iBound_LowerZero
+          LeptonMultiplierBreakpoint(2*iLocal-1,iFamily,iX) = Zero
+          LeptonMultiplierBreakpoint(2*iLocal  ,iFamily,iX) = Zero
+          BreakpointNodeIndex(2*iLocal-1,iFamily,iX) = 0
+          BreakpointBoundType(2*iLocal-1,iFamily,iX) = iBound_LowerZero
+          BreakpointNodeIndex(2*iLocal  ,iFamily,iX) = 0
+          BreakpointBoundType(2*iLocal  ,iFamily,iX) = iBound_LowerZero
         ELSE
           DnuDirLocal = ChargeSign_ES(iES) * ( LeptonNodeChargeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
           IF ( .NOT. IsFiniteDP( DnuDirLocal ) .OR. DnuDirLocal == Zero ) THEN
             Error = 3
           ELSE
-            LeptonMultiplierBreakpoint(iFamily,iX,2*iLocal-1)             = -Dnu_Map(iES,iX) / DnuDirLocal
-            LeptonMultiplierBreakpoint(iFamily,iX,2*iLocal)               = ( DnuMax - Dnu_Map(iES,iX) ) / DnuDirLocal
-            BreakpointNodeIndex(iFamily,iX,2*iLocal-1) = iLocal
-            BreakpointBoundType(iFamily,iX,2*iLocal-1) = iBound_LowerZero
-            BreakpointNodeIndex(iFamily,iX,2*iLocal)   = iLocal
-            BreakpointBoundType(iFamily,iX,2*iLocal)   = iBound_UpperCap
-            IF ( .NOT. IsFiniteDP( LeptonMultiplierBreakpoint(iFamily,iX,2*iLocal-1) ) &
-                 .OR. .NOT. IsFiniteDP( LeptonMultiplierBreakpoint(iFamily,iX,2*iLocal) ) ) THEN
+            LeptonMultiplierBreakpoint(2*iLocal-1,iFamily,iX) = -Dnu_Map(iES,iX) / DnuDirLocal
+            LeptonMultiplierBreakpoint(2*iLocal  ,iFamily,iX) = ( DnuMax - Dnu_Map(iES,iX) ) / DnuDirLocal
+            BreakpointNodeIndex(2*iLocal-1,iFamily,iX) = iLocal
+            BreakpointBoundType(2*iLocal-1,iFamily,iX) = iBound_LowerZero
+            BreakpointNodeIndex(2*iLocal  ,iFamily,iX) = iLocal
+            BreakpointBoundType(2*iLocal  ,iFamily,iX) = iBound_UpperCap
+            IF ( .NOT. IsFiniteDP( LeptonMultiplierBreakpoint(2*iLocal-1,iFamily,iX) ) &
+                 .OR. .NOT. IsFiniteDP( LeptonMultiplierBreakpoint(2*iLocal,iFamily,iX) ) ) THEN
               Error = 3
             END IF
           END IF
         END IF
         IF ( iLocal == 1 ) THEN
-          nBreakpoints                               = 2 * nFamNodes + 1
-          LeptonMultiplierBreakpoint(iFamily,iX,nBreakpoints)           = Zero
-          BreakpointNodeIndex(iFamily,iX,nBreakpoints) = 0
-          BreakpointBoundType(iFamily,iX,nBreakpoints) = iBound_LowerZero
+          nBreakpoints = 2 * nFamNodes + 1
+          LeptonMultiplierBreakpoint(nBreakpoints,iFamily,iX) = Zero
+          BreakpointNodeIndex(nBreakpoints,iFamily,iX) = 0
+          BreakpointBoundType(nBreakpoints,iFamily,iX) = iBound_LowerZero
         END IF
         NodeError(iES,iX) = Error
         IF ( Error /= 0 ) THEN
@@ -1071,33 +1071,33 @@ CONTAINS
           END SELECT
           IF ( Gap >= nBreakLoc ) CYCLE
           DO iBreak = Gap + 1, nBreakLoc
-            ValA   = LeptonMultiplierBreakpoint(iFamily,iX,iBreak)
+            ValA   = LeptonMultiplierBreakpoint(iBreak,iFamily,iX)
             iLocal = iBreak - Gap
-            ValB   = LeptonMultiplierBreakpoint(iFamily,iX,iLocal)
+            ValB   = LeptonMultiplierBreakpoint(iLocal,iFamily,iX)
             IF ( ValB < ValA ) CYCLE
-            NodeA  = BreakpointNodeIndex(iFamily,iX,iBreak)
-            BoundA = BreakpointBoundType(iFamily,iX,iBreak)
-            NodeB  = BreakpointNodeIndex(iFamily,iX,iLocal)
-            BoundB = BreakpointBoundType(iFamily,iX,iLocal)
+            NodeA  = BreakpointNodeIndex(iBreak,iFamily,iX)
+            BoundA = BreakpointBoundType(iBreak,iFamily,iX)
+            NodeB  = BreakpointNodeIndex(iLocal,iFamily,iX)
+            BoundB = BreakpointBoundType(iLocal,iFamily,iX)
             IF ( ValB == ValA .AND. ( NodeB < NodeA .OR. ( NodeB == NodeA .AND. BoundB <= BoundA ) ) ) CYCLE
-            LeptonMultiplierBreakpoint(iFamily,iX,iLocal+Gap)             = ValB
-            BreakpointNodeIndex(iFamily,iX,iLocal+Gap) = NodeB
-            BreakpointBoundType(iFamily,iX,iLocal+Gap) = BoundB
+            LeptonMultiplierBreakpoint(iLocal+Gap,iFamily,iX) = ValB
+            BreakpointNodeIndex(iLocal+Gap,iFamily,iX) = NodeB
+            BreakpointBoundType(iLocal+Gap,iFamily,iX) = BoundB
             iLocal = iLocal - Gap
             DO WHILE ( iLocal >= 1 )
-              ValB = LeptonMultiplierBreakpoint(iFamily,iX,iLocal)
+              ValB = LeptonMultiplierBreakpoint(iLocal,iFamily,iX)
               IF ( ValB < ValA ) EXIT
-              NodeB  = BreakpointNodeIndex(iFamily,iX,iLocal)
-              BoundB = BreakpointBoundType(iFamily,iX,iLocal)
+              NodeB  = BreakpointNodeIndex(iLocal,iFamily,iX)
+              BoundB = BreakpointBoundType(iLocal,iFamily,iX)
               IF ( ValB == ValA .AND. ( NodeB < NodeA .OR. ( NodeB == NodeA .AND. BoundB <= BoundA ) ) ) EXIT
-              LeptonMultiplierBreakpoint(iFamily,iX,iLocal+Gap)             = ValB
-              BreakpointNodeIndex(iFamily,iX,iLocal+Gap) = NodeB
-              BreakpointBoundType(iFamily,iX,iLocal+Gap) = BoundB
+              LeptonMultiplierBreakpoint(iLocal+Gap,iFamily,iX) = ValB
+              BreakpointNodeIndex(iLocal+Gap,iFamily,iX) = NodeB
+              BreakpointBoundType(iLocal+Gap,iFamily,iX) = BoundB
               iLocal = iLocal - Gap
             END DO
-            LeptonMultiplierBreakpoint(iFamily,iX,iLocal+Gap)             = ValA
-            BreakpointNodeIndex(iFamily,iX,iLocal+Gap) = NodeA
-            BreakpointBoundType(iFamily,iX,iLocal+Gap) = BoundA
+            LeptonMultiplierBreakpoint(iLocal+Gap,iFamily,iX) = ValA
+            BreakpointNodeIndex(iLocal+Gap,iFamily,iX) = NodeA
+            BreakpointBoundType(iLocal+Gap,iFamily,iX) = BoundA
           END DO
         END DO
       END DO
@@ -1132,7 +1132,7 @@ CONTAINS
 
         SlopeSum = Zero
         DO iLocal = 1, nFamNodes
-          iES = FamilyNodeIndex(iFamily,iX,iLocal)
+          iES = FamilyNodeIndex(iLocal,iFamily,iX)
           IF ( ChargeSign_ES(iES) < Zero ) THEN
             dDnu_Trial(iES,iX) = LeptonNodeChargeWeight(iES,iX)
             SlopeSum          = SlopeSum + LeptonNodeChargeWeight(iES,iX)
@@ -1140,15 +1140,15 @@ CONTAINS
             dDnu_Trial(iES,iX) = Zero
           END IF
         END DO
-        FamilyChargeSegmentSlope(iFamily,iX,1) = SlopeSum
+        FamilyChargeSegmentSlope(1,iFamily,iX) = SlopeSum
         DO iBreak = 1, nBreakpoints
-          iLocal = BreakpointNodeIndex(iFamily,iX,iBreak)
-          BoundA = BreakpointBoundType(iFamily,iX,iBreak)
+          iLocal = BreakpointNodeIndex(iBreak,iFamily,iX)
+          BoundA = BreakpointBoundType(iBreak,iFamily,iX)
           IF ( iLocal == 0 ) THEN
-            FamilyChargeSegmentSlope(iFamily,iX,iBreak+1) = SlopeSum
+            FamilyChargeSegmentSlope(iBreak+1,iFamily,iX) = SlopeSum
             CYCLE
           END IF
-          iES       = FamilyNodeIndex(iFamily,iX,iLocal)
+          iES       = FamilyNodeIndex(iLocal,iFamily,iX)
           LossSlope = dt * Chi(iES,iX) * ( LeptonNodeChargeWeight(iES,iX) / dN_dDnu(iES,iX) )
           IF ( UseMatResp ) LossSlope = ChargeWeight_Loc * LossSlope
           IF ( BoundA == iBound_UpperCap ) THEN
@@ -1164,30 +1164,30 @@ CONTAINS
             ! tiny negative roundoff; recompute the exact nonnegative sum directly.
             SlopeSum = Zero
             DO iLocal = 1, nFamNodes
-              SlopeSum = SlopeSum + dDnu_Trial(FamilyNodeIndex(iFamily,iX,iLocal),iX)
+              SlopeSum = SlopeSum + dDnu_Trial(FamilyNodeIndex(iLocal,iFamily,iX),iX)
             END DO
           END IF
-          FamilyChargeSegmentSlope(iFamily,iX,iBreak+1) = SlopeSum
+          FamilyChargeSegmentSlope(iBreak+1,iFamily,iX) = SlopeSum
         END DO
 
         RefBreak = 1
-        MinAbs   = ABS( LeptonMultiplierBreakpoint(iFamily,iX,1) )
+        MinAbs   = ABS( LeptonMultiplierBreakpoint(1,iFamily,iX) )
         DO iBreak = 2, nBreakpoints
-          IF ( ABS( LeptonMultiplierBreakpoint(iFamily,iX,iBreak) ) < MinAbs ) THEN
-            MinAbs   = ABS( LeptonMultiplierBreakpoint(iFamily,iX,iBreak) )
+          IF ( ABS( LeptonMultiplierBreakpoint(iBreak,iFamily,iX) ) < MinAbs ) THEN
+            MinAbs   = ABS( LeptonMultiplierBreakpoint(iBreak,iFamily,iX) )
             RefBreak = iBreak
           END IF
         END DO
 
         ChargeRef = Zero
         DO iLocal = 1, nFamNodes
-          iES = FamilyNodeIndex(iFamily,iX,iLocal)
+          iES = FamilyNodeIndex(iLocal,iFamily,iX)
           IF ( LeptonNodeChargeWeight(iES,iX) == Zero ) THEN
             DnuDirLocal = Zero
           ELSE
             DnuDirLocal = ChargeSign_ES(iES) * ( LeptonNodeChargeWeight(iES,iX) / W2_Node(iES,iX) ) / dN_dDnu(iES,iX)
           END IF
-          DnuChange    = MAX( -Dnu_Map(iES,iX), DnuDirLocal * LeptonMultiplierBreakpoint(iFamily,iX,RefBreak) )
+          DnuChange    = MAX( -Dnu_Map(iES,iX), DnuDirLocal * LeptonMultiplierBreakpoint(RefBreak,iFamily,iX) )
           DnuBefore    = Dnu_Map(iES,iX) + DnuChange
           DnuAfter     = MIN( DnuMax, DnuBefore )
           DnuDeparture = DnuAfter - Dnu_0_Node(iES,iX)
@@ -1202,27 +1202,27 @@ CONTAINS
           ChargeRef = ChargeRef + ChargeSign_ES(iES) * W2_Node(iES,iX) * ChargeTerm
         END DO
         IF ( UseMatResp ) ChargeRef = ChargeRef - MatterWeight_Loc * U_FP(FamilyOffset + 2, iX)
-        FamilyChargeAtBreakpoint(iFamily,iX,RefBreak) = ChargeRef
+        FamilyChargeAtBreakpoint(RefBreak,iFamily,iX) = ChargeRef
 
         DO iBreak = RefBreak + 1, nBreakpoints
-          FamilyChargeAtBreakpoint(iFamily,iX,iBreak) = FamilyChargeAtBreakpoint(iFamily,iX,iBreak-1) &
-            + FamilyChargeSegmentSlope(iFamily,iX,iBreak) * ( LeptonMultiplierBreakpoint(iFamily,iX,iBreak) - &
-              LeptonMultiplierBreakpoint(iFamily,iX,iBreak-1) )
+          FamilyChargeAtBreakpoint(iBreak,iFamily,iX) = FamilyChargeAtBreakpoint(iBreak-1,iFamily,iX) &
+            + FamilyChargeSegmentSlope(iBreak,iFamily,iX) * ( LeptonMultiplierBreakpoint(iBreak,iFamily,iX) - &
+              LeptonMultiplierBreakpoint(iBreak-1,iFamily,iX) )
         END DO
         DO iBreak = RefBreak - 1, 1, -1
-          FamilyChargeAtBreakpoint(iFamily,iX,iBreak) = FamilyChargeAtBreakpoint(iFamily,iX,iBreak+1) &
-            - FamilyChargeSegmentSlope(iFamily,iX,iBreak+1) * ( LeptonMultiplierBreakpoint(iFamily,iX,iBreak+1) - &
-              LeptonMultiplierBreakpoint(iFamily,iX,iBreak) )
+          FamilyChargeAtBreakpoint(iBreak,iFamily,iX) = FamilyChargeAtBreakpoint(iBreak+1,iFamily,iX) &
+            - FamilyChargeSegmentSlope(iBreak+1,iFamily,iX) * ( LeptonMultiplierBreakpoint(iBreak+1,iFamily,iX) - &
+              LeptonMultiplierBreakpoint(iBreak,iFamily,iX) )
         END DO
 
         nBad = 0
         DO iBreak = 1, nBreakpoints
-          IF ( .NOT. IsFiniteDP( FamilyChargeAtBreakpoint(iFamily,iX,iBreak) ) ) nBad = nBad + 1
-          IF ( .NOT. IsFiniteDP( FamilyChargeSegmentSlope(iFamily,iX,iBreak) ) &
-               .OR. FamilyChargeSegmentSlope(iFamily,iX,iBreak) < Zero ) nBad = nBad + 1
+          IF ( .NOT. IsFiniteDP( FamilyChargeAtBreakpoint(iBreak,iFamily,iX) ) ) nBad = nBad + 1
+          IF ( .NOT. IsFiniteDP( FamilyChargeSegmentSlope(iBreak,iFamily,iX) ) &
+               .OR. FamilyChargeSegmentSlope(iBreak,iFamily,iX) < Zero ) nBad = nBad + 1
         END DO
-        IF ( .NOT. IsFiniteDP( FamilyChargeSegmentSlope(iFamily,iX,nBreakpoints+1) ) &
-             .OR. FamilyChargeSegmentSlope(iFamily,iX,nBreakpoints+1) < Zero ) nBad = nBad + 1
+        IF ( .NOT. IsFiniteDP( FamilyChargeSegmentSlope(nBreakpoints+1,iFamily,iX) ) &
+             .OR. FamilyChargeSegmentSlope(nBreakpoints+1,iFamily,iX) < Zero ) nBad = nBad + 1
         IF ( nBad > 0 ) StepFamilyError(iFamily,iX) = 3
       END DO
 
@@ -1243,7 +1243,7 @@ CONTAINS
           DO iFamily = 1, nTotalFamilies
             IF ( StepFamilyError(iFamily,iX) /= 0 .AND. Error == 0 ) THEN
               DO iLocal = 1, StepGroupFamilyCount(iFamily,iX)
-                iES = FamilyNodeIndex(iFamily,iX,iLocal)
+                iES = FamilyNodeIndex(iLocal,iFamily,iX)
                 IF ( NodeError(iES,iX) /= 0 ) THEN
                   Error = NodeError(iES,iX)
                   EXIT
@@ -1287,7 +1287,7 @@ CONTAINS
           DO iFamily = 1, nTotalFamilies
             IF ( StepFamilyError(iFamily,iX) /= 0 .AND. Error == 0 ) THEN
               DO iLocal = 1, StepGroupFamilyCount(iFamily,iX)
-                iES = FamilyNodeIndex(iFamily,iX,iLocal)
+                iES = FamilyNodeIndex(iLocal,iFamily,iX)
                 IF ( NodeError(iES,iX) /= 0 ) THEN
                   Error = NodeError(iES,iX)
                   EXIT
@@ -1377,31 +1377,31 @@ CONTAINS
           nBreak_e = 2 * FamCnt1 + 1
           nBreak_m = 2 * FamCnt2 + 1
           IF ( Error == 0 ) THEN
-            IF ( FamilyChargeSegmentSlope(1,iX,1) == Zero ) E_Min = MAX( E_Min, FamilyChargeAtBreakpoint(1,iX,1) )
-            IF ( FamilyChargeSegmentSlope(1,iX,nBreak_e+1) == Zero ) E_Max = MIN( E_Max, FamilyChargeAtBreakpoint(1,iX,nBreak_e) )
-            IF ( FamilyChargeSegmentSlope(2,iX,1) == Zero ) THEN
+            IF ( FamilyChargeSegmentSlope(1,1,iX) == Zero ) E_Min = MAX( E_Min, FamilyChargeAtBreakpoint(1,1,iX) )
+            IF ( FamilyChargeSegmentSlope(nBreak_e+1,1,iX) == Zero ) E_Max = MIN( E_Max, FamilyChargeAtBreakpoint(nBreak_e,1,iX) )
+            IF ( FamilyChargeSegmentSlope(1,2,iX) == Zero ) THEN
               IF ( StepMuonChargeWeight(iX) > Zero ) THEN
-                RawExch = -FamilyChargeAtBreakpoint(2,iX,1)
+                RawExch = -FamilyChargeAtBreakpoint(1,2,iX)
                 IF ( ABS( RawExch ) >= HUGE( One ) * StepMuonChargeWeight(iX) ) THEN
                   MappedExch = SIGN( HUGE( One ), RawExch )
                 ELSE
                   MappedExch = RawExch / StepMuonChargeWeight(iX)
                 END IF
                 E_Max = MIN( E_Max, MappedExch )
-              ELSE IF ( FamilyChargeAtBreakpoint(2,iX,1) > Zero ) THEN
+              ELSE IF ( FamilyChargeAtBreakpoint(1,2,iX) > Zero ) THEN
                 Error = 2
               END IF
             END IF
-            IF ( Error == 0 .AND. FamilyChargeSegmentSlope(2,iX,nBreak_m+1) == Zero ) THEN
+            IF ( Error == 0 .AND. FamilyChargeSegmentSlope(nBreak_m+1,2,iX) == Zero ) THEN
               IF ( StepMuonChargeWeight(iX) > Zero ) THEN
-                RawExch = -FamilyChargeAtBreakpoint(2,iX,nBreak_m)
+                RawExch = -FamilyChargeAtBreakpoint(nBreak_m,2,iX)
                 IF ( ABS( RawExch ) >= HUGE( One ) * StepMuonChargeWeight(iX) ) THEN
                   MappedExch = SIGN( HUGE( One ), RawExch )
                 ELSE
                   MappedExch = RawExch / StepMuonChargeWeight(iX)
                 END IF
                 E_Min = MAX( E_Min, MappedExch )
-              ELSE IF ( FamilyChargeAtBreakpoint(2,iX,nBreak_m) < Zero ) THEN
+              ELSE IF ( FamilyChargeAtBreakpoint(nBreak_m,2,iX) < Zero ) THEN
                 Error = 2
               END IF
             END IF
@@ -1716,7 +1716,7 @@ CONTAINS
             S_Mu_Try = Zero
             IF ( MuonDestr2 > Zero ) THEN
               DO iLocal = 1, FamCnt2
-                iES            = FamilyNodeIndex(2,iX,iLocal)
+                iES            = FamilyNodeIndex(iLocal,2,iX)
                 Dnu_Raw        = Dnu_Map(iES,iX) + LeptonNodeDirection(iES,iX) * LeptonMultiplierTry_mu
                 LocalDeparture = Dnu_Hi(iES,iMuonPoint) - Dnu_0_Node(iES,iX)
                 IF ( Dnu_Raw > Zero .AND. Dnu_Raw < DnuMax ) LocalDeparture = &
@@ -1798,7 +1798,7 @@ CONTAINS
               DO
                 HasBreak_e = .FALSE.
                 DO WHILE ( iBreak_e >= 1 .AND. iBreak_e <= nBreak_e )
-                  E_Break_e = FamilyChargeAtBreakpoint(1,iX,iBreak_e)
+                  E_Break_e = FamilyChargeAtBreakpoint(iBreak_e,1,iX)
                   IF ( Dir_E > Zero ) THEN
                     IF ( E_Break_e <= E_Lo ) THEN
                       iBreak_e = iBreak_e + Step_e
@@ -1823,7 +1823,7 @@ CONTAINS
                 HasBreak_m = .FALSE.
                 IF ( StepMuonChargeWeight(iX) > Zero ) THEN
                   DO WHILE ( iBreak_m >= 1 .AND. iBreak_m <= nBreak_m )
-                    RawExch = -FamilyChargeAtBreakpoint(2,iX,iBreak_m)
+                    RawExch = -FamilyChargeAtBreakpoint(iBreak_m,2,iX)
                     IF ( ABS( RawExch ) >= HUGE( One ) * StepMuonChargeWeight(iX) ) THEN
                       E_Break_m = SIGN( HUGE( One ), RawExch )
                     ELSE
@@ -2228,7 +2228,7 @@ CONTAINS
               ConsSlope2 = Zero
               SrcSlope2  = Zero
               DO iLocal = 1, FamCnt2
-                iES        = FamilyNodeIndex(2,iX,iLocal)
+                iES        = FamilyNodeIndex(iLocal,2,iX)
                 Dnu_Raw_Lo = Dnu_Map(iES,iX) + LeptonNodeDirection(iES,iX) * FlavorLeptonMultLo_mu(iX)
                 Dnu_Raw_Hi = Dnu_Map(iES,iX) + LeptonNodeDirection(iES,iX) * FlavorLeptonMultHi_mu(iX)
                 IF ( MAX( Dnu_Raw_Lo, Dnu_Raw_Hi ) > Zero ) THEN
@@ -4817,7 +4817,7 @@ CONTAINS
     ( iX, iFamily, nBreakpoints, RequestedCharge, Increasing, ChargeParameter, InverseSlope, Piece, Error )
     ! Algebraic inversion of monotone piecewise-affine charge path Q(lambda)
     ! stored directly in module workspace LeptonMultiplierBreakpoint,
-    ! FamilyChargeAtBreakpoint, FamilyChargeSegmentSlope(iFamily,iX,:).
+    ! FamilyChargeAtBreakpoint, FamilyChargeSegmentSlope(:,iFamily,iX).
 #if defined(THORNADO_OMP_OL)
     !$OMP DECLARE TARGET
 #elif defined(THORNADO_OACC)
@@ -4841,8 +4841,8 @@ CONTAINS
     Hi = nBreakpoints + 1
     DO WHILE ( Hi - Lo > 1 )
       Mid = Lo + ( Hi - Lo ) / 2
-      IF ( FamilyChargeAtBreakpoint(iFamily,iX,Mid) < RequestedCharge &
-           .OR. ( Increasing .AND. FamilyChargeAtBreakpoint(iFamily,iX,Mid) == RequestedCharge ) ) THEN
+      IF ( FamilyChargeAtBreakpoint(Mid,iFamily,iX) < RequestedCharge &
+           .OR. ( Increasing .AND. FamilyChargeAtBreakpoint(Mid,iFamily,iX) == RequestedCharge ) ) THEN
         Lo = Mid
       ELSE
         Hi = Mid
@@ -4852,18 +4852,18 @@ CONTAINS
     Piece    = Lo
     RefBreak = MAX( 1, Piece )
     IF ( Piece > 0 .AND. Piece < nBreakpoints ) THEN
-      IF ( ABS( LeptonMultiplierBreakpoint(iFamily,iX,Piece+1) ) < ABS( LeptonMultiplierBreakpoint(iFamily,iX,Piece) ) ) &
+      IF ( ABS( LeptonMultiplierBreakpoint(Piece+1,iFamily,iX) ) < ABS( LeptonMultiplierBreakpoint(Piece,iFamily,iX) ) ) &
         RefBreak = Piece + 1
     END IF
 
     Error = 2
-    IF ( FamilyChargeSegmentSlope(iFamily,iX,Piece+1) == Zero ) THEN
-      IF ( RequestedCharge /= FamilyChargeAtBreakpoint(iFamily,iX,RefBreak) ) RETURN
-      ChargeParameter = LeptonMultiplierBreakpoint(iFamily,iX,RefBreak)
+    IF ( FamilyChargeSegmentSlope(Piece+1,iFamily,iX) == Zero ) THEN
+      IF ( RequestedCharge /= FamilyChargeAtBreakpoint(RefBreak,iFamily,iX) ) RETURN
+      ChargeParameter = LeptonMultiplierBreakpoint(RefBreak,iFamily,iX)
     ELSE
-      InverseSlope    = One / FamilyChargeSegmentSlope(iFamily,iX,Piece+1)
-      ChargeParameter = LeptonMultiplierBreakpoint(iFamily,iX,RefBreak) &
-                      + ( RequestedCharge - FamilyChargeAtBreakpoint(iFamily,iX,RefBreak) ) * InverseSlope
+      InverseSlope    = One / FamilyChargeSegmentSlope(Piece+1,iFamily,iX)
+      ChargeParameter = LeptonMultiplierBreakpoint(RefBreak,iFamily,iX) &
+                      + ( RequestedCharge - FamilyChargeAtBreakpoint(RefBreak,iFamily,iX) ) * InverseSlope
     END IF
     Error = 3
     IF ( .NOT. ( IsFiniteDP( ChargeParameter ) .AND. IsFiniteDP( InverseSlope ) ) ) RETURN

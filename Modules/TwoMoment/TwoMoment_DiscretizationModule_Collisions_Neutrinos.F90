@@ -1036,7 +1036,7 @@ CONTAINS
              nIterations_Inner_Final(1:nX_G), &
              nIterations_Outer_Final(1:nX_G), &
              RelativeResidual_Inner_First(1:nX_G), &
-             MatterCoupling_Mask_N &
+             MatterCoupling_Mask_N(1:nX_G) &
 #if defined( TWOMOMENT_ORDER_V )
              , RetainSolverConvergenceDiagnostics .OR. PRESENT(MatterCollisionExchange_Rate_Option) &
                  .OR. PRESENT(MatterCollisionRHS_Option), &
@@ -1099,7 +1099,7 @@ CONTAINS
                PR_N(:,:,1:nX_G,iCR_G1), PR_N(:,:,1:nX_G,iCR_G2), PR_N(:,:,1:nX_G,iCR_G3), &
                PF_N(1:nX_G,iPF_V1), PF_N(1:nX_G,iPF_V2), PF_N(1:nX_G,iPF_V3), &
                GX_N(1:nX_G,iGF_Gm_dd_11), GX_N(1:nX_G,iGF_Gm_dd_22), &
-               GX_N(1:nX_G,iGF_Gm_dd_33), MatterCoupling_Mask_N, &
+               GX_N(1:nX_G,iGF_Gm_dd_33), MatterCoupling_Mask_N(1:nX_G), &
                MatterCollisionRHS_N, &
                UseAcceptedEmAbRate_Option = UseConservedCollisionIncrements )
 

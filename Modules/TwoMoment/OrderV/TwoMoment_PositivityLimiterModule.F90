@@ -1685,17 +1685,13 @@ CONTAINS
          iZ_B0(4):iZ_E0(4), &
          nSpecies)
 
-    INTEGER  :: iNodeE, iNodeX, iNodeZ
-    INTEGER  :: iZ1, iZ2, iZ3, iZ4, iS
-    INTEGER  :: iK1, iK2
+    INTEGER  :: iZ2, iZ3, iZ4, iS
     INTEGER  :: iElementXS, nElementsXS, iRemXS
     INTEGER  :: iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4
-    REAL(DP) :: N_K1, N_K2, E_K1, E_K2, ResidualE, MinN_K1, MinN_K2
-    REAL(DP) :: Theta_K1, Theta_K2
-    REAL(DP) :: MinTheta_K1, MinTheta_K2
-    REAL(DP) :: Vu1_X, Vu2_X, Vu3_X, SqrtGm_X
-    REAL(DP) :: dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc
-    REAL(DP) :: N_Loc, Scale_K1, Scale_K2, dX1_Loc, dX2_Loc
+    INTEGER  :: iD1_B, iD1_E
+    INTEGER  :: iZ_B0_1, iZ_E0_1, iZ_B0_2, iZ_E0_2, iZ_B0_3, iZ_E0_3, iZ_B0_4, iZ_E0_4
+    INTEGER  :: iZ_B1_1, iZ_E1_1, iZ_B1_2, iZ_E1_2, iZ_B1_3, iZ_E1_3, iZ_B1_4, iZ_E1_4
+    REAL(DP) :: dX1_Loc, dX2_Loc, dZ4_Loc
     LOGICAL  :: IsBatchX3
 
     REAL(DP), INTENT(inout) :: &
@@ -1716,9 +1712,11 @@ CONTAINS
         dZ3 => MeshX(2) % Width, dZ4 => MeshX(3) % Width )
 
     ! Flatten (iZ2, iZ3, iZ4, iS) into one explicit spatial-element/species loop
-    ! and spread across CUs in 1D (while staying 64-wide coalesced in 2D/3D).
-    ! Computes weights/velocities on the fly in registers (eliminating global
-    ! V_u_*/W2_K/W3_K scratch roundtrips and slice descriptors).
+    ! and delegate the per-element forward/backward energy sweep to the
+    ! sequential device helper ApplyEnergyLimiter_Element. Keeping the nested
+    ! iZ1/iNodeX/iNodeE/iNodeZ sweeps inside a DECLARE TARGET scalar routine
+    ! prevents Cray CCE 21 from emitting divergent workgroup barriers across
+    ! lanes that differ in ApplyEnergyLimiter(iZ2,iZ3,iZ4,iS).
     iZ1_B       = iZ_B0(1)
     iZ1_E       = iZ_E0(1)
     iZ2_B       = iZ_B0(2)
@@ -1729,35 +1727,34 @@ CONTAINS
     nZ4         = iZ_E0(4) - iZ_B0(4) + 1
     nElementsXS = MAX( 0, nZ2 ) * MAX( 0, nZ3 ) * MAX( 0, nZ4 ) * MAX( 0, nSpecies )
     IsBatchX3   = BatchX3_Active
+    iD1_B       = LBOUND( dZ1, 1 )
+    iD1_E       = UBOUND( dZ1, 1 )
+    iZ_B0_1     = iZ_B0(1); iZ_E0_1 = iZ_E0(1)
+    iZ_B0_2     = iZ_B0(2); iZ_E0_2 = iZ_E0(2)
+    iZ_B0_3     = iZ_B0(3); iZ_E0_3 = iZ_E0(3)
+    iZ_B0_4     = iZ_B0(4); iZ_E0_4 = iZ_E0(4)
+    iZ_B1_1     = iZ_B1(1); iZ_E1_1 = iZ_E1(1)
+    iZ_B1_2     = iZ_B1(2); iZ_E1_2 = iZ_E1(2)
+    iZ_B1_3     = iZ_B1(3); iZ_E1_3 = iZ_E1(3)
+    iZ_B1_4     = iZ_B1(4); iZ_E1_4 = iZ_E1(4)
 
 #if   defined( THORNADO_OMP_OL )
-    ! Use SIMD (matching ComputeLocalEnergy) so Cray CCE 21 keeps the inner
-    ! iZ1/iNodeX/iNodeE/iNodeZ loops strictly per-lane without emitting
-    ! divergent workgroup s_barriers inside IF( ApplyEnergyLimiter ).
-    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO SIMD &
-    !$OMP PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
-    !$OMP          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
-    !$OMP          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2, &
-    !$OMP          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, dX1_Loc, dX2_Loc, &
-    !$OMP          dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc, N_Loc, Scale_K1, Scale_K2 ) &
-    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS, IsBatchX3 )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iZ2, iZ3, iZ4, iS, iRemXS, dX1_Loc, dX2_Loc, dZ4_Loc ) &
+    !$OMP FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS, IsBatchX3, &
+    !$OMP               iD1_B, iD1_E, iZ_B0_1, iZ_E0_1, iZ_B0_2, iZ_E0_2, iZ_B0_3, iZ_E0_3, iZ_B0_4, iZ_E0_4, &
+    !$OMP               iZ_B1_1, iZ_E1_1, iZ_B1_2, iZ_E1_2, iZ_B1_3, iZ_E1_3, iZ_B1_4, iZ_E1_4 )
 #elif defined( THORNADO_OACC   )
     !$ACC PARALLEL LOOP GANG VECTOR ASYNC &
-    !$ACC PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
-    !$ACC          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
-    !$ACC          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2, &
-    !$ACC          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, dX1_Loc, dX2_Loc, &
-    !$ACC          dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc, N_Loc, Scale_K1, Scale_K2 ) &
-    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS, IsBatchX3 ) &
+    !$ACC PRIVATE( iZ2, iZ3, iZ4, iS, iRemXS, dX1_Loc, dX2_Loc, dZ4_Loc ) &
+    !$ACC FIRSTPRIVATE( iZ1_B, iZ1_E, iZ2_B, iZ3_B, iZ4_B, nZ2, nZ3, nZ4, nElementsXS, IsBatchX3, &
+    !$ACC               iD1_B, iD1_E, iZ_B0_1, iZ_E0_1, iZ_B0_2, iZ_E0_2, iZ_B0_3, iZ_E0_3, iZ_B0_4, iZ_E0_4, &
+    !$ACC               iZ_B1_1, iZ_E1_1, iZ_B1_2, iZ_E1_2, iZ_B1_3, iZ_E1_3, iZ_B1_4, iZ_E1_4 ) &
     !$ACC PRESENT( GE, GX, U_F, U_R, DeltaE, dZ1, dZ2, dZ3, dZ4, BatchX3_dX1, BatchX3_dX2, &
     !$ACC          Weights_Q, ApplyEnergyLimiter )
 #elif defined( THORNADO_OMP    )
     !$OMP PARALLEL DO &
-    !$OMP PRIVATE( iZ1, iZ2, iZ3, iZ4, iS, iRemXS, iNodeX, iNodeE, iNodeZ, &
-    !$OMP          ResidualE, iK1, iK2, N_K1, N_K2, E_K1, E_K2, MinN_K1, MinN_K2, &
-    !$OMP          Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2, &
-    !$OMP          Vu1_X, Vu2_X, Vu3_X, SqrtGm_X, dX1_Loc, dX2_Loc, &
-    !$OMP          dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc, N_Loc, Scale_K1, Scale_K2 )
+    !$OMP PRIVATE( iZ2, iZ3, iZ4, iS, iRemXS, dX1_Loc, dX2_Loc, dZ4_Loc )
 #endif
     DO iElementXS = 1, nElementsXS
 
@@ -1778,180 +1775,15 @@ CONTAINS
           dX1_Loc = dZ2(iZ2)
           dX2_Loc = dZ3(iZ3)
         END IF
+        dZ4_Loc = dZ4(iZ4)
 
-        ResidualE = DeltaE(iZ1_B,iZ2,iZ3,iZ4,iS)
-
-        DO iZ1 = iZ1_B, iZ1_E - 1 ! --- Forward Sweep
-
-          iK1 = iZ1
-          iK2 = iZ1 + 1
-
-          dZ1_K1_Vol = dZ1(iK1) * dX1_Loc * dX2_Loc * dZ4(iZ4) * W_Factor
-          dZ1_K2_Vol = dZ1(iK2) * dX1_Loc * dX2_Loc * dZ4(iZ4) * W_Factor
-
-          N_K1    = Zero
-          N_K2    = Zero
-          E_K1    = Zero
-          E_K2    = Zero
-          MinN_K1 = U_R(1,iK1,iZ2,iZ3,iZ4,iCR_N,iS)
-          MinN_K2 = U_R(1,iK2,iZ2,iZ3,iZ4,iCR_N,iS)
-
-          DO iNodeX = 1, nDOFX
-
-            Vu1_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S1) &
-                      / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) )
-            Vu2_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S2) &
-                      / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) )
-            Vu3_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S3) &
-                      / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
-            SqrtGm_X = GX(iNodeX,iZ2,iZ3,iZ4,iGF_SqrtGm)
-
-            DO iNodeE = 1, nDOFE
-
-              iNodeZ = ( iNodeX - 1 ) * nDOFE + iNodeE
-
-              W2_Loc = dZ1_K1_Vol * GE(iNodeE,iK1,iGE_Ep2) * SqrtGm_X * Weights_Q(iNodeZ)
-              W3_Loc = dZ1_K1_Vol * GE(iNodeE,iK1,iGE_Ep3) * SqrtGm_X * Weights_Q(iNodeZ)
-              N_Loc  = U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N,iS)
-              N_K1   = N_K1 + W2_Loc * N_Loc
-              E_K1   = E_K1 + W3_Loc &
-                         * ( N_Loc &
-                             + Vu1_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS) &
-                             + Vu2_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS) &
-                             + Vu3_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS) )
-              MinN_K1 = MIN( MinN_K1, N_Loc )
-
-              W2_Loc = dZ1_K2_Vol * GE(iNodeE,iK2,iGE_Ep2) * SqrtGm_X * Weights_Q(iNodeZ)
-              W3_Loc = dZ1_K2_Vol * GE(iNodeE,iK2,iGE_Ep3) * SqrtGm_X * Weights_Q(iNodeZ)
-              N_Loc  = U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N,iS)
-              N_K2   = N_K2 + W2_Loc * N_Loc
-              E_K2   = E_K2 + W3_Loc &
-                         * ( N_Loc &
-                             + Vu1_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS) &
-                             + Vu2_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS) &
-                             + Vu3_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS) )
-              MinN_K2 = MIN( MinN_K2, N_Loc )
-
-            END DO
-          END DO
-
-          MinTheta_K1 = MIN( Zero, Min_1 / MinN_K1 - One )
-          MinTheta_K2 = MIN( Zero, Min_1 / MinN_K2 - One )
-
-          Theta_K1 = Zero
-          Theta_K2 = Zero
-          CALL UpdateResidualEnergy &
-              ( N_K1, N_K2, E_K1, E_K2, DeltaE(iK2,iZ2,iZ3,iZ4,iS), &
-                MinTheta_K1, MinTheta_K2, ResidualE, Theta_K1, Theta_K2 )
-
-          IF( Theta_K1 /= Zero )THEN
-            Scale_K1 = One + Theta_K1
-            DO iNodeZ = 1, nDOFZ
-              U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N ,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N ,iS)
-              U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS)
-              U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS)
-              U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS)
-            END DO
-          END IF
-          IF( Theta_K2 /= Zero )THEN
-            Scale_K2 = One + Theta_K2
-            DO iNodeZ = 1, nDOFZ
-              U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N ,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N ,iS)
-              U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS)
-              U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS)
-              U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS)
-            END DO
-          END IF
-
-        END DO
-
-        IF( ABS( ResidualE ) > Zero )THEN
-
-          DO iZ1 = iZ1_E - 2, iZ1_B, - 1 ! Backward Sweep
-
-            iK1 = iZ1
-            iK2 = iZ1 + 1
-
-            dZ1_K1_Vol = dZ1(iK1) * dX1_Loc * dX2_Loc * dZ4(iZ4) * W_Factor
-            dZ1_K2_Vol = dZ1(iK2) * dX1_Loc * dX2_Loc * dZ4(iZ4) * W_Factor
-
-            N_K1    = Zero
-            N_K2    = Zero
-            E_K1    = Zero
-            E_K2    = Zero
-            MinN_K1 = U_R(1,iK1,iZ2,iZ3,iZ4,iCR_N,iS)
-            MinN_K2 = U_R(1,iK2,iZ2,iZ3,iZ4,iCR_N,iS)
-
-            DO iNodeX = 1, nDOFX
-
-              Vu1_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S1) &
-                        / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) )
-              Vu2_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S2) &
-                        / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) )
-              Vu3_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S3) &
-                        / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
-              SqrtGm_X = GX(iNodeX,iZ2,iZ3,iZ4,iGF_SqrtGm)
-
-              DO iNodeE = 1, nDOFE
-
-                iNodeZ = ( iNodeX - 1 ) * nDOFE + iNodeE
-
-                W2_Loc = dZ1_K1_Vol * GE(iNodeE,iK1,iGE_Ep2) * SqrtGm_X * Weights_Q(iNodeZ)
-                W3_Loc = dZ1_K1_Vol * GE(iNodeE,iK1,iGE_Ep3) * SqrtGm_X * Weights_Q(iNodeZ)
-                N_Loc  = U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N,iS)
-                N_K1   = N_K1 + W2_Loc * N_Loc
-                E_K1   = E_K1 + W3_Loc &
-                           * ( N_Loc &
-                               + Vu1_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS) &
-                               + Vu2_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS) &
-                               + Vu3_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS) )
-                MinN_K1 = MIN( MinN_K1, N_Loc )
-
-                W2_Loc = dZ1_K2_Vol * GE(iNodeE,iK2,iGE_Ep2) * SqrtGm_X * Weights_Q(iNodeZ)
-                W3_Loc = dZ1_K2_Vol * GE(iNodeE,iK2,iGE_Ep3) * SqrtGm_X * Weights_Q(iNodeZ)
-                N_Loc  = U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N,iS)
-                N_K2   = N_K2 + W2_Loc * N_Loc
-                E_K2   = E_K2 + W3_Loc &
-                           * ( N_Loc &
-                               + Vu1_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS) &
-                               + Vu2_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS) &
-                               + Vu3_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS) )
-                MinN_K2 = MIN( MinN_K2, N_Loc )
-
-              END DO
-            END DO
-
-            MinTheta_K1 = MIN( Zero, Min_1 / MinN_K1 - One )
-            MinTheta_K2 = MIN( Zero, Min_1 / MinN_K2 - One )
-
-            Theta_K1 = Zero
-            Theta_K2 = Zero
-            CALL UpdateResidualEnergy &
-                ( N_K1, N_K2, E_K1, E_K2, Zero, &
-                MinTheta_K1, MinTheta_K2, ResidualE, Theta_K1, Theta_K2 )
-
-            IF( Theta_K1 /= Zero )THEN
-              Scale_K1 = One + Theta_K1
-              DO iNodeZ = 1, nDOFZ
-                U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N ,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N ,iS)
-                U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS)
-                U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS)
-                U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS)
-              END DO
-            END IF
-            IF( Theta_K2 /= Zero )THEN
-              Scale_K2 = One + Theta_K2
-              DO iNodeZ = 1, nDOFZ
-                U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N ,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N ,iS)
-                U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS)
-                U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS)
-                U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS)
-              END DO
-            END IF
-
-          END DO
-
-        END IF ! --- ABS( ResidualE ) > Zero
+        CALL ApplyEnergyLimiter_Element &
+               ( iZ1_B, iZ1_E, iZ2, iZ3, iZ4, iS, &
+                 dX1_Loc, dX2_Loc, dZ4_Loc, &
+                 iD1_B, iD1_E, dZ1, Weights_Q, &
+                 iZ_B0_1, iZ_E0_1, iZ_B0_2, iZ_E0_2, iZ_B0_3, iZ_E0_3, iZ_B0_4, iZ_E0_4, &
+                 iZ_B1_1, iZ_E1_1, iZ_B1_2, iZ_E1_2, iZ_B1_3, iZ_E1_3, iZ_B1_4, iZ_E1_4, &
+                 GE, GX, U_F, DeltaE, U_R )
 
       END IF ! --- ANY( LimiterApplied )
 
@@ -1964,6 +1796,223 @@ CONTAINS
     ENDIF
 
   END SUBROUTINE ApplyEnergyLimiter_TwoMoment
+
+
+  SUBROUTINE ApplyEnergyLimiter_Element &
+    ( iZ1_B, iZ1_E, iZ2, iZ3, iZ4, iS, &
+      dX1_Loc, dX2_Loc, dZ4_Loc, &
+      iD1_B, iD1_E, dZ1, Weights_Q_In, &
+      iZ_B0_1, iZ_E0_1, iZ_B0_2, iZ_E0_2, iZ_B0_3, iZ_E0_3, iZ_B0_4, iZ_E0_4, &
+      iZ_B1_1, iZ_E1_1, iZ_B1_2, iZ_E1_2, iZ_B1_3, iZ_E1_3, iZ_B1_4, iZ_E1_4, &
+      GE, GX, U_F, DeltaE, U_R )
+    ! Sequential per-(iZ2, iZ3, iZ4, iS) forward and backward energy-conservation
+    ! sweep called from ApplyEnergyLimiter_TwoMoment. Explicit-shape array
+    ! arguments avoid device array descriptors and keep all inner loops strictly
+    ! per-thread with zero workgroup barriers.
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    INTEGER,  INTENT(in) :: iZ1_B, iZ1_E, iZ2, iZ3, iZ4, iS
+    REAL(DP), INTENT(in) :: dX1_Loc, dX2_Loc, dZ4_Loc
+    INTEGER,  INTENT(in) :: iD1_B, iD1_E
+    REAL(DP), INTENT(in) :: dZ1(iD1_B:iD1_E)
+    REAL(DP), INTENT(in) :: Weights_Q_In(1:nDOFZ)
+    INTEGER,  INTENT(in) :: iZ_B0_1, iZ_E0_1, iZ_B0_2, iZ_E0_2, iZ_B0_3, iZ_E0_3, iZ_B0_4, iZ_E0_4
+    INTEGER,  INTENT(in) :: iZ_B1_1, iZ_E1_1, iZ_B1_2, iZ_E1_2, iZ_B1_3, iZ_E1_3, iZ_B1_4, iZ_E1_4
+    REAL(DP), INTENT(in) :: GE (1:nDOFE, iZ_B1_1:iZ_E1_1, 1:nGE)
+    REAL(DP), INTENT(in) :: GX (1:nDOFX, iZ_B1_2:iZ_E1_2, iZ_B1_3:iZ_E1_3, iZ_B1_4:iZ_E1_4, 1:nGF)
+    REAL(DP), INTENT(in) :: U_F(1:nDOFX, iZ_B1_2:iZ_E1_2, iZ_B1_3:iZ_E1_3, iZ_B1_4:iZ_E1_4, 1:nCF)
+    REAL(DP), INTENT(in) :: &
+      DeltaE(iZ_B0_1:iZ_E0_1, iZ_B0_2:iZ_E0_2, iZ_B0_3:iZ_E0_3, iZ_B0_4:iZ_E0_4, 1:nSpecies)
+    REAL(DP), INTENT(inout) :: &
+      U_R(1:nDOFZ, iZ_B1_1:iZ_E1_1, iZ_B1_2:iZ_E1_2, iZ_B1_3:iZ_E1_3, iZ_B1_4:iZ_E1_4, 1:nCR, 1:nSpecies)
+
+    INTEGER  :: iNodeE, iNodeX, iNodeZ, iZ1, iK1, iK2
+    REAL(DP) :: N_K1, N_K2, E_K1, E_K2, ResidualE, MinN_K1, MinN_K2
+    REAL(DP) :: Theta_K1, Theta_K2, MinTheta_K1, MinTheta_K2
+    REAL(DP) :: Vu1_X, Vu2_X, Vu3_X, SqrtGm_X
+    REAL(DP) :: dZ1_K1_Vol, dZ1_K2_Vol, W2_Loc, W3_Loc
+    REAL(DP) :: N_Loc, Scale_K1, Scale_K2
+
+    ResidualE = DeltaE(iZ1_B,iZ2,iZ3,iZ4,iS)
+
+    DO iZ1 = iZ1_B, iZ1_E - 1 ! --- Forward Sweep
+
+      iK1 = iZ1
+      iK2 = iZ1 + 1
+
+      dZ1_K1_Vol = dZ1(iK1) * dX1_Loc * dX2_Loc * dZ4_Loc * W_Factor
+      dZ1_K2_Vol = dZ1(iK2) * dX1_Loc * dX2_Loc * dZ4_Loc * W_Factor
+
+      N_K1    = Zero
+      N_K2    = Zero
+      E_K1    = Zero
+      E_K2    = Zero
+      MinN_K1 = U_R(1,iK1,iZ2,iZ3,iZ4,iCR_N,iS)
+      MinN_K2 = U_R(1,iK2,iZ2,iZ3,iZ4,iCR_N,iS)
+
+      DO iNodeX = 1, nDOFX
+
+        Vu1_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S1) &
+                  / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) )
+        Vu2_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S2) &
+                  / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) )
+        Vu3_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S3) &
+                  / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
+        SqrtGm_X = GX(iNodeX,iZ2,iZ3,iZ4,iGF_SqrtGm)
+
+        DO iNodeE = 1, nDOFE
+
+          iNodeZ = ( iNodeX - 1 ) * nDOFE + iNodeE
+
+          W2_Loc = dZ1_K1_Vol * GE(iNodeE,iK1,iGE_Ep2) * SqrtGm_X * Weights_Q_In(iNodeZ)
+          W3_Loc = dZ1_K1_Vol * GE(iNodeE,iK1,iGE_Ep3) * SqrtGm_X * Weights_Q_In(iNodeZ)
+          N_Loc  = U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N,iS)
+          N_K1   = N_K1 + W2_Loc * N_Loc
+          E_K1   = E_K1 + W3_Loc &
+                     * ( N_Loc &
+                         + Vu1_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS) &
+                         + Vu2_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS) &
+                         + Vu3_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS) )
+          MinN_K1 = MIN( MinN_K1, N_Loc )
+
+          W2_Loc = dZ1_K2_Vol * GE(iNodeE,iK2,iGE_Ep2) * SqrtGm_X * Weights_Q_In(iNodeZ)
+          W3_Loc = dZ1_K2_Vol * GE(iNodeE,iK2,iGE_Ep3) * SqrtGm_X * Weights_Q_In(iNodeZ)
+          N_Loc  = U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N,iS)
+          N_K2   = N_K2 + W2_Loc * N_Loc
+          E_K2   = E_K2 + W3_Loc &
+                     * ( N_Loc &
+                         + Vu1_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS) &
+                         + Vu2_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS) &
+                         + Vu3_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS) )
+          MinN_K2 = MIN( MinN_K2, N_Loc )
+
+        END DO
+      END DO
+
+      MinTheta_K1 = MIN( Zero, Min_1 / MinN_K1 - One )
+      MinTheta_K2 = MIN( Zero, Min_1 / MinN_K2 - One )
+
+      Theta_K1 = Zero
+      Theta_K2 = Zero
+      CALL UpdateResidualEnergy &
+             ( N_K1, N_K2, E_K1, E_K2, DeltaE(iK2,iZ2,iZ3,iZ4,iS), &
+               MinTheta_K1, MinTheta_K2, ResidualE, Theta_K1, Theta_K2 )
+
+      IF( Theta_K1 /= Zero )THEN
+        Scale_K1 = One + Theta_K1
+        DO iNodeZ = 1, nDOFZ
+          U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N ,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N ,iS)
+          U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS)
+          U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS)
+          U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS)
+        END DO
+      END IF
+      IF( Theta_K2 /= Zero )THEN
+        Scale_K2 = One + Theta_K2
+        DO iNodeZ = 1, nDOFZ
+          U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N ,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N ,iS)
+          U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS)
+          U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS)
+          U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS)
+        END DO
+      END IF
+
+    END DO
+
+    IF( ABS( ResidualE ) > Zero )THEN
+
+      DO iZ1 = iZ1_E - 2, iZ1_B, - 1 ! Backward Sweep
+
+        iK1 = iZ1
+        iK2 = iZ1 + 1
+
+        dZ1_K1_Vol = dZ1(iK1) * dX1_Loc * dX2_Loc * dZ4_Loc * W_Factor
+        dZ1_K2_Vol = dZ1(iK2) * dX1_Loc * dX2_Loc * dZ4_Loc * W_Factor
+
+        N_K1    = Zero
+        N_K2    = Zero
+        E_K1    = Zero
+        E_K2    = Zero
+        MinN_K1 = U_R(1,iK1,iZ2,iZ3,iZ4,iCR_N,iS)
+        MinN_K2 = U_R(1,iK2,iZ2,iZ3,iZ4,iCR_N,iS)
+
+        DO iNodeX = 1, nDOFX
+
+          Vu1_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S1) &
+                    / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_11) )
+          Vu2_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S2) &
+                    / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_22) )
+          Vu3_X = U_F(iNodeX,iZ2,iZ3,iZ4,iCF_S3) &
+                    / ( U_F(iNodeX,iZ2,iZ3,iZ4,iCF_D) * GX(iNodeX,iZ2,iZ3,iZ4,iGF_Gm_dd_33) )
+          SqrtGm_X = GX(iNodeX,iZ2,iZ3,iZ4,iGF_SqrtGm)
+
+          DO iNodeE = 1, nDOFE
+
+            iNodeZ = ( iNodeX - 1 ) * nDOFE + iNodeE
+
+            W2_Loc = dZ1_K1_Vol * GE(iNodeE,iK1,iGE_Ep2) * SqrtGm_X * Weights_Q_In(iNodeZ)
+            W3_Loc = dZ1_K1_Vol * GE(iNodeE,iK1,iGE_Ep3) * SqrtGm_X * Weights_Q_In(iNodeZ)
+            N_Loc  = U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N,iS)
+            N_K1   = N_K1 + W2_Loc * N_Loc
+            E_K1   = E_K1 + W3_Loc &
+                       * ( N_Loc &
+                           + Vu1_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS) &
+                           + Vu2_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS) &
+                           + Vu3_X * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS) )
+            MinN_K1 = MIN( MinN_K1, N_Loc )
+
+            W2_Loc = dZ1_K2_Vol * GE(iNodeE,iK2,iGE_Ep2) * SqrtGm_X * Weights_Q_In(iNodeZ)
+            W3_Loc = dZ1_K2_Vol * GE(iNodeE,iK2,iGE_Ep3) * SqrtGm_X * Weights_Q_In(iNodeZ)
+            N_Loc  = U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N,iS)
+            N_K2   = N_K2 + W2_Loc * N_Loc
+            E_K2   = E_K2 + W3_Loc &
+                       * ( N_Loc &
+                           + Vu1_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS) &
+                           + Vu2_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS) &
+                           + Vu3_X * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS) )
+            MinN_K2 = MIN( MinN_K2, N_Loc )
+
+          END DO
+        END DO
+
+        MinTheta_K1 = MIN( Zero, Min_1 / MinN_K1 - One )
+        MinTheta_K2 = MIN( Zero, Min_1 / MinN_K2 - One )
+
+        Theta_K1 = Zero
+        Theta_K2 = Zero
+        CALL UpdateResidualEnergy &
+               ( N_K1, N_K2, E_K1, E_K2, Zero, &
+                 MinTheta_K1, MinTheta_K2, ResidualE, Theta_K1, Theta_K2 )
+
+        IF( Theta_K1 /= Zero )THEN
+          Scale_K1 = One + Theta_K1
+          DO iNodeZ = 1, nDOFZ
+            U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N ,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_N ,iS)
+            U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G1,iS)
+            U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G2,iS)
+            U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS) = Scale_K1 * U_R(iNodeZ,iK1,iZ2,iZ3,iZ4,iCR_G3,iS)
+          END DO
+        END IF
+        IF( Theta_K2 /= Zero )THEN
+          Scale_K2 = One + Theta_K2
+          DO iNodeZ = 1, nDOFZ
+            U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N ,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_N ,iS)
+            U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G1,iS)
+            U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G2,iS)
+            U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS) = Scale_K2 * U_R(iNodeZ,iK2,iZ2,iZ3,iZ4,iCR_G3,iS)
+          END DO
+        END IF
+
+      END DO
+
+    END IF ! --- ABS( ResidualE ) > Zero
+
+  END SUBROUTINE ApplyEnergyLimiter_Element
 
 
   SUBROUTINE ComputePointValuesZ( iZ_B0, iZ_E0, U_Q, U_P )

@@ -169,6 +169,14 @@ MODULE TwoMoment_NeutrinoMatterSolverModule
   INTEGER, PARAMETER :: iQ_Lm = 7
   INTEGER, PARAMETER :: nQ    = 7
 
+  ! Per-(process,species) matter source accumulator slots in Q_SP(1:nQSP,:,:,:).
+  INTEGER, PARAMETER :: iQSP_Le = 1
+  INTEGER, PARAMETER :: iQSP_E  = 2
+  INTEGER, PARAMETER :: iQSP_M1 = 3
+  INTEGER, PARAMETER :: iQSP_M2 = 4
+  INTEGER, PARAMETER :: iQSP_M3 = 5
+  INTEGER, PARAMETER :: nQSP    = 5
+
 #if defined( TWOMOMENT_ORDER_V )
   REAL(DP), ALLOCATABLE, TARGET, PUBLIC :: CollisionRadiationIncrement(:,:,:,:)
   REAL(DP), ALLOCATABLE, TARGET, PUBLIC :: CollisionFluidIncrement(:,:)
@@ -2267,7 +2275,7 @@ CONTAINS
     !$ACC          Denominator, Numerator ) &
     !$ACC FIRSTPRIVATE( InvW2_Ref, UseFirstMoment ) &
     !$ACC PRESENT( MeanInvMFP, Dnu, Inu_u_1, Inu_u_2, Inu_u_3, &
-    !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, Dnu_0, &
+    !$ACC          Gm_dd_11, Gm_dd_22, Gm_dd_33, Dnu_0, Opacity_Mask, &
     !$ACC          Chi_EmAb, Phi_0_Iso, Phi_1_Iso, &
     !$ACC          Chi_NNS, Chi_NES, Chi_Pair, Chi_NuPair, Chi_Brem, &
     !$ACC          Eta_NNS, Eta_NES, Eta_Pair, Eta_NuPair, Eta_Brem, &
@@ -2305,18 +2313,24 @@ CONTAINS
               + Gm_dd_22(iN_X) * Inu_u_2(iN_E,iS,iN_X)**2 &
               + Gm_dd_33(iN_X) * Inu_u_3(iN_E,iS,iN_X)**2
 
-        Numerator(iC_EmAb) = Numerator(iC_EmAb) &
-          + WeightE * Dnu(iN_E,iS,iN_X) &
-            * Chi_EmAb(iN_E,iS,iN_X) &
-            * ( One - Dnu_0(iN_E,iS,iN_X) )
+        IF( Opacity_Mask(iOp_EmAb_Electron,iN_X) &
+            .OR. Opacity_Mask(iOp_EmAb_Muon,iN_X) &
+            .OR. Opacity_Mask(iOp_ECTable,iN_X) )THEN
+          Numerator(iC_EmAb) = Numerator(iC_EmAb) &
+            + WeightE * Dnu(iN_E,iS,iN_X) &
+              * Chi_EmAb(iN_E,iS,iN_X) &
+              * ( One - Dnu_0(iN_E,iS,iN_X) )
+        END IF
 
-        Numerator(iC_Iso) = Numerator(iC_Iso) + WeightE &
-          * FourPiEp2(iN_E) &
-          * ( Dnu(iN_E,iS,iN_X) * Phi_0_Iso(iN_E,iChiral,iN_X) &
-                * ( One - Dnu(iN_E,iS,iN_X) ) &
-              - Phi_1_Iso(iN_E,iChiral,iN_X) * IdotI )
+        IF( Opacity_Mask(iOp_Iso,iN_X) )THEN
+          Numerator(iC_Iso) = Numerator(iC_Iso) + WeightE &
+            * FourPiEp2(iN_E) &
+            * ( Dnu(iN_E,iS,iN_X) * Phi_0_Iso(iN_E,iChiral,iN_X) &
+                  * ( One - Dnu(iN_E,iS,iN_X) ) &
+                - Phi_1_Iso(iN_E,iChiral,iN_X) * IdotI )
+        END IF
 
-        IF(Include_NNS)THEN
+        IF( Include_NNS .AND. Opacity_Mask(iOp_NNS,iN_X) )THEN
           IdotL = Zero
           IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
@@ -2332,7 +2346,7 @@ CONTAINS
                 - IdotL )
         END IF
 
-        IF(Include_NES)THEN
+        IF( Include_NES .AND. Opacity_Mask(iOp_NES,iN_X) )THEN
           IdotL = Zero
           IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
@@ -2348,7 +2362,7 @@ CONTAINS
                 - IdotL )
         END IF
 
-        IF(Include_Pair)THEN
+        IF( Include_Pair .AND. Opacity_Mask(iOp_Pair,iN_X) )THEN
           IdotL = Zero
           IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
@@ -2364,7 +2378,7 @@ CONTAINS
                 + IdotL )
         END IF
 
-        IF(Include_NuPair)THEN
+        IF( Include_NuPair .AND. Opacity_Mask(iOp_NuPair,iN_X) )THEN
           IdotL = Zero
           IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
@@ -2381,7 +2395,7 @@ CONTAINS
                 + IdotL )
         END IF
 
-        IF(Include_Brem)THEN
+        IF( Include_Brem .AND. Opacity_Mask(iOp_Brem,iN_X) )THEN
           IdotL = Zero
           IF(UseFirstMoment)THEN
             IdotL = Gm_dd_11(iN_X) * Inu_u_1(iN_E,iS,iN_X) &
@@ -2399,13 +2413,17 @@ CONTAINS
 
         ! Loss-only rates ChiLoss_GL match the (Chi - Eta) loss-only form used
         ! for NNS/NES/Pair/NuPair/Brem (Fischer et al. Eqs. 9-18).
-        IF(Include_NMS)Numerator(iC_NMS) = Numerator(iC_NMS) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_NMS)
+        IF( Include_NMS .AND. Opacity_Mask(iOp_NMS,iN_X) ) &
+          Numerator(iC_NMS) = Numerator(iC_NMS) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_NMS)
 
-        IF(Include_LFE)Numerator(iC_LFE) = Numerator(iC_LFE) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_LFE)
+        IF( Include_LFE .AND. Opacity_Mask(iOp_LFE,iN_X) ) &
+          Numerator(iC_LFE) = Numerator(iC_LFE) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_LFE)
 
-        IF(Include_LFC)Numerator(iC_LFC) = Numerator(iC_LFC) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_LFC)
+        IF( Include_LFC .AND. Opacity_Mask(iOp_LFC,iN_X) ) &
+          Numerator(iC_LFC) = Numerator(iC_LFC) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_LFC)
 
-        IF(Include_IMD)Numerator(iC_IMD) = Numerator(iC_IMD) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_IMD)
+        IF( Include_IMD .AND. Opacity_Mask(iOp_IMD,iN_X) ) &
+          Numerator(iC_IMD) = Numerator(iC_IMD) + WeightE * Dnu(iN_E,iS,iN_X) * ChiLoss_GL(iN_E,iS,iN_X,iGL_IMD)
 
       END DO
 
@@ -3364,7 +3382,10 @@ CONTAINS
     USE wlInterpolationUtilitiesModule, ONLY: Index1D
     USE wlLeptonicOpacityTableIOModule, ONLY: GetLoadedLeptonicTables
     USE TwoMoment_BalancedWorkspaceModule_OrderV, ONLY: &
-      ComputeOMPTeamChunkSize, ComputeOMPTeamCount
+      ComputeOMPTeamChunkSize, ComputeOMPTeamCount, &
+      iMatterYe, iMatterYm, iMatterEnergy, iMatterBeta1, iMatterBeta2, iMatterBeta3, &
+      iCons_LeptonE, iCons_LeptonMu, iCons_LeptonTau, iCons_Energy, &
+      iCons_Momentum1, iCons_Momentum2, iCons_Momentum3, nConservedBalances
     USE TwoMoment_BalancedCollisionModule_OrderV, ONLY: &
       iProc_IMD, iStage_Config, iStage_MuonMethod, iStage_Init, iReason_InvalidInput, iReason_MuonMethod, &
       DescribeBalancedStatus
@@ -3408,17 +3429,21 @@ CONTAINS
     INTEGER  :: StatusCode, StageCode, ReasonCode, WorkCounts(nWorkCounts)
     REAL(DP) :: WorkSeconds(nWorkTimers), Roots(3), V_In(3)
     REAL(DP) :: T_Out, Ye_Out, Ym_Out, E_Out, V_Out(3), dMatter(6)
-    REAL(DP) :: dLim_Moments(7), InitRadNorm(6), FirstRadScale(6), FamilySource(3)
-    REAL(DP) :: SpeciesScale(6), RadResNorm(4,6), H_Res(7), H_Scale(7), G_Res(7), G_Scale(7)
-    REAL(DP) :: SourceByProcess(7,nC), Dnu_Out, Inu_Out(3), dDnu_Eq_Out, dNF_Tot(4), NF_In(4)
+    REAL(DP) :: dLim_Moments(nConservedBalances), InitRadNorm(6), FirstRadScale(6), FamilySource(3)
+    REAL(DP) :: SpeciesScale(6), RadResNorm(4,6)
+    REAL(DP) :: H_Res(nConservedBalances), H_Scale(nConservedBalances)
+    REAL(DP) :: G_Res(nConservedBalances), G_Scale(nConservedBalances)
+    REAL(DP) :: SourceByProcess(nConservedBalances,nC), Dnu_Out, Inu_Out(3), dDnu_Eq_Out, dNF_Tot(4), NF_In(4)
     REAL(DP) :: ChiVal, Denom, FirstResLoc, FinalResLoc, Charge, Beta(3), Vel(3), RadSrc(4), MatterRate(nQ)
-    INTEGER  :: RadTest(4,6), ConsTest(7), SrcTest(7)
+    INTEGER  :: RadTest(4,6), ConsTest(nConservedBalances), SrcTest(nConservedBalances)
 
     ! Failure capture (host-only diagnostic dump; zero derived types).
     INTEGER  :: FailedPoint, FailedStatusCode, FailedStageCode, FailedReasonCode
-    INTEGER  :: FailedWorkCounts(nWorkCounts), FailedConsTest(7), FailedSrcTest(7)
+    INTEGER  :: FailedWorkCounts(nWorkCounts)
+    INTEGER  :: FailedConsTest(nConservedBalances), FailedSrcTest(nConservedBalances)
     REAL(DP) :: FailedWorkSeconds(nWorkTimers), FailedRoots(3), FailedRadNorm(4,6)
-    REAL(DP) :: FailedConsRes(7), FailedConsScale(7), FailedSrcRes(7), FailedSrcScale(7)
+    REAL(DP) :: FailedConsRes(nConservedBalances), FailedConsScale(nConservedBalances)
+    REAL(DP) :: FailedSrcRes(nConservedBalances), FailedSrcScale(nConservedBalances)
     LOGICAL  :: FailedEnabled(9), FailedEmAbECIso(4)
     CHARACTER(96)  :: FailedOperation
     CHARACTER(192) :: FailedReason
@@ -4032,15 +4057,16 @@ CONTAINS
         Roots(2)     = SQRT( G2(iN_X) )
         Roots(3)     = SQRT( G3(iN_X) )
 
-        ClipRate(iQ_Le,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(1) / Loc_dt
-        ClipRate(iQ_Lm,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(2) / Loc_dt
-        ClipRate(iQ_E, iN_X) = D(iN_X) * dLim_Moments(4) / Loc_dt
-        ClipRate(iQ_M1,iN_X) = D(iN_X) * Roots(1) * dLim_Moments(5) / Loc_dt
-        ClipRate(iQ_M2,iN_X) = D(iN_X) * Roots(2) * dLim_Moments(6) / Loc_dt
-        ClipRate(iQ_M3,iN_X) = D(iN_X) * Roots(3) * dLim_Moments(7) / Loc_dt
+        ClipRate(iQ_Le,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(iCons_LeptonE) / Loc_dt
+        ClipRate(iQ_Lm,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(iCons_LeptonMu) / Loc_dt
+        ClipRate(iQ_E, iN_X) = D(iN_X) * dLim_Moments(iCons_Energy) / Loc_dt
+        ClipRate(iQ_M1,iN_X) = D(iN_X) * Roots(1) * dLim_Moments(iCons_Momentum1) / Loc_dt
+        ClipRate(iQ_M2,iN_X) = D(iN_X) * Roots(2) * dLim_Moments(iCons_Momentum2) / Loc_dt
+        ClipRate(iQ_M3,iN_X) = D(iN_X) * Roots(3) * dLim_Moments(iCons_Momentum3) / Loc_dt
         ClipRate(iQ_H, iN_X) = ClipRate(iQ_E,iN_X) - V1(iN_X) * ClipRate(iQ_M1,iN_X) &
                                  - V2(iN_X) * ClipRate(iQ_M2,iN_X) - V3(iN_X) * ClipRate(iQ_M3,iN_X)
-        FlavorCheck(:,iLFC_EntryProjection,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(1:3) / Loc_dt
+        FlavorCheck(:,iLFC_EntryProjection,iN_X) = &
+          D(iN_X) / AtomicMassUnit * dLim_Moments(iCons_LeptonE:iCons_LeptonTau) / Loc_dt
 
         T(iN_X)  = T_Out
         Ye(iN_X) = Ye_Out
@@ -4049,12 +4075,12 @@ CONTAINS
         V1(iN_X) = SpeedOfLight * V_Out(1) / Roots(1)
         V2(iN_X) = SpeedOfLight * V_Out(2) / Roots(2)
         V3(iN_X) = SpeedOfLight * V_Out(3) / Roots(3)
-        CollisionFluidIncrement(iN_X,iCF_Ne) = -D(iN_X) / AtomicMassUnit * dMatter(1)
-        CollisionFluidIncrement(iN_X,iCF_Nm) = -D(iN_X) / AtomicMassUnit * dMatter(2)
-        CollisionFluidIncrement(iN_X,iCF_E)  = -D(iN_X) * dMatter(3)
-        CollisionFluidIncrement(iN_X,iCF_S1) = -D(iN_X) * Roots(1) * dMatter(4)
-        CollisionFluidIncrement(iN_X,iCF_S2) = -D(iN_X) * Roots(2) * dMatter(5)
-        CollisionFluidIncrement(iN_X,iCF_S3) = -D(iN_X) * Roots(3) * dMatter(6)
+        CollisionFluidIncrement(iN_X,iCF_Ne) = -D(iN_X) / AtomicMassUnit * dMatter(iMatterYe)
+        CollisionFluidIncrement(iN_X,iCF_Nm) = -D(iN_X) / AtomicMassUnit * dMatter(iMatterYm)
+        CollisionFluidIncrement(iN_X,iCF_E)  = -D(iN_X) * dMatter(iMatterEnergy)
+        CollisionFluidIncrement(iN_X,iCF_S1) = -D(iN_X) * Roots(1) * dMatter(iMatterBeta1)
+        CollisionFluidIncrement(iN_X,iCF_S2) = -D(iN_X) * Roots(2) * dMatter(iMatterBeta2)
+        CollisionFluidIncrement(iN_X,iCF_S3) = -D(iN_X) * Roots(3) * dMatter(iMatterBeta3)
 
         FirstResidual(iN_X) = MAX( FirstResidual(iN_X), FirstResLoc )
         FinalResidual(iN_X) = MAX( FinalResidual(iN_X), FinalResLoc )
@@ -4136,7 +4162,8 @@ CONTAINS
           CALL GetBalancedPointProcessMoments( iX, SourceByProcess )
           Beta = V_Out
           Vel  = SpeedOfLight * Beta / Roots
-          AcceptedCollisionLeptonSource(:,:,iN_X) = D(iN_X) / AtomicMassUnit * SourceByProcess(1:3,:)
+          AcceptedCollisionLeptonSource(:,:,iN_X) = &
+            D(iN_X) / AtomicMassUnit * SourceByProcess(iCons_LeptonE:iCons_LeptonTau,:)
           DO iProcess = 1, nC
             DO iS = 1, Loc_nSpecies
               MatterRate = Zero
@@ -4165,16 +4192,17 @@ CONTAINS
           AcceptedCollisionSource(iQ_Le,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamilySource(1)
           AcceptedCollisionSource(iQ_Lm,1,iN_X) = -D(iN_X) / AtomicMassUnit * FamilySource(2)
 
-          MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(1) / Loc_dt
-          MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(2) / Loc_dt
-          MatterResidual(iQ_E, iN_X) = -D(iN_X) * G_Res(4) / Loc_dt
-          MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * G_Res(5) / Loc_dt
-          MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * G_Res(6) / Loc_dt
-          MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * G_Res(7) / Loc_dt
+          MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(iCons_LeptonE) / Loc_dt
+          MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(iCons_LeptonMu) / Loc_dt
+          MatterResidual(iQ_E, iN_X) = -D(iN_X) * G_Res(iCons_Energy) / Loc_dt
+          MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * G_Res(iCons_Momentum1) / Loc_dt
+          MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * G_Res(iCons_Momentum2) / Loc_dt
+          MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * G_Res(iCons_Momentum3) / Loc_dt
           MatterResidual(iQ_H, iN_X) = MatterResidual(iQ_E,iN_X) - Vel(1) * MatterResidual(iQ_M1,iN_X) &
                                          - Vel(2) * MatterResidual(iQ_M2,iN_X) &
                                          - Vel(3) * MatterResidual(iQ_M3,iN_X)
-          FlavorCheck(:,iLFC_EntryProjection,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(1:3) / Loc_dt
+          FlavorCheck(:,iLFC_EntryProjection,iN_X) = &
+            D(iN_X) / AtomicMassUnit * dLim_Moments(iCons_LeptonE:iCons_LeptonTau) / Loc_dt
           DO iRow = 1, Loc_nSpecies / 2
             FlavorCheck(iRow,iLFC_CollisionSource,iN_X) = D(iN_X) / AtomicMassUnit * FamilySource(iRow)
             IF ( iRow > 2 ) CYCLE
@@ -4379,21 +4407,23 @@ CONTAINS
         CYCLE
       END IF
 
-      ClipRate(iQ_Le,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(1) / Loc_dt
-      ClipRate(iQ_Lm,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(2) / Loc_dt
-      ClipRate(iQ_E, iN_X) = D(iN_X) * dLim_Moments(4) / Loc_dt
-      ClipRate(iQ_M1,iN_X) = D(iN_X) * Roots(1) * dLim_Moments(5) / Loc_dt
-      ClipRate(iQ_M2,iN_X) = D(iN_X) * Roots(2) * dLim_Moments(6) / Loc_dt
-      ClipRate(iQ_M3,iN_X) = D(iN_X) * Roots(3) * dLim_Moments(7) / Loc_dt
+      ClipRate(iQ_Le,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(iCons_LeptonE) / Loc_dt
+      ClipRate(iQ_Lm,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(iCons_LeptonMu) / Loc_dt
+      ClipRate(iQ_E, iN_X) = D(iN_X) * dLim_Moments(iCons_Energy) / Loc_dt
+      ClipRate(iQ_M1,iN_X) = D(iN_X) * Roots(1) * dLim_Moments(iCons_Momentum1) / Loc_dt
+      ClipRate(iQ_M2,iN_X) = D(iN_X) * Roots(2) * dLim_Moments(iCons_Momentum2) / Loc_dt
+      ClipRate(iQ_M3,iN_X) = D(iN_X) * Roots(3) * dLim_Moments(iCons_Momentum3) / Loc_dt
       ClipRate(iQ_H, iN_X) = ClipRate(iQ_E,iN_X) - V1(iN_X) * ClipRate(iQ_M1,iN_X) &
                                - V2(iN_X) * ClipRate(iQ_M2,iN_X) - V3(iN_X) * ClipRate(iQ_M3,iN_X)
-      FlavorCheck(:,iLFC_EntryProjection,iN_X) = D(iN_X) / AtomicMassUnit * dLim_Moments(1:3) / Loc_dt
+      FlavorCheck(:,iLFC_EntryProjection,iN_X) = &
+        D(iN_X) / AtomicMassUnit * dLim_Moments(iCons_LeptonE:iCons_LeptonTau) / Loc_dt
 
       IF ( Loc_CollectChecks ) THEN
         CALL GetBalancedPointProcessMoments( iX, SourceByProcess )
         Beta = V_Out
         Vel  = SpeedOfLight * Beta / Roots
-        AcceptedCollisionLeptonSource(:,:,iN_X) = D(iN_X) / AtomicMassUnit * SourceByProcess(1:3,:)
+        AcceptedCollisionLeptonSource(:,:,iN_X) = &
+          D(iN_X) / AtomicMassUnit * SourceByProcess(iCons_LeptonE:iCons_LeptonTau,:)
         DO iProcess = 1, nC
           DO iS = 1, Loc_nSpecies
             MatterRate = Zero
@@ -4429,12 +4459,12 @@ CONTAINS
       V1(iN_X) = SpeedOfLight * V_Out(1) / Roots(1)
       V2(iN_X) = SpeedOfLight * V_Out(2) / Roots(2)
       V3(iN_X) = SpeedOfLight * V_Out(3) / Roots(3)
-      CollisionFluidIncrement(iN_X,iCF_Ne) = -D(iN_X) / AtomicMassUnit * dMatter(1)
-      CollisionFluidIncrement(iN_X,iCF_Nm) = -D(iN_X) / AtomicMassUnit * dMatter(2)
-      CollisionFluidIncrement(iN_X,iCF_E)  = -D(iN_X) * dMatter(3)
-      CollisionFluidIncrement(iN_X,iCF_S1) = -D(iN_X) * Roots(1) * dMatter(4)
-      CollisionFluidIncrement(iN_X,iCF_S2) = -D(iN_X) * Roots(2) * dMatter(5)
-      CollisionFluidIncrement(iN_X,iCF_S3) = -D(iN_X) * Roots(3) * dMatter(6)
+      CollisionFluidIncrement(iN_X,iCF_Ne) = -D(iN_X) / AtomicMassUnit * dMatter(iMatterYe)
+      CollisionFluidIncrement(iN_X,iCF_Nm) = -D(iN_X) / AtomicMassUnit * dMatter(iMatterYm)
+      CollisionFluidIncrement(iN_X,iCF_E)  = -D(iN_X) * dMatter(iMatterEnergy)
+      CollisionFluidIncrement(iN_X,iCF_S1) = -D(iN_X) * Roots(1) * dMatter(iMatterBeta1)
+      CollisionFluidIncrement(iN_X,iCF_S2) = -D(iN_X) * Roots(2) * dMatter(iMatterBeta2)
+      CollisionFluidIncrement(iN_X,iCF_S3) = -D(iN_X) * Roots(3) * dMatter(iMatterBeta3)
 
       DO iS = 1, Loc_nSpecies
         Denom = FirstRadScale(iS)
@@ -4444,12 +4474,12 @@ CONTAINS
       END DO
 
       IF ( Loc_CollectChecks ) THEN
-        MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(1) / Loc_dt
-        MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(2) / Loc_dt
-        MatterResidual(iQ_E, iN_X) = -D(iN_X) * G_Res(4) / Loc_dt
-        MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * G_Res(5) / Loc_dt
-        MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * G_Res(6) / Loc_dt
-        MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * G_Res(7) / Loc_dt
+        MatterResidual(iQ_Le,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(iCons_LeptonE) / Loc_dt
+        MatterResidual(iQ_Lm,iN_X) = -D(iN_X) / AtomicMassUnit * G_Res(iCons_LeptonMu) / Loc_dt
+        MatterResidual(iQ_E, iN_X) = -D(iN_X) * G_Res(iCons_Energy) / Loc_dt
+        MatterResidual(iQ_M1,iN_X) = -D(iN_X) * Roots(1) * G_Res(iCons_Momentum1) / Loc_dt
+        MatterResidual(iQ_M2,iN_X) = -D(iN_X) * Roots(2) * G_Res(iCons_Momentum2) / Loc_dt
+        MatterResidual(iQ_M3,iN_X) = -D(iN_X) * Roots(3) * G_Res(iCons_Momentum3) / Loc_dt
         MatterResidual(iQ_H, iN_X) = MatterResidual(iQ_E,iN_X) - V1(iN_X) * MatterResidual(iQ_M1,iN_X) &
                                        - V2(iN_X) * MatterResidual(iQ_M2,iN_X) &
                                        - V3(iN_X) * MatterResidual(iQ_M3,iN_X)
@@ -7204,7 +7234,7 @@ CONTAINS
 
     END IF
 
-    ALLOCATE( Q_SP(5,nC,nSpecies,nX_G) )
+    ALLOCATE( Q_SP(nQSP,nC,nSpecies,nX_G) )
     ALLOCATE( QLm_SP(nC,nSpecies,nX_G) )
     IF(ComputeRadiationCollisionRHS)THEN
       ALLOCATE( RadiationCollisionRHS(nCR,nE_G,nSpecies,nX_G) )
@@ -7574,12 +7604,12 @@ CONTAINS
             QM2 = -( RG2(iP) + V_d_2 * RN(iP) ) * W3_S(iN_E)
             QM3 = -( RG3(iP) + V_d_3 * RN(iP) ) * W3_S(iN_E)
 
-            Q_SP(1,iP,iS,iN_X) = Q_SP(1,iP,iS,iN_X) + QL
-            QLm_SP(iP,iS,iN_X) = QLm_SP(iP,iS,iN_X) + QLm
-            Q_SP(2,iP,iS,iN_X) = Q_SP(2,iP,iS,iN_X) + QE
-            Q_SP(3,iP,iS,iN_X) = Q_SP(3,iP,iS,iN_X) + QM1
-            Q_SP(4,iP,iS,iN_X) = Q_SP(4,iP,iS,iN_X) + QM2
-            Q_SP(5,iP,iS,iN_X) = Q_SP(5,iP,iS,iN_X) + QM3
+            Q_SP(iQSP_Le,iP,iS,iN_X) = Q_SP(iQSP_Le,iP,iS,iN_X) + QL
+            QLm_SP(iP,iS,iN_X)       = QLm_SP(iP,iS,iN_X) + QLm
+            Q_SP(iQSP_E, iP,iS,iN_X) = Q_SP(iQSP_E, iP,iS,iN_X) + QE
+            Q_SP(iQSP_M1,iP,iS,iN_X) = Q_SP(iQSP_M1,iP,iS,iN_X) + QM1
+            Q_SP(iQSP_M2,iP,iS,iN_X) = Q_SP(iQSP_M2,iP,iS,iN_X) + QM2
+            Q_SP(iQSP_M3,iP,iS,iN_X) = Q_SP(iQSP_M3,iP,iS,iN_X) + QM3
 
           END DO
 
@@ -7688,17 +7718,17 @@ CONTAINS
     DO iS   = 1, nSpecies
       DO iP = 1, nC
         Q_Matter(iQ_Le,1+iS,iN_X) = Q_Matter(iQ_Le,1+iS,iN_X) &
-                                             + Q_SP(1,iP,iS,iN_X)
+                                             + Q_SP(iQSP_Le,iP,iS,iN_X)
         Q_Matter(iQ_Lm,1+iS,iN_X) = Q_Matter(iQ_Lm,1+iS,iN_X) &
                                              + QLm_SP(iP,iS,iN_X)
         Q_Matter(iQ_E ,1+iS,iN_X) = Q_Matter(iQ_E ,1+iS,iN_X) &
-                                             + Q_SP(2,iP,iS,iN_X)
+                                             + Q_SP(iQSP_E, iP,iS,iN_X)
         Q_Matter(iQ_M1,1+iS,iN_X) = Q_Matter(iQ_M1,1+iS,iN_X) &
-                                             + Q_SP(3,iP,iS,iN_X)
+                                             + Q_SP(iQSP_M1,iP,iS,iN_X)
         Q_Matter(iQ_M2,1+iS,iN_X) = Q_Matter(iQ_M2,1+iS,iN_X) &
-                                             + Q_SP(4,iP,iS,iN_X)
+                                             + Q_SP(iQSP_M2,iP,iS,iN_X)
         Q_Matter(iQ_M3,1+iS,iN_X) = Q_Matter(iQ_M3,1+iS,iN_X) &
-                                             + Q_SP(5,iP,iS,iN_X)
+                                             + Q_SP(iQSP_M3,iP,iS,iN_X)
       END DO
     END DO
     END DO
@@ -7717,17 +7747,17 @@ CONTAINS
     DO iP   = 1, nC
       DO iS = 1, nSpecies
         Q_Matter(iQ_Le,1+nSpecies+iP,iN_X) &
-          = Q_Matter(iQ_Le,1+nSpecies+iP,iN_X) + Q_SP(1,iP,iS,iN_X)
+          = Q_Matter(iQ_Le,1+nSpecies+iP,iN_X) + Q_SP(iQSP_Le,iP,iS,iN_X)
         Q_Matter(iQ_Lm,1+nSpecies+iP,iN_X) &
           = Q_Matter(iQ_Lm,1+nSpecies+iP,iN_X) + QLm_SP(iP,iS,iN_X)
         Q_Matter(iQ_E ,1+nSpecies+iP,iN_X) &
-          = Q_Matter(iQ_E ,1+nSpecies+iP,iN_X) + Q_SP(2,iP,iS,iN_X)
+          = Q_Matter(iQ_E ,1+nSpecies+iP,iN_X) + Q_SP(iQSP_E, iP,iS,iN_X)
         Q_Matter(iQ_M1,1+nSpecies+iP,iN_X) &
-          = Q_Matter(iQ_M1,1+nSpecies+iP,iN_X) + Q_SP(3,iP,iS,iN_X)
+          = Q_Matter(iQ_M1,1+nSpecies+iP,iN_X) + Q_SP(iQSP_M1,iP,iS,iN_X)
         Q_Matter(iQ_M2,1+nSpecies+iP,iN_X) &
-          = Q_Matter(iQ_M2,1+nSpecies+iP,iN_X) + Q_SP(4,iP,iS,iN_X)
+          = Q_Matter(iQ_M2,1+nSpecies+iP,iN_X) + Q_SP(iQSP_M2,iP,iS,iN_X)
         Q_Matter(iQ_M3,1+nSpecies+iP,iN_X) &
-          = Q_Matter(iQ_M3,1+nSpecies+iP,iN_X) + Q_SP(5,iP,iS,iN_X)
+          = Q_Matter(iQ_M3,1+nSpecies+iP,iN_X) + Q_SP(iQSP_M3,iP,iS,iN_X)
       END DO
     END DO
     END DO
@@ -7784,10 +7814,10 @@ CONTAINS
       DO iN_X = 1, nX_G
       DO iS   = 1, nSpecies
       DO iP   = 1, nC
-        QH_ByProcessSpecies(iP,iS,iN_X) = Q_SP(2,iP,iS,iN_X) &
-          - V_u_1(iN_X) * Q_SP(3,iP,iS,iN_X) &
-          - V_u_2(iN_X) * Q_SP(4,iP,iS,iN_X) &
-          - V_u_3(iN_X) * Q_SP(5,iP,iS,iN_X)
+        QH_ByProcessSpecies(iP,iS,iN_X) = Q_SP(iQSP_E,iP,iS,iN_X) &
+          - V_u_1(iN_X) * Q_SP(iQSP_M1,iP,iS,iN_X) &
+          - V_u_2(iN_X) * Q_SP(iQSP_M2,iP,iS,iN_X) &
+          - V_u_3(iN_X) * Q_SP(iQSP_M3,iP,iS,iN_X)
       END DO
       END DO
       END DO
@@ -7901,10 +7931,10 @@ CONTAINS
                 + Chi_NNS(iN_E,iS,iN_X) * Dnu(iN_E,iS,iN_X) * W3_S(iN_E)
           END DO
           NNS_RateDecomposition(iNNSRateDecomposition_QH,iS,iN_X) &
-            = Q_SP(2,iC_NNS,iS,iN_X) &
-                - V_u_1(iN_X) * Q_SP(3,iC_NNS,iS,iN_X) &
-                - V_u_2(iN_X) * Q_SP(4,iC_NNS,iS,iN_X) &
-                - V_u_3(iN_X) * Q_SP(5,iC_NNS,iS,iN_X)
+            = Q_SP(iQSP_E,iC_NNS,iS,iN_X) &
+                - V_u_1(iN_X) * Q_SP(iQSP_M1,iC_NNS,iS,iN_X) &
+                - V_u_2(iN_X) * Q_SP(iQSP_M2,iC_NNS,iS,iN_X) &
+                - V_u_3(iN_X) * Q_SP(iQSP_M3,iC_NNS,iS,iN_X)
         END IF
 
       END DO
@@ -7986,10 +8016,10 @@ CONTAINS
               + Chi_EmAb(iN_E,iS,iN_X) * Dnu(iN_E,iS,iN_X) * W3_S(iN_E)
         END DO
         EmAb_RateDecomposition(iEmAbRateDecomposition_QH,iS,iN_X) &
-          = Q_SP(2,iC_EmAb,iS,iN_X) &
-              - V_u_1(iN_X) * Q_SP(3,iC_EmAb,iS,iN_X) &
-              - V_u_2(iN_X) * Q_SP(4,iC_EmAb,iS,iN_X) &
-              - V_u_3(iN_X) * Q_SP(5,iC_EmAb,iS,iN_X)
+          = Q_SP(iQSP_E,iC_EmAb,iS,iN_X) &
+              - V_u_1(iN_X) * Q_SP(iQSP_M1,iC_EmAb,iS,iN_X) &
+              - V_u_2(iN_X) * Q_SP(iQSP_M2,iC_EmAb,iS,iN_X) &
+              - V_u_3(iN_X) * Q_SP(iQSP_M3,iC_EmAb,iS,iN_X)
       END IF
 
     END DO
