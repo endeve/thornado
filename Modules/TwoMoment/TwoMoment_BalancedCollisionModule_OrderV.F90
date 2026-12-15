@@ -879,14 +879,14 @@ CONTAINS
 
     INTEGER  :: iX, iES, iS, iE, iFamily, iChiral, iS1, iS2, iOff, iOffOther, iE1, iE2, iES_1, iES_2
     INTEGER  :: iComponent, iField, iRow, nES, nFamilies, iMuonPoint, iFirst, iLast
-    INTEGER  :: Error, ErrReduce, nAcceptBad
+    INTEGER  :: Error, ErrReduce, ErrLoc, nAcceptBad
     INTEGER  :: nRangePoints, nLoopPoints, iAct, nPointNodes, iPointNode, nPointComps, iPointComp
     INTEGER  :: nPointFlavNodes, iPointFlavNode
     INTEGER        :: nPointSpecies, iPointSpecies, nNeedC2P, nBadNorm
     INTEGER(INT64) :: PackedActiveC2P
     LOGICAL  :: ResidualAccepted, C2PPass, AnyEnabled, BadNode, UseActiveCompact
     LOGICAL  :: GroupFamilyValues, InSterbenz_Loc, UseSterbenz, FactorProd
-    REAL(DP) :: ChargeSign, PartnerChargeSign, InvW_Loc, Energy_Loc, Dnu_Loc, OneMinusDnu_Loc
+    REAL(DP) :: ChargeSign, PartnerChargeSign, InvW_Loc, W2_Loc, W3_Loc, Energy_Loc, Dnu_Loc, OneMinusDnu_Loc
     REAL(DP) :: Dnu_0_Loc, OneMinusDnu_0_Loc, dDnu_Eq_Loc, Chi_Loc
     REAL(DP) :: SrcNum_Loc, Prod_Loc, Relax_Loc, AngDamp_Loc, AccSrc, AccDamp, AccProd
     REAL(DP) :: FamSrc1, FamSrc2, FamSrc3, FamCorr1, FamCorr2, FamCorr3
@@ -900,11 +900,14 @@ CONTAINS
     REAL(DP) :: FrameInv1, FrameInv2, FrameInv3, FrameInv4
     REAL(DP) :: dN_Loc, CompSum, Y_Cur_Row, Y_Old_Row, InitNormLoc
     REAL(DP) :: MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4
+    REAL(DP) :: InvMaxDnu, InvMaxRes1, InvMaxRes2, InvMaxRes3, InvMaxRes4
+    REAL(DP) :: R1, R2, R3, R4, M1, M2, M3, M4, T0, T1, T2, T3, T4
     REAL(DP) :: SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, SqrtW, DnuNorm, MomentumScale
     REAL(DP) :: Beta1, Beta2, Beta3, MovingFrameEnergySrc, MovingFrameMomSrc1, MovingFrameMomSrc2, MovingFrameMomSrc3
     REAL(DP) :: dNF_Fwd1, dNF_Fwd2, dNF_Fwd3, dNF_Fwd4
-    REAL(DP) :: MaxDiff1, MaxDiff2, MaxDiff3, MaxDiff4, SumSq1, SumSq2, SumSq3, SumSq4
-    REAL(DP) :: ScaleRatio, NormVal, Term
+    REAL(DP) :: MaxDiff1, MaxDiff2, MaxDiff3, MaxDiff4, InvMax1, InvMax2, InvMax3, InvMax4
+    REAL(DP) :: SumSq1, SumSq2, SumSq3, SumSq4
+    REAL(DP) :: ScaleRatio, NormVal, Term, TolScale
 #if defined(THORNADO_OMP_OL)
     INTEGER  :: nChunkPt, nTeamsPt, nChunkSp, nTeamsSp
 #endif
@@ -1001,7 +1004,7 @@ CONTAINS
     !$OMP PRIVATE( iAct, iX, iES, iS, iE, iFamily, iOff, iOffOther, &
     !$OMP          iE1, iE2, iES_1, iES_2, iMuonPoint, Error, &
     !$OMP          GroupFamilyValues, InSterbenz_Loc, UseSterbenz, &
-    !$OMP          ChargeSign, InvW_Loc, Energy_Loc, Dnu_Loc, OneMinusDnu_Loc, &
+    !$OMP          ChargeSign, InvW_Loc, W2_Loc, W3_Loc, Energy_Loc, Dnu_Loc, OneMinusDnu_Loc, &
     !$OMP          Dnu_0_Loc, OneMinusDnu_0_Loc, dDnu_Eq_Loc, Chi_Loc, &
     !$OMP          SrcNum_Loc, Prod_Loc, Relax_Loc, AccSrc, AccDamp, AccProd, &
     !$OMP          FamSrc1, FamCorr1, EqCoeff1, EqCoeffCorr1, &
@@ -1013,7 +1016,7 @@ CONTAINS
     !$ACC PRIVATE( iAct, iX, iES, iS, iE, iFamily, iOff, iOffOther, &
     !$ACC          iE1, iE2, iES_1, iES_2, iMuonPoint, Error, &
     !$ACC          GroupFamilyValues, InSterbenz_Loc, UseSterbenz, &
-    !$ACC          ChargeSign, InvW_Loc, Energy_Loc, Dnu_Loc, OneMinusDnu_Loc, &
+    !$ACC          ChargeSign, InvW_Loc, W2_Loc, W3_Loc, Energy_Loc, Dnu_Loc, OneMinusDnu_Loc, &
     !$ACC          Dnu_0_Loc, OneMinusDnu_0_Loc, dDnu_Eq_Loc, Chi_Loc, &
     !$ACC          SrcNum_Loc, Prod_Loc, Relax_Loc, AccSrc, AccDamp, AccProd, &
     !$ACC          FamSrc1, FamCorr1, EqCoeff1, EqCoeffCorr1, &
@@ -1038,6 +1041,8 @@ CONTAINS
       iFamily           = ( iS + 1 ) / 2
       ChargeSign        = MERGE( One, -One, MOD( iS, 2 ) == 1 )
       InvW_Loc           = LeptonNodeChargeWeight(iES,iX)
+      W2_Loc             = W2_Node(iES,iX)
+      W3_Loc             = W3_Node(iES,iX)
       Energy_Loc              = LeptonNodeDirection(iES,iX)
       Dnu_Loc            = Dnu(iES,iX)
       OneMinusDnu_Loc    = OneMinusDnu(iES,iX)
@@ -1054,19 +1059,19 @@ CONTAINS
       SrcNum_Loc    = -Chi_Loc * dDnu_Eq_Loc
       MuonDest1_Loc = Zero
       IF ( ActiveMatter(2,iX) .AND. ( iS == 3 .OR. iS == 4 ) ) THEN
-        MuonDest1_Loc = W2_Node(iES,iX) * Prod_Loc * OneMinusDnu_Loc
+        MuonDest1_Loc = W2_Loc * Prod_Loc * OneMinusDnu_Loc
       END IF
-      IntegratedValue = -ChargeSign * W2_Node(iES,iX) * Chi_Loc * dDnu_Eq_Loc
+      IntegratedValue = -ChargeSign * W2_Loc * Chi_Loc * dDnu_Eq_Loc
       FamSrc1  = Zero
       FamCorr1 = Zero
       EqCoeff1   = Zero
       EqCoeffCorr1  = Zero
       IF ( GroupFamilyValues ) THEN
         IF ( InSterbenz_Loc ) THEN
-          CALL AccumulateFamilySource( ( -ChargeSign * W2_Node(iES,iX) * Chi_Loc ) * dDnu_Eq_Loc, FamSrc1, FamCorr1 )
+          CALL AccumulateFamilySource( ( -ChargeSign * W2_Loc * Chi_Loc ) * dDnu_Eq_Loc, FamSrc1, FamCorr1 )
         ELSE
-          CALL AccumulateFamilySource( ChargeSign * W2_Node(iES,iX) * Chi_Loc, EqCoeff1, EqCoeffCorr1 )
-          CALL AccumulateFamilySource( ( -ChargeSign * W2_Node(iES,iX) * Chi_Loc ) * Dnu_Loc, FamSrc1, FamCorr1 )
+          CALL AccumulateFamilySource( ChargeSign * W2_Loc * Chi_Loc, EqCoeff1, EqCoeffCorr1 )
+          CALL AccumulateFamilySource( ( -ChargeSign * W2_Loc * Chi_Loc ) * Dnu_Loc, FamSrc1, FamCorr1 )
         END IF
         EquilibriumCoeffSum(1,iES,iMuonPoint) = Zero
         EquilibriumCoeffSum(2,iES,iMuonPoint) = Zero
@@ -1093,8 +1098,8 @@ CONTAINS
       NodeReductionTerms(iES,iPart_FamilySrcOffset + iFamily,iX)  = FamSrc1
       NodeReductionTerms(iES,iPart_FamilyInvOffset + iFamily,iX)  = ABS( IntegratedValue )
       NodeReductionTerms(iES,iPart_FamilyCorrOffset + iFamily,iX) = FamCorr1
-      EnergySrc_Loc = W3_Node(iES,iX) * SrcNum_Loc
-      EnergyInv_Loc = W3_Node(iES,iX) * Chi_Loc * ABS( dDnu_Eq_Loc )
+      EnergySrc_Loc = W3_Loc * SrcNum_Loc
+      EnergyInv_Loc = W3_Loc * Chi_Loc * ABS( dDnu_Eq_Loc )
 
       ! 2. Within-species scattering: combined NNS + NES + NMS (iE1 > iE2)
       IF ( HasAnyScat(iX) ) THEN
@@ -1722,17 +1727,27 @@ CONTAINS
     END DO
 
     ! --- Kernel 2C-s: Flat per-(iX, iS) scaled L2 radiation norms (0 barriers, 0 LDS) ---
+    ! Pass 1 batches all bin loads upfront (avoiding serialized short-circuit waits)
+    ! and caches SqrtW * Dnu and (SqrtW * RadResidual) / MomentDamping in the
+    ! already-consumed NodeReductionTerms(iES, 1:5, iX) slots so Pass 2 avoids
+    ! recomputing SQRT(W2_Node) and the four MomentDamping divisions.
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsSp) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkSp) &
-    !$OMP PRIVATE( iAct, iX, iS, iFirst, iLast, iES, nBadNorm, SqrtW, Term, &
+    !$OMP PRIVATE( iAct, iX, iS, iFirst, iLast, iES, ErrLoc, nBadNorm, &
+    !$OMP          W2_Loc, Dnu_Loc, R1, R2, R3, R4, M1, M2, M3, M4, &
+    !$OMP          SqrtW, T0, T1, T2, T3, T4, Term, &
     !$OMP          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
+    !$OMP          InvMaxDnu, InvMaxRes1, InvMaxRes2, InvMaxRes3, InvMaxRes4, &
     !$OMP          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, InitNormLoc ) &
     !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, UseActiveCompact )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iAct, iX, iS, iFirst, iLast, iES, nBadNorm, SqrtW, Term, &
+    !$ACC PRIVATE( iAct, iX, iS, iFirst, iLast, iES, ErrLoc, nBadNorm, &
+    !$ACC          W2_Loc, Dnu_Loc, R1, R2, R3, R4, M1, M2, M3, M4, &
+    !$ACC          SqrtW, T0, T1, T2, T3, T4, Term, &
     !$ACC          MaxDnu, SumSqDnu, MaxRes1, MaxRes2, MaxRes3, MaxRes4, &
+    !$ACC          InvMaxDnu, InvMaxRes1, InvMaxRes2, InvMaxRes3, InvMaxRes4, &
     !$ACC          SumSqRes1, SumSqRes2, SumSqRes3, SumSqRes4, DnuNorm, InitNormLoc ) &
     !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, UseActiveCompact )
 #endif
@@ -1755,27 +1770,48 @@ CONTAINS
       MaxRes3  = Zero
       MaxRes4  = Zero
       DO iES = iFirst, iLast
-        IF ( NodeError(iES,iX) > 0 ) THEN
+        ErrLoc  = NodeError(iES,iX)
+        W2_Loc  = W2_Node(iES,iX)
+        Dnu_Loc = Dnu(iES,iX)
+        R1      = RadResidual(1,iES,iX)
+        R2      = RadResidual(2,iES,iX)
+        R3      = RadResidual(3,iES,iX)
+        R4      = RadResidual(4,iES,iX)
+        M1      = MomentDamping(1,iES,iX)
+        M2      = MomentDamping(2,iES,iX)
+        M3      = MomentDamping(3,iES,iX)
+        M4      = MomentDamping(4,iES,iX)
+        IF ( ErrLoc > 0 ) THEN
           nBadNorm = 2
           EXIT
         END IF
-        IF ( .NOT. IsFiniteDP( W2_Node(iES,iX) ) .OR. W2_Node(iES,iX) <= Zero &
-             .OR. .NOT. IsFiniteDP( Dnu(iES,iX) ) &
-             .OR. .NOT. IsFiniteDP( RadResidual(1,iES,iX) ) .OR. .NOT. IsFiniteDP( RadResidual(2,iES,iX) ) &
-             .OR. .NOT. IsFiniteDP( RadResidual(3,iES,iX) ) .OR. .NOT. IsFiniteDP( RadResidual(4,iES,iX) ) &
-             .OR. .NOT. IsFiniteDP( MomentDamping(1,iES,iX) ) .OR. MomentDamping(1,iES,iX) < One &
-             .OR. .NOT. IsFiniteDP( MomentDamping(2,iES,iX) ) .OR. MomentDamping(2,iES,iX) < One &
-             .OR. .NOT. IsFiniteDP( MomentDamping(3,iES,iX) ) .OR. MomentDamping(3,iES,iX) < One &
-             .OR. .NOT. IsFiniteDP( MomentDamping(4,iES,iX) ) .OR. MomentDamping(4,iES,iX) < One ) THEN
+        IF ( .NOT. IsFiniteDP( W2_Loc ) .OR. W2_Loc <= Zero &
+             .OR. .NOT. IsFiniteDP( Dnu_Loc ) &
+             .OR. .NOT. IsFiniteDP( R1 ) .OR. .NOT. IsFiniteDP( R2 ) &
+             .OR. .NOT. IsFiniteDP( R3 ) .OR. .NOT. IsFiniteDP( R4 ) &
+             .OR. .NOT. IsFiniteDP( M1 ) .OR. M1 < One &
+             .OR. .NOT. IsFiniteDP( M2 ) .OR. M2 < One &
+             .OR. .NOT. IsFiniteDP( M3 ) .OR. M3 < One &
+             .OR. .NOT. IsFiniteDP( M4 ) .OR. M4 < One ) THEN
           nBadNorm = 1
           EXIT
         ELSE
-          SqrtW   = SQRT( W2_Node(iES,iX) )
-          MaxDnu  = MAX( MaxDnu,  ABS( SqrtW * Dnu(iES,iX) ) )
-          MaxRes1 = MAX( MaxRes1, ABS( ( SqrtW * RadResidual(1,iES,iX) ) / MomentDamping(1,iES,iX) ) )
-          MaxRes2 = MAX( MaxRes2, ABS( ( SqrtW * RadResidual(2,iES,iX) ) / MomentDamping(2,iES,iX) ) )
-          MaxRes3 = MAX( MaxRes3, ABS( ( SqrtW * RadResidual(3,iES,iX) ) / MomentDamping(3,iES,iX) ) )
-          MaxRes4 = MAX( MaxRes4, ABS( ( SqrtW * RadResidual(4,iES,iX) ) / MomentDamping(4,iES,iX) ) )
+          SqrtW = SQRT( W2_Loc )
+          T0    = SqrtW * Dnu_Loc
+          T1    = ( SqrtW * R1 ) / M1
+          T2    = ( SqrtW * R2 ) / M2
+          T3    = ( SqrtW * R3 ) / M3
+          T4    = ( SqrtW * R4 ) / M4
+          NodeReductionTerms(iES,1,iX) = T0
+          NodeReductionTerms(iES,2,iX) = T1
+          NodeReductionTerms(iES,3,iX) = T2
+          NodeReductionTerms(iES,4,iX) = T3
+          NodeReductionTerms(iES,5,iX) = T4
+          MaxDnu  = MAX( MaxDnu,  ABS( T0 ) )
+          MaxRes1 = MAX( MaxRes1, ABS( T1 ) )
+          MaxRes2 = MAX( MaxRes2, ABS( T2 ) )
+          MaxRes3 = MAX( MaxRes3, ABS( T3 ) )
+          MaxRes4 = MAX( MaxRes4, ABS( T4 ) )
         END IF
       END DO
       IF ( nBadNorm == 2 ) CYCLE
@@ -1784,31 +1820,66 @@ CONTAINS
         CYCLE
       END IF
 
+      InvMaxDnu  = Zero
+      InvMaxRes1 = Zero
+      InvMaxRes2 = Zero
+      InvMaxRes3 = Zero
+      InvMaxRes4 = Zero
+      IF ( MaxDnu  >= TINY( One ) ) InvMaxDnu  = One / MaxDnu
+      IF ( MaxRes1 >= TINY( One ) ) InvMaxRes1 = One / MaxRes1
+      IF ( MaxRes2 >= TINY( One ) ) InvMaxRes2 = One / MaxRes2
+      IF ( MaxRes3 >= TINY( One ) ) InvMaxRes3 = One / MaxRes3
+      IF ( MaxRes4 >= TINY( One ) ) InvMaxRes4 = One / MaxRes4
+
       SumSqDnu  = Zero
       SumSqRes1 = Zero
       SumSqRes2 = Zero
       SumSqRes3 = Zero
       SumSqRes4 = Zero
       DO iES = iFirst, iLast
-        SqrtW = SQRT( W2_Node(iES,iX) )
+        T0 = NodeReductionTerms(iES,1,iX)
+        T1 = NodeReductionTerms(iES,2,iX)
+        T2 = NodeReductionTerms(iES,3,iX)
+        T3 = NodeReductionTerms(iES,4,iX)
+        T4 = NodeReductionTerms(iES,5,iX)
         IF ( MaxDnu > Zero ) THEN
-          Term     = SafeDivDP( SqrtW * Dnu(iES,iX), MaxDnu )
+          IF ( InvMaxDnu > Zero ) THEN
+            Term = T0 * InvMaxDnu
+          ELSE
+            Term = SafeDivDP( T0, MaxDnu )
+          END IF
           SumSqDnu = SumSqDnu + Term * Term
         END IF
         IF ( MaxRes1 > Zero ) THEN
-          Term      = SafeDivDP( ( SqrtW * RadResidual(1,iES,iX) ) / MomentDamping(1,iES,iX), MaxRes1 )
+          IF ( InvMaxRes1 > Zero ) THEN
+            Term = T1 * InvMaxRes1
+          ELSE
+            Term = SafeDivDP( T1, MaxRes1 )
+          END IF
           SumSqRes1 = SumSqRes1 + Term * Term
         END IF
         IF ( MaxRes2 > Zero ) THEN
-          Term      = SafeDivDP( ( SqrtW * RadResidual(2,iES,iX) ) / MomentDamping(2,iES,iX), MaxRes2 )
+          IF ( InvMaxRes2 > Zero ) THEN
+            Term = T2 * InvMaxRes2
+          ELSE
+            Term = SafeDivDP( T2, MaxRes2 )
+          END IF
           SumSqRes2 = SumSqRes2 + Term * Term
         END IF
         IF ( MaxRes3 > Zero ) THEN
-          Term      = SafeDivDP( ( SqrtW * RadResidual(3,iES,iX) ) / MomentDamping(3,iES,iX), MaxRes3 )
+          IF ( InvMaxRes3 > Zero ) THEN
+            Term = T3 * InvMaxRes3
+          ELSE
+            Term = SafeDivDP( T3, MaxRes3 )
+          END IF
           SumSqRes3 = SumSqRes3 + Term * Term
         END IF
         IF ( MaxRes4 > Zero ) THEN
-          Term      = SafeDivDP( ( SqrtW * RadResidual(4,iES,iX) ) / MomentDamping(4,iES,iX), MaxRes4 )
+          IF ( InvMaxRes4 > Zero ) THEN
+            Term = T4 * InvMaxRes4
+          ELSE
+            Term = SafeDivDP( T4, MaxRes4 )
+          END IF
           SumSqRes4 = SumSqRes4 + Term * Term
         END IF
       END DO
@@ -2121,20 +2192,145 @@ CONTAINS
         NodeError(iES,iX)     = 0
       END DO
 
+      ! --- Kernel 2D-s: Parallel per-(iX, iS) scaled L2 forward-map C2P compatibility norm ---
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsSp) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkSp) &
+      !$OMP PRIVATE( iAct, iX, iS, iFirst, iLast, iES, C2PPass, &
+      !$OMP          MaxDiff1, MaxDiff2, MaxDiff3, MaxDiff4, InvMax1, InvMax2, InvMax3, InvMax4, &
+      !$OMP          SumSq1, SumSq2, SumSq3, SumSq4, Term, ScaleRatio, NormVal, TolScale ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, Rtol, UseActiveCompact )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iAct, iX, iS, iFirst, iLast, iES, C2PPass, &
+      !$ACC          MaxDiff1, MaxDiff2, MaxDiff3, MaxDiff4, InvMax1, InvMax2, InvMax3, InvMax4, &
+      !$ACC          SumSq1, SumSq2, SumSq3, SumSq4, Term, ScaleRatio, NormVal, TolScale ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, Rtol, UseActiveCompact )
+#endif
+      DO iPointSpecies = 1, nPointSpecies
+        iAct = ( iPointSpecies - 1 ) / nSpecies + 1
+        iS   = iPointSpecies - ( iAct - 1 ) * nSpecies
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
+        IF ( NeedC2PCheck(iX) /= 1 ) CYCLE
+
+        iFirst   = ( iS - 1 ) * nE_G + 1
+        iLast    = iS * nE_G
+        C2PPass  = .TRUE.
+        MaxDiff1 = Zero
+        MaxDiff2 = Zero
+        MaxDiff3 = Zero
+        MaxDiff4 = Zero
+        DO iES = iFirst, iLast
+          IF ( NodeError(iES,iX) /= 0 ) THEN
+            C2PPass = .FALSE.
+            EXIT
+          END IF
+          Term = NodeReductionTerms(iES,1,iX)
+          IF ( .NOT. IsFiniteDP( Term ) ) THEN
+            C2PPass = .FALSE.
+            EXIT
+          END IF
+          IF ( Term > MaxDiff1 ) MaxDiff1 = Term
+          Term = NodeReductionTerms(iES,2,iX)
+          IF ( .NOT. IsFiniteDP( Term ) ) THEN
+            C2PPass = .FALSE.
+            EXIT
+          END IF
+          IF ( Term > MaxDiff2 ) MaxDiff2 = Term
+          Term = NodeReductionTerms(iES,3,iX)
+          IF ( .NOT. IsFiniteDP( Term ) ) THEN
+            C2PPass = .FALSE.
+            EXIT
+          END IF
+          IF ( Term > MaxDiff3 ) MaxDiff3 = Term
+          Term = NodeReductionTerms(iES,4,iX)
+          IF ( .NOT. IsFiniteDP( Term ) ) THEN
+            C2PPass = .FALSE.
+            EXIT
+          END IF
+          IF ( Term > MaxDiff4 ) MaxDiff4 = Term
+        END DO
+
+        IF ( C2PPass ) THEN
+          InvMax1 = Zero
+          InvMax2 = Zero
+          InvMax3 = Zero
+          InvMax4 = Zero
+          IF ( MaxDiff1 >= TINY( One ) ) InvMax1 = One / MaxDiff1
+          IF ( MaxDiff2 >= TINY( One ) ) InvMax2 = One / MaxDiff2
+          IF ( MaxDiff3 >= TINY( One ) ) InvMax3 = One / MaxDiff3
+          IF ( MaxDiff4 >= TINY( One ) ) InvMax4 = One / MaxDiff4
+          SumSq1  = Zero
+          SumSq2  = Zero
+          SumSq3  = Zero
+          SumSq4  = Zero
+          DO iES = iFirst, iLast
+            IF ( MaxDiff1 > Zero ) THEN
+              Term = NodeReductionTerms(iES,1,iX)
+              IF ( InvMax1 > Zero ) THEN
+                ScaleRatio = Term * InvMax1
+              ELSE
+                ScaleRatio = SafeDivDP( Term, MaxDiff1 )
+              END IF
+              SumSq1 = SumSq1 + ScaleRatio * ScaleRatio
+            END IF
+            IF ( MaxDiff2 > Zero ) THEN
+              Term = NodeReductionTerms(iES,2,iX)
+              IF ( InvMax2 > Zero ) THEN
+                ScaleRatio = Term * InvMax2
+              ELSE
+                ScaleRatio = SafeDivDP( Term, MaxDiff2 )
+              END IF
+              SumSq2 = SumSq2 + ScaleRatio * ScaleRatio
+            END IF
+            IF ( MaxDiff3 > Zero ) THEN
+              Term = NodeReductionTerms(iES,3,iX)
+              IF ( InvMax3 > Zero ) THEN
+                ScaleRatio = Term * InvMax3
+              ELSE
+                ScaleRatio = SafeDivDP( Term, MaxDiff3 )
+              END IF
+              SumSq3 = SumSq3 + ScaleRatio * ScaleRatio
+            END IF
+            IF ( MaxDiff4 > Zero ) THEN
+              Term = NodeReductionTerms(iES,4,iX)
+              IF ( InvMax4 > Zero ) THEN
+                ScaleRatio = Term * InvMax4
+              ELSE
+                ScaleRatio = SafeDivDP( Term, MaxDiff4 )
+              END IF
+              SumSq4 = SumSq4 + ScaleRatio * ScaleRatio
+            END IF
+          END DO
+          TolScale = Rtol * SpeciesScale(iS,iX)
+          NormVal  = MaxDiff1 * SQRT( SumSq1 )
+          IF ( .NOT. ( NormVal <= TolScale ) ) C2PPass = .FALSE.
+          NormVal  = MaxDiff2 * SQRT( SumSq2 )
+          IF ( .NOT. ( NormVal <= TolScale ) ) C2PPass = .FALSE.
+          NormVal  = MaxDiff3 * SQRT( SumSq3 )
+          IF ( .NOT. ( NormVal <= TolScale ) ) C2PPass = .FALSE.
+          NormVal  = MaxDiff4 * SQRT( SumSq4 )
+          IF ( .NOT. ( NormVal <= TolScale ) ) C2PPass = .FALSE.
+        END IF
+
+        PointReductionSums(iS,iX) = MERGE( One, Zero, C2PPass )
+      END DO
+
+      ! --- Kernel 2D-b: Lean per-point species-pass fold & acceptance commit ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
       !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( iX, iS, iFirst, iLast, iES, C2PPass, &
-      !$OMP          MaxDiff1, MaxDiff2, MaxDiff3, MaxDiff4, &
-      !$OMP          SumSq1, SumSq2, SumSq3, SumSq4, Term, ScaleRatio, NormVal ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, Rtol, MaxUpdates, UseActiveCompact ) &
+      !$OMP PRIVATE( iX, iS, C2PPass ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nSpecies, MaxUpdates, UseActiveCompact ) &
       !$OMP REDUCTION( +: nStillActive )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iS, iFirst, iLast, iES, C2PPass, &
-      !$ACC          MaxDiff1, MaxDiff2, MaxDiff3, MaxDiff4, &
-      !$ACC          SumSq1, SumSq2, SumSq3, SumSq4, Term, ScaleRatio, NormVal ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, Rtol, MaxUpdates, UseActiveCompact ) &
+      !$ACC PRIVATE( iX, iS, C2PPass ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nSpecies, MaxUpdates, UseActiveCompact ) &
       !$ACC REDUCTION( +: nStillActive )
 #endif
       DO iAct = 1, nLoopPoints
@@ -2146,98 +2342,10 @@ CONTAINS
         IF ( NeedC2PCheck(iX) /= 1 ) CYCLE
         C2PPass = .TRUE.
         DO iS = 1, nSpecies
-          iFirst   = ( iS - 1 ) * nE_G + 1
-          iLast    = iS * nE_G
-          MaxDiff1 = Zero; MaxDiff2 = Zero; MaxDiff3 = Zero; MaxDiff4 = Zero
-          SumSq1   = Zero; SumSq2   = Zero; SumSq3   = Zero; SumSq4   = Zero
-          DO iES = iFirst, iLast
-            IF ( NodeError(iES,iX) /= 0 ) THEN
-              C2PPass = .FALSE.
-              EXIT
-            END IF
-            Term = NodeReductionTerms(iES,1,iX)
-            IF ( .NOT. IsFiniteDP( Term ) ) THEN
-              C2PPass = .FALSE.
-              EXIT
-            END IF
-            IF ( Term > Zero ) THEN
-              IF ( MaxDiff1 == Zero ) THEN
-                MaxDiff1   = Term
-                SumSq1     = One
-              ELSE IF ( Term > MaxDiff1 ) THEN
-                ScaleRatio = SafeDivDP( MaxDiff1, Term )
-                SumSq1     = One + SumSq1 * ( ScaleRatio * ScaleRatio )
-                MaxDiff1   = Term
-              ELSE
-                ScaleRatio = SafeDivDP( Term, MaxDiff1 )
-                SumSq1     = SumSq1 + ScaleRatio * ScaleRatio
-              END IF
-            END IF
-            Term = NodeReductionTerms(iES,2,iX)
-            IF ( .NOT. IsFiniteDP( Term ) ) THEN
-              C2PPass = .FALSE.
-              EXIT
-            END IF
-            IF ( Term > Zero ) THEN
-              IF ( MaxDiff2 == Zero ) THEN
-                MaxDiff2   = Term
-                SumSq2     = One
-              ELSE IF ( Term > MaxDiff2 ) THEN
-                ScaleRatio = SafeDivDP( MaxDiff2, Term )
-                SumSq2     = One + SumSq2 * ( ScaleRatio * ScaleRatio )
-                MaxDiff2   = Term
-              ELSE
-                ScaleRatio = SafeDivDP( Term, MaxDiff2 )
-                SumSq2     = SumSq2 + ScaleRatio * ScaleRatio
-              END IF
-            END IF
-            Term = NodeReductionTerms(iES,3,iX)
-            IF ( .NOT. IsFiniteDP( Term ) ) THEN
-              C2PPass = .FALSE.
-              EXIT
-            END IF
-            IF ( Term > Zero ) THEN
-              IF ( MaxDiff3 == Zero ) THEN
-                MaxDiff3   = Term
-                SumSq3     = One
-              ELSE IF ( Term > MaxDiff3 ) THEN
-                ScaleRatio = SafeDivDP( MaxDiff3, Term )
-                SumSq3     = One + SumSq3 * ( ScaleRatio * ScaleRatio )
-                MaxDiff3   = Term
-              ELSE
-                ScaleRatio = SafeDivDP( Term, MaxDiff3 )
-                SumSq3     = SumSq3 + ScaleRatio * ScaleRatio
-              END IF
-            END IF
-            Term = NodeReductionTerms(iES,4,iX)
-            IF ( .NOT. IsFiniteDP( Term ) ) THEN
-              C2PPass = .FALSE.
-              EXIT
-            END IF
-            IF ( Term > Zero ) THEN
-              IF ( MaxDiff4 == Zero ) THEN
-                MaxDiff4   = Term
-                SumSq4     = One
-              ELSE IF ( Term > MaxDiff4 ) THEN
-                ScaleRatio = SafeDivDP( MaxDiff4, Term )
-                SumSq4     = One + SumSq4 * ( ScaleRatio * ScaleRatio )
-                MaxDiff4   = Term
-              ELSE
-                ScaleRatio = SafeDivDP( Term, MaxDiff4 )
-                SumSq4     = SumSq4 + ScaleRatio * ScaleRatio
-              END IF
-            END IF
-          END DO
-          IF ( .NOT. C2PPass ) EXIT
-          NormVal = MaxDiff1 * SQRT( SumSq1 )
-          IF ( .NOT. ( NormVal <= Rtol * SpeciesScale(iS,iX) ) ) C2PPass = .FALSE.
-          NormVal = MaxDiff2 * SQRT( SumSq2 )
-          IF ( .NOT. ( NormVal <= Rtol * SpeciesScale(iS,iX) ) ) C2PPass = .FALSE.
-          NormVal = MaxDiff3 * SQRT( SumSq3 )
-          IF ( .NOT. ( NormVal <= Rtol * SpeciesScale(iS,iX) ) ) C2PPass = .FALSE.
-          NormVal = MaxDiff4 * SQRT( SumSq4 )
-          IF ( .NOT. ( NormVal <= Rtol * SpeciesScale(iS,iX) ) ) C2PPass = .FALSE.
-          IF ( .NOT. C2PPass ) EXIT
+          IF ( PointReductionSums(iS,iX) /= One ) THEN
+            C2PPass = .FALSE.
+            EXIT
+          END IF
         END DO
 
         IF ( C2PPass ) THEN
