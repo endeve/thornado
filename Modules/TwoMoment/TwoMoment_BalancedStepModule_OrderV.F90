@@ -45,10 +45,16 @@ MODULE TwoMoment_BalancedStepModule_OrderV
 
   ! Roundoff tolerance for exact non-negativity of NumRHS at the free-streaming
   ! boundary (|Beta.Inu_Cur| <= |Beta| * Dnu_Cur), radial lightcone clamping of
-  ! Inu_Map_Out, and quadratic boundary-cancellation checking on [0, 1].
+  ! Inu_Map_Out, quadratic boundary-cancellation checking on [0, 1], and
+  ! zero-slope charge-path boundary matching after weight divide/multiply round-trips.
   REAL(DP),       PARAMETER :: NumRHSRoundoffFactor            = 16.0_DP
   REAL(DP),       PARAMETER :: LightconeRoundoffTolerance      = 8.0_DP * EPSILON( One )
   REAL(DP),       PARAMETER :: QuadraticBoundaryRoundoffFactor = 64.0_DP
+  REAL(DP),       PARAMETER :: ZeroSlopeChargeRoundoffFactor   = 16.0_DP
+  ! Exact power-of-two subnormal rescale factor (One / TINY(One) = 2**1022 in
+  ! IEEE binary64) used in SolveMonotoneChargeQuadratic to lift subnormal
+  ! coefficients into normal range with zero rounding error and zero divisions.
+  REAL(DP),       PARAMETER :: SubnormalRescale                = One / TINY( One )
   ! Bit-packing stride (2**20) for combining nPhaseActive (low 20 bits) and
   ! nDeferredFallback (high bits) into one scalar INT64 reduction in Kernel 5c.
   INTEGER(INT64), PARAMETER :: DeferredFallbackStride          = 1048576_INT64
@@ -183,10 +189,10 @@ CONTAINS
     REAL(DP) :: LeptonMultiplierLo_e, LeptonMultiplierLo_mu
     REAL(DP) :: LeptonMultiplierTry_e, LeptonMultiplierTry_mu
     REAL(DP) :: I_Flav_Lo, I_Flav_Hi, I_Flav_Try, S_Mu_Lo, S_Mu_Hi, S_Mu_Try
-    REAL(DP) :: Poly_C0, Poly_C1, Poly_C2, Q_Try, Q_Hi, dE_Seg, RootFrac, E_Root
-    REAL(DP) :: Dnu_Raw, Dnu_Raw_Lo, Dnu_Raw_Hi, dDnu_1, dDnu_2, LocalDeparture
+    REAL(DP) :: Poly_C0, Poly_C1, Poly_C2, Q_Try, Q_Try_Scale, Q_Hi, dE_Seg, RootFrac, E_Root, E_SegMin, E_SegMax
+    REAL(DP) :: Dnu_Raw, Dnu_Raw_Lo, Dnu_Raw_Hi, Dnu_Raw_Mid, dDnu_1, dDnu_2, LocalDeparture
     REAL(DP) :: LocalLin, LocalQuad, dI_Flav_Lin, dI_Flav_Quad
-    REAL(DP) :: ConsSlope2, SrcSlope2, DenomSlope, ConsFrac, BoundaryPolyVal, BoundaryPolyScale
+    REAL(DP) :: ConsSlope2, SrcSlope2, DenomSlope, ConsFrac, BoundaryPolyVal, BoundaryPolyScale, UncancScale, BoundaryRoundoffTol
     REAL(DP) :: LeptonMultiplier_e, LeptonMultiplier_mu, LeptonMultiplier
     REAL(DP) :: InvSlope, Dnu_New, MuonSrcDiff, MuonCorr, dYm_Map
     REAL(DP) :: SingleDeparture, SingleSrc, SingleDef, TargetChargeParam
@@ -1842,7 +1848,7 @@ CONTAINS
           !$OMP          E_End, E_Try, E_Last, RayStep, iBreak_e, iBreak_m, Step_e, Step_m, &
           !$OMP          nBreakAll, nBreakFin, iE_Lo, iE_Hi, iMid, HasBreak_e, HasBreak_m, &
           !$OMP          PickElec, E_Break_e, E_Break_m, RawExch, BreakpointExchange, &
-          !$OMP          Q_Try, Q_Hi, Error ) &
+          !$OMP          Q_Try, Q_Try_Scale, Q_Hi, Error ) &
           !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, dt, DnuMax, UseActiveCompact ) &
           !$OMP REDUCTION( +: nProbeActive )
 #elif defined(THORNADO_OACC)
@@ -1854,7 +1860,7 @@ CONTAINS
           !$ACC          E_End, E_Try, E_Last, RayStep, iBreak_e, iBreak_m, Step_e, Step_m, &
           !$ACC          nBreakAll, nBreakFin, iE_Lo, iE_Hi, iMid, HasBreak_e, HasBreak_m, &
           !$ACC          PickElec, E_Break_e, E_Break_m, RawExch, BreakpointExchange, &
-          !$ACC          Q_Try, Q_Hi, Error ) &
+          !$ACC          Q_Try, Q_Try_Scale, Q_Hi, Error ) &
           !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, dt, DnuMax, UseActiveCompact ) &
           !$ACC REDUCTION( +: nProbeActive )
 #endif
@@ -2135,6 +2141,18 @@ CONTAINS
                   FlavorBracketState(iX) = iFlavorBracket_Done
                 END IF
               ELSE
+                IF ( MuonDestr2 > Zero ) THEN
+                  Q_Try_Scale = MAX( ABS( E_Try ), StepFlavorSourceWeight(iX) * dt * ABS( I_Flav_Try ), &
+                                     StepMuonSourceWeight(iX) * MAX( ABS( S_Mu_Try ), ABS( U_FP(FamilyOffset + 2, iX) ) ) )
+                ELSE
+                  Q_Try_Scale = MAX( ABS( E_Try ), dt * ABS( I_Flav_Try ) )
+                END IF
+                IF ( -Q_Hi <= QuadraticBoundaryRoundoffFactor * EPSILON( One ) * Q_Try_Scale ) THEN
+                  FlavorLeptonMult_e(iX)  = LeptonMultiplierTry_e
+                  FlavorLeptonMult_mu(iX) = LeptonMultiplierTry_mu
+                  FlavorFoundRoot(iX)     = .TRUE.
+                  FlavorEarlyExact(iX)    = .TRUE.
+                END IF
                 FlavorBracketState(iX) = iFlavorBracket_Done
               END IF
             ELSE IF ( ProbeMode == iFlavorBracket_FinalBreak ) THEN
@@ -2157,6 +2175,18 @@ CONTAINS
                 FlavorBracketIdxHi(iX)     = nBreakAll
                 FlavorBracketState(iX) = iFlavorBracket_ExpandRay
               ELSE
+                IF ( MuonDestr2 > Zero ) THEN
+                  Q_Try_Scale = MAX( ABS( E_Try ), StepFlavorSourceWeight(iX) * dt * ABS( I_Flav_Try ), &
+                                     StepMuonSourceWeight(iX) * MAX( ABS( S_Mu_Try ), ABS( U_FP(FamilyOffset + 2, iX) ) ) )
+                ELSE
+                  Q_Try_Scale = MAX( ABS( E_Try ), dt * ABS( I_Flav_Try ) )
+                END IF
+                IF ( -Q_Try <= QuadraticBoundaryRoundoffFactor * EPSILON( One ) * Q_Try_Scale ) THEN
+                  FlavorLeptonMult_e(iX)  = LeptonMultiplierTry_e
+                  FlavorLeptonMult_mu(iX) = LeptonMultiplierTry_mu
+                  FlavorFoundRoot(iX)     = .TRUE.
+                  FlavorEarlyExact(iX)    = .TRUE.
+                END IF
                 FlavorBracketState(iX) = iFlavorBracket_Done
               END IF
             ELSE IF ( ProbeMode == iFlavorBracket_Bisect ) THEN
@@ -2332,16 +2362,18 @@ CONTAINS
         !$OMP PRIVATE( iX, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, Error, LeptonMultiplier_e, LeptonMultiplier_mu, &
         !$OMP          dI_Flav_Lin, dI_Flav_Quad, iChiral, ChargeSign, LocalLin, LocalQuad, iE2, iRow, &
         !$OMP          E_Lo, E_Hi, Dir_E, I_Flav_Lo, I_Flav_Hi, S_Mu_Lo, S_Mu_Hi, dE_Seg, &
-        !$OMP          ConsSlope2, SrcSlope2, iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi, DenomSlope, &
-        !$OMP          ConsFrac, Poly_C0, Poly_C1, Poly_C2, Q_Hi, RootFrac, BoundaryPolyVal, BoundaryPolyScale, E_Root ) &
+        !$OMP          ConsSlope2, SrcSlope2, iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi, Dnu_Raw_Mid, DenomSlope, &
+        !$OMP          ConsFrac, Poly_C0, Poly_C1, Poly_C2, Q_Hi, RootFrac, BoundaryPolyVal, BoundaryPolyScale, &
+        !$OMP          UncancScale, BoundaryRoundoffTol, E_SegMin, E_SegMax, E_Root ) &
         !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, dt, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
         !$ACC PRIVATE( iX, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, Error, LeptonMultiplier_e, LeptonMultiplier_mu, &
         !$ACC          dI_Flav_Lin, dI_Flav_Quad, iChiral, ChargeSign, LocalLin, LocalQuad, iE2, iRow, &
         !$ACC          E_Lo, E_Hi, Dir_E, I_Flav_Lo, I_Flav_Hi, S_Mu_Lo, S_Mu_Hi, dE_Seg, &
-        !$ACC          ConsSlope2, SrcSlope2, iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi, DenomSlope, &
-        !$ACC          ConsFrac, Poly_C0, Poly_C1, Poly_C2, Q_Hi, RootFrac, BoundaryPolyVal, BoundaryPolyScale, E_Root ) &
+        !$ACC          ConsSlope2, SrcSlope2, iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi, Dnu_Raw_Mid, DenomSlope, &
+        !$ACC          ConsFrac, Poly_C0, Poly_C1, Poly_C2, Q_Hi, RootFrac, BoundaryPolyVal, BoundaryPolyScale, &
+        !$ACC          UncancScale, BoundaryRoundoffTol, E_SegMin, E_SegMax, E_Root ) &
         !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, dt, DnuMax, UseActiveCompact )
 #endif
         DO iAct = 1, nLoopPoints
@@ -2409,12 +2441,13 @@ CONTAINS
               ConsSlope2 = Zero
               SrcSlope2  = Zero
               DO iLocal = 1, FamCnt2
-                iES        = FamilyNodeIndex(iLocal,2,iX)
-                Dnu_Raw_Lo = Dnu_Map(iES,iX) + LeptonNodeDirection(iES,iX) * FlavorLeptonMultLo_mu(iX)
-                Dnu_Raw_Hi = Dnu_Map(iES,iX) + LeptonNodeDirection(iES,iX) * FlavorLeptonMultHi_mu(iX)
-                IF ( MAX( Dnu_Raw_Lo, Dnu_Raw_Hi ) > Zero ) THEN
+                iES         = FamilyNodeIndex(iLocal,2,iX)
+                Dnu_Raw_Lo  = Dnu_Map(iES,iX) + LeptonNodeDirection(iES,iX) * FlavorLeptonMultLo_mu(iX)
+                Dnu_Raw_Hi  = Dnu_Map(iES,iX) + LeptonNodeDirection(iES,iX) * FlavorLeptonMultHi_mu(iX)
+                Dnu_Raw_Mid = Half * ( Dnu_Raw_Lo + Dnu_Raw_Hi )
+                IF ( Dnu_Raw_Mid > Zero ) THEN
                   ConsSlope2 = ConsSlope2 + LeptonNodeChargeWeight(iES,iX)
-                  IF ( MIN( Dnu_Raw_Lo, Dnu_Raw_Hi ) < DnuMax ) THEN
+                  IF ( Dnu_Raw_Mid < DnuMax ) THEN
                     SrcSlope2 = SrcSlope2 + dt * Chi(iES,iX) * ( LeptonNodeChargeWeight(iES,iX) / dN_dDnu(iES,iX) )
                   END IF
                 END IF
@@ -2425,44 +2458,66 @@ CONTAINS
               ELSE
                 ConsFrac = One
               END IF
-              Poly_C0    = Dir_E * ( E_Lo - StepFlavorSourceWeight(iX) * dt * I_Flav_Lo - &
+              Poly_C0     = Dir_E * ( E_Lo - StepFlavorSourceWeight(iX) * dt * I_Flav_Lo - &
                 StepMuonSourceWeight(iX) * ( S_Mu_Lo - U_FP(FamilyOffset + 2, iX) ) )
-              Poly_C1    = Dir_E * ( ( StepFlavorSourceWeight(iX) + &
+              Poly_C1     = Dir_E * ( ( StepFlavorSourceWeight(iX) + &
                 StepMuonSourceWeight(iX) * ConsFrac ) * dE_Seg - StepFlavorSourceWeight(iX) * dt * dI_Flav_Lin )
-              Poly_C2    = -Dir_E * StepFlavorSourceWeight(iX) * dt * dI_Flav_Quad
-              Q_Hi       = Dir_E * ( E_Hi - StepFlavorSourceWeight(iX) * dt * I_Flav_Hi - &
+              Poly_C2     = -Dir_E * StepFlavorSourceWeight(iX) * dt * dI_Flav_Quad
+              Q_Hi        = Dir_E * ( E_Hi - StepFlavorSourceWeight(iX) * dt * I_Flav_Hi - &
                 StepMuonSourceWeight(iX) * ( S_Mu_Hi - U_FP(FamilyOffset + 2, iX) ) )
+              UncancScale = MAX( ABS( E_Lo ), ABS( E_Hi ), &
+                                 StepFlavorSourceWeight(iX) * dt * MAX( ABS( I_Flav_Lo ), ABS( I_Flav_Hi ) ), &
+                                 StepMuonSourceWeight(iX) * MAX( ABS( S_Mu_Lo ), ABS( S_Mu_Hi ), &
+                                                                 ABS( U_FP(FamilyOffset + 2, iX) ) ) )
             ELSE
-              Poly_C0 = Dir_E * ( E_Lo - dt * I_Flav_Lo )
-              Poly_C1 = Dir_E * ( dE_Seg - dt * dI_Flav_Lin )
-              Poly_C2 = -Dir_E * dt * dI_Flav_Quad
-              Q_Hi    = Dir_E * ( E_Hi - dt * I_Flav_Hi )
+              Poly_C0     = Dir_E * ( E_Lo - dt * I_Flav_Lo )
+              Poly_C1     = Dir_E * ( dE_Seg - dt * dI_Flav_Lin )
+              Poly_C2     = -Dir_E * dt * dI_Flav_Quad
+              Q_Hi        = Dir_E * ( E_Hi - dt * I_Flav_Hi )
+              UncancScale = MAX( ABS( E_Lo ), ABS( E_Hi ), dt * MAX( ABS( I_Flav_Lo ), ABS( I_Flav_Hi ) ) )
             END IF
 
             IF ( .NOT. ( IsFiniteDP( Poly_C0 ) .AND. IsFiniteDP( Poly_C1 ) &
-                         .AND. IsFiniteDP( Poly_C2 ) .AND. IsFiniteDP( Q_Hi ) ) &
-                 .OR. Poly_C0 > Zero .OR. Poly_C1 <= Zero .OR. Q_Hi < Zero ) THEN
+                         .AND. IsFiniteDP( Poly_C2 ) .AND. IsFiniteDP( Q_Hi ) &
+                         .AND. IsFiniteDP( UncancScale ) ) ) THEN
               Error = 2
             ELSE
-              IF ( Q_Hi == Zero ) THEN
-                RootFrac = One
+              BoundaryPolyScale   = MAX( ABS( Poly_C0 ), ABS( Poly_C1 ), ABS( Poly_C2 ), UncancScale )
+              BoundaryRoundoffTol = QuadraticBoundaryRoundoffFactor * EPSILON( One ) * BoundaryPolyScale
+              IF ( Poly_C0 > Zero .AND. Poly_C0 <= BoundaryRoundoffTol ) Poly_C0 = Zero
+              IF ( Q_Hi    < Zero .AND. -Q_Hi   <= BoundaryRoundoffTol ) Q_Hi    = Zero
+              IF ( Poly_C0 > Zero .OR. Poly_C1 <= Zero .OR. Q_Hi < Zero ) THEN
+                Error = 2
               ELSE
-                CALL SolveMonotoneChargeQuadratic( Poly_C0, Poly_C1, Poly_C2, RootFrac, Error )
-                IF ( Error /= 0 ) THEN
-                  BoundaryPolyVal  = ( Poly_C0 + Poly_C1 ) + Poly_C2
-                  BoundaryPolyScale = ABS( Poly_C0 ) + ABS( Poly_C1 ) + ABS( Poly_C2 )
-                  IF ( BoundaryPolyVal < Zero .AND. &
-                    -BoundaryPolyVal <= QuadraticBoundaryRoundoffFactor * EPSILON( One ) * BoundaryPolyScale ) THEN
-                    RootFrac = One
-                    Error    = 0
+                IF ( Poly_C0 == Zero ) THEN
+                  RootFrac = Zero
+                ELSE IF ( Q_Hi == Zero ) THEN
+                  RootFrac = One
+                ELSE
+                  CALL SolveMonotoneChargeQuadratic( Poly_C0, Poly_C1, Poly_C2, RootFrac, Error )
+                  IF ( Error /= 0 ) THEN
+                    BoundaryPolyVal = ( Poly_C0 + Poly_C1 ) + Poly_C2
+                    IF ( BoundaryPolyVal <= BoundaryRoundoffTol &
+                         .AND. ABS( BoundaryPolyVal - Q_Hi ) <= BoundaryRoundoffTol ) THEN
+                      RootFrac = One
+                      Error    = 0
+                    END IF
                   END IF
                 END IF
-              END IF
-              IF ( Error == 0 ) THEN
-                E_Root = E_Lo + RootFrac * dE_Seg
-                CALL InvertFlavorChargePaths_Point &
-                  ( iX, FamCnt1, FamCnt2, StepMuonChargeWeight(iX), E_Root, .TRUE., LeptonMultiplier_e, LeptonMultiplier_mu, &
-                    Error )
+                IF ( Error == 0 ) THEN
+                  IF ( RootFrac == Zero ) THEN
+                    E_Root = E_Lo
+                  ELSE IF ( RootFrac == One ) THEN
+                    E_Root = E_Hi
+                  ELSE
+                    E_SegMin = MIN( E_Lo, E_Hi )
+                    E_SegMax = MAX( E_Lo, E_Hi )
+                    E_Root   = MIN( E_SegMax, MAX( E_SegMin, E_Lo + RootFrac * dE_Seg ) )
+                  END IF
+                  CALL InvertFlavorChargePaths_Point &
+                    ( iX, FamCnt1, FamCnt2, StepMuonChargeWeight(iX), E_Root, .TRUE., LeptonMultiplier_e, LeptonMultiplier_mu, &
+                      Error )
+                END IF
               END IF
             END IF
           END IF
@@ -6291,9 +6346,9 @@ CONTAINS
     LocQ   = QuadraticValue
     ScaleC = MAX( ABS( LocC ), ABS( LocL ), ABS( LocQ ) )
     IF ( ScaleC < TINY( One ) ) THEN
-      LocC = SafeDivDP( LocC, ScaleC )
-      LocL = SafeDivDP( LocL, ScaleC )
-      LocQ = SafeDivDP( LocQ, ScaleC )
+      LocC = LocC * SubnormalRescale
+      LocL = LocL * SubnormalRescale
+      LocQ = LocQ * SubnormalRescale
     END IF
 
     CMag = -LocC
@@ -6311,7 +6366,7 @@ CONTAINS
       LocC = LocC / LocL
       LocQ = LocQ / LocL
       Disc = One - Four * LocQ * LocC
-      IF ( Disc < Zero .AND. Disc >= -16.0_DP * EPSILON( One ) ) Disc = Zero
+      IF ( Disc < Zero .AND. Disc >= -QuadraticBoundaryRoundoffFactor * EPSILON( One ) ) Disc = Zero
       Error = 2
       IF ( Disc < Zero ) RETURN
       RootFraction = ( -Two * LocC ) / ( One + SQRT( Disc ) )
@@ -6320,7 +6375,7 @@ CONTAINS
       RootFraction = CMag / LocL
     END IF
 
-    IF ( RootFraction > One .AND. RootFraction <= One + 16.0_DP * EPSILON( One ) ) RootFraction = One
+    IF ( RootFraction > One .AND. RootFraction <= One + QuadraticBoundaryRoundoffFactor * EPSILON( One ) ) RootFraction = One
     Error = 2
     IF ( .NOT. ( RootFraction >= Zero .AND. RootFraction <= One ) ) RETURN
     Error = 0
@@ -6372,7 +6427,9 @@ CONTAINS
 
     Error = 2
     IF ( FamilyChargeSegmentSlope(Piece+1,iFamily,iX) == Zero ) THEN
-      IF ( RequestedCharge /= FamilyChargeAtBreakpoint(RefBreak,iFamily,iX) ) RETURN
+      IF ( ABS( RequestedCharge - FamilyChargeAtBreakpoint(RefBreak,iFamily,iX) ) &
+           > ZeroSlopeChargeRoundoffFactor * EPSILON( One ) &
+             * MAX( ABS( RequestedCharge ), ABS( FamilyChargeAtBreakpoint(RefBreak,iFamily,iX) ) ) ) RETURN
       ChargeParameter = LeptonMultiplierBreakpoint(RefBreak,iFamily,iX)
     ELSE
       ChargeParameter = LeptonMultiplierBreakpoint(RefBreak,iFamily,iX) &
