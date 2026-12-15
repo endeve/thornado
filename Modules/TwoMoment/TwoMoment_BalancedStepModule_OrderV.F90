@@ -206,9 +206,9 @@ CONTAINS
     REAL(DP) :: AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal
     REAL(DP) :: AlphaCol, U_Base1, U_Base2, U_Base3, U_Base4, dU_Step1, dU_Step2, dU_Step3, dU_Step4
     REAL(DP) :: NF_Base1, NF_Base2, NF_Base3, NF_Base4, NF_End1, NF_End2, NF_End3, NF_End4
-    REAL(DP) :: FluxNorm, Margin, ScaleT, Off1, Off2, ConeSlope1, ConeSlope2, Outward
+    REAL(DP) :: FluxNorm, NF_Scale, NF_Tol, ScaleCone, Margin, ScaleT, Off1, Off2, ConeSlope1, ConeSlope2, Outward
     REAL(DP) :: LocalCoeffFrac, CoefficientFraction, ValB
-    INTEGER  :: iFirst, iLast
+    INTEGER  :: iFirst, iLast, iAdjust
     LOGICAL  :: RanKernel4
 #if defined(THORNADO_OMP_OL)
     INTEGER  :: nChunkPt, nTeamsPt, nChunkSp, nTeamsSp, nChunkFam, nTeamsFam
@@ -3043,13 +3043,13 @@ CONTAINS
     ! a raw-map proposal that violates N >= |F|.
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iAct, iX, iES, iFP0, CorrLoc, F1_Loc, F2_Loc, F3_Loc, F4_Loc, &
-    !$OMP          NF_Base1, NF_Base2, NF_Base3, NF_Base4, FluxNorm ) &
+    !$OMP PRIVATE( iAct, iX, iES, iFP0, iAdjust, CorrLoc, F1_Loc, F2_Loc, F3_Loc, F4_Loc, &
+    !$OMP          NF_Base1, NF_Base2, NF_Base3, NF_Base4, FluxNorm, NF_Scale, NF_Tol, ScaleCone ) &
     !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, UseActiveCompact )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iAct, iX, iES, iFP0, CorrLoc, F1_Loc, F2_Loc, F3_Loc, F4_Loc, &
-    !$ACC          NF_Base1, NF_Base2, NF_Base3, NF_Base4, FluxNorm ) &
+    !$ACC PRIVATE( iAct, iX, iES, iFP0, iAdjust, CorrLoc, F1_Loc, F2_Loc, F3_Loc, F4_Loc, &
+    !$ACC          NF_Base1, NF_Base2, NF_Base3, NF_Base4, FluxNorm, NF_Scale, NF_Tol, ScaleCone ) &
     !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, UseActiveCompact )
 #endif
     DO iPointNode = 1, nPointNodes
@@ -3083,6 +3083,58 @@ CONTAINS
       NF_Base3 = NF_In(3,iES,iX) + dNF_Map(3,iES,iX)
       NF_Base4 = NF_In(4,iES,iX) + dNF_Map(4,iES,iX)
       FluxNorm = ComputeVectorNorm3_Scalar( NF_Base2, NF_Base3, NF_Base4 )
+      IF ( .NOT. ( NF_Base1 >= FluxNorm ) ) THEN
+        ! Guard against binary64 increment-quantization asymmetry: when a node
+        ! decays below 0.5*ULP(NF_In(1,iES,iX)) (or near the light cone
+        ! FluxNorm == NF_Base1), NF_In(1,iES,iX) + dNF_Map(1,iES,iX) can round
+        ! to 0 (or slightly below FluxNorm) while NF_In(2:4,iES,iX) +
+        ! dNF_Map(2:4,iES,iX) retains a tiny moving-frame flux O(eps * NF_In(1)).
+        ! Project only roundoff-level violations back into the conserved light
+        ! cone and update dF_Map(1:3,iES,iX) consistently before Kernel 2f-2.
+        NF_Scale = MAX( NF_In(1,iES,iX), ABS( dNF_Map(1,iES,iX) ), ABS( NF_Base1 ), FluxNorm )
+        NF_Tol   = NumRHSRoundoffFactor * EPSILON( One ) * NF_Scale
+        IF ( NF_Base1 <= Zero .AND. -NF_Base1 <= NF_Tol .AND. FluxNorm <= NF_Tol ) THEN
+          Dnu_Map(iES,iX)   = Zero
+          dDnu_Map(iES,iX)  = -DI_Uncapped(1,iES,iX)
+          dDnu_Corr(iES,iX) = Zero
+          dNF_Map(1,iES,iX) = -NF_In(1,iES,iX)
+          dNF_Map(2,iES,iX) = -NF_In(2,iES,iX)
+          dNF_Map(3,iES,iX) = -NF_In(3,iES,iX)
+          dNF_Map(4,iES,iX) = -NF_In(4,iES,iX)
+          dF_Map(1,iES,iX)  = dNF_Map(2,iES,iX) - dNF(2,iES,iX)
+          dF_Map(2,iES,iX)  = dNF_Map(3,iES,iX) - dNF(3,iES,iX)
+          dF_Map(3,iES,iX)  = dNF_Map(4,iES,iX) - dNF(4,iES,iX)
+          NF_Base1          = Zero
+          FluxNorm          = Zero
+        ELSE IF ( NF_Base1 > Zero .AND. FluxNorm - NF_Base1 <= NF_Tol ) THEN
+          ScaleCone = SafeDivDP( NF_Base1, FluxNorm )
+          DO iAdjust = 1, 4
+            IF ( iAdjust == 2 ) THEN
+              ScaleCone = NEAREST( ScaleCone, -One )
+            ELSE IF ( iAdjust == 3 ) THEN
+              ScaleCone = MIN( ScaleCone, One - Four * EPSILON( One ) )
+            ELSE IF ( iAdjust == 4 ) THEN
+              ScaleCone = Half * ScaleCone
+            END IF
+            dNF_Map(2,iES,iX) = ScaleCone * NF_Base2 - NF_In(2,iES,iX)
+            dNF_Map(3,iES,iX) = ScaleCone * NF_Base3 - NF_In(3,iES,iX)
+            dNF_Map(4,iES,iX) = ScaleCone * NF_Base4 - NF_In(4,iES,iX)
+            FluxNorm = ComputeVectorNorm3_Scalar( NF_In(2,iES,iX) + dNF_Map(2,iES,iX), &
+                                                  NF_In(3,iES,iX) + dNF_Map(3,iES,iX), &
+                                                  NF_In(4,iES,iX) + dNF_Map(4,iES,iX) )
+            IF ( NF_Base1 >= FluxNorm ) EXIT
+          END DO
+          IF ( .NOT. ( NF_Base1 >= FluxNorm ) ) THEN
+            dNF_Map(2,iES,iX) = -NF_In(2,iES,iX)
+            dNF_Map(3,iES,iX) = -NF_In(3,iES,iX)
+            dNF_Map(4,iES,iX) = -NF_In(4,iES,iX)
+            FluxNorm          = Zero
+          END IF
+          dF_Map(1,iES,iX) = dNF_Map(2,iES,iX) - dNF(2,iES,iX)
+          dF_Map(2,iES,iX) = dNF_Map(3,iES,iX) - dNF(3,iES,iX)
+          dF_Map(3,iES,iX) = dNF_Map(4,iES,iX) - dNF(4,iES,iX)
+        END IF
+      END IF
       IF ( .NOT. ( NF_Base1 >= FluxNorm ) ) THEN
 #if defined(THORNADO_OMP_OL)
         !$OMP ATOMIC UPDATE
