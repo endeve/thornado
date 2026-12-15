@@ -1556,9 +1556,20 @@ CONTAINS
       IF(PRESENT(UseMuonLeptonSource_Option))UseMuonLeptonSource = UseMuonLeptonSource_Option
     END IF
     IF(UseConservedCollisionIncrements)THEN
-      IF((DnuMax /= One).OR.((Include_LinCorr).OR.((FreezeOpacities).OR.(ANY(wMatrRHS /= One)))))THEN
-        WRITE(ERROR_UNIT,'(A)') 'Balanced collision solvers require DnuMax=1, full fluid coupling, current opacities, '// &
-          'and no angular corrections.'
+      IF(DnuMax /= One)THEN
+        WRITE(ERROR_UNIT,'(A,ES14.6)') 'Balanced collision solver (balanced-aa) requires DnuMax=1 (rt_DnuMax=1.0), got ', DnuMax
+        CALL MPI_ABORT(MPI_COMM_WORLD,-1,ierr)
+      END IF
+      IF(Include_LinCorr)THEN
+        WRITE(ERROR_UNIT,'(A)') 'Balanced collision solver (balanced-aa) does not support angular corrections (Include_LinCorr=.TRUE.).'
+        CALL MPI_ABORT(MPI_COMM_WORLD,-1,ierr)
+      END IF
+      IF(FreezeOpacities)THEN
+        WRITE(ERROR_UNIT,'(A)') 'Balanced collision solver (balanced-aa) does not support FreezeOpacities=.TRUE. (set rt_freezeOpacities=.FALSE.).'
+        CALL MPI_ABORT(MPI_COMM_WORLD,-1,ierr)
+      END IF
+      IF(ANY(wMatrRHS /= One))THEN
+        WRITE(ERROR_UNIT,'(A)') 'Balanced collision solver (balanced-aa) requires full fluid coupling (all wMatrRHS components must equal 1).'
         CALL MPI_ABORT(MPI_COMM_WORLD,-1,ierr)
       END IF
     END IF

@@ -843,14 +843,14 @@ CONTAINS
     INTEGER,  INTENT(out) :: nNeedEval
     INTEGER,  INTENT(out), OPTIONAL :: nNeedMuonEval_Option
 
-    INTEGER        :: nRangePoints, nPointElems, iPointElem, iPointSpec, nNeedEq, nNeedMuonEval
+    INTEGER        :: nRangePoints, nLoopPoints, iAct, nPointElems, iPointElem, iPointSpec, nNeedEq, nNeedMuonEval
     INTEGER(INT64) :: PackedEqEval
     INTEGER  :: nE_G, nS, nNodes, nElems, nFaces
     INTEGER  :: iX, iS, iE, iNodeE, iES, iFirst, iES_Start, iES_End, iFamily, ErrLoc
     REAL(DP) :: D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, f0_Max
     REAL(DP) :: TargetMu_e, TargetMu_mu, MuNu, Chirality, Arg, Occupied, OneMinusF0
     REAL(DP) :: LowerBound, UpperOneMinusDnu
-    LOGICAL  :: PrevHaveRates, NeedEq, NeedRates, GridValid
+    LOGICAL  :: PrevHaveRates, NeedEq, NeedRates, GridValid, UseActiveCompact
     LOGICAL  :: ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP
 #if defined(THORNADO_OMP_OL)
     INTEGER  :: nChunkPt, nTeamsPt
@@ -863,6 +863,9 @@ CONTAINS
     IF ( PRESENT( nNeedMuonEval_Option ) ) nNeedMuonEval_Option = 0
     nRangePoints  = MAX( 0, iX_End - iX_Start + 1 )
     IF ( .NOT. OpacitiesInitialized .OR. nRangePoints == 0 ) RETURN
+    UseActiveCompact = ( nRangePoints > 1 ) .AND. ChunkUseActiveCompact &
+                       .AND. ( ChunkActiveCount > 0 ) .AND. ( ChunkActiveCount < nRangePoints )
+    nLoopPoints      = MERGE( ChunkActiveCount, nRangePoints, UseActiveCompact )
 
     nE_G   = nE_G_Op
     nS     = nSpecies_Op
@@ -872,24 +875,29 @@ CONTAINS
     f0_Max = MIN( Cap, One - EPSILON( One ) )
 
     ! --- Kernel 1: Cache check, domain validation, and EOS chemical potentials ---
-    nPointElems = nRangePoints * nS * nElems
+    nPointElems = nLoopPoints * nS * nElems
 #if defined(THORNADO_OMP_OL)
-    nChunkPt = ComputeOMPTeamChunkSize( nRangePoints )
-    nTeamsPt = ComputeOMPTeamCount( nRangePoints, nChunkPt )
+    nChunkPt = ComputeOMPTeamChunkSize( nLoopPoints )
+    nTeamsPt = ComputeOMPTeamCount( nLoopPoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
+    !$OMP PRIVATE( iX, D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
     !$OMP          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc, iS ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nS ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, Cap, MaxCoefficientEvaluations, nS, UseActiveCompact ) &
     !$OMP REDUCTION( +: PackedEqEval )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
+    !$ACC PRIVATE( iX, D_Loc, T_Loc, Ye_Loc, Ym_Loc, V2_Loc, PrevHaveRates, NeedEq, NeedRates, &
     !$ACC          ElecTargetActive, MuonTargetActive, NeedE, NeedM, NeedNP, ErrLoc, iS ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, Cap, MaxCoefficientEvaluations, nS ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, Cap, MaxCoefficientEvaluations, nS, UseActiveCompact ) &
     !$ACC REDUCTION( +: PackedEqEval )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iAct = 1, nLoopPoints
+      IF ( UseActiveCompact ) THEN
+        iX = ActivePoints(iAct)
+      ELSE
+        iX = iX_Start + iAct - 1
+      END IF
       NeedEval(iX)            = 0
       NeedEquilibriumFlag(iX) = 0
       StageError(iX)          = 0
@@ -1068,12 +1076,17 @@ CONTAINS
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
         !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iS, iE, iES_Start ) FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G )
+        !$OMP PRIVATE( iX, iS, iE, iES_Start ) FIRSTPRIVATE( iX_Start, nLoopPoints, nS, nElems, nNodes, nE_G, UseActiveCompact )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS, iE, iES_Start ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G )
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iS, iE, iES_Start ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nS, nElems, nNodes, nE_G, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( NeedEquilibriumFlag(iX) == 1 ) THEN
             DO iS = 1, nS
               SpeciesEquilibriumError(iS,iX) = 1
@@ -1088,22 +1101,27 @@ CONTAINS
         ! Pass 1: Fermi-Dirac nodal evaluation + E**2-weighted element means and cap
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iPointSpec, iX, iS, iE, iFamily, ElecTargetActive, MuonTargetActive, &
+        !$OMP PRIVATE( iPointSpec, iAct, iX, iS, iE, iFamily, ElecTargetActive, MuonTargetActive, &
         !$OMP          TargetMu_e, TargetMu_mu, MuNu, Chirality, iFirst, iES_Start, iNodeE, iES, &
         !$OMP          Arg, Occupied, OneMinusF0, ErrLoc ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, f0_Max )
+        !$OMP FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, f0_Max, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iPointSpec, iX, iS, iE, iFamily, ElecTargetActive, MuonTargetActive, &
+        !$ACC PRIVATE( iPointSpec, iAct, iX, iS, iE, iFamily, ElecTargetActive, MuonTargetActive, &
         !$ACC          TargetMu_e, TargetMu_mu, MuNu, Chirality, iFirst, iES_Start, iNodeE, iES, &
         !$ACC          Arg, Occupied, OneMinusF0, ErrLoc ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, f0_Max )
+        !$ACC FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, f0_Max, UseActiveCompact )
 #endif
         DO iPointElem = 1, nPointElems
           iPointSpec = ( iPointElem - 1 ) / nElems
           iE         = iPointElem - iPointSpec * nElems
-          iX         = iX_Start + iPointSpec / nS
-          iS         = iPointSpec - ( iX - iX_Start ) * nS + 1
+          iAct       = iPointSpec / nS + 1
+          iS         = iPointSpec - ( iAct - 1 ) * nS + 1
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( NeedEquilibriumFlag(iX) /= 1 ) CYCLE
 
           ElecTargetActive = ActiveMatter(1,iX) .AND. ( D_old(iX) / ( Gram / Centimeter**3 ) >= Eos_MinD )
@@ -1167,20 +1185,25 @@ CONTAINS
         ! Pass 2: Neighbor-bounded face limiting directly into Dnu_0_Node / OneMinusDnu_0
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iPointSpec, iX, iS, iE, iES_Start, iES_End, iNodeE, &
+        !$OMP PRIVATE( iPointSpec, iAct, iX, iS, iE, iES_Start, iES_End, iNodeE, &
         !$OMP          LowerBound, UpperOneMinusDnu, ErrLoc ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, nFaces, f0_Max )
+        !$OMP FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, nFaces, f0_Max, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iPointSpec, iX, iS, iE, iES_Start, iES_End, iNodeE, &
+        !$ACC PRIVATE( iPointSpec, iAct, iX, iS, iE, iES_Start, iES_End, iNodeE, &
         !$ACC          LowerBound, UpperOneMinusDnu, ErrLoc ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, nFaces, f0_Max )
+        !$ACC FIRSTPRIVATE( iX_Start, nPointElems, nS, nE_G, nElems, nNodes, nFaces, f0_Max, UseActiveCompact )
 #endif
         DO iPointElem = 1, nPointElems
           iPointSpec = ( iPointElem - 1 ) / nElems
           iE         = iPointElem - iPointSpec * nElems
-          iX         = iX_Start + iPointSpec / nS
-          iS         = iPointSpec - ( iX - iX_Start ) * nS + 1
+          iAct       = iPointSpec / nS + 1
+          iS         = iPointSpec - ( iAct - 1 ) * nS + 1
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( NeedEquilibriumFlag(iX) /= 1 ) CYCLE
           IF ( SpeciesEquilibriumError(iS,iX) /= 0 ) CYCLE
 
@@ -1250,27 +1273,37 @@ CONTAINS
     ! so the two per-point TARGET loops do not share one host CFG).
     INTEGER, INTENT(in)  :: iX_Start, iX_End, nS
 
-    INTEGER :: iX, iS, iE, iES_Start, ErrLoc, nRangePoints, nElems, nNodes, nE_G
+    INTEGER :: iX, iAct, iS, iE, iES_Start, ErrLoc, nRangePoints, nLoopPoints, nElems, nNodes, nE_G
+    LOGICAL :: UseActiveCompact
 #if defined(THORNADO_OMP_OL)
     INTEGER :: nChunkPt, nTeamsPt
 #endif
 
-    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
-    nElems       = nE_Op
-    nNodes       = nDOFE_Op
-    nE_G         = nE_G_Op
+    nRangePoints     = MAX( 0, iX_End - iX_Start + 1 )
+    IF ( nRangePoints == 0 ) RETURN
+    UseActiveCompact = ( nRangePoints > 1 ) .AND. ChunkUseActiveCompact &
+                       .AND. ( ChunkActiveCount > 0 ) .AND. ( ChunkActiveCount < nRangePoints )
+    nLoopPoints      = MERGE( ChunkActiveCount, nRangePoints, UseActiveCompact )
+    nElems           = nE_Op
+    nNodes           = nDOFE_Op
+    nE_G             = nE_G_Op
 #if defined(THORNADO_OMP_OL)
-    nChunkPt = ComputeOMPTeamChunkSize( nRangePoints )
-    nTeamsPt = ComputeOMPTeamCount( nRangePoints, nChunkPt )
+    nChunkPt = ComputeOMPTeamChunkSize( nLoopPoints )
+    nTeamsPt = ComputeOMPTeamCount( nLoopPoints, nChunkPt )
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
     !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( iS, iE, iES_Start, ErrLoc ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G )
+    !$OMP PRIVATE( iX, iS, iE, iES_Start, ErrLoc ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nS, nElems, nNodes, nE_G, UseActiveCompact )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iS, iE, iES_Start, ErrLoc ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nS, nElems, nNodes, nE_G )
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iS, iE, iES_Start, ErrLoc ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nS, nElems, nNodes, nE_G, UseActiveCompact )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iAct = 1, nLoopPoints
+      IF ( UseActiveCompact ) THEN
+        iX = ActivePoints(iAct)
+      ELSE
+        iX = iX_Start + iAct - 1
+      END IF
       IF ( NeedEquilibriumFlag(iX) == 1 ) THEN
         ErrLoc = 0
         DO iS = 1, nS
@@ -1314,9 +1347,9 @@ CONTAINS
     LOGICAL,  INTENT(in) :: CollectProcessSources, RunLeptonTables, RunLeptonDirect, RunMuonEmAb2D
     INTEGER,  INTENT(in), OPTIONAL :: nNeedEval_Option, nNeedMuonEval_Option
 
-    INTEGER  :: nRangePoints, nE_G, nS, nES, nFamilies, nUpperPairs
+    INTEGER  :: nRangePoints, nLoopPoints, iAct, iSlot, nInitSlots, nE_G, nS, nES, nFamilies, nUpperPairs
     INTEGER  :: iX, iS, iE1, iE2, iE3, iN_E, iES, iES_1, iES_2, iPair
-    INTEGER  :: iEvalIdx, iMuonIdx, iCompact, nCompactEval, nCompactMuon
+    INTEGER  :: iEvalIdx, iMuonIdx
     INTEGER  :: nNeedEval_Loc, nEvalLoop, nMuonLoop, nDirectScatLoop
     INTEGER  :: iChiral, iFamily, iS1, iS2, iFlavor, iChannel
     INTEGER  :: iDiagnosticPoint, iMuonPoint, StageErr, ErrReduce, iRow, iCol
@@ -1330,7 +1363,7 @@ CONTAINS
     LOGICAL  :: EnableNES, EnableNMS, EnableLFE, EnableLFC, EnableIMD, LFC_IsTransposed
     LOGICAL  :: GridOK, ChargedChannel, RowOverflow, RunMixedLeptonTable
     LOGICAL  :: RunMuonEmAb2D_Loc, RunFlavor_Loc, RunDirectScat_Loc, RunDirectFlav_Loc
-    LOGICAL  :: UseEvalCompact, UseMuonCompact, UseDirectScatMuon, UseDirectScatCompact
+    LOGICAL  :: UseEvalCompact, UseMuonCompact, UseDirectScatMuon, UseDirectScatCompact, UseActiveCompact
     TYPE(CC2D_CallData) :: CallData
     TYPE(CC2D_RowData)  :: RowData
     REAL(DP) :: p2min_Loc, p2max_Loc, p4max_Loc, RowSum_Loc, NodeVal_Loc
@@ -1394,44 +1427,91 @@ CONTAINS
     RunMixedLeptonTable = RunLeptonTables .AND. RunFlavor_Loc .AND. ( nNeedMuonEval_Loc > 0 ) &
                           .AND. ( UseLeptonTable_LFE .OR. UseLeptonTable_LFC .OR. UseLeptonTable_IMD )
 
-    ! Build compact deterministic ascending active-point index lists on device
-    ! (zero host sync, skipped when nRangePoints == 1 for CPU OpenMP thread safety).
+    ! Build compact active-point opacity index lists in parallel via device
+    ! ATOMIC CAPTURE (zero host sync, replaces the serial NUM_TEAMS(1) scan;
+    ! skipped when nRangePoints == 1 for CPU OpenMP thread safety).
     IF ( UseEvalCompact .OR. UseMuonCompact ) THEN
+      UseActiveCompact = ( nRangePoints > 1 ) .AND. ChunkUseActiveCompact &
+                         .AND. ( ChunkActiveCount > 0 ) .AND. ( ChunkActiveCount < nRangePoints )
+      nLoopPoints      = MERGE( ChunkActiveCount, nRangePoints, UseActiveCompact )
+      nInitSlots       = MAX( 1, MERGE( nNeedEval_Loc, 0, UseEvalCompact ), &
+                              MERGE( nNeedMuonEval_Loc, 0, UseMuonCompact ) )
 #if defined(THORNADO_OMP_OL)
-      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(1) &
-      !$OMP PRIVATE( iX, nCompactEval, nCompactMuon ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nNeedEval_Loc, nNeedMuonEval_Loc, UseEvalCompact, UseMuonCompact )
+      nChunkPt = ComputeOMPTeamChunkSize( nInitSlots )
+      nTeamsPt = ComputeOMPTeamCount( nInitSlots, nChunkPt )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+      !$OMP FIRSTPRIVATE( nInitSlots, nNeedEval_Loc, nNeedMuonEval_Loc, UseEvalCompact, UseMuonCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, nCompactEval, nCompactMuon ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nNeedEval_Loc, nNeedMuonEval_Loc, UseEvalCompact, UseMuonCompact )
+      !$ACC FIRSTPRIVATE( nInitSlots, nNeedEval_Loc, nNeedMuonEval_Loc, UseEvalCompact, UseMuonCompact )
 #endif
-      DO iCompact = 1, 1
-        nCompactEval = 0
-        nCompactMuon = 0
-        DO iX = iX_Start, iX_End
-          IF ( NeedEval(iX) /= 1 ) CYCLE
-          IF ( UseEvalCompact .AND. nCompactEval < nNeedEval_Loc ) THEN
-            nCompactEval                 = nCompactEval + 1
-            NeedEvalPoints(nCompactEval) = iX
-          END IF
-          IF ( UseMuonCompact .AND. nCompactMuon < nNeedMuonEval_Loc ) THEN
-            IF ( .NOT. ReuseMuon(iX) .AND. ( EmAbECIso(2,iX) .OR. Enabled(iProc_NMS,iX) &
-                 .OR. Enabled(iProc_LFE,iX) .OR. Enabled(iProc_LFC,iX) .OR. Enabled(iProc_IMD,iX) ) ) THEN
-              nCompactMuon                     = nCompactMuon + 1
-              NeedMuonEvalPoints(nCompactMuon) = iX
-            END IF
-          END IF
-        END DO
+      DO iSlot = 1, nInitSlots
+        IF ( iSlot == 1 ) THEN
+          DeviceCounter(3) = 0
+          DeviceCounter(4) = 0
+        END IF
+        IF ( UseEvalCompact .AND. iSlot <= nNeedEval_Loc )     NeedEvalPoints(iSlot)     = 0
+        IF ( UseMuonCompact .AND. iSlot <= nNeedMuonEval_Loc ) NeedMuonEvalPoints(iSlot) = 0
+      END DO
+
+#if defined(THORNADO_OMP_OL)
+      nChunkPt = ComputeOMPTeamChunkSize( nLoopPoints )
+      nTeamsPt = ComputeOMPTeamCount( nLoopPoints, nChunkPt )
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+      !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
+      !$OMP PRIVATE( iX, iSlot ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nNeedEval_Loc, nNeedMuonEval_Loc, &
+      !$OMP               UseEvalCompact, UseMuonCompact, UseActiveCompact )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, iSlot ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nNeedEval_Loc, nNeedMuonEval_Loc, &
+      !$ACC               UseEvalCompact, UseMuonCompact, UseActiveCompact )
+#endif
+      DO iAct = 1, nLoopPoints
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
+        IF ( NeedEval(iX) /= 1 ) CYCLE
         IF ( UseEvalCompact ) THEN
-          DO iX = nCompactEval + 1, nNeedEval_Loc
-            NeedEvalPoints(iX) = 0
-          END DO
+#if defined(THORNADO_OMP_OL)
+          !$OMP ATOMIC CAPTURE
+          DeviceCounter(3) = DeviceCounter(3) + 1
+          iSlot            = DeviceCounter(3)
+          !$OMP END ATOMIC
+#elif defined(THORNADO_OACC)
+          !$ACC ATOMIC CAPTURE
+          DeviceCounter(3) = DeviceCounter(3) + 1
+          iSlot            = DeviceCounter(3)
+          !$ACC END ATOMIC
+#else
+          DeviceCounter(3) = DeviceCounter(3) + 1
+          iSlot            = DeviceCounter(3)
+#endif
+          IF ( iSlot <= nNeedEval_Loc ) NeedEvalPoints(iSlot) = iX
         END IF
         IF ( UseMuonCompact ) THEN
-          DO iX = nCompactMuon + 1, nNeedMuonEval_Loc
-            NeedMuonEvalPoints(iX) = 0
-          END DO
+          IF ( .NOT. ReuseMuon(iX) .AND. ( EmAbECIso(2,iX) .OR. Enabled(iProc_NMS,iX) &
+               .OR. Enabled(iProc_LFE,iX) .OR. Enabled(iProc_LFC,iX) .OR. Enabled(iProc_IMD,iX) ) ) THEN
+#if defined(THORNADO_OMP_OL)
+            !$OMP ATOMIC CAPTURE
+            DeviceCounter(4) = DeviceCounter(4) + 1
+            iSlot            = DeviceCounter(4)
+            !$OMP END ATOMIC
+#elif defined(THORNADO_OACC)
+            !$ACC ATOMIC CAPTURE
+            DeviceCounter(4) = DeviceCounter(4) + 1
+            iSlot            = DeviceCounter(4)
+            !$ACC END ATOMIC
+#else
+            DeviceCounter(4) = DeviceCounter(4) + 1
+            iSlot            = DeviceCounter(4)
+#endif
+            IF ( iSlot <= nNeedMuonEval_Loc ) NeedMuonEvalPoints(iSlot) = iX
+          END IF
         END IF
       END DO
     END IF

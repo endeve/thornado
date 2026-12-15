@@ -65,6 +65,8 @@ CONTAINS
     LOGICAL,  INTENT(in) :: InteractionsEnabled, CollectProcessSources
 
     IF ( .NOT. SolverInitialized .OR. nActive < 1 .OR. nActive > Workspace_nX_P ) RETURN
+    ChunkUseActiveCompact = .FALSE.
+    ChunkActiveCount      = nActive
     CALL InitializeBalancedPoints_Range &
       ( 1, nActive, Workspace_nE_G, Workspace_nSpecies, dt, Cap, &
         InteractionsEnabled, CollectProcessSources, MaxUpdates, MaxRecoveryIterations )
@@ -222,6 +224,12 @@ CONTAINS
     CALL EvaluateResidualAndAcceptance_Range &
       ( 1, nActive, nE_G, nS, dt, Cap, Rtol, SourceTolerance, MaxUpdates, nStillActive )
     IF ( nStillActive == 0 ) RETURN
+
+    ! Compact remaining active spatial indices on device whenever the active
+    ! count drops so straggler-tail iterations launch only over live points.
+    IF ( nActive > 1 .AND. nStillActive < ChunkActiveCount ) THEN
+      CALL BuildActivePointList_Range( 1, nActive, nStillActive )
+    END IF
 
     ! --- Capped radiation loss, lepton/momentum map & constrained Anderson advance ---
     CALL AdvanceBalancedStep_Range &

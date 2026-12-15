@@ -46,9 +46,12 @@ MODULE TwoMoment_BalancedStepModule_OrderV
   ! Roundoff tolerance for exact non-negativity of NumRHS at the free-streaming
   ! boundary (|Beta.Inu_Cur| <= |Beta| * Dnu_Cur), radial lightcone clamping of
   ! Inu_Map_Out, and quadratic boundary-cancellation checking on [0, 1].
-  REAL(DP), PARAMETER :: NumRHSRoundoffFactor           = 16.0_DP
-  REAL(DP), PARAMETER :: LightconeRoundoffTolerance     = 8.0_DP * EPSILON( One )
-  REAL(DP), PARAMETER :: QuadraticBoundaryRoundoffFactor = 64.0_DP
+  REAL(DP),       PARAMETER :: NumRHSRoundoffFactor            = 16.0_DP
+  REAL(DP),       PARAMETER :: LightconeRoundoffTolerance      = 8.0_DP * EPSILON( One )
+  REAL(DP),       PARAMETER :: QuadraticBoundaryRoundoffFactor = 64.0_DP
+  ! Bit-packing stride (2**20) for combining nPhaseActive (low 20 bits) and
+  ! nDeferredFallback (high bits) into one scalar INT64 reduction in Kernel 5c.
+  INTEGER(INT64), PARAMETER :: DeferredFallbackStride          = 1048576_INT64
 
 CONTAINS
 
@@ -138,12 +141,15 @@ CONTAINS
 
     INTEGER  :: iX, iES, iS, iE, iE1, iE2, iFP, iFP0, iField, iCol, iFamily, iComponent
     INTEGER  :: iM, jM, kM, nCol, HistoryIndex, iStepPhase, iPass, iGrp, iFlavGrp, iLocal
-    INTEGER  :: nES, nRangePoints, nPointCoords, iPointCoord, nPointNodes, iPointNode
+    INTEGER  :: nES, nRangePoints, nLoopPoints, iAct, nStiffPoints, iSlot, iGroup
+    INTEGER  :: nPointCoords, iPointCoord, nPointNodes, iPointNode
     INTEGER  :: nPointSpecies, iPointSpecies, nPointRows, iPointRow, nPointFamilies, iPointFamily
     INTEGER  :: nFamNodes, FamCnt1, FamCnt2, FamCnt3, nBreakpoints
     INTEGER  :: MaxGroupPasses, nNeedFlavor, nNeedSingleEmAb, nNonZero, Piece
-    INTEGER  :: nPhaseActive
-    LOGICAL  :: SkipAndersonLoc
+    INTEGER  :: nPhaseActive, nPhase1NeedProbe, nDeferredFallback
+    INTEGER(INT64) :: PackedPhase
+    LOGICAL  :: SkipAndersonLoc, UseActiveCompact, AnyStiffPair, StiffLoss, HasEmAb
+    REAL(DP) :: CandYe, CandYm
     INTEGER  :: Error, NodeErrLoc, ConeErr, CheckErr, TestStatus, NodeIters, RecIters
     INTEGER  :: RefTest1, RefTest2, RefTest3
     INTEGER  :: iMuonPoint, iChiral, iS1, iS2, iES_1, iES_2, iOff1, iRow, iRowLoc, nRowsFlav
@@ -200,16 +206,19 @@ CONTAINS
     INTEGER  :: nChunkPt, nTeamsPt, nChunkSp, nTeamsSp, nChunkFam, nTeamsFam
 #endif
 
-    nES            = nE_G * nSpecies
-    nRangePoints   = MAX( 0, iX_End - iX_Start + 1 )
+    nES              = nE_G * nSpecies
+    nRangePoints     = MAX( 0, iX_End - iX_Start + 1 )
     IF ( nRangePoints == 0 ) RETURN
-    nPointCoords   = nRangePoints * nVar_FP
-    nPointNodes    = nRangePoints * nES
-    nPointSpecies  = nRangePoints * nSpecies
-    nPointFamilies = nRangePoints * nTotalFamilies
+    UseActiveCompact = ( nRangePoints > 1 ) .AND. ChunkUseActiveCompact &
+                       .AND. ( ChunkActiveCount > 0 ) .AND. ( ChunkActiveCount < nRangePoints )
+    nLoopPoints      = MERGE( ChunkActiveCount, nRangePoints, UseActiveCompact )
+    nPointCoords     = nLoopPoints * nVar_FP
+    nPointNodes      = nLoopPoints * nES
+    nPointSpecies    = nLoopPoints * nSpecies
+    nPointFamilies   = nLoopPoints * nTotalFamilies
 #if defined(THORNADO_OMP_OL)
-    nChunkPt  = ComputeOMPTeamChunkSize( nRangePoints )
-    nTeamsPt  = ComputeOMPTeamCount( nRangePoints, nChunkPt )
+    nChunkPt  = ComputeOMPTeamChunkSize( nLoopPoints )
+    nTeamsPt  = ComputeOMPTeamCount( nLoopPoints, nChunkPt )
     nChunkSp  = ComputeOMPTeamChunkSize( nPointSpecies )
     nTeamsSp  = ComputeOMPTeamCount( nPointSpecies, nChunkSp )
     nChunkFam = ComputeOMPTeamChunkSize( nPointFamilies )
@@ -219,24 +228,29 @@ CONTAINS
     ! --- Kernel 1: Parallel per-(iX,iES) radiation U_Base copy, capped loss & Minerbo pressure ---
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iX, iES, iFP0, NodeErrLoc, MovingFrame, CurBeta1, CurBeta2, CurBeta3, PressDotBeta1, PressDotBeta2, &
+    !$OMP PRIVATE( iAct, iX, iES, iFP0, NodeErrLoc, MovingFrame, CurBeta1, CurBeta2, CurBeta3, PressDotBeta1, PressDotBeta2, &
     !$OMP   PressDotBeta3, &
     !$OMP          UB1, UB2, UB3, dPressDotBeta1, dPressDotBeta2, dPressDotBeta3, DnuMapLoc, IMap1, IMap2, IMap3, &
     !$OMP          dDnuMapLoc, dIMap1, dIMap2, dIMap3, FluxResidual1, FluxResidual2, FluxResidual3, &
     !$OMP          dNFStep1, dNFStep2, dNFStep3, dNFStep4 ) &
-    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, dt, DnuMax )
+    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, dt, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, iES, iFP0, NodeErrLoc, MovingFrame, CurBeta1, CurBeta2, CurBeta3, PressDotBeta1, PressDotBeta2, &
+    !$ACC PRIVATE( iAct, iX, iES, iFP0, NodeErrLoc, MovingFrame, CurBeta1, CurBeta2, CurBeta3, PressDotBeta1, PressDotBeta2, &
     !$ACC   PressDotBeta3, &
     !$ACC          UB1, UB2, UB3, dPressDotBeta1, dPressDotBeta2, dPressDotBeta3, DnuMapLoc, IMap1, IMap2, IMap3, &
     !$ACC          dDnuMapLoc, dIMap1, dIMap2, dIMap3, FluxResidual1, FluxResidual2, FluxResidual3, &
     !$ACC          dNFStep1, dNFStep2, dNFStep3, dNFStep4 ) &
-    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, dt, DnuMax )
+    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, dt, DnuMax, UseActiveCompact )
 #endif
     DO iPointNode = 1, nPointNodes
-      iX  = iX_Start + ( iPointNode - 1 ) / nES
-      iES = iPointNode - ( iX - iX_Start ) * nES
+      iAct = ( iPointNode - 1 ) / nES + 1
+      iES  = iPointNode - ( iAct - 1 ) * nES
+      IF ( UseActiveCompact ) THEN
+        iX = ActivePoints(iAct)
+      ELSE
+        iX = iX_Start + iAct - 1
+      END IF
       IF ( PointStatus(iX) /= 1 ) THEN
         NodeError(iES,iX) = 0
         CYCLE
@@ -339,23 +353,50 @@ CONTAINS
       NodeError(iES,iX) = 0
     END DO
 
-    ! --- Kernel 2a: Per-point stiff-pair correction & muon-weight setup (calls=0) ---
+    ! --- Kernel 2a: Per-point stiff-pair detection & muon-weight setup ---
+    ! Single-point CPU execution (nRangePoints == 1) calls ApplyStiffPairCorrection_Point
+    ! inline; batched GPU/CPU execution (nRangePoints > 1) collects stiff points into
+    ! StiffPairPoints(1:nStiffPoints) and delegates to ApplyStiffPairCorrection_Range
+    ! with stride-1 coalesced (iE1) pair/flavor kernels.
     SkipAndersonLoc = ( nHist_FP <= 1 )
     IF ( PRESENT( SkipAnderson_Option ) ) SkipAndersonLoc = SkipAndersonLoc .OR. SkipAnderson_Option
+    nStiffPoints = 0
+    IF ( nRangePoints > 1 ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET
+      DeviceCounter(2) = 0
+      !$OMP END TARGET
+#elif defined(THORNADO_OACC)
+      !$ACC SERIAL
+      DeviceCounter(2) = 0
+      !$ACC END SERIAL
+#else
+      DeviceCounter(2) = 0
+#endif
+    END IF
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( iES, iS, iFP, Error, MuonCap, MuonDestr1, MuonDestr2, &
+    !$OMP PRIVATE( iX, iES, iS, iFP, iGroup, iLocal, iSlot, Error, AnyStiffPair, StiffLoss, HasEmAb, &
+    !$OMP          MuonCap, MuonDestr1, MuonDestr2, &
     !$OMP          MuonDeg, TanhDeg, MaxMuonScale, CapNorm, DestrNorm1, DestrNorm2, &
     !$OMP          Denom1, DenomAll ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax )
+    !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nRangePoints, nE_G, nSpecies, nES, dt, DnuMax, UseActiveCompact ) &
+    !$OMP REDUCTION( +: nStiffPoints )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iES, iS, iFP, Error, MuonCap, MuonDestr1, MuonDestr2, &
+    !$ACC PRIVATE( iX, iES, iS, iFP, iGroup, iLocal, iSlot, Error, AnyStiffPair, StiffLoss, HasEmAb, &
+    !$ACC          MuonCap, MuonDestr1, MuonDestr2, &
     !$ACC          MuonDeg, TanhDeg, MaxMuonScale, CapNorm, DestrNorm1, DestrNorm2, &
     !$ACC          Denom1, DenomAll ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, dt, DnuMax )
+    !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nRangePoints, nE_G, nSpecies, nES, dt, DnuMax, UseActiveCompact ) &
+    !$ACC REDUCTION( +: nStiffPoints )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iAct = 1, nLoopPoints
+      IF ( UseActiveCompact ) THEN
+        iX = ActivePoints(iAct)
+      ELSE
+        iX = iX_Start + iAct - 1
+      END IF
       StepPhaseActive(iX) = 0
       IF ( PointStatus(iX) /= 1 ) CYCLE
 
@@ -376,14 +417,16 @@ CONTAINS
         CYCLE
       END IF
 
-      CALL ApplyStiffPairCorrection_Point( iX, nE_G, nSpecies, nES, dt, DnuMax, Error )
-      IF ( Error /= 0 ) THEN
-        WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
-        StatusCode(iX)  = Error
-        StageCode(iX)   = iStage_BalancedStage
-        ReasonCode(iX)  = iReason_NumberMomentCorrection
-        PointStatus(iX) = -1
-        CYCLE
+      IF ( nRangePoints == 1 ) THEN
+        CALL ApplyStiffPairCorrection_Point( iX, nE_G, nSpecies, nES, dt, DnuMax, Error )
+        IF ( Error /= 0 ) THEN
+          WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+          StatusCode(iX)  = Error
+          StageCode(iX)   = iStage_BalancedStage
+          ReasonCode(iX)  = iReason_NumberMomentCorrection
+          PointStatus(iX) = -1
+          CYCLE
+        END IF
       END IF
 
       MuonCap    = Zero
@@ -449,7 +492,53 @@ CONTAINS
       StepFamilyChargeChange(3,iX) = Zero
 
       StepPhaseActive(iX) = 1
+
+      IF ( nRangePoints > 1 ) THEN
+        AnyStiffPair = .FALSE.
+        DO iGroup = 1, nGroups(iX)
+          StiffGroupFlag(iGroup,iX)        = .FALSE.
+          StiffGroupHasEmAbFlav(iGroup,iX) = .FALSE.
+          StiffGroupHaveDir(iGroup,iX)     = .FALSE.
+          IF ( .NOT. GroupHasPair(iGroup,iX) ) CYCLE
+          StiffLoss = .FALSE.
+          HasEmAb   = .FALSE.
+          DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+            iS = GroupSpecies(iLocal, iGroup, iX)
+            DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+              IF ( dt * NumberRelaxation(iES,iX) > One ) StiffLoss = .TRUE.
+              IF ( Chi(iES,iX) > Zero ) HasEmAb = .TRUE.
+            END DO
+          END DO
+          IF ( StiffLoss ) THEN
+            AnyStiffPair                     = .TRUE.
+            StiffGroupFlag(iGroup,iX)        = .TRUE.
+            StiffGroupHasEmAbFlav(iGroup,iX) = HasEmAb .OR. GroupHasFlavor(iGroup,iX)
+          END IF
+        END DO
+        IF ( AnyStiffPair ) THEN
+#if defined(THORNADO_OMP_OL)
+          !$OMP ATOMIC CAPTURE
+          DeviceCounter(2) = DeviceCounter(2) + 1
+          iSlot            = DeviceCounter(2)
+          !$OMP END ATOMIC
+#elif defined(THORNADO_OACC)
+          !$ACC ATOMIC CAPTURE
+          DeviceCounter(2) = DeviceCounter(2) + 1
+          iSlot            = DeviceCounter(2)
+          !$ACC END ATOMIC
+#else
+          DeviceCounter(2) = DeviceCounter(2) + 1
+          iSlot            = DeviceCounter(2)
+#endif
+          StiffPairPoints(iSlot) = iX
+          nStiffPoints           = nStiffPoints + 1
+        END IF
+      END IF
     END DO
+
+    IF ( nRangePoints > 1 .AND. nStiffPoints > 0 ) THEN
+      CALL ApplyStiffPairCorrection_Range( nStiffPoints, nE_G, nSpecies, nES, dt, DnuMax )
+    END IF
 
 #if defined(THORNADO_OMP_OL) || defined(THORNADO_OACC)
     MaxGroupPasses  = ChunkMaxGroupPasses
@@ -468,22 +557,27 @@ CONTAINS
     ! --- Coupled species groups: family-disjoint pass loop (1 pass for all Pair/NuPair/Brem runs) ---
     nRowsFlav      = 4 * nE_G
     nFlavSpecies   = MIN( 4, nSpecies )
-    nPointRows     = nRangePoints * nRowsFlav
+    nPointRows     = nLoopPoints * nRowsFlav
 
     DO iPass = 1, MaxGroupPasses
       ! --- Kernel 2b-0: Flat per-(iX, iES) Pass-1 cap, Sterbenz flags & EmAb EquilibriumCoeffSum init ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iX, iES, iS, iFamily, iGrp, iMuonPoint, GroupTarget, Weight ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax )
+      !$OMP PRIVATE( iAct, iX, iES, iS, iFamily, iGrp, iMuonPoint, GroupTarget, Weight ) &
+      !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iES, iS, iFamily, iGrp, iMuonPoint, GroupTarget, Weight ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax )
+      !$ACC PRIVATE( iAct, iX, iES, iS, iFamily, iGrp, iMuonPoint, GroupTarget, Weight ) &
+      !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax, UseActiveCompact )
 #endif
       DO iPointNode = 1, nPointNodes
-        iX  = iX_Start + ( iPointNode - 1 ) / nES
-        iES = iPointNode - ( iX - iX_Start ) * nES
+        iAct = ( iPointNode - 1 ) / nES + 1
+        iES  = iPointNode - ( iAct - 1 ) * nES
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepPhaseActive(iX) /= 1 .OR. iPass > nGroupPasses(iX) ) CYCLE
         iS          = ( iES - 1 ) / nE_G + 1
         iFamily     = ( iS + 1 ) / 2
@@ -515,22 +609,27 @@ CONTAINS
       IF ( nSpecies >= 4 .AND. ChunkHasFlavor ) THEN
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iRow, iFlavGrp, iMuonPoint, GroupTarget, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
+        !$OMP PRIVATE( iAct, iX, iRow, iFlavGrp, iMuonPoint, GroupTarget, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
         !$OMP          iES_1, iES_2, ChargeSign, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
         !$OMP          Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_A, dDnu_Eq_B, InSterbenz_2, UseSterbenz, &
         !$OMP          FactorProd, Gain, Loss, Val, ProdCoeff, AbsCurr, RowSum, RowCorr, iE1 ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass )
+        !$OMP FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iRow, iFlavGrp, iMuonPoint, GroupTarget, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
+        !$ACC PRIVATE( iAct, iX, iRow, iFlavGrp, iMuonPoint, GroupTarget, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
         !$ACC          iES_1, iES_2, ChargeSign, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
         !$ACC          Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_A, dDnu_Eq_B, InSterbenz_2, UseSterbenz, &
         !$ACC          FactorProd, Gain, Loss, Val, ProdCoeff, AbsCurr, RowSum, RowCorr, iE1 ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass )
+        !$ACC FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass, UseActiveCompact )
 #endif
         DO iPointRow = 1, nPointRows
-        iX   = iX_Start + ( iPointRow - 1 ) / nRowsFlav
-        iRow = iPointRow - ( iX - iX_Start ) * nRowsFlav
+        iAct = ( iPointRow - 1 ) / nRowsFlav + 1
+        iRow = iPointRow - ( iAct - 1 ) * nRowsFlav
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepPhaseActive(iX) /= 1 .OR. iPass > nGroupPasses(iX) ) CYCLE
         iFlavGrp = PassFlavorGroup(iPass,iX)
         IF ( iFlavGrp == 0 .OR. .NOT. ( HasAnyFlavScat(iX) .OR. Enabled(iProc_IMD,iX) ) ) CYCLE
@@ -688,24 +787,29 @@ CONTAINS
       ! --- Kernel 2b-2a: Per-point Pass-1 exact fold, FamilyNodeIndex & per-group activation ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( iMuonPoint, GroupTarget, HasMuonDestr, iGrp, iFlavGrp, iS, iE1, iES, iFamily, &
+      !$OMP PRIVATE( iX, iMuonPoint, GroupTarget, HasMuonDestr, iGrp, iFlavGrp, iS, iE1, iES, iFamily, &
       !$OMP          nFamNodes, FamCnt1, FamCnt2, FamCnt3, FamilySrc1, FamilySrc2, FamilySrc3, FamilySrcCorr1, FamilySrcCorr2, &
       !$OMP   FamilySrcCorr3, &
       !$OMP          Weight, Val, ChargeSign, iRow, iChiral, iE2, dS_e, dS_m, &
       !$OMP          FamilyDefect1, FamilyDefect2, FamilyDefect3, ResNorm1, ResNorm2, ResNorm3, DnuSum1, DnuSum2, DnuSum3, &
       !$OMP          GroupResNorm, GroupDnuSum, DefLoc, SFamLoc, Error ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iPass, nE_G, nSpecies, nES, dt, DnuMax )
+      !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, nSpecies, nES, dt, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iMuonPoint, GroupTarget, HasMuonDestr, iGrp, iFlavGrp, iS, iE1, iES, iFamily, &
+      !$ACC PRIVATE( iX, iMuonPoint, GroupTarget, HasMuonDestr, iGrp, iFlavGrp, iS, iE1, iES, iFamily, &
       !$ACC          nFamNodes, FamCnt1, FamCnt2, FamCnt3, FamilySrc1, FamilySrc2, FamilySrc3, FamilySrcCorr1, FamilySrcCorr2, &
       !$ACC   FamilySrcCorr3, &
       !$ACC          Weight, Val, ChargeSign, iRow, iChiral, iE2, dS_e, dS_m, &
       !$ACC          FamilyDefect1, FamilyDefect2, FamilyDefect3, ResNorm1, ResNorm2, ResNorm3, DnuSum1, DnuSum2, DnuSum3, &
       !$ACC          GroupResNorm, GroupDnuSum, DefLoc, SFamLoc, Error ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iPass, nE_G, nSpecies, nES, dt, DnuMax )
+      !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, nSpecies, nES, dt, DnuMax, UseActiveCompact )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iAct = 1, nLoopPoints
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         StepGroupActive(iX)     = 0
         StepFamilyActive(1,iX)  = 0
         StepFamilyActive(2,iX)  = 0
@@ -970,18 +1074,23 @@ CONTAINS
       !     LeptonNodeDirection & LeptonMultiplierBreakpoint populate ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iX, iES, iS, iE1, iFamily, iGrp, iLocal, nFamNodes, nBreakpoints, &
+      !$OMP PRIVATE( iAct, iX, iES, iS, iE1, iFamily, iGrp, iLocal, nFamNodes, nBreakpoints, &
       !$OMP          GroupResNorm, GroupDnuSum, DnuFraction, DnuDirLocal, Error ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax )
+      !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iES, iS, iE1, iFamily, iGrp, iLocal, nFamNodes, nBreakpoints, &
+      !$ACC PRIVATE( iAct, iX, iES, iS, iE1, iFamily, iGrp, iLocal, nFamNodes, nBreakpoints, &
       !$ACC          GroupResNorm, GroupDnuSum, DnuFraction, DnuDirLocal, Error ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax )
+      !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax, UseActiveCompact )
 #endif
       DO iPointNode = 1, nPointNodes
-        iX  = iX_Start + ( iPointNode - 1 ) / nES
-        iES = iPointNode - ( iX - iX_Start ) * nES
+        iAct = ( iPointNode - 1 ) / nES + 1
+        iES  = iPointNode - ( iAct - 1 ) * nES
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepGroupActive(iX) /= 1 ) CYCLE
         iS      = ( iES - 1 ) / nE_G + 1
         iFamily = ( iS + 1 ) / 2
@@ -1056,18 +1165,23 @@ CONTAINS
       ! --- Kernel 2b-3: Flat zero-barrier per-(iX, iFamily) Ciura Shell sort (all active families at once) ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFam) DIST_SCHEDULE(STATIC, nChunkFam) &
-      !$OMP PRIVATE( iX, iFamily, nFamLoc, nBreakLoc, iGap, Gap, iBreak, iLocal, &
+      !$OMP PRIVATE( iAct, iX, iFamily, nFamLoc, nBreakLoc, iGap, Gap, iBreak, iLocal, &
       !$OMP          ValA, ValB, NodeA, NodeB, BoundA, BoundB ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nPointFamilies )
+      !$OMP FIRSTPRIVATE( iX_Start, nPointFamilies, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iFamily, nFamLoc, nBreakLoc, iGap, Gap, iBreak, iLocal, &
+      !$ACC PRIVATE( iAct, iX, iFamily, nFamLoc, nBreakLoc, iGap, Gap, iBreak, iLocal, &
       !$ACC          ValA, ValB, NodeA, NodeB, BoundA, BoundB ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nPointFamilies )
+      !$ACC FIRSTPRIVATE( iX_Start, nPointFamilies, UseActiveCompact )
 #endif
       DO iPointFamily = 1, nPointFamilies
-        iX      = iX_Start + ( iPointFamily - 1 ) / nTotalFamilies
-        iFamily = iPointFamily - ( iX - iX_Start ) * nTotalFamilies
+        iAct    = ( iPointFamily - 1 ) / nTotalFamilies + 1
+        iFamily = iPointFamily - ( iAct - 1 ) * nTotalFamilies
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepGroupActive(iX) /= 1 ) CYCLE
         IF ( StepFamilyActive(iFamily,iX) == 0 .OR. StepFamilyError(iFamily,iX) /= 0 ) CYCLE
         nFamLoc = StepGroupFamilyCount(iFamily,iX)
@@ -1124,22 +1238,27 @@ CONTAINS
       ! --- Kernel 2b-4a: Parallel per-(iX, iFamily) FamilyChargeSegmentSlope & FamilyChargeAtBreakpoint build (0 barriers) ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsFam) DIST_SCHEDULE(STATIC, nChunkFam) &
-      !$OMP PRIVATE( iX, iFamily, nFamNodes, nBreakpoints, UseMatResp, ChargeWeight_Loc, &
+      !$OMP PRIVATE( iAct, iX, iFamily, nFamNodes, nBreakpoints, UseMatResp, ChargeWeight_Loc, &
       !$OMP          MatterWeight_Loc, SlopeSum, iLocal, iES, iBreak, BoundA, LossSlope, NewSlope, &
       !$OMP          RefBreak, MinAbs, ChargeRef, DnuDirLocal, DnuChange, DnuBefore, &
       !$OMP          DnuAfter, DnuDeparture, ChargeTerm, nBad ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nPointFamilies, dt, DnuMax )
+      !$OMP FIRSTPRIVATE( iX_Start, nPointFamilies, dt, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iFamily, nFamNodes, nBreakpoints, UseMatResp, ChargeWeight_Loc, &
+      !$ACC PRIVATE( iAct, iX, iFamily, nFamNodes, nBreakpoints, UseMatResp, ChargeWeight_Loc, &
       !$ACC          MatterWeight_Loc, SlopeSum, iLocal, iES, iBreak, BoundA, LossSlope, NewSlope, &
       !$ACC          RefBreak, MinAbs, ChargeRef, DnuDirLocal, DnuChange, DnuBefore, &
       !$ACC          DnuAfter, DnuDeparture, ChargeTerm, nBad ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nPointFamilies, dt, DnuMax )
+      !$ACC FIRSTPRIVATE( iX_Start, nPointFamilies, dt, DnuMax, UseActiveCompact )
 #endif
       DO iPointFamily = 1, nPointFamilies
-        iX      = iX_Start + ( iPointFamily - 1 ) / nTotalFamilies
-        iFamily = iPointFamily - ( iX - iX_Start ) * nTotalFamilies
+        iAct    = ( iPointFamily - 1 ) / nTotalFamilies + 1
+        iFamily = iPointFamily - ( iAct - 1 ) * nTotalFamilies
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepGroupActive(iX) /= 1 ) CYCLE
         IF ( StepFamilyActive(iFamily,iX) == 0 .OR. StepFamilyError(iFamily,iX) /= 0 ) CYCLE
         nFamNodes = StepGroupFamilyCount(iFamily,iX)
@@ -1250,13 +1369,18 @@ CONTAINS
       IF ( nSpecies >= 4 .AND. ChunkHasFlavor ) THEN
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iFamily, iLocal, iES, Error ) FIRSTPRIVATE( iX_Start, iX_End ) &
+        !$OMP PRIVATE( iX, iFamily, iLocal, iES, Error ) FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact ) &
         !$OMP REDUCTION( +: nNeedFlavor )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iFamily, iLocal, iES, Error ) FIRSTPRIVATE( iX_Start, iX_End ) &
-        !$ACC REDUCTION( +: nNeedFlavor )
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iFamily, iLocal, iES, Error ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact ) REDUCTION( +: nNeedFlavor )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepGroupActive(iX) /= 1 ) CYCLE
           Error = 0
           DO iFamily = 1, nTotalFamilies
@@ -1296,11 +1420,17 @@ CONTAINS
       ELSE
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iFamily, iLocal, iES, Error ) FIRSTPRIVATE( iX_Start, iX_End )
+        !$OMP PRIVATE( iX, iFamily, iLocal, iES, Error ) FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iFamily, iLocal, iES, Error ) FIRSTPRIVATE( iX_Start, iX_End )
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, iFamily, iLocal, iES, Error ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepGroupActive(iX) /= 1 ) CYCLE
           Error = 0
           DO iFamily = 1, nTotalFamilies
@@ -1345,18 +1475,23 @@ CONTAINS
         nProbeActive = nNeedFlavor
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iMuonPoint, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, FlavorBound, FlavorOverflow, &
+        !$OMP PRIVATE( iX, iMuonPoint, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, FlavorBound, FlavorOverflow, &
         !$OMP          iFlavor, iChiral, FlavorBoundLoc, E_Min, E_Max, nBreak_e, nBreak_m, &
         !$OMP          RawExch, MappedExch, Error ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, iPass )
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iMuonPoint, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, FlavorBound, FlavorOverflow, &
+        !$ACC PRIVATE( iX, iMuonPoint, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, FlavorBound, FlavorOverflow, &
         !$ACC          iFlavor, iChiral, FlavorBoundLoc, E_Min, E_Max, nBreak_e, nBreak_m, &
         !$ACC          RawExch, MappedExch, Error ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, iPass )
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepGroupActive(iX) /= 2 ) CYCLE
 
           iMuonPoint = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
@@ -1474,16 +1609,21 @@ CONTAINS
           ! --- Kernel 2c-1: Per-point probe E_Try select & flavor charge-path inversion ---
 #if defined(THORNADO_OMP_OL)
           !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-          !$OMP PRIVATE( iMuonPoint, ProbeMode, WriteRef, ProbeRightLoc, E_Try, iMid, &
+          !$OMP PRIVATE( iX, iMuonPoint, ProbeMode, WriteRef, ProbeRightLoc, E_Try, iMid, &
           !$OMP          LeptonMultiplierTry_e, LeptonMultiplierTry_mu, Error ) &
-          !$OMP FIRSTPRIVATE( iX_Start, iX_End )
+          !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #elif defined(THORNADO_OACC)
           !$ACC PARALLEL LOOP GANG VECTOR &
-          !$ACC PRIVATE( iMuonPoint, ProbeMode, WriteRef, ProbeRightLoc, E_Try, iMid, &
+          !$ACC PRIVATE( iX, iMuonPoint, ProbeMode, WriteRef, ProbeRightLoc, E_Try, iMid, &
           !$ACC          LeptonMultiplierTry_e, LeptonMultiplierTry_mu, Error ) &
-          !$ACC FIRSTPRIVATE( iX_Start, iX_End )
+          !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #endif
-          DO iX = iX_Start, iX_End
+          DO iAct = 1, nLoopPoints
+            IF ( UseActiveCompact ) THEN
+              iX = ActivePoints(iAct)
+            ELSE
+              iX = iX_Start + iAct - 1
+            END IF
             IF ( StepGroupActive(iX) /= 2 .OR. FlavorBracketState(iX) == iFlavorBracket_Done ) CYCLE
 
             iMuonPoint    = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
@@ -1538,16 +1678,21 @@ CONTAINS
           ! --- Kernel 2c-2: Flat per-(iX, iES) probe node prep (256-thread cce$noloop$form) ---
 #if defined(THORNADO_OMP_OL)
           !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-          !$OMP PRIVATE( iX, iES, iS, iFlavGrp, iMuonPoint, LeptonMultiplier, Dnu_Raw ) &
-          !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, nFlavSpecies, iPass, DnuMax )
+          !$OMP PRIVATE( iAct, iX, iES, iS, iFlavGrp, iMuonPoint, LeptonMultiplier, Dnu_Raw ) &
+          !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, nFlavSpecies, iPass, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
           !$ACC PARALLEL LOOP GANG VECTOR &
-          !$ACC PRIVATE( iX, iES, iS, iFlavGrp, iMuonPoint, LeptonMultiplier, Dnu_Raw ) &
-          !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, nFlavSpecies, iPass, DnuMax )
+          !$ACC PRIVATE( iAct, iX, iES, iS, iFlavGrp, iMuonPoint, LeptonMultiplier, Dnu_Raw ) &
+          !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, nFlavSpecies, iPass, DnuMax, UseActiveCompact )
 #endif
           DO iPointNode = 1, nPointNodes
-            iX  = iX_Start + ( iPointNode - 1 ) / nES
-            iES = iPointNode - ( iX - iX_Start ) * nES
+            iAct = ( iPointNode - 1 ) / nES + 1
+            iES  = iPointNode - ( iAct - 1 ) * nES
+            IF ( UseActiveCompact ) THEN
+              iX = ActivePoints(iAct)
+            ELSE
+              iX = iX_Start + iAct - 1
+            END IF
             IF ( StepGroupActive(iX) /= 2 .OR. FlavorBracketState(iX) == iFlavorBracket_Done ) CYCLE
 
             iMuonPoint = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
@@ -1577,20 +1722,25 @@ CONTAINS
           ! --- Kernel 2c-3: Flat per-(iX, iRow) 64-row probe FlavScat + IMD contraction ---
 #if defined(THORNADO_OMP_OL)
           !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-          !$OMP PRIVATE( iX, iRow, iFlavGrp, iMuonPoint, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
+          !$OMP PRIVATE( iAct, iX, iRow, iFlavGrp, iMuonPoint, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
           !$OMP          iES_1, iES_2, Dnu_2, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, &
           !$OMP          dDnu_Eq_A, dDnu_Eq_B, InSterbenz_2, Gain, Loss, RowSum, iE1 ) &
-          !$OMP FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass )
+          !$OMP FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass, UseActiveCompact )
 #elif defined(THORNADO_OACC)
           !$ACC PARALLEL LOOP GANG VECTOR &
-          !$ACC PRIVATE( iX, iRow, iFlavGrp, iMuonPoint, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
+          !$ACC PRIVATE( iAct, iX, iRow, iFlavGrp, iMuonPoint, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
           !$ACC          iES_1, iES_2, Dnu_2, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, &
           !$ACC          dDnu_Eq_A, dDnu_Eq_B, InSterbenz_2, Gain, Loss, RowSum, iE1 ) &
-          !$ACC FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass )
+          !$ACC FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass, UseActiveCompact )
 #endif
           DO iPointRow = 1, nPointRows
-            iX   = iX_Start + ( iPointRow - 1 ) / nRowsFlav
-            iRow = iPointRow - ( iX - iX_Start ) * nRowsFlav
+            iAct = ( iPointRow - 1 ) / nRowsFlav + 1
+            iRow = iPointRow - ( iAct - 1 ) * nRowsFlav
+            IF ( UseActiveCompact ) THEN
+              iX = ActivePoints(iAct)
+            ELSE
+              iX = iX_Start + iAct - 1
+            END IF
             IF ( StepGroupActive(iX) /= 2 .OR. FlavorBracketState(iX) == iFlavorBracket_Done ) CYCLE
             IF ( .NOT. ( HasAnyFlavScat(iX) .OR. Enabled(iProc_IMD,iX) ) ) CYCLE
 
@@ -1693,7 +1843,7 @@ CONTAINS
           nProbeActive = 0
 #if defined(THORNADO_OMP_OL)
           !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-          !$OMP PRIVATE( iMuonPoint, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, ProbeMode, nBreak_e, nBreak_m, &
+          !$OMP PRIVATE( iX, iMuonPoint, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, ProbeMode, nBreak_e, nBreak_m, &
           !$OMP          LeptonMultiplierTry_e, LeptonMultiplierTry_mu, LeptonMultiplierLo_e, LeptonMultiplierLo_mu, &
           !$OMP          S_Mu_Try, I_Flav_Try, iLocal, iES, Dnu_Raw, LocalDeparture, &
           !$OMP          iChiral, ChargeSign, RowSum, iE2, Poly_C0, Dir_E, ProbeRight, E_Lo, E_Hi, &
@@ -1701,11 +1851,11 @@ CONTAINS
           !$OMP          nBreakAll, nBreakFin, iE_Lo, iE_Hi, iMid, HasBreak_e, HasBreak_m, &
           !$OMP          PickElec, E_Break_e, E_Break_m, RawExch, BreakpointExchange, &
           !$OMP          Q_Try, Q_Hi, Error ) &
-          !$OMP FIRSTPRIVATE( iX_Start, iX_End, iPass, nE_G, dt, DnuMax ) &
+          !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, dt, DnuMax, UseActiveCompact ) &
           !$OMP REDUCTION( +: nProbeActive )
 #elif defined(THORNADO_OACC)
           !$ACC PARALLEL LOOP GANG VECTOR &
-          !$ACC PRIVATE( iMuonPoint, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, ProbeMode, nBreak_e, nBreak_m, &
+          !$ACC PRIVATE( iX, iMuonPoint, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, ProbeMode, nBreak_e, nBreak_m, &
           !$ACC          LeptonMultiplierTry_e, LeptonMultiplierTry_mu, LeptonMultiplierLo_e, LeptonMultiplierLo_mu, &
           !$ACC          S_Mu_Try, I_Flav_Try, iLocal, iES, Dnu_Raw, LocalDeparture, &
           !$ACC          iChiral, ChargeSign, RowSum, iE2, Poly_C0, Dir_E, ProbeRight, E_Lo, E_Hi, &
@@ -1713,10 +1863,15 @@ CONTAINS
           !$ACC          nBreakAll, nBreakFin, iE_Lo, iE_Hi, iMid, HasBreak_e, HasBreak_m, &
           !$ACC          PickElec, E_Break_e, E_Break_m, RawExch, BreakpointExchange, &
           !$ACC          Q_Try, Q_Hi, Error ) &
-          !$ACC FIRSTPRIVATE( iX_Start, iX_End, iPass, nE_G, dt, DnuMax ) &
+          !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, dt, DnuMax, UseActiveCompact ) &
           !$ACC REDUCTION( +: nProbeActive )
 #endif
-          DO iX = iX_Start, iX_End
+          DO iAct = 1, nLoopPoints
+            IF ( UseActiveCompact ) THEN
+              iX = ActivePoints(iAct)
+            ELSE
+              iX = iX_Start + iAct - 1
+            END IF
             IF ( StepGroupActive(iX) /= 2 .OR. FlavorBracketState(iX) == iFlavorBracket_Done ) CYCLE
 
             iMuonPoint             = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
@@ -2050,16 +2205,21 @@ CONTAINS
         ! --- Kernel 2c-5: Flat per-(iX, iES) affine segment dDnu_Segment (256-thread cce$noloop$form) ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iES, iS, iFlavGrp, iMuonPoint, Dnu_Raw_Lo, Dnu_Raw_Hi, LeptonMultiplier ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, nFlavSpecies, iPass, DnuMax )
+        !$OMP PRIVATE( iAct, iX, iES, iS, iFlavGrp, iMuonPoint, Dnu_Raw_Lo, Dnu_Raw_Hi, LeptonMultiplier ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, nFlavSpecies, iPass, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iES, iS, iFlavGrp, iMuonPoint, Dnu_Raw_Lo, Dnu_Raw_Hi, LeptonMultiplier ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, nFlavSpecies, iPass, DnuMax )
+        !$ACC PRIVATE( iAct, iX, iES, iS, iFlavGrp, iMuonPoint, Dnu_Raw_Lo, Dnu_Raw_Hi, LeptonMultiplier ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, nFlavSpecies, iPass, DnuMax, UseActiveCompact )
 #endif
         DO iPointNode = 1, nPointNodes
-          iX  = iX_Start + ( iPointNode - 1 ) / nES
-          iES = iPointNode - ( iX - iX_Start ) * nES
+          iAct = ( iPointNode - 1 ) / nES + 1
+          iES  = iPointNode - ( iAct - 1 ) * nES
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepGroupActive(iX) /= 2 .OR. FlavorInversionError(iX) /= 0 &
                .OR. .NOT. FlavorFoundRoot(iX) .OR. FlavorEarlyExact(iX) ) CYCLE
 
@@ -2089,20 +2249,25 @@ CONTAINS
         ! --- Kernel 2c-6: Flat per-(iX, iRow) 64-row linear/quadratic flavor contraction ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iRow, iFlavGrp, iMuonPoint, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
+        !$OMP PRIVATE( iAct, iX, iRow, iFlavGrp, iMuonPoint, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
         !$OMP          iES_1, iES_2, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
         !$OMP          dDnu_1, dDnu_2, Gain, Loss, LocalLin, LocalQuad, iE1 ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass )
+        !$OMP FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iRow, iFlavGrp, iMuonPoint, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
+        !$ACC PRIVATE( iAct, iX, iRow, iFlavGrp, iMuonPoint, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
         !$ACC          iES_1, iES_2, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
         !$ACC          dDnu_1, dDnu_2, Gain, Loss, LocalLin, LocalQuad, iE1 ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass )
+        !$ACC FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass, UseActiveCompact )
 #endif
         DO iPointRow = 1, nPointRows
-          iX   = iX_Start + ( iPointRow - 1 ) / nRowsFlav
-          iRow = iPointRow - ( iX - iX_Start ) * nRowsFlav
+          iAct = ( iPointRow - 1 ) / nRowsFlav + 1
+          iRow = iPointRow - ( iAct - 1 ) * nRowsFlav
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepGroupActive(iX) /= 2 .OR. FlavorInversionError(iX) /= 0 &
                .OR. .NOT. FlavorFoundRoot(iX) .OR. FlavorEarlyExact(iX) ) CYCLE
           IF ( .NOT. ( HasAnyFlavScat(iX) .OR. Enabled(iProc_IMD,iX) ) ) CYCLE
@@ -2172,22 +2337,27 @@ CONTAINS
         ! --- Kernel 2c-7: Per-point quadratic root solve & final flavor multiplier write ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, Error, LeptonMultiplier_e, LeptonMultiplier_mu, &
+        !$OMP PRIVATE( iX, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, Error, LeptonMultiplier_e, LeptonMultiplier_mu, &
         !$OMP          dI_Flav_Lin, dI_Flav_Quad, iChiral, ChargeSign, LocalLin, LocalQuad, iE2, iRow, &
         !$OMP          E_Lo, E_Hi, Dir_E, I_Flav_Lo, I_Flav_Hi, S_Mu_Lo, S_Mu_Hi, dE_Seg, &
         !$OMP          ConsSlope2, SrcSlope2, iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi, DenomSlope, &
         !$OMP          ConsFrac, Poly_C0, Poly_C1, Poly_C2, Q_Hi, RootFrac, BoundaryPolyVal, BoundaryPolyScale, E_Root ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, iPass, nE_G, dt, DnuMax )
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, dt, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, Error, LeptonMultiplier_e, LeptonMultiplier_mu, &
+        !$ACC PRIVATE( iX, iFlavGrp, FamCnt1, FamCnt2, MuonDestr2, Error, LeptonMultiplier_e, LeptonMultiplier_mu, &
         !$ACC          dI_Flav_Lin, dI_Flav_Quad, iChiral, ChargeSign, LocalLin, LocalQuad, iE2, iRow, &
         !$ACC          E_Lo, E_Hi, Dir_E, I_Flav_Lo, I_Flav_Hi, S_Mu_Lo, S_Mu_Hi, dE_Seg, &
         !$ACC          ConsSlope2, SrcSlope2, iLocal, iES, Dnu_Raw_Lo, Dnu_Raw_Hi, DenomSlope, &
         !$ACC          ConsFrac, Poly_C0, Poly_C1, Poly_C2, Q_Hi, RootFrac, BoundaryPolyVal, BoundaryPolyScale, E_Root ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, iPass, nE_G, dt, DnuMax )
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, dt, DnuMax, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepGroupActive(iX) /= 2 ) CYCLE
 
           iFlavGrp            = PassFlavorGroup(iPass,iX)
@@ -2324,16 +2494,21 @@ CONTAINS
       ! --- Kernel 2d-1: Flat per-point non-flavor & tau path inversion (0 barriers, 0 LDS) ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( Error, iFamily, nFamNodes, nBreakpoints, &
+      !$OMP PRIVATE( iX, Error, iFamily, nFamNodes, nBreakpoints, &
       !$OMP          LeptonMultiplier, InvSlope, Piece ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End )
+      !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( Error, iFamily, nFamNodes, nBreakpoints, &
+      !$ACC PRIVATE( iX, Error, iFamily, nFamNodes, nBreakpoints, &
       !$ACC          LeptonMultiplier, InvSlope, Piece ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End )
+      !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iAct = 1, nLoopPoints
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepGroupActive(iX) == 0 ) CYCLE
         Error = 0
         DO iFamily = 1, nTotalFamilies
@@ -2361,18 +2536,23 @@ CONTAINS
       ! --- Kernel 2d-2: Flat per-(iX, iES) dDnu_Corr, Dnu_Cap, Sterbenz & EmAb EquilibriumCoeffSum ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-      !$OMP PRIVATE( iX, iES, iS, iFamily, iGrp, iMuonPoint, GroupTarget, &
+      !$OMP PRIVATE( iAct, iX, iES, iS, iFamily, iGrp, iMuonPoint, GroupTarget, &
       !$OMP          LeptonMultiplier, Dnu_New, Weight ) &
-      !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax )
+      !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iX, iES, iS, iFamily, iGrp, iMuonPoint, GroupTarget, &
+      !$ACC PRIVATE( iAct, iX, iES, iS, iFamily, iGrp, iMuonPoint, GroupTarget, &
       !$ACC          LeptonMultiplier, Dnu_New, Weight ) &
-      !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax )
+      !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, nE_G, iPass, DnuMax, UseActiveCompact )
 #endif
       DO iPointNode = 1, nPointNodes
-        iX  = iX_Start + ( iPointNode - 1 ) / nES
-        iES = iPointNode - ( iX - iX_Start ) * nES
+        iAct = ( iPointNode - 1 ) / nES + 1
+        iES  = iPointNode - ( iAct - 1 ) * nES
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepGroupActive(iX) == 0 ) CYCLE
         iS          = ( iES - 1 ) / nE_G + 1
         iFamily     = ( iS + 1 ) / 2
@@ -2411,22 +2591,27 @@ CONTAINS
       IF ( nNeedFlavor > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iRow, iFlavGrp, iMuonPoint, GroupTarget, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
+        !$OMP PRIVATE( iAct, iX, iRow, iFlavGrp, iMuonPoint, GroupTarget, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
         !$OMP          iES_1, iES_2, ChargeSign, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
         !$OMP          Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_A, dDnu_Eq_B, InSterbenz_2, UseSterbenz, &
         !$OMP          FactorProd, Gain, Loss, Val, ProdCoeff, AbsCurr, RowSum, RowCorr, iE1 ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass )
+        !$OMP FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iRow, iFlavGrp, iMuonPoint, GroupTarget, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
+        !$ACC PRIVATE( iAct, iX, iRow, iFlavGrp, iMuonPoint, GroupTarget, iRowLoc, iChiral, iE2, iS1, iS2, iOff1, &
         !$ACC          iES_1, iES_2, ChargeSign, Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2, &
         !$ACC          Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_A, dDnu_Eq_B, InSterbenz_2, UseSterbenz, &
         !$ACC          FactorProd, Gain, Loss, Val, ProdCoeff, AbsCurr, RowSum, RowCorr, iE1 ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass )
+        !$ACC FIRSTPRIVATE( iX_Start, nPointRows, nRowsFlav, nE_G, iPass, UseActiveCompact )
 #endif
         DO iPointRow = 1, nPointRows
-          iX   = iX_Start + ( iPointRow - 1 ) / nRowsFlav
-          iRow = iPointRow - ( iX - iX_Start ) * nRowsFlav
+          iAct = ( iPointRow - 1 ) / nRowsFlav + 1
+          iRow = iPointRow - ( iAct - 1 ) * nRowsFlav
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepGroupActive(iX) /= 2 ) CYCLE
           IF ( .NOT. ( HasAnyFlavScat(iX) .OR. Enabled(iProc_IMD,iX) ) ) CYCLE
           iFlavGrp           = PassFlavorGroup(iPass,iX)
@@ -2584,20 +2769,25 @@ CONTAINS
       ! --- Kernel 2d-4: Flat per-point Pass-2 exact-order fold into StepFamilyChargeChange (0 barriers) ---
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( iMuonPoint, GroupTarget, iGrp, iFlavGrp, iS, iFamily, iE1, iES, iChiral, iE2, iRow, &
+      !$OMP PRIVATE( iX, iMuonPoint, GroupTarget, iGrp, iFlavGrp, iS, iFamily, iE1, iES, iChiral, iE2, iRow, &
       !$OMP          FamilySrc1, FamilySrc2, FamilySrc3, FamilySrcCorr1, FamilySrcCorr2, FamilySrcCorr3, Weight, Val, &
       !$OMP   ChargeSign, &
       !$OMP          dS_e, dS_m, MuonSrcDiff, MuonCorr, dYm_Map ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, iPass, nE_G, nSpecies, nES, dt )
+      !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, nSpecies, nES, dt, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iMuonPoint, GroupTarget, iGrp, iFlavGrp, iS, iFamily, iE1, iES, iChiral, iE2, iRow, &
+      !$ACC PRIVATE( iX, iMuonPoint, GroupTarget, iGrp, iFlavGrp, iS, iFamily, iE1, iES, iChiral, iE2, iRow, &
       !$ACC          FamilySrc1, FamilySrc2, FamilySrc3, FamilySrcCorr1, FamilySrcCorr2, FamilySrcCorr3, Weight, Val, &
       !$ACC   ChargeSign, &
       !$ACC          dS_e, dS_m, MuonSrcDiff, MuonCorr, dYm_Map ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, iPass, nE_G, nSpecies, nES, dt )
+      !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, iPass, nE_G, nSpecies, nES, dt, UseActiveCompact )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iAct = 1, nLoopPoints
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepGroupActive(iX) == 0 ) CYCLE
         iMuonPoint  = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
         iFlavGrp    = PassFlavorGroup(iPass,iX)
@@ -2730,16 +2920,21 @@ CONTAINS
     IF ( nNeedSingleEmAb > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
       !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-      !$OMP PRIVATE( iS, iFamily, iES, SingleDeparture, SingleSrc, SingleDef, &
+      !$OMP PRIVATE( iX, iS, iFamily, iES, SingleDeparture, SingleSrc, SingleDef, &
       !$OMP          GroupResNorm, DnuFraction, TargetChargeParam, Dnu_New, Error ) &
-      !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt, DnuMax )
+      !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, dt, DnuMax, UseActiveCompact )
 #elif defined(THORNADO_OACC)
       !$ACC PARALLEL LOOP GANG VECTOR &
-      !$ACC PRIVATE( iS, iFamily, iES, SingleDeparture, SingleSrc, SingleDef, &
+      !$ACC PRIVATE( iX, iS, iFamily, iES, SingleDeparture, SingleSrc, SingleDef, &
       !$ACC          GroupResNorm, DnuFraction, TargetChargeParam, Dnu_New, Error ) &
-      !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, dt, DnuMax )
+      !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, dt, DnuMax, UseActiveCompact )
 #endif
-      DO iX = iX_Start, iX_End
+      DO iAct = 1, nLoopPoints
+        IF ( UseActiveCompact ) THEN
+          iX = ActivePoints(iAct)
+        ELSE
+          iX = iX_Start + iAct - 1
+        END IF
         IF ( StepPhaseActive(iX) /= 1 ) CYCLE
         Error = 0
         DO iS = 1, nSpecies
@@ -2798,16 +2993,21 @@ CONTAINS
     ! --- Kernel 2f-1: Parallel per-(iX,iES) radiation moment & G_FP/F_FP/dU_Try assembly ---
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-    !$OMP PRIVATE( iX, iES, iFP0, CorrLoc ) &
-    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES )
+    !$OMP PRIVATE( iAct, iX, iES, iFP0, CorrLoc ) &
+    !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, UseActiveCompact )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iX, iES, iFP0, CorrLoc ) &
-    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES )
+    !$ACC PRIVATE( iAct, iX, iES, iFP0, CorrLoc ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, UseActiveCompact )
 #endif
     DO iPointNode = 1, nPointNodes
-      iX  = iX_Start + ( iPointNode - 1 ) / nES
-      iES = iPointNode - ( iX - iX_Start ) * nES
+      iAct = ( iPointNode - 1 ) / nES + 1
+      iES  = iPointNode - ( iAct - 1 ) * nES
+      IF ( UseActiveCompact ) THEN
+        iX = ActivePoints(iAct)
+      ELSE
+        iX = iX_Start + iAct - 1
+      END IF
       IF ( StepPhaseActive(iX) /= 1 ) CYCLE
       CorrLoc           = dDnu_Corr(iES,iX)
       dNF_Map(1,iES,iX) = dNF_Map(1,iES,iX) + dNF_dDnu(1,iES,iX) * CorrLoc
@@ -2847,16 +3047,21 @@ CONTAINS
     nPhaseActive = 1
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP PRIVATE( iES, iFP, iComponent, CurBeta1, CurBeta2, CurBeta3, CorrLoc, DensChg, DensAfter, &
+    !$OMP PRIVATE( iX, iES, iFP, iComponent, CurBeta1, CurBeta2, CurBeta3, CorrLoc, DensChg, DensAfter, &
     !$OMP          Mom1, Mom2, Mom3, nNonZero ) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nES )
+    !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nES, UseActiveCompact )
 #elif defined(THORNADO_OACC)
     !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC PRIVATE( iES, iFP, iComponent, CurBeta1, CurBeta2, CurBeta3, CorrLoc, DensChg, DensAfter, &
+    !$ACC PRIVATE( iX, iES, iFP, iComponent, CurBeta1, CurBeta2, CurBeta3, CorrLoc, DensChg, DensAfter, &
     !$ACC          Mom1, Mom2, Mom3, nNonZero ) &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nES )
+    !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nES, UseActiveCompact )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iAct = 1, nLoopPoints
+      IF ( UseActiveCompact ) THEN
+        iX = ActivePoints(iAct)
+      ELSE
+        iX = iX_Start + iAct - 1
+      END IF
       IF ( StepPhaseActive(iX) /= 1 ) CYCLE
       CurBeta1        = V(1,iX)
       CurBeta2        = V(2,iX)
@@ -2913,28 +3118,89 @@ CONTAINS
       StepPhaseActive(iX)       = 1
     END DO
 
-    ! --- Phase 1 (raw-map admissibility) and Phase 2 (constrained coupled Anderson) ---
-    DO iStepPhase = 1, 2
-      UseRawMap     = ( iStepPhase == 1 )
+    ! --- Phase 1 (raw-map admissibility, deferred when Anderson will run),
+    !     Phase 2 (constrained coupled Anderson), and rare Phase 3 (deferred
+    !     raw-map halving fallback if G_FP itself fails C2P or EOS T(E)) ---
+    nDeferredFallback = 0
+    DO iStepPhase = 1, 3
+      IF ( iStepPhase == 3 .AND. nDeferredFallback == 0 ) EXIT
+      UseRawMap     = ( iStepPhase == 1 .OR. iStepPhase == 3 )
       AllowZeroStep = ( iStepPhase == 2 )
+
+      IF ( iStepPhase == 3 ) THEN
+        ! Restore anchor U_Base = G_FP - F_FP and ray dU_Try = F_FP for any
+        ! deferred point whose raw-map iterate G_FP failed C2P or EOS T(E).
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( iAct, iX, iFP ) FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iAct, iX, iFP ) FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
+#endif
+        DO iPointCoord = 1, nPointCoords
+          iAct = ( iPointCoord - 1 ) / nVar_FP + 1
+          iFP  = iPointCoord - ( iAct - 1 ) * nVar_FP
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
+          IF ( StepPhaseActive(iX) /= 6 ) CYCLE
+          U_Base(iFP,iX) = G_FP(iFP,iX) - F_FP(iFP,iX)
+          dU_Try(iFP,iX) = F_FP(iFP,iX)
+        END DO
+
+        nPhaseActive = 0
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
+        !$OMP PRIVATE( iX ) FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact ) &
+        !$OMP REDUCTION( +: nPhaseActive )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact ) &
+        !$ACC REDUCTION( +: nPhaseActive )
+#endif
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
+          IF ( StepPhaseActive(iX) /= 6 ) CYCLE
+          StepFailReason(iX)        = iReason_RestrictFailed
+          StepPointError(iX)        = 0
+          StepTempGuess(iX)         = T_Guess(iX)
+          StepFraction(iX)          = Half
+          NeedPrimitiveRecovery(iX) = 2
+          StepPhaseActive(iX)       = 1
+          nPhaseActive              = nPhaseActive + 1
+        END DO
+      END IF
 
       IF ( iStepPhase == 2 ) THEN
         ! --- Kernel 6: Parallel per-(iX,iFP) history store/shift & U_FP restore ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iFP, iCol, HistoryIndex ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
+        !$OMP PRIVATE( iAct, iX, iFP, iCol, HistoryIndex ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iFP, iCol, HistoryIndex ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
+        !$ACC PRIVATE( iAct, iX, iFP, iCol, HistoryIndex ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
 #endif
         DO iPointCoord = 1, nPointCoords
-          iX  = iX_Start + ( iPointCoord - 1 ) / nVar_FP
-          iFP = iPointCoord - ( iX - iX_Start ) * nVar_FP
-          IF ( StepPhaseActive(iX) /= 2 ) CYCLE
-          G_FP(iFP,iX) = U_FP(iFP,iX)
-          F_FP(iFP,iX) = U_FP(iFP,iX) - U_Base(iFP,iX)
+          iAct = ( iPointCoord - 1 ) / nVar_FP + 1
+          iFP  = iPointCoord - ( iAct - 1 ) * nVar_FP
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
+          IF ( StepPhaseActive(iX) /= 2 .AND. StepPhaseActive(iX) /= 5 ) CYCLE
+          IF ( StepPhaseActive(iX) == 2 ) THEN
+            G_FP(iFP,iX) = U_FP(iFP,iX)
+            F_FP(iFP,iX) = U_FP(iFP,iX) - U_Base(iFP,iX)
+          END IF
           IF ( StepIsInitialHistory(iX) ) THEN
             GVEC(iFP,1,iX) = G_FP(iFP,iX)
             FVEC(iFP,1,iX) = F_FP(iFP,iX)
@@ -2961,15 +3227,20 @@ CONTAINS
         ! --- Kernel 7a: Per-point history counter & matter Scale_FP (zero host REDUCTION) ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( HistoryIndex, iField, iCol, MomScale, MomNorm ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End )
+        !$OMP PRIVATE( iX, HistoryIndex, iField, iCol, MomScale, MomNorm ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( HistoryIndex, iField, iCol, MomScale, MomNorm ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End )
+        !$ACC PRIVATE( iX, HistoryIndex, iField, iCol, MomScale, MomNorm ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
-          IF ( StepPhaseActive(iX) /= 2 ) CYCLE
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
+          IF ( StepPhaseActive(iX) /= 2 .AND. StepPhaseActive(iX) /= 5 ) CYCLE
           IF ( StepIsInitialHistory(iX) ) THEN
             AndersonHistoryCount(iX)         = 1
             StepPhaseActive(iX) = 0
@@ -3012,16 +3283,21 @@ CONTAINS
         ! --- Kernel 7b-s: Parallel per-(iX,iS) radiation Scale_FP ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsSp) DIST_SCHEDULE(STATIC, nChunkSp) &
-        !$OMP PRIVATE( iX, iS, iFirst, iLast, iES, RowMax, RowTerm, RowSumSq, ProdNorm, SpScale ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, dt )
+        !$OMP PRIVATE( iAct, iX, iS, iFirst, iLast, iES, RowMax, RowTerm, RowSumSq, ProdNorm, SpScale ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, dt, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iS, iFirst, iLast, iES, RowMax, RowTerm, RowSumSq, ProdNorm, SpScale ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, dt )
+        !$ACC PRIVATE( iAct, iX, iS, iFirst, iLast, iES, RowMax, RowTerm, RowSumSq, ProdNorm, SpScale ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointSpecies, nE_G, nSpecies, dt, UseActiveCompact )
 #endif
         DO iPointSpecies = 1, nPointSpecies
-          iX = iX_Start + ( iPointSpecies - 1 ) / nSpecies
-          iS = iPointSpecies - ( iX - iX_Start ) * nSpecies
+          iAct = ( iPointSpecies - 1 ) / nSpecies + 1
+          iS   = iPointSpecies - ( iAct - 1 ) * nSpecies
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) /= 1 ) CYCLE
           iFirst = ( iS - 1 ) * nE_G + 1
           iLast  = iS * nE_G
@@ -3056,16 +3332,21 @@ CONTAINS
         ! --- Kernel 7b-c: Parallel per-(iX,iFP) zero-scale fallback & LS_A / LS_B assembly ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iFP, HistoryIndex, nCol, iCol, iM, RowMax, FmVal ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
+        !$OMP PRIVATE( iAct, iX, iFP, HistoryIndex, nCol, iCol, iM, RowMax, FmVal ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iFP, HistoryIndex, nCol, iCol, iM, RowMax, FmVal ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
+        !$ACC PRIVATE( iAct, iX, iFP, HistoryIndex, nCol, iCol, iM, RowMax, FmVal ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
 #endif
         DO iPointCoord = 1, nPointCoords
-          iX  = iX_Start + ( iPointCoord - 1 ) / nVar_FP
-          iFP = iPointCoord - ( iX - iX_Start ) * nVar_FP
+          iAct = ( iPointCoord - 1 ) / nVar_FP + 1
+          iFP  = iPointCoord - ( iAct - 1 ) * nVar_FP
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) /= 1 ) CYCLE
           HistoryIndex = AndersonHistoryCount(iX)
           nCol         = HistoryIndex - 1
@@ -3093,16 +3374,21 @@ CONTAINS
         ! --- Kernel 7c: Flat per-point row-scaled Anderson LS solve (Alpha_FP, zero barriers) ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( HistoryIndex, nCol, iFP, iM, jM, kM, &
+        !$OMP PRIVATE( iX, HistoryIndex, nCol, iFP, iM, jM, kM, &
         !$OMP          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nVar_FP )
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nVar_FP, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( HistoryIndex, nCol, iFP, iM, jM, kM, &
+        !$ACC PRIVATE( iX, HistoryIndex, nCol, iFP, iM, jM, kM, &
         !$ACC          AA11, AA12, AA22, AB1, AB2, DET_AA, SUM1, NormSq, NormCol, DiagVal, BetaVal, DotVal ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nVar_FP )
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nVar_FP, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) /= 1 ) CYCLE
           HistoryIndex = AndersonHistoryCount(iX)
           nCol         = HistoryIndex - 1
@@ -3217,24 +3503,29 @@ CONTAINS
         ! --- Kernel 8: Parallel per-(iX,iES) radiation Anderson ray & pure-scalar flux-cone bound ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iES, iFP0, iCol, HistoryIndex, AlphaCol, &
+        !$OMP PRIVATE( iAct, iX, iES, iFP0, iCol, HistoryIndex, AlphaCol, &
         !$OMP          U_Base1, U_Base2, U_Base3, U_Base4, dU_Step1, dU_Step2, dU_Step3, dU_Step4, &
         !$OMP          NF_Base1, NF_Base2, NF_Base3, NF_Base4, NF_End1, NF_End2, NF_End3, NF_End4, &
         !$OMP          ScaleT, FluxNorm, Margin, Outward, Off1, Off2, ConeSlope1, ConeSlope2, &
         !$OMP          LocalCoeffFrac, ConeErr ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES )
+        !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iES, iFP0, iCol, HistoryIndex, AlphaCol, &
+        !$ACC PRIVATE( iAct, iX, iES, iFP0, iCol, HistoryIndex, AlphaCol, &
         !$ACC          U_Base1, U_Base2, U_Base3, U_Base4, dU_Step1, dU_Step2, dU_Step3, dU_Step4, &
         !$ACC          NF_Base1, NF_Base2, NF_Base3, NF_Base4, NF_End1, NF_End2, NF_End3, NF_End4, &
         !$ACC          ScaleT, FluxNorm, Margin, Outward, Off1, Off2, ConeSlope1, ConeSlope2, &
         !$ACC          LocalCoeffFrac, ConeErr ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES )
+        !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, UseActiveCompact )
 #endif
         DO iPointNode = 1, nPointNodes
-          iX  = iX_Start + ( iPointNode - 1 ) / nES
-          iES = iPointNode - ( iX - iX_Start ) * nES
+          iAct = ( iPointNode - 1 ) / nES + 1
+          iES  = iPointNode - ( iAct - 1 ) * nES
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) /= 1 ) CYCLE
           HistoryIndex = AndersonHistoryCount(iX)
           iFP0   = nConservedMoments * ( iES - 1 )
@@ -3316,20 +3607,25 @@ CONTAINS
         nPhaseActive = 1
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iES, iFP, iS, iE, iFamily, iCol, HistoryIndex, AlphaCol, ConeErr, Error, &
+        !$OMP PRIVATE( iX, iES, iFP, iS, iE, iFamily, iCol, HistoryIndex, AlphaCol, ConeErr, Error, &
         !$OMP          CoefficientFraction, &
         !$OMP          dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, &
         !$OMP          LepInv1, LepInv2, LepInv3, RefTest1, RefTest2, RefTest3 ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, nVar_FP )
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, nES, nVar_FP, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iES, iFP, iS, iE, iFamily, iCol, HistoryIndex, AlphaCol, ConeErr, Error, &
+        !$ACC PRIVATE( iX, iES, iFP, iS, iE, iFamily, iCol, HistoryIndex, AlphaCol, ConeErr, Error, &
         !$ACC          CoefficientFraction, &
         !$ACC          dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, &
         !$ACC          LepInv1, LepInv2, LepInv3, RefTest1, RefTest2, RefTest3 ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, nES, nVar_FP )
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, nES, nVar_FP, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) /= 1 ) CYCLE
 
           HistoryIndex = AndersonHistoryCount(iX)
@@ -3352,8 +3648,12 @@ CONTAINS
             END IF
           END DO
           IF ( ConeErr /= 0 ) THEN
-            StepPointError(iX)  = ConeErr
-            StepPhaseActive(iX) = -1
+            IF ( NeedPrimitiveRecovery(iX) == 1 ) THEN
+              StepPhaseActive(iX) = 6
+            ELSE
+              StepPointError(iX)  = ConeErr
+              StepPhaseActive(iX) = -1
+            END IF
             CYCLE
           END IF
           IF ( CoefficientFraction > Zero .AND. CoefficientFraction < One ) &
@@ -3423,14 +3723,19 @@ CONTAINS
         ! --- Kernel 9b: Parallel per-(iX, iFP) ray scaling / fallback copy across nPointCoords ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iFP, CandVal ) FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
+        !$OMP PRIVATE( iAct, iX, iFP, CandVal ) FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iFP, CandVal ) FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP )
+        !$ACC PRIVATE( iAct, iX, iFP, CandVal ) FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
 #endif
         DO iPointCoord = 1, nPointCoords
-          iX  = iX_Start + ( iPointCoord - 1 ) / nVar_FP
-          iFP = iPointCoord - ( iX - iX_Start ) * nVar_FP
+          iAct = ( iPointCoord - 1 ) / nVar_FP + 1
+          iFP  = iPointCoord - ( iAct - 1 ) * nVar_FP
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) == 3 ) THEN
             U_FP(iFP,iX)   = G_FP(iFP,iX)
             dU_Try(iFP,iX) = Zero
@@ -3451,44 +3756,92 @@ CONTAINS
         END DO
       END IF
 
-      ! --- Shared admissibility restriction loop (Phase 1 raw map & Phase 2 Anderson candidate) ---
+      ! --- Shared admissibility restriction loop (Phase 1 raw map, Phase 2 Anderson, rare Phase 3 fallback) ---
       DO WHILE ( nPhaseActive > 0 )
         ! --- Kernel 3: Per-point matter U_FP update, lepton conservation & matter admissibility ---
+        nPhase1NeedProbe = 0
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( Error, iES, iS, iE, iFamily, iComponent, TestStatus, CheckErr, ConsPass, &
+        !$OMP PRIVATE( iX, Error, iES, iS, iE, iFamily, iComponent, TestStatus, CheckErr, ConsPass, &
         !$OMP          StepFrac, dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, &
         !$OMP          LepInv1, LepInv2, LepInv3, dYe_Step, dYm_Step, dBeta1, dBeta2, dBeta3, &
-        !$OMP          Beta1, Beta2, Beta3, CompSum, BetaNorm ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, UseRawMap, AllowZeroStep, &
-        !$OMP               Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max )
+        !$OMP          CandYe, CandYm, Beta1, Beta2, Beta3, CompSum, BetaNorm ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, UseRawMap, AllowZeroStep, &
+        !$OMP               SkipAndersonLoc, UseActiveCompact, &
+        !$OMP               Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max ) &
+        !$OMP REDUCTION( +: nPhase1NeedProbe )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( Error, iES, iS, iE, iFamily, iComponent, TestStatus, CheckErr, ConsPass, &
+        !$ACC PRIVATE( iX, Error, iES, iS, iE, iFamily, iComponent, TestStatus, CheckErr, ConsPass, &
         !$ACC          StepFrac, dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, &
         !$ACC          LepInv1, LepInv2, LepInv3, dYe_Step, dYm_Step, dBeta1, dBeta2, dBeta3, &
-        !$ACC          Beta1, Beta2, Beta3, CompSum, BetaNorm ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies, UseRawMap, AllowZeroStep, &
-        !$ACC               Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max )
+        !$ACC          CandYe, CandYm, Beta1, Beta2, Beta3, CompSum, BetaNorm ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, UseRawMap, AllowZeroStep, &
+        !$ACC               SkipAndersonLoc, UseActiveCompact, &
+        !$ACC               Ye_Min, Ye_Max, Ym_Min, Ym_Max, Yp_Min, Yp_Max, V_Max ) &
+        !$ACC REDUCTION( +: nPhase1NeedProbe )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) == 3 ) THEN
-            StepPhaseActive(iX) = 2
-            CYCLE
-          ELSE IF ( StepPhaseActive(iX) == 4 ) THEN
-            IF ( StepRadiationChanged(iX) == 0 ) THEN
+            IF ( NeedPrimitiveRecovery(iX) == 1 ) THEN
+              StepTempGuess(iX)   = T_Guess(iX)
+              StepFraction(iX)    = Zero
+              StepPhaseActive(iX) = 1
+            ELSE
               StepPhaseActive(iX) = 2
               CYCLE
+            END IF
+          ELSE IF ( StepPhaseActive(iX) == 4 ) THEN
+            IF ( StepRadiationChanged(iX) == 0 ) THEN
+              IF ( NeedPrimitiveRecovery(iX) == 1 ) THEN
+                StepFraction(iX)    = Zero
+                StepPhaseActive(iX) = 1
+              ELSE
+                StepPhaseActive(iX) = 2
+                CYCLE
+              END IF
             ELSE
               StepPhaseActive(iX) = 1
             END IF
           END IF
           IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+          StepFrac = StepFraction(iX)
+
+          ! Phase-1 deferred raw-map fast path (when Anderson acceleration will run
+          ! in Phase 2): verify matter bounds on G_FP without overwriting anchor
+          ! state, and defer C2P + EOS T(E) to Phase 2 so only one recovery + EOS
+          ! inversion is performed per iteration. If G_FP violates matter bounds,
+          ! fall through immediately to the standard midpoint-halving probe.
+          IF ( UseRawMap .AND. StepFrac == One .AND. ( .NOT. SkipAndersonLoc ) &
+               .AND. ( .NOT. StepIsInitialHistory(iX) ) ) THEN
+            CandYe   = Ye_old(iX)  - G_FP(FamilyOffset + 1, iX)
+            CandYm   = Ym_old(iX)  - G_FP(FamilyOffset + 2, iX)
+            Beta1    = V_old(1,iX) - G_FP(MomentumOffset + 1, iX)
+            Beta2    = V_old(2,iX) - G_FP(MomentumOffset + 2, iX)
+            Beta3    = V_old(3,iX) - G_FP(MomentumOffset + 3, iX)
+            CompSum  = CandYe + CandYm
+            BetaNorm = ComputeVectorNorm3_Scalar( Beta1, Beta2, Beta3 )
+            IF ( CandYe >= Ye_Min .AND. CandYe <= Ye_Max &
+                 .AND. CandYm >= Ym_Min .AND. CandYm <= Ym_Max &
+                 .AND. CompSum >= Yp_Min .AND. CompSum <= Yp_Max &
+                 .AND. BetaNorm <= V_Max .AND. BetaNorm < One ) THEN
+              StepPointError(iX)        = 0
+              NeedPrimitiveRecovery(iX) = 1
+              StepPhaseActive(iX)       = 5
+              CYCLE
+            END IF
+          END IF
+
+          nPhase1NeedProbe = nPhase1NeedProbe + 1
           StepRadiationChanged(iX) = 0
           StepRadiationNonZero(iX) = 0
           WorkCounts(iWork_AdmissibilityProbes,iX) = WorkCounts(iWork_AdmissibilityProbes,iX) + 1
           T(iX)    = StepTempGuess(iX)
-          StepFrac = StepFraction(iX)
 
           IF ( UseRawMap .AND. StepFrac == One ) THEN
             dYe_Step = G_FP(FamilyOffset + 1, iX)
@@ -3510,7 +3863,7 @@ CONTAINS
           U_FP(MomentumOffset + 3, iX) = dBeta3
 
           Error = 0
-          IF ( AllowZeroStep ) THEN
+          IF ( AllowZeroStep .AND. StepFrac > Zero ) THEN
             IntChg1 = Zero
             IntChg2 = Zero
             LepRes3 = Zero
@@ -3598,21 +3951,28 @@ CONTAINS
           StepPointError(iX) = Error
         END DO
 
+        IF ( UseRawMap .AND. nPhase1NeedProbe == 0 ) EXIT
+
         ! --- Kernel 4: Parallel per-(iX,iES) radiation U_FP update & pure-scalar C2P recovery ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
-        !$OMP PRIVATE( iX, iES, iFP0, StepFrac, NodeIters, NodeEnergyChg, NodeLimFam, &
+        !$OMP PRIVATE( iAct, iX, iES, iFP0, StepFrac, NodeIters, NodeEnergyChg, NodeLimFam, &
         !$OMP          NodeLimExch1, NodeLimExch2, NodeLimExch3, NodeLimExch4, CheckErr ) &
-        !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, DnuMax, MaxRecoveryIterations, UseRawMap )
+        !$OMP FIRSTPRIVATE( iX_Start, nPointNodes, nES, DnuMax, MaxRecoveryIterations, UseRawMap, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, iES, iFP0, StepFrac, NodeIters, NodeEnergyChg, NodeLimFam, &
+        !$ACC PRIVATE( iAct, iX, iES, iFP0, StepFrac, NodeIters, NodeEnergyChg, NodeLimFam, &
         !$ACC          NodeLimExch1, NodeLimExch2, NodeLimExch3, NodeLimExch4, CheckErr ) &
-        !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, DnuMax, MaxRecoveryIterations, UseRawMap )
+        !$ACC FIRSTPRIVATE( iX_Start, nPointNodes, nES, DnuMax, MaxRecoveryIterations, UseRawMap, UseActiveCompact )
 #endif
         DO iPointNode = 1, nPointNodes
-          iX  = iX_Start + ( iPointNode - 1 ) / nES
-          iES = iPointNode - ( iX - iX_Start ) * nES
+          iAct = ( iPointNode - 1 ) / nES + 1
+          iES  = iPointNode - ( iAct - 1 ) * nES
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) /= 1 .OR. StepPointError(iX) /= 0 ) CYCLE
           StepFrac = StepFraction(iX)
           iFP0     = nConservedMoments * ( iES - 1 )
@@ -3669,18 +4029,23 @@ CONTAINS
         !   < 0 : Kernel 4 ran, then 5a or 5b failed with code -StepPointError(iX)
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( NodeErrLoc, RecIters, iES, iS, iE, iFamily, NodeLimFam, &
+        !$OMP PRIVATE( iX, NodeErrLoc, RecIters, iES, iS, iE, iFamily, NodeLimFam, &
         !$OMP          EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, &
         !$OMP          dBeta1, dBeta2, dBeta3 ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies )
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( NodeErrLoc, RecIters, iES, iS, iE, iFamily, NodeLimFam, &
+        !$ACC PRIVATE( iX, NodeErrLoc, RecIters, iES, iS, iE, iFamily, NodeLimFam, &
         !$ACC          EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7, &
         !$ACC          dBeta1, dBeta2, dBeta3 ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, nE_G, nSpecies )
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, nE_G, nSpecies, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) /= 1 .OR. StepPointError(iX) /= 0 ) CYCLE
           EnergyTransfer = Zero
           LimF1          = Zero
@@ -3743,14 +4108,19 @@ CONTAINS
         ! --- Kernel 5b: Lean isolated EOS T(E) inversion (minimal live state) ---
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( Error, TempGuess, RecT ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End )
+        !$OMP PRIVATE( iX, Error, TempGuess, RecT ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( Error, TempGuess, RecT ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End )
+        !$ACC PRIVATE( iX, Error, TempGuess, RecT ) &
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
           IF ( StepPhaseActive(iX) /= 1 .OR. StepPointError(iX) /= 0 ) CYCLE
           IF ( E(iX) == E_old(iX) .AND. Ye(iX) == Ye_old(iX) .AND. Ym(iX) == Ym_old(iX) ) THEN
             T(iX) = T_old(iX)
@@ -3765,21 +4135,32 @@ CONTAINS
         END DO
 
         ! --- Kernel 5c: Per-point admissibility commit & midpoint halving ---
-        nPhaseActive = 0
+        ! Packs nPhaseActive (low 20 bits) and nDeferredFallback (high bits,
+        ! factor 2**20 = 1048576) into one scalar INT64 reduction.
+        PackedPhase = 0_INT64
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( Error, RanKernel4, iFP, RecT, AnyChanged, AnyStepNonZero, &
+        !$OMP PRIVATE( iX, Error, RanKernel4, iFP, RecT, AnyChanged, AnyStepNonZero, &
         !$OMP          StepFrac, NextFrac, CandVal ) &
-        !$OMP FIRSTPRIVATE( iX_Start, iX_End, UseRawMap, AllowZeroStep ) &
-        !$OMP REDUCTION( +: nPhaseActive )
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, UseRawMap, AllowZeroStep, iStepPhase, UseActiveCompact ) &
+        !$OMP REDUCTION( +: PackedPhase )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( Error, RanKernel4, iFP, RecT, AnyChanged, AnyStepNonZero, &
+        !$ACC PRIVATE( iX, Error, RanKernel4, iFP, RecT, AnyChanged, AnyStepNonZero, &
         !$ACC          StepFrac, NextFrac, CandVal ) &
-        !$ACC FIRSTPRIVATE( iX_Start, iX_End, UseRawMap, AllowZeroStep ) &
-        !$ACC REDUCTION( +: nPhaseActive )
+        !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseRawMap, AllowZeroStep, iStepPhase, UseActiveCompact ) &
+        !$ACC REDUCTION( +: PackedPhase )
 #endif
-        DO iX = iX_Start, iX_End
+        DO iAct = 1, nLoopPoints
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
+          IF ( StepPhaseActive(iX) == 6 ) THEN
+            PackedPhase = PackedPhase + DeferredFallbackStride
+            CYCLE
+          END IF
           IF ( StepPhaseActive(iX) /= 1 ) CYCLE
           RanKernel4 = ( StepPointError(iX) <= 0 )
           Error      = ABS( StepPointError(iX) )
@@ -3848,6 +4229,7 @@ CONTAINS
               T_Guess(iX)         = RecT
               T(iX)               = RecT
               HasGuessT(iX)       = .TRUE.
+              IF ( iStepPhase /= 3 ) NeedPrimitiveRecovery(iX) = 0
               StepPointError(iX)  = 0
               StepPhaseActive(iX) = 2
             END IF
@@ -3855,6 +4237,29 @@ CONTAINS
           END IF
 
           WorkCounts(iWork_AdmissibilityRejections,iX) = WorkCounts(iWork_AdmissibilityRejections,iX) + 1
+          IF ( AllowZeroStep .AND. NeedPrimitiveRecovery(iX) == 1 ) THEN
+            IF ( StepFrac == Zero ) THEN
+              StepPhaseActive(iX) = 6
+              PackedPhase         = PackedPhase + DeferredFallbackStride
+            ELSE IF ( StepFrac < One ) THEN
+              ! After one Anderson halving failure on a deferred raw-map point,
+              ! test G_FP directly (StepFrac = 0) instead of halving 53 times
+              ! toward a potentially inadmissible G_FP.
+              StepFraction(iX)   = Zero
+              StepPointError(iX) = 0
+              PackedPhase        = PackedPhase + 1_INT64
+            ELSE
+              NextFrac = Half * StepFrac
+              IF ( NextFrac <= Zero .OR. NextFrac == StepFrac .OR. .NOT. AnyChanged ) THEN
+                StepFraction(iX) = Zero
+              ELSE
+                StepFraction(iX) = NextFrac
+              END IF
+              StepPointError(iX) = 0
+              PackedPhase        = PackedPhase + 1_INT64
+            END IF
+            CYCLE
+          END IF
           NextFrac = Half * StepFrac
           IF ( NextFrac <= Zero .OR. NextFrac == StepFrac .OR. .NOT. AnyChanged ) THEN
             StepPointError(iX)  = MAX( 1, Error )
@@ -3862,21 +4267,52 @@ CONTAINS
           ELSE
             StepFraction(iX)   = NextFrac
             StepPointError(iX) = 0
-            nPhaseActive       = nPhaseActive + 1
+            PackedPhase        = PackedPhase + 1_INT64
           END IF
         END DO
+        nPhaseActive      = INT( MOD( PackedPhase, DeferredFallbackStride ) )
+        nDeferredFallback = INT( PackedPhase / DeferredFallbackStride )
       END DO
+
+      IF ( iStepPhase == 3 ) THEN
+        ! Replace the rejected G_FP history entry with the accepted halved raw-map iterate.
+#if defined(THORNADO_OMP_OL)
+        !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+        !$OMP PRIVATE( iAct, iX, iFP, HistoryIndex ) FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
+#elif defined(THORNADO_OACC)
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iAct, iX, iFP, HistoryIndex ) FIRSTPRIVATE( iX_Start, nPointCoords, nVar_FP, UseActiveCompact )
+#endif
+        DO iPointCoord = 1, nPointCoords
+          iAct = ( iPointCoord - 1 ) / nVar_FP + 1
+          iFP  = iPointCoord - ( iAct - 1 ) * nVar_FP
+          IF ( UseActiveCompact ) THEN
+            iX = ActivePoints(iAct)
+          ELSE
+            iX = iX_Start + iAct - 1
+          END IF
+          IF ( StepPhaseActive(iX) /= 2 .OR. NeedPrimitiveRecovery(iX) /= 2 ) CYCLE
+          HistoryIndex = AndersonHistoryCount(iX)
+          GVEC(iFP,HistoryIndex,iX) = U_FP(iFP,iX)
+          FVEC(iFP,HistoryIndex,iX) = U_FP(iFP,iX) - U_Base(iFP,iX)
+        END DO
+      END IF
     END DO
 
     ! --- Kernel 10: Commit accepted iteration or failure status per point ---
 #if defined(THORNADO_OMP_OL)
     !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-    !$OMP FIRSTPRIVATE( iX_Start, iX_End )
+    !$OMP PRIVATE( iX ) FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #elif defined(THORNADO_OACC)
-    !$ACC PARALLEL LOOP GANG VECTOR &
-    !$ACC FIRSTPRIVATE( iX_Start, iX_End )
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX ) &
+    !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #endif
-    DO iX = iX_Start, iX_End
+    DO iAct = 1, nLoopPoints
+      IF ( UseActiveCompact ) THEN
+        iX = ActivePoints(iAct)
+      ELSE
+        iX = iX_Start + iAct - 1
+      END IF
       IF ( PointStatus(iX) /= 1 ) CYCLE
       IF ( StepPointError(iX) /= 0 ) THEN
         StatusCode(iX)  = StepPointError(iX)
@@ -4071,6 +4507,793 @@ CONTAINS
   ! Private device helpers for stiff-pair correction & lepton/momentum map
   ! (scalar arguments only; direct module-workspace indexing by iX)
   ! ===========================================================================
+
+  SUBROUTINE ApplyStiffPairCorrection_Range( nStiffPoints, nE_G, nSpecies, nES, dt, DnuMax )
+    ! Batched, coalesced GPU/CPU stiff-pair 2x2 / EmAb-free quadratic species
+    ! number-moment correction over StiffPairPoints(1:nStiffPoints) (sec:couplednative).
+    !
+    ! Preconditions (established by Kernel 2a of AdvanceBalancedStep_Range):
+    !   - StiffPairPoints(1:nStiffPoints) lists active points with at least one
+    !     pair-coupled species group having dt * NumberRelaxation(iES,iX) > 1.
+    !   - StiffGroupFlag(1:nGroups(iX),iX) and StiffGroupHasEmAbFlav(1:nGroups(iX),iX)
+    !     are populated, and dDnu_Corr(1:nES,iX) == Zero for all listed points.
+    !
+    ! Parallelization layout (zero barriers, zero local stack arrays):
+    !   - SP-1: per-point Dnu_Trial/Dnu_Cap/InSterbenz/PairWeight setup & normalization.
+    !   - SP-2: per-(iStiff, iFamily, iE1) pair contraction with stride-1 iE1 across
+    !     TotalPairGain/Loss(iE1,iE2,iFamily,iX) -> NodeReductionTerms(iES_1,1:3,iX).
+    !   - SP-3: per-(iStiff, iChiral, iE1) IMD & FlavScat contraction (gated on
+    !     nSpecies >= 4 .AND. ChunkHasFlavor) -> NodeReductionTerms(iES_e,4:9,iX).
+    !   - SP-4: per-point 2x2 EmAb/Flav solve (updates dDnu_Corr) and EmAb-free
+    !     Pass-1 NumConst / MaxChg / dDnu_Trial setup.
+    !   - SP-5: per-(iStiff, iFamily, iE1) EmAb-free Pass-2 LinCurr/QuadCurr
+    !     contraction (gated on nEmAbFreePass2 > 0) -> NodeReductionTerms(iES_1,10:11,iX).
+    !   - SP-6: per-point EmAb-free quadratic solve & dDnu_Corr update.
+    !   - SP-7: per-(iStiff, iES) apply dDnu_Corr to dDnu_Map/Dnu_Map/dDnu_Eq_Map/
+    !     dF_Map/dNF_Map and reset dDnu_Corr(iES,iX) = Zero.
+    INTEGER,  INTENT(in) :: nStiffPoints, nE_G, nSpecies, nES
+    REAL(DP), INTENT(in) :: dt, DnuMax
+
+    INTEGER  :: nFamilies, nPairTasks, nFlavTasks, nApplyTasks, nEmAbFreePass2
+    INTEGER  :: iStiff, iTask, iTmp, iX, iGroup, iLocal, iS, iES, iChannel
+    INTEGER  :: iFamily, iChiral, iE1, iE2, iS1, iS2, iES_1, iES_2, iES_e
+    INTEGER  :: iFirst, iLast, LocalIndex, iMuonPoint, Error
+    LOGICAL  :: HasEmAbFlav, HaveDir, StiffFam, HasFamPair, InSterbenz_1, InSterbenz_2
+    REAL(DP) :: Dnu_1, Dnu_2, OneMinusDnu_1, OneMinusDnu_2
+    REAL(DP) :: Dnu_0_1, Dnu_0_2, OneMinusDnu_0_1, OneMinusDnu_0_2
+    REAL(DP) :: dDnu_Eq_1, dDnu_Eq_2, PW_1, dDnu_1, dDnu_2
+    REAL(DP) :: Gain, Loss, Curr, ColCurr, ColPair1, ColPair2, ColFlav1, ColFlav2
+    REAL(DP) :: ColLin, ColQuad, LinCurr, QuadCurr
+    REAL(DP) :: FamW1, FamW2, SpRes1, SpRes2, ConsSl1, ConsSl2, EmAbSl1, EmAbSl2
+    REAL(DP) :: PairSl1, PairSl2, FlavSl1, FlavSl2, BaseSl1, BaseSl2
+    REAL(DP) :: ColSc1, ColSc2, BaseFr1, BaseFr2, PairFr1, PairFr2, ScaledDet
+    REAL(DP) :: Step1, Step2, StepCur, StepSign, MaxChg, BoundDist, Dnu_New, CorrLoc
+    REAL(DP) :: SumCurr, SumPair1, SumPair2, SumFlav
+    REAL(DP) :: NumConst, NumLin, NumQuad, Poly_C0, Poly_C1, Poly_C2, Poly_End, RootFrac
+#if defined(THORNADO_OMP_OL)
+    INTEGER  :: nChunkStiff, nTeamsStiff
+#endif
+
+    IF ( nStiffPoints <= 0 ) RETURN
+    nFamilies   = nSpecies / 2
+    nPairTasks  = nStiffPoints * nFamilies * nE_G
+    nFlavTasks  = nStiffPoints * 2 * nE_G
+    nApplyTasks = nStiffPoints * nES
+#if defined(THORNADO_OMP_OL)
+    nChunkStiff = ComputeOMPTeamChunkSize( nStiffPoints )
+    nTeamsStiff = ComputeOMPTeamCount( nStiffPoints, nChunkStiff )
+#endif
+
+    ! --- SP-1: Per-point Dnu_Trial/Dnu_Cap/InSterbenz & normalized PairWeight ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsStiff) DIST_SCHEDULE(STATIC, nChunkStiff) &
+    !$OMP PRIVATE( iX, iGroup, iLocal, iS, iES, iChannel, HaveDir ) &
+    !$OMP FIRSTPRIVATE( nStiffPoints, nE_G, nSpecies, DnuMax )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iX, iGroup, iLocal, iS, iES, iChannel, HaveDir ) &
+    !$ACC FIRSTPRIVATE( nStiffPoints, nE_G, nSpecies, DnuMax )
+#endif
+    DO iStiff = 1, nStiffPoints
+      iX = StiffPairPoints(iStiff)
+      DO iS = 1, nSpecies
+        PointReductionSums(iS,iX) = Zero
+      END DO
+      DO iGroup = 1, nGroups(iX)
+        IF ( .NOT. StiffGroupFlag(iGroup,iX) ) CYCLE
+        DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+          iS = GroupSpecies(iLocal, iGroup, iX)
+          DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+            Dnu_Trial(iES,iX)   = Dnu_Map(iES,iX)
+            Dnu_Cap(iES,iX)     = MIN( DnuMax, Dnu_Trial(iES,iX) )
+            dDnu_Eq_Cap(iES,iX) = dDnu_Eq_Map(iES,iX)
+            IF ( Dnu_Trial(iES,iX) <= Zero )   dDnu_Eq_Cap(iES,iX) = -Dnu_0_Node(iES,iX)
+            IF ( Dnu_Trial(iES,iX) >= DnuMax ) dDnu_Eq_Cap(iES,iX) = DnuMax - Dnu_0_Node(iES,iX)
+            InSterbenz(iES,iX)  = InSterbenzInterval( Dnu_Cap(iES,iX), Dnu_0_Node(iES,iX) )
+            PairWeight(iES,iX)  = Zero
+            IF ( Dnu_Trial(iES,iX) > Zero .AND. Dnu_Trial(iES,iX) < DnuMax ) &
+              PairWeight(iES,iX) = Dnu_Trial(iES,iX) * ( DnuMax - Dnu_Trial(iES,iX) )
+            PointReductionSums(iS,iX) = PointReductionSums(iS,iX) &
+              + W2_Node(iES,iX) * dN_dDnu(iES,iX) * PairWeight(iES,iX)
+          END DO
+        END DO
+
+        IF ( StiffGroupHasEmAbFlav(iGroup,iX) ) THEN
+          DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+            iS = GroupSpecies(iLocal, iGroup, iX)
+            DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+              IF ( PointReductionSums(iS,iX) > Zero ) THEN
+                PairWeight(iES,iX) = PairWeight(iES,iX) / PointReductionSums(iS,iX)
+              ELSE
+                PairWeight(iES,iX) = Zero
+              END IF
+            END DO
+          END DO
+        ELSE
+          HaveDir = .FALSE.
+          DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+            iS       = GroupSpecies(iLocal, iGroup, iX)
+            iChannel = MERGE( iS - 1, iS + 1, MOD( iS, 2 ) == 0 )
+            DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+              IF ( PointReductionSums(iS,iX) > Zero .AND. PointReductionSums(iChannel,iX) > Zero ) THEN
+                PairWeight(iES,iX) = PairWeight(iES,iX) / PointReductionSums(iS,iX)
+              ELSE
+                PairWeight(iES,iX) = Zero
+              END IF
+              IF ( PairWeight(iES,iX) > Zero ) HaveDir = .TRUE.
+            END DO
+          END DO
+          StiffGroupHaveDir(iGroup,iX) = HaveDir
+        END IF
+      END DO
+    END DO
+
+    ! --- SP-2: Coalesced stride-1 iE1 pair contraction over (iStiff, iFamily, iE1) ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iE1, iTmp, iFamily, iStiff, iX, iS1, iS2, iES_1, iES_2, iGroup, HasEmAbFlav, &
+    !$OMP          Dnu_1, OneMinusDnu_1, Dnu_0_1, OneMinusDnu_0_1, dDnu_Eq_1, InSterbenz_1, PW_1, &
+    !$OMP          iE2, Gain, Loss, Dnu_2, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_2, &
+    !$OMP          InSterbenz_2, Curr, ColCurr, ColPair1, ColPair2 ) &
+    !$OMP FIRSTPRIVATE( nPairTasks, nE_G, nFamilies )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iE1, iTmp, iFamily, iStiff, iX, iS1, iS2, iES_1, iES_2, iGroup, HasEmAbFlav, &
+    !$ACC          Dnu_1, OneMinusDnu_1, Dnu_0_1, OneMinusDnu_0_1, dDnu_Eq_1, InSterbenz_1, PW_1, &
+    !$ACC          iE2, Gain, Loss, Dnu_2, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_2, &
+    !$ACC          InSterbenz_2, Curr, ColCurr, ColPair1, ColPair2 ) &
+    !$ACC FIRSTPRIVATE( nPairTasks, nE_G, nFamilies )
+#endif
+    DO iTask = 1, nPairTasks
+      iE1     = MOD( iTask - 1, nE_G ) + 1
+      iTmp    = ( iTask - 1 ) / nE_G
+      iFamily = MOD( iTmp, nFamilies ) + 1
+      iStiff  = iTmp / nFamilies + 1
+      iX      = StiffPairPoints(iStiff)
+      IF ( .NOT. HasAnyPair(iX) ) CYCLE
+      iS1    = 2 * iFamily - 1
+      iGroup = SpeciesGroup(iS1,iX)
+      IF ( iGroup <= 0 ) CYCLE
+      IF ( .NOT. StiffGroupFlag(iGroup,iX) ) CYCLE
+      HasEmAbFlav = StiffGroupHasEmAbFlav(iGroup,iX)
+      IF ( ( .NOT. HasEmAbFlav ) .AND. ( .NOT. StiffGroupHaveDir(iGroup,iX) ) ) CYCLE
+
+      iS2             = 2 * iFamily
+      iES_1           = (iS1 - 1) * nE_G + iE1
+      Dnu_1           = Dnu_Cap(iES_1,iX)
+      OneMinusDnu_1   = One - Dnu_1
+      Dnu_0_1         = Dnu_0_Node(iES_1,iX)
+      OneMinusDnu_0_1 = OneMinusDnu_0(iES_1,iX)
+      dDnu_Eq_1       = dDnu_Eq_Cap(iES_1,iX)
+      InSterbenz_1    = InSterbenz(iES_1,iX)
+      PW_1            = PairWeight(iES_1,iX)
+
+      ColCurr  = Zero
+      ColPair1 = Zero
+      ColPair2 = Zero
+      DO iE2 = 1, nE_G
+        Gain = TotalPairGain(iE1,iE2,iFamily,iX)
+        Loss = TotalPairLoss(iE1,iE2,iFamily,iX)
+        IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+        iES_2         = (iS2 - 1) * nE_G + iE2
+        Dnu_2         = Dnu_Cap(iES_2,iX)
+        OneMinusDnu_2 = One - Dnu_2
+        InSterbenz_2  = InSterbenz(iES_2,iX)
+        IF ( InSterbenz_1 .AND. InSterbenz_2 ) THEN
+          Dnu_0_2         = Dnu_0_Node(iES_2,iX)
+          OneMinusDnu_0_2 = OneMinusDnu_0(iES_2,iX)
+          dDnu_Eq_2       = dDnu_Eq_Cap(iES_2,iX)
+          Curr = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_1 ) - ( Loss * Dnu_0_2 * dDnu_Eq_1 ) ) &
+                 + ( -( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 ) - ( Loss * Dnu_0_1 * dDnu_Eq_2 ) ) ) &
+                 + ( Gain * dDnu_Eq_1 * dDnu_Eq_2 - Loss * dDnu_Eq_1 * dDnu_Eq_2 )
+        ELSE
+          Curr = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
+        END IF
+        ColCurr = ColCurr + Curr
+        IF ( HasEmAbFlav ) THEN
+          ColPair1 = ColPair1 + ( Gain * OneMinusDnu_2 + Loss * Dnu_2 ) * PW_1
+          ColPair2 = ColPair2 + ( Gain * OneMinusDnu_1 + Loss * Dnu_1 ) * PairWeight(iES_2,iX)
+        END IF
+      END DO
+      NodeReductionTerms(iES_1,1,iX) = ColCurr
+      NodeReductionTerms(iES_1,2,iX) = ColPair1
+      NodeReductionTerms(iES_1,3,iX) = ColPair2
+    END DO
+
+    ! --- SP-3: Coalesced stride-1 iE1 IMD & FlavScat contraction (muon flavor runs only) ---
+    IF ( nSpecies >= 4 .AND. ChunkHasFlavor ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iE1, iTmp, iChiral, iStiff, iX, iMuonPoint, iES_e, iGroup, iS1, iS2, iES_2, &
+      !$OMP          Dnu_1, OneMinusDnu_1, Dnu_0_1, OneMinusDnu_0_1, dDnu_Eq_1, InSterbenz_1, PW_1, &
+      !$OMP          iE2, Gain, Loss, Dnu_2, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_2, &
+      !$OMP          InSterbenz_2, Curr, ColCurr, ColFlav1, ColFlav2 ) &
+      !$OMP FIRSTPRIVATE( nFlavTasks, nE_G )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iE1, iTmp, iChiral, iStiff, iX, iMuonPoint, iES_e, iGroup, iS1, iS2, iES_2, &
+      !$ACC          Dnu_1, OneMinusDnu_1, Dnu_0_1, OneMinusDnu_0_1, dDnu_Eq_1, InSterbenz_1, PW_1, &
+      !$ACC          iE2, Gain, Loss, Dnu_2, OneMinusDnu_2, Dnu_0_2, OneMinusDnu_0_2, dDnu_Eq_2, &
+      !$ACC          InSterbenz_2, Curr, ColCurr, ColFlav1, ColFlav2 ) &
+      !$ACC FIRSTPRIVATE( nFlavTasks, nE_G )
+#endif
+      DO iTask = 1, nFlavTasks
+        iE1     = MOD( iTask - 1, nE_G ) + 1
+        iTmp    = ( iTask - 1 ) / nE_G
+        iChiral = MOD( iTmp, 2 ) + 1
+        iStiff  = iTmp / 2 + 1
+        iX      = StiffPairPoints(iStiff)
+        iGroup  = SpeciesGroup(iChiral,iX)
+        IF ( iGroup <= 0 ) CYCLE
+        IF ( ( .NOT. StiffGroupFlag(iGroup,iX) ) .OR. ( .NOT. StiffGroupHasEmAbFlav(iGroup,iX) ) ) CYCLE
+
+        iMuonPoint      = MERGE( iX, 1, Workspace_nMuonPoints > 1 )
+        iS1             = iChiral
+        iES_e           = (iS1 - 1) * nE_G + iE1
+        Dnu_1           = Dnu_Cap(iES_e,iX)
+        OneMinusDnu_1   = One - Dnu_1
+        Dnu_0_1         = Dnu_0_Node(iES_e,iX)
+        OneMinusDnu_0_1 = OneMinusDnu_0(iES_e,iX)
+        dDnu_Eq_1       = dDnu_Eq_Cap(iES_e,iX)
+        InSterbenz_1    = InSterbenz(iES_e,iX)
+        PW_1            = PairWeight(iES_e,iX)
+
+        IF ( Enabled(iProc_IMD,iX) ) THEN
+          iS2      = 5 - iChiral
+          ColCurr  = Zero
+          ColFlav1 = Zero
+          ColFlav2 = Zero
+          DO iE2 = 1, nE_G
+            Gain = FlavorGain(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint)
+            Loss = FlavorLoss(iE1,iE2,iChiral,iFlav_IMD,iMuonPoint)
+            IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+            iES_2         = (iS2 - 1) * nE_G + iE2
+            Dnu_2         = Dnu_Cap(iES_2,iX)
+            OneMinusDnu_2 = One - Dnu_2
+            InSterbenz_2  = InSterbenz(iES_2,iX)
+            IF ( InSterbenz_1 .AND. InSterbenz_2 ) THEN
+              Dnu_0_2         = Dnu_0_Node(iES_2,iX)
+              OneMinusDnu_0_2 = OneMinusDnu_0(iES_2,iX)
+              dDnu_Eq_2       = dDnu_Eq_Cap(iES_2,iX)
+              Curr = ( ( -( Gain * OneMinusDnu_0_2 * dDnu_Eq_1 ) - ( Loss * Dnu_0_2 * dDnu_Eq_1 ) ) &
+                     + ( -( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 ) - ( Loss * Dnu_0_1 * dDnu_Eq_2 ) ) ) &
+                     + ( Gain * dDnu_Eq_1 * dDnu_Eq_2 - Loss * dDnu_Eq_1 * dDnu_Eq_2 )
+            ELSE
+              Curr = ( Gain * OneMinusDnu_1 ) * OneMinusDnu_2 + ( -Loss * Dnu_1 ) * Dnu_2
+            END IF
+            ColCurr  = ColCurr  + Curr
+            ColFlav1 = ColFlav1 + ( Gain * OneMinusDnu_2 + Loss * Dnu_2 ) * PW_1
+            ColFlav2 = ColFlav2 + ( Gain * OneMinusDnu_1 + Loss * Dnu_1 ) * PairWeight(iES_2,iX)
+          END DO
+          NodeReductionTerms(iES_e,4,iX) = ColCurr
+          NodeReductionTerms(iES_e,5,iX) = ColFlav1
+          NodeReductionTerms(iES_e,6,iX) = ColFlav2
+        END IF
+
+        IF ( HasAnyFlavScat(iX) ) THEN
+          iS2      = iChiral + 2
+          ColCurr  = Zero
+          ColFlav1 = Zero
+          ColFlav2 = Zero
+          DO iE2 = 1, nE_G
+            Gain = TotalFlavScatGain(iE1,iE2,iChiral,iMuonPoint)
+            Loss = TotalFlavScatLoss(iE1,iE2,iChiral,iMuonPoint)
+            IF ( Gain == Zero .AND. Loss == Zero ) CYCLE
+            iES_2         = (iS2 - 1) * nE_G + iE2
+            Dnu_2         = Dnu_Cap(iES_2,iX)
+            OneMinusDnu_2 = One - Dnu_2
+            InSterbenz_2  = InSterbenz(iES_2,iX)
+            IF ( InSterbenz_1 .AND. InSterbenz_2 ) THEN
+              Dnu_0_2         = Dnu_0_Node(iES_2,iX)
+              OneMinusDnu_0_2 = OneMinusDnu_0(iES_2,iX)
+              dDnu_Eq_2       = dDnu_Eq_Cap(iES_2,iX)
+              Curr = ( ( Gain * OneMinusDnu_0_1 * dDnu_Eq_2 + Loss * Dnu_0_1 * dDnu_Eq_2 ) &
+                     + ( -( Gain * Dnu_0_2 * dDnu_Eq_1 ) - ( Loss * OneMinusDnu_0_2 * dDnu_Eq_1 ) ) ) &
+                     + ( -( Gain * dDnu_Eq_1 * dDnu_Eq_2 ) + Loss * dDnu_Eq_1 * dDnu_Eq_2 )
+            ELSE
+              Curr = ( Gain * Dnu_2 ) * OneMinusDnu_1 + ( -Loss * Dnu_1 ) * OneMinusDnu_2
+            END IF
+            ColCurr  = ColCurr  + Curr
+            ColFlav1 = ColFlav1 + ( Gain * Dnu_2 + Loss * OneMinusDnu_2 ) * PW_1
+            ColFlav2 = ColFlav2 + ( Gain * OneMinusDnu_1 + Loss * Dnu_1 ) * PairWeight(iES_2,iX)
+          END DO
+          NodeReductionTerms(iES_e,7,iX) = ColCurr
+          NodeReductionTerms(iES_e,8,iX) = ColFlav1
+          NodeReductionTerms(iES_e,9,iX) = ColFlav2
+        END IF
+      END DO
+    END IF
+
+    ! --- SP-4: Per-point 2x2 EmAb/Flav solve & EmAb-free Pass-1 setup ---
+    nEmAbFreePass2 = 0
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsStiff) DIST_SCHEDULE(STATIC, nChunkStiff) &
+    !$OMP PRIVATE( iX, iGroup, iFamily, iChiral, iLocal, iS, iS1, iS2, iES, iE1, iES_1, iES_e, &
+    !$OMP          iFirst, iLast, LocalIndex, Error, StiffFam, HasFamPair, &
+    !$OMP          FamW1, FamW2, SpRes1, SpRes2, ConsSl1, ConsSl2, EmAbSl1, EmAbSl2, &
+    !$OMP          PairSl1, PairSl2, FlavSl1, FlavSl2, BaseSl1, BaseSl2, &
+    !$OMP          ColSc1, ColSc2, BaseFr1, BaseFr2, PairFr1, PairFr2, ScaledDet, &
+    !$OMP          Step1, Step2, StepCur, StepSign, MaxChg, BoundDist, Dnu_New, &
+    !$OMP          SumCurr, SumPair1, SumPair2, SumFlav, NumConst, NumLin ) &
+    !$OMP FIRSTPRIVATE( nStiffPoints, nE_G, nSpecies, nFamilies, dt, DnuMax ) &
+    !$OMP REDUCTION( +: nEmAbFreePass2 )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iX, iGroup, iFamily, iChiral, iLocal, iS, iS1, iS2, iES, iE1, iES_1, iES_e, &
+    !$ACC          iFirst, iLast, LocalIndex, Error, StiffFam, HasFamPair, &
+    !$ACC          FamW1, FamW2, SpRes1, SpRes2, ConsSl1, ConsSl2, EmAbSl1, EmAbSl2, &
+    !$ACC          PairSl1, PairSl2, FlavSl1, FlavSl2, BaseSl1, BaseSl2, &
+    !$ACC          ColSc1, ColSc2, BaseFr1, BaseFr2, PairFr1, PairFr2, ScaledDet, &
+    !$ACC          Step1, Step2, StepCur, StepSign, MaxChg, BoundDist, Dnu_New, &
+    !$ACC          SumCurr, SumPair1, SumPair2, SumFlav, NumConst, NumLin ) &
+    !$ACC FIRSTPRIVATE( nStiffPoints, nE_G, nSpecies, nFamilies, dt, DnuMax ) &
+    !$ACC REDUCTION( +: nEmAbFreePass2 )
+#endif
+    DO iStiff = 1, nStiffPoints
+      iX    = StiffPairPoints(iStiff)
+      Error = 0
+      DO iGroup = 1, nGroups(iX)
+        IF ( .NOT. StiffGroupFlag(iGroup,iX) ) CYCLE
+
+        IF ( StiffGroupHasEmAbFlav(iGroup,iX) ) THEN
+          DO iFamily = 1, nFamilies
+            iS1      = 2 * iFamily - 1
+            iS2      = 2 * iFamily
+            StiffFam = .FALSE.
+            FamW1    = Zero
+            FamW2    = Zero
+            IF ( SpeciesGroup(iS1,iX) == iGroup ) THEN
+              FamW1 = PointReductionSums(iS1,iX)
+              DO iES = (iS1 - 1) * nE_G + 1, iS1 * nE_G
+                IF ( dt * NumberRelaxation(iES,iX) > One ) THEN
+                  StiffFam = .TRUE.
+                  EXIT
+                END IF
+              END DO
+            END IF
+            IF ( SpeciesGroup(iS2,iX) == iGroup ) THEN
+              FamW2 = PointReductionSums(iS2,iX)
+              IF ( .NOT. StiffFam ) THEN
+                DO iES = (iS2 - 1) * nE_G + 1, iS2 * nE_G
+                  IF ( dt * NumberRelaxation(iES,iX) > One ) THEN
+                    StiffFam = .TRUE.
+                    EXIT
+                  END IF
+                END DO
+              END IF
+            END IF
+            IF ( .NOT. StiffFam .OR. ( FamW1 <= Zero .AND. FamW2 <= Zero ) ) CYCLE
+
+            SpRes1  = Zero; SpRes2  = Zero
+            ConsSl1 = Zero; ConsSl2 = Zero
+            EmAbSl1 = Zero; EmAbSl2 = Zero
+            PairSl1 = Zero; PairSl2 = Zero
+            FlavSl1 = Zero; FlavSl2 = Zero
+            IF ( SpeciesGroup(iS1,iX) == iGroup ) THEN
+              DO iES = (iS1 - 1) * nE_G + 1, iS1 * nE_G
+                SpRes1  = SpRes1 + W2_Node(iES,iX) * ( dNF_Map(1,iES,iX) &
+                          + dN_dDnu(iES,iX) * dDnu_Corr(iES,iX) + dt * Chi(iES,iX) * dDnu_Eq_Cap(iES,iX) )
+                ConsSl1 = ConsSl1 + W2_Node(iES,iX) * dN_dDnu(iES,iX) * PairWeight(iES,iX)
+                EmAbSl1 = EmAbSl1 + W2_Node(iES,iX) * dt * Chi(iES,iX) * PairWeight(iES,iX)
+              END DO
+            END IF
+            IF ( SpeciesGroup(iS2,iX) == iGroup ) THEN
+              DO iES = (iS2 - 1) * nE_G + 1, iS2 * nE_G
+                SpRes2  = SpRes2 + W2_Node(iES,iX) * ( dNF_Map(1,iES,iX) &
+                          + dN_dDnu(iES,iX) * dDnu_Corr(iES,iX) + dt * Chi(iES,iX) * dDnu_Eq_Cap(iES,iX) )
+                ConsSl2 = ConsSl2 + W2_Node(iES,iX) * dN_dDnu(iES,iX) * PairWeight(iES,iX)
+                EmAbSl2 = EmAbSl2 + W2_Node(iES,iX) * dt * Chi(iES,iX) * PairWeight(iES,iX)
+              END DO
+            END IF
+
+            HasFamPair = .FALSE.
+            IF ( SpeciesGroup(iS1,iX) == iGroup .AND. HasAnyPair(iX) ) THEN
+              HasFamPair = .TRUE.
+              SumCurr    = Zero
+              SumPair1   = Zero
+              SumPair2   = Zero
+              DO iE1 = 1, nE_G
+                iES_1    = (iS1 - 1) * nE_G + iE1
+                SumCurr  = SumCurr  + NodeReductionTerms(iES_1,1,iX)
+                SumPair1 = SumPair1 + NodeReductionTerms(iES_1,2,iX)
+                SumPair2 = SumPair2 + NodeReductionTerms(iES_1,3,iX)
+              END DO
+              SpRes1  = SpRes1  - dt * SumCurr
+              SpRes2  = SpRes2  - dt * SumCurr
+              PairSl1 = PairSl1 + dt * SumPair1
+              PairSl2 = PairSl2 + dt * SumPair2
+            END IF
+
+            IF ( Enabled(iProc_IMD,iX) .AND. nSpecies >= 4 .AND. iFamily <= 2 ) THEN
+              DO iChiral = 1, 2
+                IF ( SpeciesGroup(iChiral,iX) /= iGroup ) CYCLE
+                HasFamPair = .TRUE.
+                LocalIndex = MERGE( iChiral, 3 - iChiral, iFamily == 1 )
+                SumCurr    = Zero
+                SumFlav    = Zero
+                DO iE1 = 1, nE_G
+                  iES_e   = (iChiral - 1) * nE_G + iE1
+                  SumCurr = SumCurr + NodeReductionTerms(iES_e,4,iX)
+                  IF ( iFamily == 1 ) THEN
+                    SumFlav = SumFlav + NodeReductionTerms(iES_e,5,iX)
+                  ELSE
+                    SumFlav = SumFlav + NodeReductionTerms(iES_e,6,iX)
+                  END IF
+                END DO
+                IF ( LocalIndex == 1 ) THEN
+                  SpRes1  = SpRes1  - dt * SumCurr
+                  FlavSl1 = FlavSl1 + dt * SumFlav
+                ELSE
+                  SpRes2  = SpRes2  - dt * SumCurr
+                  FlavSl2 = FlavSl2 + dt * SumFlav
+                END IF
+              END DO
+            END IF
+            IF ( .NOT. HasFamPair ) CYCLE
+
+            IF ( iFamily <= 2 .AND. HasAnyFlavScat(iX) ) THEN
+              DO iChiral = 1, 2
+                IF ( SpeciesGroup(iChiral,iX) /= iGroup ) CYCLE
+                SumCurr = Zero
+                SumFlav = Zero
+                DO iE1 = 1, nE_G
+                  iES_e   = (iChiral - 1) * nE_G + iE1
+                  SumCurr = SumCurr + NodeReductionTerms(iES_e,7,iX)
+                  IF ( iFamily == 1 ) THEN
+                    SumFlav = SumFlav + NodeReductionTerms(iES_e,8,iX)
+                  ELSE
+                    SumFlav = SumFlav + NodeReductionTerms(iES_e,9,iX)
+                  END IF
+                END DO
+                IF ( iChiral == 1 ) THEN
+                  IF ( iFamily == 1 ) THEN
+                    SpRes1 = SpRes1 - dt * SumCurr
+                  ELSE
+                    SpRes1 = SpRes1 + dt * SumCurr
+                  END IF
+                  FlavSl1 = FlavSl1 + dt * SumFlav
+                ELSE
+                  IF ( iFamily == 1 ) THEN
+                    SpRes2 = SpRes2 - dt * SumCurr
+                  ELSE
+                    SpRes2 = SpRes2 + dt * SumCurr
+                  END IF
+                  FlavSl2 = FlavSl2 + dt * SumFlav
+                END IF
+              END DO
+            END IF
+
+            IF ( FamW1 <= Zero ) THEN
+              BaseSl1 = One; PairSl1 = Zero; SpRes1 = Zero
+            ELSE
+              BaseSl1 = ConsSl1 + EmAbSl1 + FlavSl1
+            END IF
+            IF ( FamW2 <= Zero ) THEN
+              BaseSl2 = One; PairSl2 = Zero; SpRes2 = Zero
+            ELSE
+              BaseSl2 = ConsSl2 + EmAbSl2 + FlavSl2
+            END IF
+
+            ColSc1 = BaseSl1 + PairSl1
+            ColSc2 = BaseSl2 + PairSl2
+            IF ( .NOT. ( IsFiniteDP( ColSc1 ) .AND. IsFiniteDP( ColSc2 ) ) &
+                 .OR. ColSc1 <= Zero .OR. ColSc2 <= Zero &
+                 .OR. .NOT. ( IsFiniteDP( SpRes1 ) .AND. IsFiniteDP( SpRes2 ) ) ) THEN
+              Error = 2
+              EXIT
+            END IF
+            BaseFr1   = SafeDivDP( BaseSl1, ColSc1 )
+            BaseFr2   = SafeDivDP( BaseSl2, ColSc2 )
+            PairFr1   = SafeDivDP( PairSl1, ColSc1 )
+            PairFr2   = SafeDivDP( PairSl2, ColSc2 )
+            ScaledDet = BaseFr1 * BaseFr2 + BaseFr1 * PairFr2 + BaseFr2 * PairFr1
+            IF ( .NOT. IsFiniteDP( ScaledDet ) .OR. ScaledDet <= Zero ) THEN
+              Error = 2
+              EXIT
+            END IF
+            Step1 = SafeDivDP( SafeDivDP( -SpRes1 + PairFr2 * SpRes2, ScaledDet ), ColSc1 )
+            Step2 = SafeDivDP( SafeDivDP( -SpRes2 + PairFr1 * SpRes1, ScaledDet ), ColSc2 )
+            IF ( .NOT. ( IsFiniteDP( Step1 ) .AND. IsFiniteDP( Step2 ) ) ) THEN
+              Error = 2
+              EXIT
+            END IF
+
+            IF ( FamW1 > Zero .AND. Step1 /= Zero ) THEN
+              StepSign = MERGE( -One, One, Step1 < Zero )
+              MaxChg   = ABS( Step1 )
+              iFirst   = (iS1 - 1) * nE_G + 1
+              iLast    = iS1 * nE_G
+              DO iES = iFirst, iLast
+                IF ( PairWeight(iES,iX) > Zero ) THEN
+                  BoundDist = MERGE( Dnu_Trial(iES,iX), DnuMax - Dnu_Trial(iES,iX), StepSign < Zero )
+                  IF ( BoundDist / HUGE( One ) <= PairWeight(iES,iX) ) &
+                    MaxChg = MIN( MaxChg, BoundDist / PairWeight(iES,iX) )
+                END IF
+              END DO
+              IF ( MaxChg > Zero ) THEN
+                StepCur = StepSign * MaxChg
+                DO iES = iFirst, iLast
+                  IF ( PairWeight(iES,iX) > Zero ) THEN
+                    dDnu_Trial(iES,iX) = StepCur * PairWeight(iES,iX)
+                    Dnu_New = Dnu_Trial(iES,iX) + dDnu_Trial(iES,iX)
+                    IF ( Dnu_New <= Zero )   dDnu_Trial(iES,iX) = -Dnu_Trial(iES,iX)
+                    IF ( Dnu_New >= DnuMax ) dDnu_Trial(iES,iX) = DnuMax - Dnu_Trial(iES,iX)
+                    dDnu_Corr(iES,iX) = dDnu_Corr(iES,iX) + dDnu_Trial(iES,iX)
+                  END IF
+                END DO
+              END IF
+            END IF
+            IF ( FamW2 > Zero .AND. Step2 /= Zero ) THEN
+              StepSign = MERGE( -One, One, Step2 < Zero )
+              MaxChg   = ABS( Step2 )
+              iFirst   = (iS2 - 1) * nE_G + 1
+              iLast    = iS2 * nE_G
+              DO iES = iFirst, iLast
+                IF ( PairWeight(iES,iX) > Zero ) THEN
+                  BoundDist = MERGE( Dnu_Trial(iES,iX), DnuMax - Dnu_Trial(iES,iX), StepSign < Zero )
+                  IF ( BoundDist / HUGE( One ) <= PairWeight(iES,iX) ) &
+                    MaxChg = MIN( MaxChg, BoundDist / PairWeight(iES,iX) )
+                END IF
+              END DO
+              IF ( MaxChg > Zero ) THEN
+                StepCur = StepSign * MaxChg
+                DO iES = iFirst, iLast
+                  IF ( PairWeight(iES,iX) > Zero ) THEN
+                    dDnu_Trial(iES,iX) = StepCur * PairWeight(iES,iX)
+                    Dnu_New = Dnu_Trial(iES,iX) + dDnu_Trial(iES,iX)
+                    IF ( Dnu_New <= Zero )   dDnu_Trial(iES,iX) = -Dnu_Trial(iES,iX)
+                    IF ( Dnu_New >= DnuMax ) dDnu_Trial(iES,iX) = DnuMax - Dnu_Trial(iES,iX)
+                    dDnu_Corr(iES,iX) = dDnu_Corr(iES,iX) + dDnu_Trial(iES,iX)
+                  END IF
+                END DO
+              END IF
+            END IF
+          END DO
+          IF ( Error /= 0 ) EXIT
+          CYCLE
+        END IF
+
+        ! EmAb-free, flavor-free group: Pass-1 NumConst, MaxChg & dDnu_Trial setup
+        IF ( .NOT. StiffGroupHaveDir(iGroup,iX) ) CYCLE
+        NumConst = Zero
+        DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+          iS = GroupSpecies(iLocal, iGroup, iX)
+          DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+            NumConst = NumConst + W2_Node(iES,iX) &
+              * ( dNF_Map(1,iES,iX) + dN_dDnu(iES,iX) * dDnu_Corr(iES,iX) &
+                  + dt * Chi(iES,iX) * dDnu_Eq_Cap(iES,iX) )
+          END DO
+        END DO
+        IF ( HasAnyPair(iX) ) THEN
+          DO iFamily = 1, nFamilies
+            iS1 = 2 * iFamily - 1
+            IF ( SpeciesGroup(iS1,iX) /= iGroup ) CYCLE
+            SumCurr = Zero
+            DO iE1 = 1, nE_G
+              SumCurr = SumCurr + NodeReductionTerms((iS1 - 1) * nE_G + iE1, 1, iX)
+            END DO
+            NumConst = NumConst - Two * dt * SumCurr
+          END DO
+        END IF
+        IF ( NumConst == Zero ) THEN
+          StiffGroupHaveDir(iGroup,iX) = .FALSE.
+          CYCLE
+        END IF
+
+        StepSign = MERGE( -One, One, NumConst > Zero )
+        MaxChg   = HUGE( One )
+        DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+          iS = GroupSpecies(iLocal, iGroup, iX)
+          DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+            IF ( PairWeight(iES,iX) > Zero ) THEN
+              BoundDist = MERGE( Dnu_Trial(iES,iX), DnuMax - Dnu_Trial(iES,iX), StepSign < Zero )
+              IF ( BoundDist / HUGE( One ) <= PairWeight(iES,iX) ) &
+                MaxChg = MIN( MaxChg, BoundDist / PairWeight(iES,iX) )
+            END IF
+          END DO
+        END DO
+        IF ( MaxChg == HUGE( One ) .OR. MaxChg == Zero ) THEN
+          StiffGroupHaveDir(iGroup,iX) = .FALSE.
+          CYCLE
+        END IF
+
+        NumLin = Zero
+        DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+          iS = GroupSpecies(iLocal, iGroup, iX)
+          DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+            dDnu_Trial(iES,iX) = StepSign * MaxChg * PairWeight(iES,iX)
+            NumLin = NumLin + W2_Node(iES,iX) * ( dN_dDnu(iES,iX) + dt * Chi(iES,iX) ) &
+              * dDnu_Trial(iES,iX)
+          END DO
+        END DO
+
+        StiffGroupNumConst(iGroup,iX) = NumConst
+        StiffGroupNumLin(iGroup,iX)   = NumLin
+        StiffGroupStepSign(iGroup,iX) = StepSign
+        nEmAbFreePass2                = nEmAbFreePass2 + 1
+      END DO
+
+      IF ( Error /= 0 ) THEN
+        WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+        StatusCode(iX)             = Error
+        StageCode(iX)              = iStage_BalancedStage
+        ReasonCode(iX)             = iReason_NumberMomentCorrection
+        PointStatus(iX)            = -1
+        StepPhaseActive(iX)        = 0
+        StiffGroupHaveDir(:,iX)    = .FALSE.
+      END IF
+    END DO
+
+    ! --- SP-5 & SP-6: Coalesced EmAb-free Pass-2 quadratic pair contraction & solve ---
+    IF ( nEmAbFreePass2 > 0 ) THEN
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+      !$OMP PRIVATE( iE1, iTmp, iFamily, iStiff, iX, iS1, iS2, iES_1, iES_2, iGroup, &
+      !$OMP          Dnu_1, OneMinusDnu_1, dDnu_1, iE2, Gain, Loss, Dnu_2, OneMinusDnu_2, &
+      !$OMP          dDnu_2, LinCurr, QuadCurr, ColLin, ColQuad ) &
+      !$OMP FIRSTPRIVATE( nPairTasks, nE_G, nFamilies )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iE1, iTmp, iFamily, iStiff, iX, iS1, iS2, iES_1, iES_2, iGroup, &
+      !$ACC          Dnu_1, OneMinusDnu_1, dDnu_1, iE2, Gain, Loss, Dnu_2, OneMinusDnu_2, &
+      !$ACC          dDnu_2, LinCurr, QuadCurr, ColLin, ColQuad ) &
+      !$ACC FIRSTPRIVATE( nPairTasks, nE_G, nFamilies )
+#endif
+      DO iTask = 1, nPairTasks
+        iE1     = MOD( iTask - 1, nE_G ) + 1
+        iTmp    = ( iTask - 1 ) / nE_G
+        iFamily = MOD( iTmp, nFamilies ) + 1
+        iStiff  = iTmp / nFamilies + 1
+        iX      = StiffPairPoints(iStiff)
+        IF ( StepPhaseActive(iX) /= 1 .OR. .NOT. HasAnyPair(iX) ) CYCLE
+        iS1    = 2 * iFamily - 1
+        iGroup = SpeciesGroup(iS1,iX)
+        IF ( iGroup <= 0 ) CYCLE
+        IF ( ( .NOT. StiffGroupFlag(iGroup,iX) ) .OR. StiffGroupHasEmAbFlav(iGroup,iX) &
+             .OR. ( .NOT. StiffGroupHaveDir(iGroup,iX) ) ) CYCLE
+
+        iS2           = 2 * iFamily
+        iES_1         = (iS1 - 1) * nE_G + iE1
+        Dnu_1         = Dnu_Cap(iES_1,iX)
+        OneMinusDnu_1 = One - Dnu_1
+        dDnu_1        = dDnu_Trial(iES_1,iX)
+        ColLin        = Zero
+        ColQuad       = Zero
+        DO iE2 = 1, nE_G
+          Gain          = TotalPairGain(iE1,iE2,iFamily,iX)
+          Loss          = TotalPairLoss(iE1,iE2,iFamily,iX)
+          iES_2         = (iS2 - 1) * nE_G + iE2
+          Dnu_2         = Dnu_Cap(iES_2,iX)
+          OneMinusDnu_2 = One - Dnu_2
+          dDnu_2        = dDnu_Trial(iES_2,iX)
+          LinCurr       = -( Gain * OneMinusDnu_2 + Loss * Dnu_2 ) * dDnu_1 &
+                          - ( Gain * OneMinusDnu_1 + Loss * Dnu_1 ) * dDnu_2
+          QuadCurr      = ( Gain - Loss ) * dDnu_1 * dDnu_2
+          ColLin        = ColLin  + LinCurr
+          ColQuad       = ColQuad + QuadCurr
+        END DO
+        NodeReductionTerms(iES_1,10,iX) = ColLin
+        NodeReductionTerms(iES_1,11,iX) = ColQuad
+      END DO
+
+#if defined(THORNADO_OMP_OL)
+      !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsStiff) DIST_SCHEDULE(STATIC, nChunkStiff) &
+      !$OMP PRIVATE( iX, iGroup, iFamily, iS1, iE1, iES_1, iLocal, iS, iES, Error, &
+      !$OMP          NumConst, NumLin, NumQuad, StepSign, SumPair1, SumPair2, &
+      !$OMP          Poly_C0, Poly_C1, Poly_C2, Poly_End, RootFrac, Dnu_New ) &
+      !$OMP FIRSTPRIVATE( nStiffPoints, nE_G, nFamilies, dt, DnuMax )
+#elif defined(THORNADO_OACC)
+      !$ACC PARALLEL LOOP GANG VECTOR &
+      !$ACC PRIVATE( iX, iGroup, iFamily, iS1, iE1, iES_1, iLocal, iS, iES, Error, &
+      !$ACC          NumConst, NumLin, NumQuad, StepSign, SumPair1, SumPair2, &
+      !$ACC          Poly_C0, Poly_C1, Poly_C2, Poly_End, RootFrac, Dnu_New ) &
+      !$ACC FIRSTPRIVATE( nStiffPoints, nE_G, nFamilies, dt, DnuMax )
+#endif
+      DO iStiff = 1, nStiffPoints
+        iX = StiffPairPoints(iStiff)
+        IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+        Error = 0
+        DO iGroup = 1, nGroups(iX)
+          IF ( ( .NOT. StiffGroupFlag(iGroup,iX) ) .OR. StiffGroupHasEmAbFlav(iGroup,iX) &
+               .OR. ( .NOT. StiffGroupHaveDir(iGroup,iX) ) ) CYCLE
+          NumConst = StiffGroupNumConst(iGroup,iX)
+          NumLin   = StiffGroupNumLin(iGroup,iX)
+          StepSign = StiffGroupStepSign(iGroup,iX)
+          NumQuad  = Zero
+          IF ( HasAnyPair(iX) ) THEN
+            DO iFamily = 1, nFamilies
+              iS1 = 2 * iFamily - 1
+              IF ( SpeciesGroup(iS1,iX) /= iGroup ) CYCLE
+              SumPair1 = Zero
+              SumPair2 = Zero
+              DO iE1 = 1, nE_G
+                iES_1    = (iS1 - 1) * nE_G + iE1
+                SumPair1 = SumPair1 + NodeReductionTerms(iES_1,10,iX)
+                SumPair2 = SumPair2 + NodeReductionTerms(iES_1,11,iX)
+              END DO
+              NumLin  = NumLin  - Two * dt * SumPair1
+              NumQuad = NumQuad - Two * dt * SumPair2
+            END DO
+          END IF
+
+          Poly_C0 = StepSign * NumConst
+          Poly_C1 = StepSign * NumLin
+          Poly_C2 = StepSign * NumQuad
+          IF ( .NOT. ( IsFiniteDP( Poly_C0 ) .AND. IsFiniteDP( Poly_C1 ) .AND. IsFiniteDP( Poly_C2 ) ) &
+               .OR. Poly_C0 > Zero .OR. Poly_C1 <= Zero ) THEN
+            Error = 2
+            EXIT
+          END IF
+          Poly_End = Poly_C0 + Poly_C1 + Poly_C2
+          RootFrac = One
+          IF ( Poly_End > Zero ) THEN
+            CALL SolveMonotoneChargeQuadratic( Poly_C0, Poly_C1, Poly_C2, RootFrac, Error )
+            IF ( Error /= 0 ) EXIT
+          END IF
+          DO iLocal = 1, GroupSpeciesCount(iGroup,iX)
+            iS = GroupSpecies(iLocal, iGroup, iX)
+            DO iES = (iS - 1) * nE_G + 1, iS * nE_G
+              dDnu_Trial(iES,iX) = RootFrac * dDnu_Trial(iES,iX)
+              IF ( PairWeight(iES,iX) > Zero ) THEN
+                Dnu_New = Dnu_Trial(iES,iX) + dDnu_Trial(iES,iX)
+                IF ( Dnu_New <= Zero )   dDnu_Trial(iES,iX) = -Dnu_Trial(iES,iX)
+                IF ( Dnu_New >= DnuMax ) dDnu_Trial(iES,iX) = DnuMax - Dnu_Trial(iES,iX)
+              END IF
+              dDnu_Corr(iES,iX) = dDnu_Corr(iES,iX) + dDnu_Trial(iES,iX)
+            END DO
+          END DO
+        END DO
+
+        IF ( Error /= 0 ) THEN
+          WorkCounts(iWork_ConservedMapSolves,iX) = WorkCounts(iWork_ConservedMapSolves,iX) + 1
+          StatusCode(iX)      = Error
+          StageCode(iX)       = iStage_BalancedStage
+          ReasonCode(iX)      = iReason_NumberMomentCorrection
+          PointStatus(iX)     = -1
+          StepPhaseActive(iX) = 0
+        END IF
+      END DO
+    END IF
+
+    ! --- SP-7: Parallel per-(iStiff, iES) apply dDnu_Corr & reset dDnu_Corr = Zero ---
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO &
+    !$OMP PRIVATE( iStiff, iES, iX, CorrLoc ) FIRSTPRIVATE( nApplyTasks, nES )
+#elif defined(THORNADO_OACC)
+    !$ACC PARALLEL LOOP GANG VECTOR &
+    !$ACC PRIVATE( iStiff, iES, iX, CorrLoc ) FIRSTPRIVATE( nApplyTasks, nES )
+#endif
+    DO iTask = 1, nApplyTasks
+      iStiff = ( iTask - 1 ) / nES + 1
+      iES    = iTask - ( iStiff - 1 ) * nES
+      iX     = StiffPairPoints(iStiff)
+      IF ( StepPhaseActive(iX) /= 1 ) CYCLE
+      CorrLoc = dDnu_Corr(iES,iX)
+      IF ( CorrLoc == Zero ) CYCLE
+      dDnu_Map(iES,iX)    = dDnu_Map(iES,iX)    + CorrLoc
+      Dnu_Map(iES,iX)     = Dnu_Map(iES,iX)     + CorrLoc
+      dDnu_Eq_Map(iES,iX) = dDnu_Eq_Map(iES,iX) + CorrLoc
+      dF_Map(1,iES,iX)    = dF_Map(1,iES,iX)    + dNF_dDnu(2,iES,iX) * CorrLoc
+      dF_Map(2,iES,iX)    = dF_Map(2,iES,iX)    + dNF_dDnu(3,iES,iX) * CorrLoc
+      dF_Map(3,iES,iX)    = dF_Map(3,iES,iX)    + dNF_dDnu(4,iES,iX) * CorrLoc
+      dNF_Map(1,iES,iX)   = dNF_Map(1,iES,iX)   + dNF_dDnu(1,iES,iX) * CorrLoc
+      dNF_Map(2,iES,iX)   = dNF_Map(2,iES,iX)   + dNF_dDnu(2,iES,iX) * CorrLoc
+      dNF_Map(3,iES,iX)   = dNF_Map(3,iES,iX)   + dNF_dDnu(3,iES,iX) * CorrLoc
+      dNF_Map(4,iES,iX)   = dNF_Map(4,iES,iX)   + dNF_dDnu(4,iES,iX) * CorrLoc
+      IF ( Dnu_Map(iES,iX) == Zero ) THEN
+        dDnu_Map(iES,iX)  = -DI_Uncapped(1,iES,iX)
+        dNF_Map(1,iES,iX) = -NF_In(1,iES,iX)
+        dNF_Map(2,iES,iX) = -NF_In(2,iES,iX)
+        dNF_Map(3,iES,iX) = -NF_In(3,iES,iX)
+        dNF_Map(4,iES,iX) = -NF_In(4,iES,iX)
+        dF_Map(1,iES,iX)  = dNF_Map(2,iES,iX) - dNF(2,iES,iX)
+        dF_Map(2,iES,iX)  = dNF_Map(3,iES,iX) - dNF(3,iES,iX)
+        dF_Map(3,iES,iX)  = dNF_Map(4,iES,iX) - dNF(4,iES,iX)
+      END IF
+      dDnu_Corr(iES,iX) = Zero
+    END DO
+  END SUBROUTINE ApplyStiffPairCorrection_Range
+
 
   SUBROUTINE ApplyStiffPairCorrection_Point( iX, nE_G, nSpecies, nES, dt, DnuMax, Error )
     ! Bounded stiff-pair 2x2 / EmAb-free quadratic species number-moment

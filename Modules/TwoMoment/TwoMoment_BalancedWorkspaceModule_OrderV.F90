@@ -229,6 +229,8 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   LOGICAL :: ChunkHasMuonEmAb = .TRUE., ChunkHasFlavor = .TRUE.
   LOGICAL :: ChunkHasSingleEmAb = .TRUE., ChunkHasEC = .TRUE.
   INTEGER :: ChunkMaxGroupPasses = 2
+  LOGICAL :: ChunkUseActiveCompact = .FALSE.
+  INTEGER :: ChunkActiveCount = 0
 
   REAL(DP), ALLOCATABLE :: ChargeSign_ES(:)
 
@@ -290,6 +292,10 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
 
   ! Per-point iteration control, error reduction, and thermodynamic/result state.
   INTEGER,  ALLOCATABLE :: PointStatus(:), NeedEval(:), StageError(:), IterCount(:)
+  INTEGER,  ALLOCATABLE :: ActivePoints(:), StiffPairPoints(:), DeviceCounter(:)
+  LOGICAL,  ALLOCATABLE :: StiffGroupFlag(:,:), StiffGroupHasEmAbFlav(:,:), StiffGroupHaveDir(:,:)
+  LOGICAL,  ALLOCATABLE :: StiffFamilyActive(:,:)
+  REAL(DP), ALLOCATABLE :: StiffGroupNumConst(:,:), StiffGroupNumLin(:,:), StiffGroupStepSign(:,:)
   INTEGER,  ALLOCATABLE :: EnergyPairError(:,:,:), EnergyNodeError(:,:,:), NodeError(:,:)
   INTEGER,  ALLOCATABLE :: PairErrorCount(:), NodeErrorCount(:)
   INTEGER,  ALLOCATABLE :: NodeIterCount(:,:)
@@ -371,6 +377,9 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$OMP   EquilibriumCoeffSum, EquilibriumCoeffCorr, LeptonMultiplierBreakpoint, FamilyChargeAtBreakpoint, &
   !$OMP   FamilyChargeSegmentSlope, FlavorExchangeBreakpoint, &
   !$OMP   PointStatus, NeedEval, StageError, IterCount, &
+  !$OMP   ActivePoints, StiffPairPoints, DeviceCounter, &
+  !$OMP   StiffGroupFlag, StiffGroupHasEmAbFlav, StiffGroupHaveDir, StiffFamilyActive, &
+  !$OMP   StiffGroupNumConst, StiffGroupNumLin, StiffGroupStepSign, &
   !$OMP   EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
   !$OMP   NodeReductionTerms, PointReductionSums, &
   !$OMP   NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
@@ -434,6 +443,9 @@ MODULE TwoMoment_BalancedWorkspaceModule_OrderV
   !$ACC   EquilibriumCoeffSum, EquilibriumCoeffCorr, LeptonMultiplierBreakpoint, FamilyChargeAtBreakpoint, &
   !$ACC   FamilyChargeSegmentSlope, FlavorExchangeBreakpoint, &
   !$ACC   PointStatus, NeedEval, StageError, IterCount, &
+  !$ACC   ActivePoints, StiffPairPoints, DeviceCounter, &
+  !$ACC   StiffGroupFlag, StiffGroupHasEmAbFlav, StiffGroupHaveDir, StiffFamilyActive, &
+  !$ACC   StiffGroupNumConst, StiffGroupNumLin, StiffGroupStepSign, &
   !$ACC   EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
   !$ACC   NodeReductionTerms, PointReductionSums, &
   !$ACC   NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
@@ -533,10 +545,71 @@ CONTAINS
     IF ( CollectProcessSources ) THEN
       RealCount = RealCount + 6_INT64 * nE64 * nE64 * ( nS64 + nF64 ) + 5_INT64 * INT( nC, INT64 ) * nES64
     END IF
-    RealCount = RealCount + INT( nNodePartialSlots, INT64 ) * nES64 + 91_INT64
-    IntCount  = nE64 * nE64 + 3_INT64 * nE64 + 2_INT64 * nES64 + 6_INT64 * nBreak64 + 6_INT64 * nE64 + 315_INT64
+    RealCount = RealCount + INT( nNodePartialSlots, INT64 ) * nES64 + 109_INT64
+    IntCount  = nE64 * nE64 + 3_INT64 * nE64 + 2_INT64 * nES64 + 6_INT64 * nBreak64 + 6_INT64 * nE64 + 338_INT64
     EstimateBalancedWorkspaceBytesPerPoint = 8_INT64 * RealCount + 4_INT64 * IntCount
   END FUNCTION EstimateBalancedWorkspaceBytesPerPoint
+
+
+  SUBROUTINE BuildActivePointList_Range( iX_Start, iX_End, nActiveExpected )
+    ! Compact all PointStatus(iX) == 1 indices in iX_Start..iX_End into
+    ! ActivePoints(1:nActiveExpected) on device using parallel atomic capture
+    ! (deterministic because every downstream balanced-solver kernel operates
+    ! independently per point iX with only exact integer count reductions).
+    INTEGER, INTENT(in) :: iX_Start, iX_End, nActiveExpected
+
+    INTEGER :: iX, iSlot, nRangePoints
+#if defined(THORNADO_OMP_OL)
+    INTEGER :: nChunkPt, nTeamsPt
+#endif
+
+    nRangePoints = MAX( 0, iX_End - iX_Start + 1 )
+    IF ( nRangePoints <= 1 .OR. nActiveExpected <= 0 .OR. nActiveExpected >= nRangePoints ) THEN
+      ChunkUseActiveCompact = .FALSE.
+      ChunkActiveCount      = nRangePoints
+      RETURN
+    END IF
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP TARGET
+    DeviceCounter(1) = 0
+    !$OMP END TARGET
+    nChunkPt = ComputeOMPTeamChunkSize( nRangePoints )
+    nTeamsPt = ComputeOMPTeamCount( nRangePoints, nChunkPt )
+    !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
+    !$OMP DIST_SCHEDULE(STATIC, nChunkPt) PRIVATE( iSlot ) &
+    !$OMP FIRSTPRIVATE( iX_Start, iX_End, nActiveExpected )
+#elif defined(THORNADO_OACC)
+    !$ACC SERIAL
+    DeviceCounter(1) = 0
+    !$ACC END SERIAL
+    !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iSlot ) &
+    !$ACC FIRSTPRIVATE( iX_Start, iX_End, nActiveExpected )
+#else
+    DeviceCounter(1) = 0
+#endif
+    DO iX = iX_Start, iX_End
+      IF ( PointStatus(iX) /= 1 ) CYCLE
+#if defined(THORNADO_OMP_OL)
+      !$OMP ATOMIC CAPTURE
+      DeviceCounter(1) = DeviceCounter(1) + 1
+      iSlot            = DeviceCounter(1)
+      !$OMP END ATOMIC
+#elif defined(THORNADO_OACC)
+      !$ACC ATOMIC CAPTURE
+      DeviceCounter(1) = DeviceCounter(1) + 1
+      iSlot            = DeviceCounter(1)
+      !$ACC END ATOMIC
+#else
+      DeviceCounter(1) = DeviceCounter(1) + 1
+      iSlot            = DeviceCounter(1)
+#endif
+      IF ( iSlot <= nActiveExpected ) ActivePoints(iSlot) = iX
+    END DO
+
+    ChunkUseActiveCompact = .TRUE.
+    ChunkActiveCount      = nActiveExpected
+  END SUBROUTINE BuildActivePointList_Range
 
 
   SUBROUTINE InitializeBalancedWorkspace &
@@ -671,6 +744,11 @@ CONTAINS
       LeptonMultiplierBreakpoint(nBreak,nTotalFamilies,nX_P), FamilyChargeAtBreakpoint(nBreak,nTotalFamilies,nX_P), &
       FamilyChargeSegmentSlope(nBreak+1,nTotalFamilies,nX_P), FlavorExchangeBreakpoint(2*nBreak+2,nMuonPoints), &
       PointStatus(nX_P), NeedEval(nX_P), StageError(nX_P), IterCount(nX_P), &
+      ActivePoints(nX_P), StiffPairPoints(nX_P), DeviceCounter(4), &
+      StiffGroupFlag(nMaxSpecies,nX_P), StiffGroupHasEmAbFlav(nMaxSpecies,nX_P), &
+      StiffGroupHaveDir(nMaxSpecies,nX_P), StiffFamilyActive(nTotalFamilies,nX_P), &
+      StiffGroupNumConst(nMaxSpecies,nX_P), StiffGroupNumLin(nMaxSpecies,nX_P), &
+      StiffGroupStepSign(nMaxSpecies,nX_P), &
       nGroups(nX_P), SpeciesGroup(nMaxSpecies,nX_P), &
       GroupSpeciesCount(nMaxSpecies,nX_P), GroupSpecies(nMaxSpecies,nMaxSpecies,nX_P), &
       AndersonHistoryCount(nX_P), &
@@ -734,6 +812,7 @@ CONTAINS
     NodeError       = 0
     PairErrorCount  = 0
     NodeErrorCount  = 0
+    DeviceCounter   = 0
     ScatGain        = Zero
     ScatLoss        = Zero
     PairGain        = Zero
@@ -797,6 +876,9 @@ CONTAINS
     !$OMP             EquilibriumCoeffSum, EquilibriumCoeffCorr, LeptonMultiplierBreakpoint, FamilyChargeAtBreakpoint, &
     !$OMP   FamilyChargeSegmentSlope, FlavorExchangeBreakpoint, &
     !$OMP             PointStatus, NeedEval, StageError, IterCount, &
+    !$OMP             ActivePoints, StiffPairPoints, DeviceCounter, &
+    !$OMP             StiffGroupFlag, StiffGroupHasEmAbFlav, StiffGroupHaveDir, StiffFamilyActive, &
+    !$OMP             StiffGroupNumConst, StiffGroupNumLin, StiffGroupStepSign, &
     !$OMP             NodeReductionTerms, PointReductionSums, NodeIterCount, &
     !$OMP             NeedPrimitiveRecovery, NeedC2PCheck, &
     !$OMP             StepPhaseActive, StepFailReason, StepPointError, StepLeptonConsTest, &
@@ -862,6 +944,9 @@ CONTAINS
     !$ACC         EquilibriumCoeffSum, EquilibriumCoeffCorr, LeptonMultiplierBreakpoint, FamilyChargeAtBreakpoint, &
     !$ACC   FamilyChargeSegmentSlope, FlavorExchangeBreakpoint, &
     !$ACC         PointStatus, NeedEval, StageError, IterCount, &
+    !$ACC         ActivePoints, StiffPairPoints, DeviceCounter, &
+    !$ACC         StiffGroupFlag, StiffGroupHasEmAbFlav, StiffGroupHaveDir, StiffFamilyActive, &
+    !$ACC         StiffGroupNumConst, StiffGroupNumLin, StiffGroupStepSign, &
     !$ACC         NodeReductionTerms, PointReductionSums, NodeIterCount, &
     !$ACC         NeedPrimitiveRecovery, NeedC2PCheck, &
     !$ACC         StepPhaseActive, StepFailReason, StepPointError, StepLeptonConsTest, &
@@ -931,6 +1016,9 @@ CONTAINS
       !$OMP               EquilibriumCoeffSum, EquilibriumCoeffCorr, LeptonMultiplierBreakpoint, FamilyChargeAtBreakpoint, &
       !$OMP   FamilyChargeSegmentSlope, FlavorExchangeBreakpoint, &
       !$OMP               PointStatus, NeedEval, StageError, IterCount, &
+      !$OMP               ActivePoints, StiffPairPoints, DeviceCounter, &
+      !$OMP               StiffGroupFlag, StiffGroupHasEmAbFlav, StiffGroupHaveDir, StiffFamilyActive, &
+      !$OMP               StiffGroupNumConst, StiffGroupNumLin, StiffGroupStepSign, &
       !$OMP               EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
       !$OMP               NodeReductionTerms, PointReductionSums, &
       !$OMP               NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
@@ -992,6 +1080,9 @@ CONTAINS
       !$ACC         EquilibriumCoeffSum, EquilibriumCoeffCorr, LeptonMultiplierBreakpoint, FamilyChargeAtBreakpoint, &
       !$ACC   FamilyChargeSegmentSlope, FlavorExchangeBreakpoint, &
       !$ACC         PointStatus, NeedEval, StageError, IterCount, &
+      !$ACC         ActivePoints, StiffPairPoints, DeviceCounter, &
+      !$ACC         StiffGroupFlag, StiffGroupHasEmAbFlav, StiffGroupHaveDir, StiffFamilyActive, &
+      !$ACC         StiffGroupNumConst, StiffGroupNumLin, StiffGroupStepSign, &
       !$ACC         EnergyPairError, EnergyNodeError, NodeError, PairErrorCount, NodeErrorCount, &
       !$ACC         NodeReductionTerms, PointReductionSums, &
       !$ACC         NodeIterCount, NeedPrimitiveRecovery, NeedC2PCheck, &
@@ -1199,6 +1290,18 @@ CONTAINS
     IF ( ALLOCATED(NeedEval) )               DEALLOCATE( NeedEval )
     IF ( ALLOCATED(StageError) )             DEALLOCATE( StageError )
     IF ( ALLOCATED(IterCount) )              DEALLOCATE( IterCount )
+    IF ( ALLOCATED(ActivePoints) )           DEALLOCATE( ActivePoints )
+    IF ( ALLOCATED(StiffPairPoints) )        DEALLOCATE( StiffPairPoints )
+    IF ( ALLOCATED(DeviceCounter) )          DEALLOCATE( DeviceCounter )
+    IF ( ALLOCATED(StiffGroupFlag) )         DEALLOCATE( StiffGroupFlag )
+    IF ( ALLOCATED(StiffGroupHasEmAbFlav) )  DEALLOCATE( StiffGroupHasEmAbFlav )
+    IF ( ALLOCATED(StiffGroupHaveDir) )      DEALLOCATE( StiffGroupHaveDir )
+    IF ( ALLOCATED(StiffFamilyActive) )      DEALLOCATE( StiffFamilyActive )
+    IF ( ALLOCATED(StiffGroupNumConst) )     DEALLOCATE( StiffGroupNumConst )
+    IF ( ALLOCATED(StiffGroupNumLin) )       DEALLOCATE( StiffGroupNumLin )
+    IF ( ALLOCATED(StiffGroupStepSign) )     DEALLOCATE( StiffGroupStepSign )
+    ChunkUseActiveCompact = .FALSE.
+    ChunkActiveCount      = 0
     IF ( ALLOCATED(nGroups) )                DEALLOCATE( nGroups )
     IF ( ALLOCATED(SpeciesGroup) )           DEALLOCATE( SpeciesGroup )
     IF ( ALLOCATED(GroupSpeciesCount) )      DEALLOCATE( GroupSpeciesCount )
