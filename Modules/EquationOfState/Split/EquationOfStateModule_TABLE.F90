@@ -21,6 +21,7 @@ MODULE EquationOfStateModule_TABLE
   USE wlEOSComponentsSeparateInversionModule, ONLY: &
     InitializeEOSComponentsInversion, &
     ComputeTemperatureWith_DEYpYl_Single_Guess_Error, &
+    ComputeTemperatureWith_DEYpYl_Inc_Single_Guess_Error, &
     ComputeTemperatureWith_DEYpYl_Single_Guess_NoError, &
     ComputeTemperatureWith_DEYpYl_Single_NoGuess_Error, &
     ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError, &
@@ -30,6 +31,7 @@ MODULE EquationOfStateModule_TABLE
   USE wlEOSComponentsCombinedInversionModule, ONLY: &
     InitializeEOSComponentsInversion, &
     ComputeTemperatureWith_DEYpYl_Single_Guess_Error, &
+    ComputeTemperatureWith_DEYpYl_Inc_Single_Guess_Error, &
     ComputeTemperatureWith_DEYpYl_Single_Guess_NoError, &
     ComputeTemperatureWith_DEYpYl_Single_NoGuess_Error, &
     ComputeTemperatureWith_DEYpYl_Single_NoGuess_NoError, &
@@ -209,6 +211,7 @@ MODULE EquationOfStateModule_TABLE
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_NG_E
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_NE
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_E
+    MODULE PROCEDURE ComputeTemperatureFromEnergyIncrement_TABLE_Scalar_G_E
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Vector
   END INTERFACE ComputeTemperatureFromSpecificInternalEnergy_TABLE
 
@@ -217,6 +220,7 @@ MODULE EquationOfStateModule_TABLE
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_NG_E
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_NE
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_E
+    MODULE PROCEDURE ComputeTemperatureFromEnergyIncrement_TABLE_Scalar_G_E
   END INTERFACE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar
 
   INTERFACE ComputeTemperatureFromPressure_TABLE
@@ -1181,6 +1185,53 @@ CONTAINS
 #endif
 
   END SUBROUTINE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_E
+
+
+  SUBROUTINE ComputeTemperatureFromEnergyIncrement_TABLE_Scalar_G_E &
+    ( D, E_Base, dE, Ye, Ym, T, Guess, Error )
+
+    ! Invert specific internal energy E_Base + dE at fixed (D, Ye, Ym) for
+    ! temperature T using initial guess Guess and returning WeakLib status
+    ! Error.  Passes E_Base / UnitE and dE / UnitE separately to WeakLib so
+    ! small increments |dE| << |E_Base| do not suffer binary64 addition
+    ! quantization before table inversion.
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(in)            :: D, E_Base, dE, Ye, Ym
+    REAL(DP), INTENT(out)           :: T
+    REAL(DP), INTENT(in)            :: Guess
+    INTEGER,  INTENT(out)           :: Error
+
+    REAL(DP) :: D_P, E_P, dE_P, Ye_P, Ym_P, T_Lookup, T_Guess
+
+#ifdef MICROPHYSICS_WEAKLIB
+
+    D_P  = D      / UnitD
+    E_P  = E_Base / UnitE
+    dE_P = dE     / UnitE
+    Ye_P = Ye
+    Ym_P = Ym
+
+    T_Guess = Guess / Kelvin
+
+    IF ( D_P >= Eos_MinD ) THEN
+      CALL ComputeTemperatureWith_DEYpYl_Inc_Single_Guess_Error &
+            ( D_P, E_P, dE_P, Ye_P, Ym_P, EOS_D_T, EOS_T_T, EOS_Yp_T, EOS_E_T, EOS_OS_E, &
+              T_Lookup, T_Guess, Error, EOS_HelmTableElectrons, EOS_HelmTableMuons )
+    ELSE
+      T_Lookup = T_Guess
+      Error = 0
+    END IF
+    T = T_Lookup * Kelvin
+
+#endif
+
+  END SUBROUTINE ComputeTemperatureFromEnergyIncrement_TABLE_Scalar_G_E
 
 
   SUBROUTINE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_NE &

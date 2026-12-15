@@ -172,6 +172,7 @@ MODULE EquationOfStateModule_TABLE
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_NG_E
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_NE
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_E
+    MODULE PROCEDURE ComputeTemperatureFromEnergyIncrement_TABLE_Scalar_G_E
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Vector
   END INTERFACE ComputeTemperatureFromSpecificInternalEnergy_TABLE
 
@@ -180,6 +181,7 @@ MODULE EquationOfStateModule_TABLE
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_NG_E
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_NE
     MODULE PROCEDURE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_E
+    MODULE PROCEDURE ComputeTemperatureFromEnergyIncrement_TABLE_Scalar_G_E
   END INTERFACE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar
 
   INTERFACE ComputeTemperatureFromPressure_TABLE
@@ -767,6 +769,29 @@ CONTAINS
 #endif
 
   END SUBROUTINE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_E
+
+
+  SUBROUTINE ComputeTemperatureFromEnergyIncrement_TABLE_Scalar_G_E &
+    ( D, E_Base, dE, Ye, Ym, T, Guess, Error )
+
+    ! Compatibility overload matching the split-EOS incremental inversion
+    ! signature (D, E_Base, dE, Ye, Ym, T, Guess, Error).
+
+#if defined(THORNADO_OMP_OL)
+    !$OMP DECLARE TARGET
+#elif defined(THORNADO_OACC)
+    !$ACC ROUTINE SEQ
+#endif
+
+    REAL(DP), INTENT(in)            :: D, E_Base, dE, Ye, Ym
+    REAL(DP), INTENT(out)           :: T
+    REAL(DP), INTENT(in)            :: Guess
+    INTEGER,  INTENT(out)           :: Error
+
+    CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_E &
+           ( D, E_Base + dE, Ye, Ym, T, Guess, Error )
+
+  END SUBROUTINE ComputeTemperatureFromEnergyIncrement_TABLE_Scalar_G_E
 
 
   SUBROUTINE ComputeTemperatureFromSpecificInternalEnergy_TABLE_Scalar_G_NE &

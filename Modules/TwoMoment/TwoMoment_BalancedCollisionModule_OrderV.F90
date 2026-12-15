@@ -741,7 +741,7 @@ CONTAINS
     INTEGER        :: iX, iAct, RecIters, Error, nRangePoints, nLoopPoints, nNeedRec, nNeedTemp, nNeedMuonEval_Loc
     INTEGER(INT64) :: PackedCounts
     LOGICAL        :: SkipColdRecovery, UseActiveCompact
-    REAL(DP)       :: TempGuess
+    REAL(DP)       :: TempGuess, dBeta1, dBeta2, dBeta3, dE_Step
 #if defined(THORNADO_OMP_OL)
     INTEGER        :: nChunkPt, nTeamsPt
 #endif
@@ -781,7 +781,7 @@ CONTAINS
         ELSE IF ( ( .NOT. InitEval(iX) ) .AND. ( .NOT. HasGuessT(iX) ) ) THEN
           NeedPrimitiveRecovery(iX) = 1
           PackedCounts              = PackedCounts + 1_INT64 + ISHFT( 1_INT64, 30 )
-        ELSE IF ( InitEval(iX) .AND. E(iX) /= E_old(iX) ) THEN
+        ELSE IF ( InitEval(iX) .AND. dMatterExchange(iMatterEnergy,iX) /= Zero ) THEN
           NeedPrimitiveRecovery(iX) = 2
           PackedCounts              = PackedCounts + ISHFT( 1_INT64, 30 )
         ELSE
@@ -827,14 +827,16 @@ CONTAINS
         END DO
       END IF
 
-      ! --- Kernel 1R-b2: Cold-path EOS T(E) inversion ---
+      ! --- Kernel 1R-b2: Cold-path EOS T(E_old + dE_Step) inversion ---
       IF ( nNeedTemp > 0 ) THEN
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) &
         !$OMP DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iX, TempGuess, Error ) FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
+        !$OMP PRIVATE( iX, TempGuess, Error, dBeta1, dBeta2, dBeta3, dE_Step ) &
+        !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #elif defined(THORNADO_OACC)
-        !$ACC PARALLEL LOOP GANG VECTOR PRIVATE( iX, TempGuess, Error ) &
+        !$ACC PARALLEL LOOP GANG VECTOR &
+        !$ACC PRIVATE( iX, TempGuess, Error, dBeta1, dBeta2, dBeta3, dE_Step ) &
         !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #endif
         DO iAct = 1, nLoopPoints
@@ -844,9 +846,15 @@ CONTAINS
             iX = iX_Start + iAct - 1
           END IF
           IF ( PointStatus(iX) /= 1 .OR. NeedPrimitiveRecovery(iX) == 0 ) CYCLE
+          dBeta1  = dMatterExchange(4,iX)
+          dBeta2  = dMatterExchange(5,iX)
+          dBeta3  = dMatterExchange(6,iX)
+          dE_Step = -dMatterExchange(3,iX) &
+                  + ( V_old(1,iX) * dBeta1 + V_old(2,iX) * dBeta2 + V_old(3,iX) * dBeta3 ) &
+                  - Half * ( dBeta1 * dBeta1 + dBeta2 * dBeta2 + dBeta3 * dBeta3 )
           TempGuess = T(iX)
           CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
-            ( D_old(iX), E(iX), Ye(iX), Ym(iX), T(iX), TempGuess, Error )
+            ( D_old(iX), E_old(iX), dE_Step, Ye(iX), Ym(iX), T(iX), TempGuess, Error )
           IF ( Error /= 0 ) THEN
             StatusCode(iX)  = Error
             StageCode(iX)   = MERGE( iStage_EOSRecovery, iStage_BalancedStage, InitEval(iX) )

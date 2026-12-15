@@ -197,7 +197,7 @@ CONTAINS
     REAL(DP) :: InvSlope, Dnu_New, MuonSrcDiff, MuonCorr, dYm_Map
     REAL(DP) :: SingleDeparture, SingleSrc, SingleDef, TargetChargeParam
     REAL(DP) :: CorrLoc, DensChg, DensAfter, Mom1, Mom2, Mom3
-    REAL(DP) :: dYe_Step, dYm_Step, dBeta1, dBeta2, dBeta3, Beta1, Beta2, Beta3, CompSum, BetaNorm
+    REAL(DP) :: dYe_Step, dYm_Step, dBeta1, dBeta2, dBeta3, dE_Step, Beta1, Beta2, Beta3, CompSum, BetaNorm
     REAL(DP) :: dN_Loc, IntChg1, IntChg2, LepRes1, LepRes2, LepRes3, LepInv1, LepInv2, LepInv3
     REAL(DP) :: NodeEnergyChg, NodeLimFam, NodeLimExch1, NodeLimExch2, NodeLimExch3, NodeLimExch4
     REAL(DP) :: EnergyTransfer, LimF1, LimF2, LimF3, LimM4, LimM5, LimM6, LimM7
@@ -4256,14 +4256,18 @@ CONTAINS
           END IF
         END DO
 
-        ! --- Kernel 5b: Lean isolated EOS T(E) inversion (minimal live state) ---
+        ! --- Kernel 5b: Lean isolated EOS T(E_old + dE_Step) inversion ---
+        ! Reconstructs the independent specific-internal-energy increment dE_Step
+        ! directly from dMatterExchange(3:6,iX) and V_old(1:3,iX) rather than
+        ! subtracting rounded E(iX) - E_old(iX), preserving sub-ULP increments
+        ! when |dE_Step| << |E_old(iX)| in the degenerate core.
 #if defined(THORNADO_OMP_OL)
         !$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO NUM_TEAMS(nTeamsPt) DIST_SCHEDULE(STATIC, nChunkPt) &
-        !$OMP PRIVATE( iX, Error, TempGuess, RecT ) &
+        !$OMP PRIVATE( iX, Error, TempGuess, RecT, dBeta1, dBeta2, dBeta3, dE_Step ) &
         !$OMP FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #elif defined(THORNADO_OACC)
         !$ACC PARALLEL LOOP GANG VECTOR &
-        !$ACC PRIVATE( iX, Error, TempGuess, RecT ) &
+        !$ACC PRIVATE( iX, Error, TempGuess, RecT, dBeta1, dBeta2, dBeta3, dE_Step ) &
         !$ACC FIRSTPRIVATE( iX_Start, nLoopPoints, UseActiveCompact )
 #endif
         DO iAct = 1, nLoopPoints
@@ -4273,14 +4277,20 @@ CONTAINS
             iX = iX_Start + iAct - 1
           END IF
           IF ( StepPhaseActive(iX) /= 1 .OR. StepPointError(iX) /= 0 ) CYCLE
-          IF ( E(iX) == E_old(iX) .AND. Ye(iX) == Ye_old(iX) .AND. Ym(iX) == Ym_old(iX) ) THEN
+          dBeta1  = dMatterExchange(4,iX)
+          dBeta2  = dMatterExchange(5,iX)
+          dBeta3  = dMatterExchange(6,iX)
+          dE_Step = -dMatterExchange(3,iX) &
+                  + ( V_old(1,iX) * dBeta1 + V_old(2,iX) * dBeta2 + V_old(3,iX) * dBeta3 ) &
+                  - Half * ( dBeta1 * dBeta1 + dBeta2 * dBeta2 + dBeta3 * dBeta3 )
+          IF ( dE_Step == Zero .AND. Ye(iX) == Ye_old(iX) .AND. Ym(iX) == Ym_old(iX) ) THEN
             T(iX) = T_old(iX)
             CYCLE
           END IF
           TempGuess = StepTempGuess(iX)
           Error     = 0
           CALL ComputeTemperatureFromSpecificInternalEnergy_TABLE &
-            ( D_old(iX), E(iX), Ye(iX), Ym(iX), RecT, TempGuess, Error )
+            ( D_old(iX), E_old(iX), dE_Step, Ye(iX), Ym(iX), RecT, TempGuess, Error )
           T(iX) = RecT
           IF ( Error /= 0 ) StepPointError(iX) = -Error
         END DO
