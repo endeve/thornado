@@ -258,11 +258,11 @@ elif [[ $THORNADO_MACHINE == borg_cce ]]; then
 
   module restore
 
-  module use /ccs/home/jaharris/modulefiles/borg
+  module use --priority 10000 /ccs/home/jaharris/modulefiles/frontier
 
-  module load cpe/25.09
+  module load cpe/26.03
   module load PrgEnv-cray cray-hdf5-parallel craype-accel-amd-gfx90a 
-  module load rocm/6.4.1 hipfort/6.4.1
+  module load rocm/7.0.2 hipfort/7.0.2
   module unload darshan-runtime
 
   export LD_LIBRARY_PATH=${CRAY_LD_LIBRARY_PATH}:${LD_LIBRARY_PATH}
@@ -275,22 +275,22 @@ elif [[ $THORNADO_MACHINE == frontier_cce ]]; then
 
   module restore
 
-  module use /ccs/home/jaharris/modulefiles/frontier
+  module use --priority 10000 /ccs/home/jaharris/modulefiles/frontier
 
-  module load cpe/25.09
+  module load cpe/26.03
   module load PrgEnv-cray cray-hdf5-parallel craype-accel-amd-gfx90a 
-  module load rocm/6.4.2 hipfort/6.4.2 
+  module load rocm/7.0.2 hipfort/7.0.2 
   module unload darshan-runtime
 
   export LD_LIBRARY_PATH=${CRAY_LD_LIBRARY_PATH}:${LD_LIBRARY_PATH}
 
   module -t list
-  
+
 elif [[ $THORNADO_MACHINE == frontier_gcc ]]; then
 
   echo
   
-  module load cpe/23.09
+  module load cpe/26.03
   module load PrgEnv-gnu
   module load cray-hdf5-parallel
   module unload darshan-runtime
@@ -307,8 +307,8 @@ elif [[ $THORNADO_MACHINE == frontier_amd ]]; then
 
   module load cpe/25.09
   module load PrgEnv-amd cray-hdf5-parallel craype-accel-amd-gfx90a 
-  module load amd/7.0.1 rocm/7.0.1
-  module unload darshan-runtime
+  module load amd/7.0.2 rocm/7.0.2
+  #module unload darshan-runtime
 
   export LD_LIBRARY_PATH=${CRAY_LD_LIBRARY_PATH}:${LD_LIBRARY_PATH}
 
