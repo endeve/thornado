@@ -103,7 +103,6 @@ MODULE MHD_DiscretizationModule_Relativistic
     nDM, &
     nAM
   USE MHD_BoundaryConditionsModule, ONLY: &
-    FillBoundaryConditions_MHD, &
     ApplyBoundaryConditions_MHD
   USE MHD_UtilitiesModule, ONLY: &
     ComputePrimitive_MHD, &
@@ -287,9 +286,6 @@ CONTAINS
 
       CALL ComputeFromConserved_MHD_Relativistic &
              ( iX_B0, iX_E0, iX_B1, iX_E1, G, U, P, A, D, EvolveOnlyMagnetic )
-
-      CALL FillBoundaryConditions_MHD &
-             ( iX_B0, iX_E0, iX_B1, iX_E1, G, U, D )
 
       CALL ApplyBoundaryConditions_MHD &
              ( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D )

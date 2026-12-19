@@ -119,9 +119,6 @@ MODULE InitializationModule
   USE UtilitiesModule, ONLY: &
     Locate, &
     Interpolate1D_Linear
-  USE MHD_BoundaryConditionsModule, ONLY: &
-    InitializeBoundaryConditions_MHD, &
-    FillBoundaryConditions_MHD
 
   USE HDF5
 
@@ -1997,10 +1994,6 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: PressureArr(:), DensityArr(:), V3Arr(:), &
                              AlphaArr(:), PsiArr(:), X1Arr(:)
 
-    ! --- Allocate and initialize special BC arrays. ---
-
-    CALL InitializeBoundaryConditions_MHD
-
     ! --- Populate arrays ---
 
     CALL H5OPEN_F( HDFERR )
@@ -2168,9 +2161,6 @@ CONTAINS
     END DO
     END DO
     END DO
-
-    CALL FillBoundaryConditions_MHD &
-           ( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
     DEALLOCATE( X1Arr, PsiArr, AlphaArr, DensityArr, V3Arr, PressureArr )
 

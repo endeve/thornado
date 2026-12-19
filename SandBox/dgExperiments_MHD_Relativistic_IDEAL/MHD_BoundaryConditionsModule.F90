@@ -120,11 +120,17 @@ MODULE MHD_BoundaryConditionsModule
   IMPLICIT NONE
   PRIVATE
 
-  PUBLIC :: InitializeBoundaryConditions_MHD
-  PUBLIC :: FillBoundaryConditions_MHD
   PUBLIC :: ApplyBoundaryConditions_MHD
   PUBLIC :: ApplyInnerBC_MHD
   PUBLIC :: ApplyOuterBC_MHD
+
+  ! Remote BC handling routines.
+  PUBLIC :: SetRemoteBC_MHD
+  PUBLIC :: RemoteOffset_MHD
+  PUBLIC :: PackRemoteSlabs_MHD
+  INTEGER, PARAMETER, PUBLIC :: bcX_Remote = 4
+
+  INTEGER, PUBLIC :: RemoteOffset0    = -1
 
   INTEGER, PARAMETER, PUBLIC :: iApplyBC_MHD_Both  = 0
   INTEGER, PARAMETER, PUBLIC :: iApplyBC_MHD_Inner = 1
@@ -135,8 +141,6 @@ MODULE MHD_BoundaryConditionsModule
 
   REAL(DP), PUBLIC :: ExpD
   REAL(DP), PUBLIC :: ExpE
-  REAL(DP), ALLOCATABLE, PUBLIC :: iBC(:,:,:,:,:)
-  REAL(DP), ALLOCATABLE, PUBLIC :: oBC(:,:,:,:,:)
 
   CHARACTER(9),  PARAMETER :: &
     OutputDirectory    = '../Output'
@@ -146,6 +150,70 @@ MODULE MHD_BoundaryConditionsModule
   INTEGER :: HDFERR
 
 CONTAINS
+
+  ! Remote BC routines.
+
+  SUBROUTINE SetRemoteBC_MHD( Offset0_Option )
+
+    INTEGER, INTENT(in), OPTIONAL :: Offset0_Option
+
+    IF( PRESENT( Offset0_Option ) ) RemoteOffset0 = Offset0_Option
+
+  END SUBROUTINE SetRemoteBC_MHD
+
+  INTEGER FUNCTION RemoteOffset_MHD( L, RefFactor )
+
+    INTEGER, INTENT(in) :: L
+    INTEGER, INTENT(in) :: RefFactor
+
+    IF( RemoteOffset0 .LT. 0 )THEN
+      RemoteOffset_MHD = L
+    ELSE
+      RemoteOffset_MHD = RemoteOffset0 * RefFactor
+    END IF
+
+  END FUNCTION RemoteOffset_MHD
+
+
+  SUBROUTINE PackRemoteSlabs_MHD &                      ! NEW: U spans the whole domain (native)
+    ( iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iBC_Out, oBC_Out )
+
+    INTEGER,  INTENT(in)  :: iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
+    REAL(DP), INTENT(in)  :: G      (1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
+    REAL(DP), INTENT(in)  :: U      (1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
+    REAL(DP), INTENT(in)  :: D      (1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
+    REAL(DP), INTENT(out) :: iBC_Out(1:,1:,iX_B1(2):,iX_B1(3):,1:) ! feeds the OUTER ghosts
+    REAL(DP), INTENT(out) :: oBC_Out(1:,1:,iX_B1(2):,iX_B1(3):,1:) ! feeds the INNER ghosts
+
+    INTEGER :: off, iCM, iX1, iX2, iX3
+
+    off = RemoteOffset_MHD( iX_E0(1) - iX_B0(1) + 1, 1 )
+
+    iBC_Out = Zero ; oBC_Out = Zero                       ! X2/X3 ghost rows unused by the case
+    DO iX3 = iX_B0(3), iX_E0(3)
+    DO iX2 = iX_B0(2), iX_E0(2)
+    DO iX1 = 1, swX(1)
+      ! outer ghost iX_E0+iX1 <- cell iX_E0+iX1-off ; inner ghost iX_B0-iX1 <- cell iX_B0-iX1+off
+      ! (off = domain length: cells iX_B0+(iX1-1) and iX_E0-(iX1-1), the same pairs as CASE ( 1 ))
+      iBC_Out(:,iX1,iX2,iX3,iCM_B1) = G(:,iX_E0(1)+iX1-off,iX2,iX3,iGF_SqrtGm) &
+                                      * U(:,iX_E0(1)+iX1-off,iX2,iX3,iCM_B1) ! raw copy, node order kept
+      oBC_Out(:,iX1,iX2,iX3,iCM_B1) = G(:,iX_B0(1)-iX1+off,iX2,iX3,iGF_SqrtGm) &
+                                      * U(:,iX_B0(1)-iX1+off,iX2,iX3,iCM_B1)
+
+      iBC_Out(:,iX1,iX2,iX3,iCM_B2) = U(:,iX_E0(1)+iX1-off,iX2,iX3,iCM_B2) ! raw copy, node order kept
+      oBC_Out(:,iX1,iX2,iX3,iCM_B2) = U(:,iX_B0(1)-iX1+off,iX2,iX3,iCM_B2)
+
+      iBC_Out(:,iX1,iX2,iX3,iCM_B3) = U(:,iX_E0(1)+iX1-off,iX2,iX3,iCM_B3) ! raw copy, node order kept
+      oBC_Out(:,iX1,iX2,iX3,iCM_B3) = U(:,iX_B0(1)-iX1+off,iX2,iX3,iCM_B3)
+
+      iBC_Out(:,iX1,iX2,iX3,iCM_Chi) = U(:,iX_E0(1)+iX1-off,iX2,iX3,iCM_Chi) ! raw copy, node order kept
+      oBC_Out(:,iX1,iX2,iX3,iCM_Chi) = U(:,iX_B0(1)-iX1+off,iX2,iX3,iCM_Chi)
+
+    END DO
+    END DO
+    END DO
+
+  END SUBROUTINE PackRemoteSlabs_MHD
 
 
   LOGICAL FUNCTION ApplyInnerBC_MHD( iApplyBC )
@@ -172,90 +240,9 @@ CONTAINS
   END FUNCTION ApplyOuterBC_MHD
 
 
-  SUBROUTINE InitializeBoundaryConditions_MHD
-
-    ! --- Allocate and initialize special BC arrays. ---
-
-    ALLOCATE( iBC(1:nDOFX,1:swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCM) )
-    ALLOCATE( oBC(1:nDOFX,1:swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),1:nCM) )
-
-    iBC = Zero
-    oBC = Zero
-
-  END SUBROUTINE InitializeBoundaryConditions_MHD
-
-
-  SUBROUTINE FillBoundaryConditions_MHD &
-    ( iX_B0, iX_E0, iX_B1, iX_E1, G, U, D )
-
-    INTEGER,  INTENT(in)           :: &
-      iX_B0(3), iX_E0(3), iX_B1(3), iX_E1(3)
-    REAL(DP), INTENT(in)           :: &
-      G(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
-    REAL(DP), INTENT(in)           :: &
-      D(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
-    REAL(DP), INTENT(inout)        :: &
-      U(1:,iX_B1(1):,iX_B1(2):,iX_B1(3):,1:)
-
-    INTEGER :: iX1, iX2, iX3, iNX
-
-    IF ( ( bcX(1) .EQ. 453 ) .AND. ( bcX(2) .EQ. 1 ) .AND. ( bcX(3) .EQ. 1 ) ) THEN
-
-      DO iX3 = iX_B0(3), iX_E0(3)
-      DO iX2 = iX_B0(2), iX_E0(2)
-      DO iX1 = 1, swX(1)
-
-        DO iNX = 1, nDOFX
-
-          oBC(iNX,iX1,iX2,iX3,iCM_D ) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_D) &
-                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_D)
-          iBC(iNX,iX1,iX2,iX3,iCM_D ) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_D) &
-                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_D)
-
-          oBC(iNX,iX1,iX2,iX3,iCM_S1) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S1) &
-                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S1)
-          iBC(iNX,iX1,iX2,iX3,iCM_S1) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S1) &
-                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S1)
-
-          oBC(iNX,iX1,iX2,iX3,iCM_S2) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S2) &
-                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S2)
-          iBC(iNX,iX1,iX2,iX3,iCM_S2) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S2) &
-                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S2)
-
-          oBC(iNX,iX1,iX2,iX3,iCM_S3) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_S3) &
-                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_S3)
-          iBC(iNX,iX1,iX2,iX3,iCM_S3) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_S3) &
-                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_S3)
-
-          oBC(iNX,iX1,iX2,iX3,iCM_E ) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_E) &
-                                        - D(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iDM_IC_E)
-          iBC(iNX,iX1,iX2,iX3,iCM_E ) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_E) &
-                                        - D(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iDM_IC_E)
-
-          oBC(iNX,iX1,iX2,iX3,iCM_B1) = G(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                        * U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B1)
-          iBC(iNX,iX1,iX2,iX3,iCM_B1) = G(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iGF_SqrtGm) &
-                                        * U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B1)
-
-          oBC(iNX,iX1,iX2,iX3,iCM_B2) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B2)
-          iBC(iNX,iX1,iX2,iX3,iCM_B2) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B2)
-
-          oBC(iNX,iX1,iX2,iX3,iCM_B3) = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_B3)
-          iBC(iNX,iX1,iX2,iX3,iCM_B3) = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_B3)
-
-        END DO
-
-      END DO
-      END DO
-      END DO
-
-    END IF
-
-  END SUBROUTINE FillBoundaryConditions_MHD
-
-
   SUBROUTINE ApplyBoundaryConditions_MHD &
-    ( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC_Option )
+    ( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC_Option, &
+      iBC_Option, oBC_Option )
 
     REAL(DP), INTENT(in)           :: t
     INTEGER,  INTENT(in)           :: &
@@ -271,6 +258,25 @@ CONTAINS
 
     INTEGER :: iApplyBC(3)
 
+    ! ... existing declarations, plus:
+    REAL(DP), INTENT(in), OPTIONAL :: iBC_Option(1:,1:,iX_B1(2):,iX_B1(3):,1:) ! this box's slabs
+    REAL(DP), INTENT(in), OPTIONAL :: oBC_Option(1:,1:,iX_B1(2):,iX_B1(3):,1:)
+    LOGICAL :: UseRemote, NativeSlabs
+    REAL(DP), ALLOCATABLE :: iBC_Remote(:,:,:,:,:)
+    REAL(DP), ALLOCATABLE :: oBC_Remote(:,:,:,:,:)
+
+    UseRemote   = ( bcX(1) .EQ. bcX_Remote )
+    NativeSlabs = .FALSE.
+#ifndef THORNADO_USE_AMREX
+    IF( UseRemote .AND. .NOT. PRESENT( iBC_Option ) )THEN ! native: pack from U, on the host,
+      IF( .NOT. ALLOCATED( iBC_Remote ) ) &               !   before U goes to the device
+        ALLOCATE( iBC_Remote(nDOFX,swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),nCM), &
+                  oBC_Remote(nDOFX,swX(1),iX_B1(2):iX_E1(2),iX_B1(3):iX_E1(3),nCM) )
+      CALL PackRemoteSlabs_MHD( iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iBC_Remote, oBC_Remote )
+      NativeSlabs = .TRUE.
+    END IF
+#endif
+
     CALL TimersStart_MHD( Timer_MHD_BoundaryConditions)
 
     iApplyBC = iApplyBC_MHD_Both
@@ -284,11 +290,23 @@ CONTAINS
 
     CALL TimersStart_MHD( Timer_MHD_BC_ApplyBC )
 
-    CALL ApplyBC_MHD_X1( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC(1) )
+    IF( .NOT. UseRemote )THEN                             ! every other bcX: unchanged
+      CALL ApplyBC_MHD_X1( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC(1) )
+    ELSE IF( PRESENT( iBC_Option ) .AND. PRESENT( oBC_Option ) )THEN ! AMReX collective fill
+      CALL ApplyBC_MHD_X1( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC(1), &
+                             iBC_S = iBC_Option, oBC_S = oBC_Option )
+    ELSE IF( NativeSlabs )THEN                            ! native
+      CALL ApplyBC_MHD_X1( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC(1), &
+                             iBC_S = iBC_Remote, oBC_S = oBC_Remote )
+    END IF                                                ! else: AMReX per-box caller with
+                                                          !   bcX(1) = bcX_Remote and no slabs.
+                                                          !   X1 is skipped (CASE ( bcX_Remote )
+                                                          !   would read absent iBC_S/oBC_S), so
+                                                          !   all X1 ghosts keep the last
+                                                          !   collective fill.
 
-    CALL ApplyBC_MHD_X2( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC(2) )
-
-    CALL ApplyBC_MHD_X3( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC(3) )
+    CALL ApplyBC_MHD_X2( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC(2) ) ! unchanged
+    CALL ApplyBC_MHD_X3( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC(3) ) ! unchanged
 
     CALL TimersStop_MHD( Timer_MHD_BC_ApplyBC )
 
@@ -296,12 +314,14 @@ CONTAINS
 
     CALL TimersStop_MHD( Timer_MHD_BC_CopyOut )
 
+    IF( NativeSlabs ) DEALLOCATE( iBC_Remote, oBC_Remote )
+
     CALL TimersStop_MHD( Timer_MHD_BoundaryConditions )
 
   END SUBROUTINE ApplyBoundaryConditions_MHD
 
 
-  SUBROUTINE ApplyBC_MHD_X1( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC )
+  SUBROUTINE ApplyBC_MHD_X1( t, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, iApplyBC, iBC_S, oBC_S )
 
     REAL(DP), INTENT(in)    :: t
     INTEGER,  INTENT(in)    :: &
@@ -392,6 +412,9 @@ CONTAINS
     REAL(DP), DIMENSION(nNodesX(1)) :: xQ1_L, wQ1_L, xQ1_R, wQ1_R
     REAL(DP), DIMENSION(nNodesX(2)) :: xQ2_L, wQ2_L, xQ2_R, wQ2_R
     REAL(DP), DIMENSION(nNodesX(3)) :: xQ3_L, wQ3_L, xQ3_R, wQ3_R
+
+    REAL(DP), INTENT(in), OPTIONAL :: iBC_S(1:,1:,iX_B1(2):,iX_B1(3):,1:)
+    REAL(DP), INTENT(in), OPTIONAL :: oBC_S(1:,1:,iX_B1(2):,iX_B1(3):,1:)
 
     SELECT CASE ( bcX(1) )
 
@@ -1047,409 +1070,451 @@ CONTAINS
 
       END IF
 
-    CASE( 44 ) ! Custom BCs for relativistic shearing disk.
+!    CASE( 44 ) ! Custom BCs for relativistic shearing disk.
+!
+!      ! --- Inner Boundary --
+!
+!      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN
+!
+!        DO iX3 = iX_B0(3), iX_E0(3)
+!        DO iX2 = iX_B0(2), iX_E0(2)
+!        DO iX1 = 1, swX(1)
+!        DO iNX = 1, nDOFX
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_D) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_D)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S1) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_HS1) &
+!              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS1) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_S1)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S2) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_HS2) &
+!              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS2) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_S2)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S3) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_HS3) &
+!              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS3) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_S3)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_E) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_HE) &
+!              + D(iNX,iX_B0(1),iX2,iX3,iDM_EME) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_E)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B1) &
+!              / G(iNX,iX_B0(1),iX2,iX3,iGF_SqrtGm)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B2)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B3)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) &
+!            = U(iNX,iX_B0(1),iX2,iX3,iCM_Chi)
+!
+!        END DO
+!        END DO
+!        END DO
+!        END DO
+!
+!      END IF
+!
+!        ! --- Outer Boundary --
+!
+!     IF( ApplyOuterBC_MHD( iApplyBC ) )THEN
+!
+!       DO iX3 = iX_B0(3), iX_E0(3)
+!       DO iX2 = iX_B0(2), iX_E0(2)
+!       DO iX1 = 1, swX(1)
+!       DO iNX = 1, nDOFX
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D) &
+!           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_D) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_D)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S1) &
+!           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_HS1) &
+!             + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS1) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_S1)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S2) &
+!           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_HS2) &
+!             + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS2) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_S2)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S3) &
+!           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_HS3) &
+!             + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS3) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_S3)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_E) &
+!           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_HE) &
+!             + D(iNX,iX_E0(1),iX2,iX3,iDM_EME) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_E)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B1) &
+!             / G(iNX,iX_E0(1),iX2,iX3,iGF_SqrtGm)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B2)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B3)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) &
+!           = U(iNX,iX_E0(1),iX2,iX3,iCM_Chi)
+!
+!       END DO
+!       END DO
+!       END DO
+!       END DO
+!
+!      END IF
+!
+!    CASE( 443 ) ! Custom BCs for relativistic shearing disk.
+!
+!      ! --- Inner Boundary --
+!
+!      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN
+!
+!        DO iX3 = iX_B0(3), iX_E0(3)
+!        DO iX2 = iX_B0(2), iX_E0(2)
+!        DO iX1 = 1, swX(1)
+!        DO iNX = 1, nDOFX
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_D) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_D)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S1) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S1) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_S1)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S2) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S2) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_S2)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S3) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S3) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_S3)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_E) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_E) &
+!              + oBC(iNX,iX1,iX2,iX3,iCM_E)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B1) &
+!              / G(iNX,iX_B0(1)-iX1,iX2,iX3,iGF_SqrtGm)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B2)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B3)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) &
+!            = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_Chi)
+!
+!        END DO
+!        END DO
+!        END DO
+!        END DO
+!
+!      END IF
+!
+!        ! --- Outer Boundary --
+!
+!     IF( ApplyOuterBC_MHD( iApplyBC ) )THEN
+!
+!       DO iX3 = iX_B0(3), iX_E0(3)
+!       DO iX2 = iX_B0(2), iX_E0(2)
+!       DO iX1 = 1, swX(1)
+!       DO iNX = 1, nDOFX
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D) &
+!           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_D) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_D)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S1) &
+!           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S1) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_S1)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S2) &
+!           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S2) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_S2)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S3) &
+!           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S3) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_S3)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_E) &
+!           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_E) &
+!             + iBC(iNX,iX1,iX2,iX3,iCM_E)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B1) &
+!             / G(iNX,iX_E0(1)+iX1,iX2,iX3,iGF_SqrtGm)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B2)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B3)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) &
+!           = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_Chi)
+!
+!       END DO
+!       END DO
+!       END DO
+!       END DO
+!
+!      END IF
+!
+!
+!    CASE( 453 ) ! Custom BCs for relativistic shearing disk.
+!
+!      ! --- Inner Boundary --
+!
+!      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN
+!
+!        DO iX3 = iX_B0(3), iX_E0(3)
+!        DO iX2 = iX_B0(2), iX_E0(2)
+!        DO iX1 = 1, swX(1)
+!        DO iNX = 1, nDOFX
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_D)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S1) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S1)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S2) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S2)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S3) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S3)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_E) &
+!            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_E)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B1) &
+!              / G(iNX,iX_B0(1)-iX1,iX2,iX3,iGF_SqrtGm)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B2)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B3)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) &
+!            = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_Chi)
+!
+!        END DO
+!        END DO
+!        END DO
+!        END DO
+!
+!      END IF
+!
+!      ! --- Outer Boundary --
+!
+!      IF( ApplyOuterBC_MHD( iApplyBC ) )THEN
+!
+!        DO iX3 = iX_B0(3), iX_E0(3)
+!        DO iX2 = iX_B0(2), iX_E0(2)
+!        DO iX1 = 1, swX(1)
+!        DO iNX = 1, nDOFX
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D) &
+!            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_D)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S1) &
+!            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S1)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S2) &
+!            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S2)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S3) &
+!            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S3)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_E) &
+!            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_E)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B1) &
+!             / G(iNX,iX_E0(1)+iX1,iX2,iX3,iGF_SqrtGm)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B2)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3) &
+!           = iBC(iNX,iX1,iX2,iX3,iCM_B3)
+!
+!         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) &
+!           = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_Chi)
+!
+!        END DO
+!        END DO
+!        END DO
+!        END DO
+!
+!      END IF
+!
+!    CASE( 45 ) ! Custom BCs for relativistic shearing disk.
+!
+!      ! --- Inner Boundary --
+!
+!      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN
+!
+!        DO iX3 = iX_B0(3), iX_E0(3)
+!        DO iX2 = iX_B0(2), iX_E0(2)
+!        DO iX1 = 1, swX(1)
+!        DO iNX = 1, nDOFX
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_D)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S1) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_S1) &
+!              - D(iNX,iX_B0(1),iX2,iX3,iDM_IC_EMS1) &
+!              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS1)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S2) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_S2) &
+!              - D(iNX,iX_B0(1),iX2,iX3,iDM_IC_EMS2) &
+!              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS2)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S3) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_S3) &
+!              - D(iNX,iX_B0(1),iX2,iX3,iDM_IC_EMS3) &
+!              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS3)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_E) &
+!            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_E) &
+!              - D(iNX,iX_B0(1),iX2,iX3,iDM_IC_EME) &
+!              + D(iNX,iX_B0(1),iX2,iX3,iDM_EME)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B1) &
+!              / G(iNX,iX_B0(1),iX2,iX3,iGF_SqrtGm)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B2)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3) &
+!            = oBC(iNX,iX1,iX2,iX3,iCM_B3)
+!
+!          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) &
+!            = U(iNX,iX_B0(1),iX2,iX3,iCM_Chi)
+!
+!        END DO
+!        END DO
+!        END DO
+!        END DO
+!
+!      END IF
+!
+!      ! --- Outer Boundary --
+!
+!      IF( ApplyOuterBC_MHD( iApplyBC ) )THEN
+!
+!        DO iX3 = iX_B0(3), iX_E0(3)
+!        DO iX2 = iX_B0(2), iX_E0(2)
+!        DO iX1 = 1, swX(1)
+!        DO iNX = 1, nDOFX
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D) &
+!            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_D)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S1) &
+!            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_S1) &
+!              - D(iNX,iX_E0(1),iX2,iX3,iDM_IC_EMS1) &
+!              + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS1)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S2) &
+!            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_S2) &
+!              - D(iNX,iX_E0(1),iX2,iX3,iDM_IC_EMS2) &
+!              + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS2)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S3) &
+!            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_S3) &
+!              - D(iNX,iX_E0(1),iX2,iX3,iDM_IC_EMS3) &
+!              + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS3)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_E) &
+!            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_E) &
+!              - D(iNX,iX_E0(1),iX2,iX3,iDM_IC_EME) &
+!              + D(iNX,iX_E0(1),iX2,iX3,iDM_EME)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1) &
+!            = iBC(iNX,iX1,iX2,iX3,iCM_B1) &
+!              / G(iNX,iX_E0(1),iX2,iX3,iGF_SqrtGm)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2) &
+!            = iBC(iNX,iX1,iX2,iX3,iCM_B2)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3) &
+!            = iBC(iNX,iX1,iX2,iX3,iCM_B3)
+!
+!          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) &
+!            = U(iNX,iX_E0(1),iX2,iX3,iCM_Chi)
+!
+!        END DO
+!        END DO
+!        END DO
+!        END DO
+!
+!      END IF
 
-      ! --- Inner Boundary --
+    CASE ( bcX_Remote ) ! RemoteField CM fields from the far end; the rest homogeneous
 
-      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN
-
-        DO iX3 = iX_B0(3), iX_E0(3)
+      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN            ! box touches the inner wall
+        ! NOTE (GPU): same directives as CASE ( 2 ), with iBC_S/oBC_S and
+        !   RemoteField in the PRESENT list.
+        DO iX3 = iX_B0(3), iX_E0(3)                       ! valid X2/X3 range, as the other cases
         DO iX2 = iX_B0(2), iX_E0(2)
         DO iX1 = 1, swX(1)
         DO iNX = 1, nDOFX
 
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_D) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_D)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S1) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_HS1) &
-              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS1) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_S1)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S2) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_HS2) &
-              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS2) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_S2)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S3) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_HS3) &
-              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS3) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_S3)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_E) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_HE) &
-              + D(iNX,iX_B0(1),iX2,iX3,iDM_EME) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_E)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B1) &
-              / G(iNX,iX_B0(1),iX2,iX3,iGF_SqrtGm)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B2)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B3)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) &
-            = U(iNX,iX_B0(1),iX2,iX3,iCM_Chi)
+          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D:iCM_E) = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_D:iDM_IC_E)
+          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1 ) = oBC_S(iNX,iX1,iX2,iX3,iCM_B1 ) / G(iNX,iX_B0(1)-iX1,iX2,iX3,iGF_SqrtGm)
+          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2 ) = oBC_S(iNX,iX1,iX2,iX3,iCM_B2 )
+          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3 ) = oBC_S(iNX,iX1,iX2,iX3,iCM_B3 )
+          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) = oBC_S(iNX,iX1,iX2,iX3,iCM_Chi)
 
         END DO
         END DO
         END DO
         END DO
-
       END IF
 
-        ! --- Outer Boundary --
-
-     IF( ApplyOuterBC_MHD( iApplyBC ) )THEN
-
-       DO iX3 = iX_B0(3), iX_E0(3)
-       DO iX2 = iX_B0(2), iX_E0(2)
-       DO iX1 = 1, swX(1)
-       DO iNX = 1, nDOFX
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D) &
-           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_D) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_D)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S1) &
-           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_HS1) &
-             + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS1) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_S1)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S2) &
-           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_HS2) &
-             + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS2) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_S2)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S3) &
-           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_HS3) &
-             + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS3) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_S3)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_E) &
-           = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_HE) &
-             + D(iNX,iX_E0(1),iX2,iX3,iDM_EME) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_E)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B1) &
-             / G(iNX,iX_E0(1),iX2,iX3,iGF_SqrtGm)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B2)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B3)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) &
-           = U(iNX,iX_E0(1),iX2,iX3,iCM_Chi)
-
-       END DO
-       END DO
-       END DO
-       END DO
-
-      END IF
-
-    CASE( 443 ) ! Custom BCs for relativistic shearing disk.
-
-      ! --- Inner Boundary --
-
-      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN
-
-        DO iX3 = iX_B0(3), iX_E0(3)
+      IF( ApplyOuterBC_MHD( iApplyBC ) )THEN            ! box touches the outer wall
+        ! same loop: ghost iX_E0(1)+iX1 <- iBC_S(iNX,iX1,iX2,iX3,iCM),
+        !            homogeneous from iX_E0(1)
+        DO iX3 = iX_B0(3), iX_E0(3)                       ! valid X2/X3 range, as the other cases
         DO iX2 = iX_B0(2), iX_E0(2)
         DO iX1 = 1, swX(1)
         DO iNX = 1, nDOFX
 
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_D) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_D)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S1) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S1) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_S1)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S2) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S2) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_S2)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S3) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S3) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_S3)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_E) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_E) &
-              + oBC(iNX,iX1,iX2,iX3,iCM_E)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B1) &
-              / G(iNX,iX_B0(1)-iX1,iX2,iX3,iGF_SqrtGm)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B2)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B3)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) &
-            = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_Chi)
+          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D:iCM_E) = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_D:iDM_IC_E)
+          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1 ) = iBC_S(iNX,iX1,iX2,iX3,iCM_B1 ) / G(iNX,iX_E0(1)+iX1,iX2,iX3,iGF_SqrtGm)
+          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2 ) = iBC_S(iNX,iX1,iX2,iX3,iCM_B2 )
+          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3 ) = iBC_S(iNX,iX1,iX2,iX3,iCM_B3 )
+          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) = iBC_S(iNX,iX1,iX2,iX3,iCM_Chi)
 
         END DO
         END DO
         END DO
         END DO
-
-      END IF
-
-        ! --- Outer Boundary --
-
-     IF( ApplyOuterBC_MHD( iApplyBC ) )THEN
-
-       DO iX3 = iX_B0(3), iX_E0(3)
-       DO iX2 = iX_B0(2), iX_E0(2)
-       DO iX1 = 1, swX(1)
-       DO iNX = 1, nDOFX
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D) &
-           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_D) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_D)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S1) &
-           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S1) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_S1)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S2) &
-           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S2) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_S2)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S3) &
-           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S3) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_S3)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_E) &
-           = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_E) &
-             + iBC(iNX,iX1,iX2,iX3,iCM_E)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B1) &
-             / G(iNX,iX_E0(1)+iX1,iX2,iX3,iGF_SqrtGm)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B2)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B3)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) &
-           = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_Chi)
-
-       END DO
-       END DO
-       END DO
-       END DO
-
-      END IF
-
-
-    CASE( 453 ) ! Custom BCs for relativistic shearing disk.
-
-      ! --- Inner Boundary --
-
-      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN
-
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = 1, swX(1)
-        DO iNX = 1, nDOFX
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_D)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S1) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S1)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S2) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S2)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S3) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_S3)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_E) &
-            = D(iNX,iX_B0(1)-iX1,iX2,iX3,iDM_IC_E)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B1) &
-              / G(iNX,iX_B0(1)-iX1,iX2,iX3,iGF_SqrtGm)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B2)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B3)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) &
-            = U(iNX,iX_E0(1)-(iX1-1),iX2,iX3,iCM_Chi)
-
-        END DO
-        END DO
-        END DO
-        END DO
-
-      END IF
-
-      ! --- Outer Boundary --
-
-      IF( ApplyOuterBC_MHD( iApplyBC ) )THEN
-
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = 1, swX(1)
-        DO iNX = 1, nDOFX
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D) &
-            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_D)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S1) &
-            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S1)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S2) &
-            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S2)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S3) &
-            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_S3)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_E) &
-            = D(iNX,iX_E0(1)+iX1,iX2,iX3,iDM_IC_E)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B1) &
-             / G(iNX,iX_E0(1)+iX1,iX2,iX3,iGF_SqrtGm)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B2)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3) &
-           = iBC(iNX,iX1,iX2,iX3,iCM_B3)
-
-         U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) &
-           = U(iNX,iX_B0(1)+(iX1-1),iX2,iX3,iCM_Chi)
-
-        END DO
-        END DO
-        END DO
-        END DO
-
-      END IF
-
-    CASE( 45 ) ! Custom BCs for relativistic shearing disk.
-
-      ! --- Inner Boundary --
-
-      IF( ApplyInnerBC_MHD( iApplyBC ) )THEN
-
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = 1, swX(1)
-        DO iNX = 1, nDOFX
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_D) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_D)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S1) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_S1) &
-              - D(iNX,iX_B0(1),iX2,iX3,iDM_IC_EMS1) &
-              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS1)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S2) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_S2) &
-              - D(iNX,iX_B0(1),iX2,iX3,iDM_IC_EMS2) &
-              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS2)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_S3) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_S3) &
-              - D(iNX,iX_B0(1),iX2,iX3,iDM_IC_EMS3) &
-              + D(iNX,iX_B0(1),iX2,iX3,iDM_EMS3)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_E) &
-            = D(iNX,iX_B0(1),iX2,iX3,iDM_IC_E) &
-              - D(iNX,iX_B0(1),iX2,iX3,iDM_IC_EME) &
-              + D(iNX,iX_B0(1),iX2,iX3,iDM_EME)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B1) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B1) &
-              / G(iNX,iX_B0(1),iX2,iX3,iGF_SqrtGm)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B2) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B2)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_B3) &
-            = oBC(iNX,iX1,iX2,iX3,iCM_B3)
-
-          U(iNX,iX_B0(1)-iX1,iX2,iX3,iCM_Chi) &
-            = U(iNX,iX_B0(1),iX2,iX3,iCM_Chi)
-
-        END DO
-        END DO
-        END DO
-        END DO
-
-      END IF
-
-      ! --- Outer Boundary --
-
-      IF( ApplyOuterBC_MHD( iApplyBC ) )THEN
-
-        DO iX3 = iX_B0(3), iX_E0(3)
-        DO iX2 = iX_B0(2), iX_E0(2)
-        DO iX1 = 1, swX(1)
-        DO iNX = 1, nDOFX
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_D) &
-            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_D)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S1) &
-            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_S1) &
-              - D(iNX,iX_E0(1),iX2,iX3,iDM_IC_EMS1) &
-              + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS1)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S2) &
-            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_S2) &
-              - D(iNX,iX_E0(1),iX2,iX3,iDM_IC_EMS2) &
-              + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS2)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_S3) &
-            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_S3) &
-              - D(iNX,iX_E0(1),iX2,iX3,iDM_IC_EMS3) &
-              + D(iNX,iX_E0(1),iX2,iX3,iDM_EMS3)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_E) &
-            = D(iNX,iX_E0(1),iX2,iX3,iDM_IC_E) &
-              - D(iNX,iX_E0(1),iX2,iX3,iDM_IC_EME) &
-              + D(iNX,iX_E0(1),iX2,iX3,iDM_EME)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B1) &
-            = iBC(iNX,iX1,iX2,iX3,iCM_B1) &
-              / G(iNX,iX_E0(1),iX2,iX3,iGF_SqrtGm)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B2) &
-            = iBC(iNX,iX1,iX2,iX3,iCM_B2)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_B3) &
-            = iBC(iNX,iX1,iX2,iX3,iCM_B3)
-
-          U(iNX,iX_E0(1)+iX1,iX2,iX3,iCM_Chi) &
-            = U(iNX,iX_E0(1),iX2,iX3,iCM_Chi)
-
-        END DO
-        END DO
-        END DO
-        END DO
-
       END IF
 
     CASE DEFAULT
@@ -1989,15 +2054,6 @@ CONTAINS
     END SELECT
 
   END SUBROUTINE ApplyBC_MHD_X3
-
-
-  SUBROUTINE FinalizeBoundaryConditions_MHD
-
-    ! --- Allocate and initialize special BC arrays. ---
-
-    DEALLOCATE( iBC, oBC )
-
-  END SUBROUTINE FinalizeBoundaryConditions_MHD
 
 
 END MODULE MHD_BoundaryConditionsModule

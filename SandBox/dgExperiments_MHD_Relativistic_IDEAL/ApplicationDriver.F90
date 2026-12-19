@@ -57,8 +57,6 @@ PROGRAM ApplicationDriver
   USE GeometryFieldsModule, ONLY: &
     uGF
   USE MHD_BoundaryConditionsModule, ONLY: &
-    InitializeBoundaryConditions_MHD, &
-    FillBoundaryConditions_MHD, &
     ApplyBoundaryConditions_MHD
   USE MHD_DiscretizationModule_Relativistic, ONLY: &
     ComputeIncrement_MHD_DG_Explicit
@@ -730,7 +728,7 @@ PROGRAM ApplicationDriver
 
       Gamma = 4.0_DP / 3.0_DP
       t_end = 1.00d+01 * Millisecond
-      bcX = [ 453, 1, 1 ]
+      bcX = [ 4, 1, 1 ]
 
       CoordinateSystem = 'CYLINDRICAL'
 
@@ -926,8 +924,6 @@ PROGRAM ApplicationDriver
 
   IF( RestartFileNumber .LT. 0 )THEN
 
-    CALL FillBoundaryConditions_MHD( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
-
     CALL ApplyBoundaryConditions_MHD( t, iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
     CALL ApplySlopeLimiter_MHD_Relativistic_IDEAL &
@@ -955,8 +951,6 @@ PROGRAM ApplicationDriver
   END IF
 
   IF( ApplyRandomPerturbations )THEN
-
-    CALL FillBoundaryConditions_MHD( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
     CALL ApplyBoundaryConditions_MHD( t, iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
@@ -1048,8 +1042,6 @@ PROGRAM ApplicationDriver
       CALL ComputeFromConserved_MHD_Relativistic &
              ( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uPM, uAM, uDM, EvolveOnlyMagnetic )
 
-      CALL FillBoundaryConditions_MHD( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
-
       CALL ApplyBoundaryConditions_MHD( t, iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
       CALL ComputeFromConserved_MHD_Relativistic &
@@ -1083,8 +1075,6 @@ PROGRAM ApplicationDriver
 
   CALL ComputeFromConserved_MHD_Relativistic &
          ( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uPM, uAM, uDM, EvolveOnlyMagnetic )
-
-  CALL FillBoundaryConditions_MHD( iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
   CALL ApplyBoundaryConditions_MHD( t, iX_B0, iX_E0, iX_B1, iX_E1, uGF, uCM, uDM )
 
