@@ -24,7 +24,8 @@ MODULE  MF_MHD_dgDiscretizationModule
   USE ProgramHeaderModule, ONLY: &
     nDOFX, &
     nDimsX, &
-    swX
+    swX, &
+    bcX
   USE ReferenceElementModuleX, ONLY: &
     nDOFX_X1, &
     nDOFX_X2, &
@@ -36,6 +37,8 @@ MODULE  MF_MHD_dgDiscretizationModule
     nDM
   USE GeometryFieldsModule, ONLY: &
     nGF
+  USE MHD_BoundaryConditionsModule, ONLY: &
+    bcX_Remote
   USE MHD_DiscretizationModule_Relativistic, ONLY: &
     ComputeIncrement_MHD_DG_Explicit, &
     OffGridFlux_MHD_X1_Inner, &
@@ -187,12 +190,16 @@ CONTAINS
 
     ! --- Apply boundary conditions to interior domains ---
 
-!    CALL FillPatch( iLevel, MF_uGF )
-!    CALL FillPatch( iLevel, MF_uGF, MF_uDM )
-!    CALL FillPatch( iLevel, MF_uGF, MF_uCM, MF_uDM )
+    CALL FillPatch( iLevel, MF_uGF )
+    CALL FillPatch( iLevel, MF_uGF, MF_uCM, MF_uDM )
+
     CALL ApplyPositivityLimiter_MHD_MF &
            ( t, iLevel, MF_uGF(iLevel), MF_uCM(iLevel), MF_uDM(iLevel), &
              swX_Option = swX )
+
+    IF( bcX(1) .EQ. bcX_Remote ) &
+      CALL ApplyBoundaryConditions_MHD_MF &
+             ( t, iLevel, MF_uGF(iLevel), MF_uCM(iLevel), MF_uDM(iLevel) )
 
     CALL MF_duCM % SetVal( Zero )
 

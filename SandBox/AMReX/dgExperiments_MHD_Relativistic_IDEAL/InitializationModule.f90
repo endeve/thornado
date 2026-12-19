@@ -43,6 +43,7 @@ MODULE InitializationModule
   USE ProgramHeaderModule, ONLY: &
     ProgramName, &
     nDOFX, &
+    bcX, &
     DescribeProgramHeaderX
   USE PolynomialBasisModule_Lagrange, ONLY: &
     InitializePolynomialBasis_Lagrange
@@ -70,6 +71,9 @@ MODULE InitializationModule
     nPM, &
     nAM, &
     nDM
+  USE MHD_BoundaryConditionsModule, ONLY: &
+    bcX_Remote, &
+    SetRemoteBC_MHD
 
   ! --- Local Modules ---
 
@@ -90,12 +94,8 @@ MODULE InitializationModule
     MF_uDM, &
     FluxRegister_MHD
   USE MF_MHD_BoundaryConditionsModule, ONLY: &
-    MF_iBC, &
-    MF_oBC, &
-    ApplyBoundaryConditions_MHD_MF
-  USE MHD_BoundaryConditionsModule, ONLY: &
-    iBC, &
-    oBC
+    ApplyBoundaryConditions_MHD_MF, &
+    DestroyRemoteBC_MHD_MF
   USE MF_EquationOfStateModule_MHD, ONLY: &
     InitializeEquationOfState_MF
   USE MF_MHD_SlopeLimiterModule, ONLY: &
@@ -232,31 +232,14 @@ CONTAINS
     ALLOCATE( t_old (0:nMaxLevels-1) )
     ALLOCATE( t_new (0:nMaxLevels-1) )
 
-    ALLOCATE( MF_iBC (0:nMaxLevels-1,1:nDOFX) )
-    ALLOCATE( MF_oBC (0:nMaxLevels-1,1:nDOFX) )
-    ALLOCATE( iBC(1:nDOFX) )
-    ALLOCATE( oBC(1:nDOFX) )
-
     StepNo = 0
     dt     = 0.0_DP
     t_new  = 0.0_DP
-
-    MF_iBC            = HUGE( 1.0_DP )
-    MF_oBC            = HUGE( 1.0_DP )
 
     IF( iRestart .LT. 0 )THEN
 
       CALL amrex_init_from_scratch( Zero )
       nLevels = amrex_get_numlevels()
-
-      DO iLevel = 0, nMaxLevels - 1
-
-        DO iNX = 1, nDOFX
-          CALL amrex_parallel_reduce_min( MF_iBC(iLevel,iNX) )
-          CALL amrex_parallel_reduce_min( MF_oBC(iLevel,iNX) )
-        END DO
-
-      END DO
 
       SetInitialValues = .TRUE.
 
@@ -432,6 +415,8 @@ CONTAINS
     CALL amrex_multifab_destroy( MF_uPM(iLevel) )
     CALL amrex_multifab_destroy( MF_uCM(iLevel) )
     CALL amrex_multifab_destroy( MF_uGF(iLevel) )
+
+    CALL DestroyRemoteBC_MHD_MF( iLevel )
 
     IF( iLevel .GT. 0 .AND. UseFluxCorrection_MHD ) &
       CALL amrex_fluxregister_destroy( FluxRegister_MHD(iLevel) )

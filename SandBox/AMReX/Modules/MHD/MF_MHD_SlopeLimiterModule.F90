@@ -23,7 +23,8 @@ MODULE MF_MHD_SlopeLimiterModule
 
   USE ProgramHeaderModule, ONLY: &
     nDOFX, &
-    swX
+    swX, &
+    bcX
   USE MeshModule, ONLY: &
     MeshX
   USE MagnetofluidFieldsModule, ONLY: &
@@ -35,6 +36,8 @@ MODULE MF_MHD_SlopeLimiterModule
     InitializeSlopeLimiter_MHD, &
     FinalizeSlopeLimiter_MHD, &
     ApplySlopeLimiter_MHD
+  USE MHD_BoundaryConditionsModule, ONLY: &
+    bcx_Remote
 
   ! --- Local Modules ---
 
@@ -212,6 +215,10 @@ CONTAINS
 
     CALL FillPatch( iLevel, MF_uGF )
     CALL FillPatch( iLevel, MF_uGF, MF_uCM, MF_uDM )
+
+    IF( bcX(1) .EQ. bcX_Remote ) &
+      CALL ApplyBoundaryConditions_MHD_MF &
+             ( t, iLevel, MF_uGF(iLevel), MF_uCM(iLevel), MF_uDM(iLevel) )
 
     CALL CreateMesh_MF( iLevel, MeshX )
 

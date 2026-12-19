@@ -138,8 +138,6 @@ MODULE MF_InitializationModule
     EdgeMap, &
     ConstructEdgeMap
   USE MF_MHD_BoundaryConditionsModule, ONLY: &
-    MF_iBC, &
-    MF_oBC, &
     ApplyBoundaryConditions_MHD_MF
   USE MF_GeometryModule, ONLY: &
     ApplyBoundaryConditions_Geometry_MF
@@ -650,10 +648,10 @@ CONTAINS
                D )
 
       CALL amrex2thornado_X &
-             ( nGF, iX_B1, iX_E1, LBOUND( uGF ), iX_B0, iX_E0, uGF, G )
+             ( nGF, iX_B1, iX_E1, LBOUND( uGF ), iX_B1, iX_E1, uGF, G )
 
       CALL amrex2thornado_X &
-             ( nDM, iX_B1, iX_E1, LBOUND( uDM ), iX_B0, iX_E0, uGF, D )
+             ( nDM, iX_B1, iX_E1, LBOUND( uDM ), iX_B1, iX_E1, uGF, D )
 
       DO iX3 = iX_B0(3), iX_E0(3)
       DO iX2 = iX_B0(2), iX_E0(2)
@@ -2031,7 +2029,7 @@ CONTAINS
     REAL(DP), ALLOCATABLE :: PressureArr(:), DensityArr(:), V3Arr(:), &
                              AlphaArr(:), PsiArr(:), X1Arr(:)
 
-    REAL(DP) :: h, hb, Caz, kz
+    REAL(DP) :: h, hb, Caz, kz, DeltaX1
     REAL(DP) :: Rand_r, Rand_z, Rand_theta
     REAL(DP) :: Random_r, Random_z, Random_theta
 
@@ -2052,7 +2050,7 @@ CONTAINS
       CALL PP % query( 'InitialConditionFile'     , InitialConditionFile     )
       CALL PP % query( 'NumX1InterpolationPoints' , NumX1InterpolationPoints )
       CALL PP % query( 'InitialField'             , InitialField             )
-      CALL PP % query( 'AddSinusoidalPerturbation', AddSinePerturbation      )
+      CALL PP % query( 'AddSinePerturbation',       AddSinePerturbation      )
     CALL amrex_parmparse_destroy( PP )
 
     nX_Data = NumX1InterpolationPoints
@@ -2126,10 +2124,10 @@ CONTAINS
                D )
 
       CALL amrex2thornado_X &
-             ( nGF, iX_B1, iX_E1, LBOUND( uGF ), iX_B0, iX_E0, uGF, G )
+             ( nGF, iX_B1, iX_E1, LBOUND( uGF ), iX_B1, iX_E1, uGF, G )
 
       CALL amrex2thornado_X &
-             ( nDM, iX_B1, iX_E1, LBOUND( uDM ), iX_B0, iX_E0, uDM, D )
+             ( nDM, iX_B1, iX_E1, LBOUND( uDM ), iX_B1, iX_E1, uDM, D )
 
       DO iX3 = iX_B1(3), iX_E1(3)
       DO iX2 = iX_B1(2), iX_E1(2)
@@ -2248,8 +2246,9 @@ CONTAINS
 
           IF( AddSinePerturbation )THEN
 
-            kz = SQRT( One - ( Two - 1.25_DP )**2 / Four ) &
-                 * ( uPM(iNX,iPM_V3) / Caz )
+            kz = Four * Pi / ( Half * Kilometer )
+
+            DeltaX1 = X1 - 1.525d+01 * Kilometer
 
           ELSE
 
@@ -2257,13 +2256,15 @@ CONTAINS
 
           END IF
 
-          uPM(iNX,iPM_V1) = ( 0.1_DP * Rand_Amplitude * Random_r &
-                              + SIN( kz * X2 ) ) &
+          uPM(iNX,iPM_V1) = 0.2d-5 * SIN( kz * X2 ) &
+                            * SIN( Pi * DeltaX1 / ( Half * Kilometer ) ) &
                             * X1 * uPM(iNX,iPM_V3)
-          uPM(iNX,iPM_V2) = Rand_Amplitude * Random_z &
-                            * X1 * uPM(iNX,iPM_V3)
-          uPM(iNX,iPM_V3) = ( One + Rand_Amplitude * Random_theta ) &
-                            * uPM(iNX,iPM_V3)
+          uPM(iNX,iPM_V2) = Zero
+          uPM(iNX,iPM_V3) = uPM(iNX,iPM_V3)
+
+          VdotB =   G(iNX,iX1,iX2,iX3,iGF_Gm_dd_11) * uPM(iNX,iPM_V1) * CB1 &
+                  + G(iNX,iX1,iX2,iX3,iGF_Gm_dd_22) * uPM(iNX,iPM_V2) * CB2 &
+                  + G(iNX,iX1,iX2,iX3,iGF_Gm_dd_33) * uPM(iNX,iPM_V3) * CB3
 
           uPM(iNX,iPM_B1) = W * VdotB * V1 + CB1 / W
           uPM(iNX,iPM_B2) = W * VdotB * V2 + CB2 / W
@@ -2363,41 +2364,6 @@ CONTAINS
 
       lo_G = LBOUND( uGF )
       hi_G = UBOUND( uGF )
-
-      iX_B(1) = iX_B0(1)
-      iX_E(1) = iX_E0(1)
-
-      IF( BX % lo(1) .EQ. amrex_geom(iLevel) % domain % lo(1) ) &
-        iX_B(1) = iX_B1(1)
-
-      IF( BX % hi(1) .EQ. amrex_geom(iLevel) % domain % hi(1) ) &
-        iX_E(1) = iX_E1(1)
-
-      DO iX3 = iX_B0(3), iX_E0(3)
-      DO iX2 = iX_B0(2), iX_E0(2)
-      DO iX1 = iX_B (1), iX_E (1)
-
-        uCM_K &
-          = RESHAPE( uCM(iX1,iX2,iX3,lo_C(4):hi_C(4)), [ nDOFX, nCM ] )
-
-        uGF_K &
-          = RESHAPE( uGF(iX1,iX2,iX3,lo_G(4):hi_G(4)), [ nDOFX, nGF ] )
-
-        IF( iX1 .EQ. amrex_geom(iLevel) % domain % lo(1) )THEN
-          DO iNX = 1, nDOFX
-            MF_iBC(iLevel,iNX) = uGF_K(iNX,iGF_SqrtGm) * uCM_K(iNX,iCM_B1)
-          END DO
-        END IF
-
-        IF( iX1 .EQ. amrex_geom(iLevel) % domain % hi(1) )THEN
-          DO iNX = 1, nDOFX
-            MF_oBC(iLevel,iNX) = uGF_K(iNX,iGF_SqrtGm) * uCM_K(iNX,iCM_B1)
-          END DO
-        END IF
-
-      END DO
-      END DO
-      END DO
 
       CALL ApplyBoundaryConditions_MHD_MF &
              ( Zero, iLevel, iX_B0, iX_E0, iX_B1, iX_E1, G, U, D, Edge_Map )

@@ -30,7 +30,8 @@ MODULE FinalizationModule
     MF_uDM, &
     DestroyFields_MHD_MF
   USE MF_MHD_BoundaryConditionsModule, ONLY: &
-    ApplyBoundaryConditions_MHD_MF
+    ApplyBoundaryConditions_MHD_MF, &
+    DestroyRemoteBC_MHD_MF
   USE MF_EquationOfStateModule_MHD, ONLY: &
     FinalizeEquationOfState_MF
   USE MF_MHD_SlopeLimiterModule, ONLY: &
@@ -96,6 +97,8 @@ CONTAINS
 
     CALL ApplyBoundaryConditions_MHD_MF &
            ( t_new, MF_uGF, MF_uCM, MF_uDM )
+
+    CALL DestroyRemoteBC_MHD_MF()
 
     CALL ComputeFromConserved_MHD_MF &
            ( MF_uGF, MF_uCM, MF_uPM, MF_uAM, MF_uDM )
